@@ -1,7 +1,7 @@
 import { fireEvent, renderHook } from "@testing-library/react";
 import type { QueueView } from "../api/types.ts";
 import { useQueueReadAt } from "./use-stale-terminal.ts";
-import { PERSONAL, queueingConfig, type InstanceAnswers } from "../../test/fixtures.ts";
+import { PERSONAL, queueingConfig, standInTab, type InstanceAnswers } from "../../test/fixtures.ts";
 import { detailStand, queueOf, RUNS_OF, TERMINAL, type RunFields } from "../../test/run-detail/run-detail-stand.ts";
 import { pageFor, screen, textOf, waitFor, within } from "./run-detail-harness.tsx";
 
@@ -147,7 +147,7 @@ describe("everything this run noted", () => {
 describe("the run's terminal link read afresh when its queue is older than one poll", () => {
   const holder = RUNS_OF.running.runs[0];
   const FRESH = `/terminal?link=${encodeURIComponent("https://worker.example/ws-11/p-1")}`;
-  const blankTab = () => ({ closed: false, close: rstest.fn(), location: { href: "about:blank" } });
+  const blankTab = () => standInTab("about:blank");
   const link = (): HTMLAnchorElement => screen.getByRole("link", { name: "Talk to it" }) as HTMLAnchorElement;
   /** The page open on the running board, then the clock moved on by `ms`: the queue it drew is that much older. */
   async function aged(ms: number, runs: readonly RunFields[] = [holder]) {
@@ -190,7 +190,7 @@ describe("the run's terminal link read afresh when its queue is older than one p
 
   it("only points a tab that already shows a terminal, never closing it", async () => {
     await aged(10_000);
-    const tab = { closed: false, close: rstest.fn(), location: { href: "https://worker.example/old" } };
+    const tab = standInTab("https://worker.example/old");
     rstest.spyOn(window, "open").mockReturnValue(tab as never);
     fireEvent.click(link());
     await waitFor(() => expect(tab.location.href).toContain(FRESH));

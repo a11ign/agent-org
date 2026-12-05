@@ -34,7 +34,7 @@ export function openTerminalWhenReady(tab: Window, connection: ViewConnection | 
     if (tab.closed) return;
     const { link, over } = await look();
     if (link !== null && connection !== null && safeHref(link) !== "") {
-      tab.location.href = terminalOpenHref(connection, link);
+      tab.location.assign(terminalOpenHref(connection, link));
       return;
     }
     if (over || Date.now() - started > TERMINAL_WAIT_MS) {

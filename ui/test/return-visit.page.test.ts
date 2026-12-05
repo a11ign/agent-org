@@ -64,8 +64,10 @@ describe("a page the tab has drawn before", () => {
     const context = await browser.newContext();
     await serveInstance(context, { stand: runsStand(), hold: true });
     const page = await context.newPage();
+    const seen = await watch(context, page);
     await page.goto(`${site.origin}/runs`);
     await page.getByRole("status", { name: "Loading runs" }).waitFor({ timeout: DRAW_MS });
+    expect(await seen.skeletonFrames()).toBeGreaterThan(0);
     await context.close();
   });
 });

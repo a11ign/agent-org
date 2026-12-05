@@ -1,8 +1,8 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { HERE, PERSONAL, type Stand } from "../../test/fixtures.ts";
+import { PERSONAL, type Stand } from "../../test/fixtures.ts";
 import { a11ign, answerOf, failing, pluginsSettings, standOf as pluginsOf } from "../../test/plugins/plugins-stand.ts";
 import { modelsConfig } from "../../test/settings/settings-stand.ts";
-import { card, head, pageOn, standOf } from "./plugins-harness.tsx";
+import { card, head, pageOn } from "./plugins-harness.tsx";
 
 const TELEGRAM = { provider: "telegram", enabled: true, settings: {} } as const;
 const UNPAIRED = { telegram: [failing("messaging (telegram)", "The chairman has not paired, so nothing can be sent or asked.", "agent-org messaging:pair")] };

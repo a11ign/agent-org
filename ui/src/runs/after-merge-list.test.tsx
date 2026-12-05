@@ -81,7 +81,7 @@ describe("a check waiting on the person or overdue", () => {
   });
 
   it("reads a row from an instance that sends no needsYou or overdue as waiting on no one, and not overdue", async () => {
-    const { needsYou: _needsYou, overdue: _overdue, ...older } = check({});
+    const older = Object.fromEntries(Object.entries(check({})).filter(([key]) => key !== "needsYou" && key !== "overdue"));
     await pageOn(standWith([older as AfterMergeCheck], () => ({})));
     expect(list().queryByText("Needs you")).toBeNull();
     expect(list().getByText("Runs it: The chairman · you · 3 d")).toBeTruthy();

@@ -90,7 +90,7 @@ const BOARDS: readonly Board[] = [
     drive: async (page, state) => {
       await reviewingWriter(page);
       await page.getByRole("button", { name: "Save to host.json" }).click();
-      state.view = () => viewOf({ ...BOARD_FILES, host: { ...BOARD_FILES.host, tickets: { ...(BOARD_FILES.host.tickets as object), writer: { run: "write", model: "sonnet" } } } });
+      state.change({ view: () => viewOf({ ...BOARD_FILES, host: { ...BOARD_FILES.host, tickets: { ...(BOARD_FILES.host.tickets as object), writer: { run: "write", model: "sonnet" } } } }) });
       await page.getByText("Saved to host.json.").waitFor();
     },
   },
@@ -107,7 +107,7 @@ const BOARDS: readonly Board[] = [
     drive: async (page, state) => {
       await reviewingWriter(page);
       await page.getByRole("button", { name: "Save to host.json" }).waitFor();
-      state.base = "base-2";
+      state.change({ base: "base-2" });
       await page.getByRole("button", { name: "Save to host.json" }).click();
       await page.getByRole("button", { name: "Read the file again" }).waitFor();
     },
@@ -116,7 +116,7 @@ const BOARDS: readonly Board[] = [
     name: "AtomautSettingsUnreachable", file: "unreachable", path: MODELS, connection: PERSONAL,
     drive: async (page, state) => {
       await opened(page, MODELS);
-      state.viewFails = { status: 502, error: "cannot reach personal over SSH: agents: Permission denied (publickey)" };
+      state.change({ viewFails: { status: 502, error: "cannot reach personal over SSH: agents: Permission denied (publickey)" } });
       await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
       await page.getByText("Can't reach personal over SSH.").waitFor();
     },
@@ -124,7 +124,7 @@ const BOARDS: readonly Board[] = [
 ];
 
 /** One board's state at one screen: opened, driven, measured for horizontal overflow, and written as `settings-<board>-<W>x<H>.png` in this page's captures. */
-async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const state = board.state?.() ?? stateOf();
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
@@ -156,7 +156,7 @@ function standOn(connection: ViewConnection, hold = false): Stand {
 
 describe("each of the ten boards' states, at 1440px and at 390px, with no horizontal overflow", () => {
   it.each(BOARDS)("$name", async (board) => {
-    for (const screen of SCREENS) await captured(board, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(board, screen);
   });
 });
 

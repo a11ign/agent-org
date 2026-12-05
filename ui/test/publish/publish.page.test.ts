@@ -41,7 +41,7 @@ const posted = (asked: Asked) => asked.requests.filter(({ method, path }) => met
 
 describe("the five Publish boards in Chromium", () => {
   /** A board at `screen`: measured for overflow, and written as `publish-<board>-<W>x<H>.png`. */
-  async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
     const runs = board === "select";
     const failedPost = board === "failed" ? { post: () => ({ status: 409, error: REFUSAL }) } : {};
     const { page, context } = await open(runs ? selectOf() : detailOf(board, failedPost), runs ? RUNS : detailAddress, screen.width);
@@ -67,7 +67,7 @@ describe("the five Publish boards in Chromium", () => {
   }
 
   it.each(["ready", "publishing", "published", "failed", "select"] as const)("%s fits at 1440px and at 390px", async (board) => {
-    for (const screen of SCREENS) await captured(board, screen);
+    for (const screen of SCREENS) await assertFitsThenCapture(board, screen);
   });
 });
 
