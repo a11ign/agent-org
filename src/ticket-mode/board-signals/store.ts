@@ -39,10 +39,13 @@ export const loadSignals = (stateDir: string): BoardSignal[] => {
   return BOARD_SIGNAL_SOURCES.flatMap((source) => file[source] ?? []);
 };
 
-/** Replace `source`'s signals in `stateDir` with `signals`, leaving the other sources' as they are: the whole file is written beside the old one, then renamed over it. */
+/**
+ * Replace `source`'s signals in `stateDir` with `signals`, leaving the other sources' as they are: the whole file is written beside the old one, to a temporary file of the source's own, then renamed over it. The read, the write and
+ * the rename are one synchronous step, and the sweep runs its sources one at a time (`syncBoardSignals`), so no source's list is lost to another's write.
+ */
 export function setSignals(stateDir: string, source: BoardSignalSource, signals: readonly BoardSignal[]): void {
   const path = boardSignalsPath(stateDir);
-  const next = `${path}.next`;
+  const next = `${path}.${source}.next`;
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(next, `${JSON.stringify({ ...loadFile(stateDir), [source]: signals }, null, 2)}\n`);
   renameSync(next, path);

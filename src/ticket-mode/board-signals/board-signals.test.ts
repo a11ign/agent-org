@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { boardSignalsPath, loadSignals, setSignals, type BoardSignal } from "./store.ts";
 import { boardSignalsRoute } from "./route.ts";
-import { syncBoardSignals } from "./sweep.ts";
+import { syncBoardSignals, type BoardSignalSourceRun } from "./sweep.ts";
 import type { PoolContext } from "../pool-context.ts";
 
 const FULL: BoardSignal = { kind: "tracker-full", key: null, reason: "the tracker holds 248 of its 250 issues", since: 1, act: "archive closed issues" };
@@ -16,6 +16,15 @@ const withDir = (body: (dir: string) => void): void => {
   const dir = mkdtempSync(join(tmpdir(), "board-signals-"));
   try {
     body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+const withDirAsync = async (body: (dir: string) => Promise<void>): Promise<void> => {
+  const dir = mkdtempSync(join(tmpdir(), "board-signals-"));
+  try {
+    await body(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -49,3 +58,17 @@ test("A11-533: GET /api/board-signals answers the board's clock and every signal
 test("A11-533: the sweep runs the sources' stubs, which write nothing yet and never throw", async () => {
   await assert.doesNotReject(syncBoardSignals({} as PoolContext));
 });
+
+test("A11-533: the sweep runs its sources one after the other, so two sources that each take time keep both their lists, and a failed source does not stop the next", () => withDirAsync(async (dir) => {
+  const order: string[] = [];
+  const slowWriter = (source: "tracker-upkeep" | "workflow-startups", signal: BoardSignal): BoardSignalSourceRun => ({ name: source, sync: async () => {
+    order.push(`${source} start`);
+    await new Promise((done) => { setTimeout(done, 20); });
+    setSignals(dir, source, [signal]);
+    order.push(`${source} end`);
+  } });
+  const failing: BoardSignalSourceRun = { name: "broken", sync: () => Promise.reject(new Error("tracker unreachable")) };
+  await syncBoardSignals({} as PoolContext, [slowWriter("tracker-upkeep", FULL), failing, slowWriter("workflow-startups", NOT_STARTING)]);
+  assert.deepEqual(order, ["tracker-upkeep start", "tracker-upkeep end", "workflow-startups start", "workflow-startups end"]);
+  assert.deepEqual(loadSignals(dir), [FULL, NOT_STARTING]);
+}));
