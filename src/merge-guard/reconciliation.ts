@@ -125,7 +125,7 @@ export function reconcile({ prNumber, recordedVerdict, realOutcome, resolvedAt }
       reason: `#${prNumber} has no outcome yet — reconciliation is forward-only and never invents one ` +
         "for a PR that is still OPEN." };
   }
-  if (resolvedAt != null && recordedVerdict.at > resolvedAt) {
+  if (resolvedAt !== null && recordedVerdict.at > resolvedAt) {
     return { code: EXIT.CANNOT_ASK, record: null,
       reason: `the recorded verdict for #${prNumber} (${recordedVerdict.at}) was made AFTER it resolved ` +
         `(${resolvedAt}) — that is a stale post-mortem question, not a live pre-decision check, and ` +

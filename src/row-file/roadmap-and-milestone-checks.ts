@@ -624,7 +624,7 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
     // ladder exists to refuse, one rung up. Reported by worker-capture on #1250, whose point was that
     // the first fix reached the rung MY filing hit and not the rung THEIRS did.
     return { ok: false,
-      message: boardAddRefusal({ issueNumber, url, boarding, tracker, allLabels, repairLabels, lead }, error) };
+      message: boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels, lead }, error) };
   }
   const statusResult = moveStatus(issueNumber, boarding.status, { run, tracker });
   if (!statusResult.moved) {
@@ -693,12 +693,12 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
  * TWO steps rather than one, so it is the only refusal in the ladder that has to describe a repair in
  * three parts. Reported by worker-capture on #1250 -- the first #1249 fix reached the Status rung, which
  * is the one the FILING author hit, and left this one, which is the rung the reviewer's own filing hit.
- * @param {{ issueNumber: number, url: string, boarding: { status: string, label: string }, tracker: Tracker,
+ * @param {{ url: string, boarding: { status: string, label: string }, tracker: Tracker,
  *           allLabels: string[], repairLabels: string, lead: string }} row
  * @param {unknown} error
  */
-function boardAddRefusal({ issueNumber, url, boarding, tracker, allLabels, repairLabels, lead }: {
-        issueNumber: number; url: string; boarding: { status: string; label: string; }; tracker: Tracker;
+function boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels, lead }: {
+        url: string; boarding: { status: string; label: string; }; tracker: Tracker;
         allLabels: string[]; repairLabels: string; lead: string;
     }, error: unknown) {
   const { number: boardNumber, owner: boardOwner } = tracker.board;
@@ -1105,10 +1105,10 @@ function writePromotionLabels(issueNumber: number, deps: {
  * Both refusals here carry code 2, not 1: the Status is already `Ready` by the time this is asked, so
  * something HAS been written and "nothing was changed" would be false.
  * @param {number} issueNumber
- * @param {{ run: typeof defaultRun, fetchLabels: typeof fetchIssueLabels }} deps
+ * @param {{ fetchLabels: typeof fetchIssueLabels }} deps
  * @returns {{ refusal: string } | { refusal: null, labels: string[] }}
  */
-function freshLabelsForWrite(issueNumber: number, { run, fetchLabels }: { run: typeof defaultRun; fetchLabels: typeof fetchIssueLabels; }): { refusal: string; } | { refusal: null; labels: string[]; } {
+function freshLabelsForWrite(issueNumber: number, { fetchLabels }: { fetchLabels: typeof fetchIssueLabels; }): { refusal: string; } | { refusal: null; labels: string[]; } {
   let labels: string[];
   try {
     labels = fetchLabels(issueNumber).labels;
@@ -1301,10 +1301,10 @@ function refusedFindings(body: string, deps: LintDeps): { field: string; rule: s
  * #4456: the half of `promoteGate` that is about the ROW'S STATE (readable, open, not claimed), split out so `--board=` can apply it to an
  * `epic` without the claimability body check an epic can never pass. `labels` is what the read saw, for the caller that routes on it.
  * @param {number} issueNumber
- * @param {{ run: typeof defaultRun, fetchLabels: typeof fetchIssueLabels }} deps
+ * @param {{ fetchLabels: typeof fetchIssueLabels }} deps
  * @returns {{ refusal: string | null, labels: string[] }}
  */
-function openUnclaimedGate(issueNumber: number, { run, fetchLabels }: { run: typeof defaultRun; fetchLabels: typeof fetchIssueLabels; }): { refusal: string | null; labels: string[]; } {
+function openUnclaimedGate(issueNumber: number, { fetchLabels }: { fetchLabels: typeof fetchIssueLabels; }): { refusal: string | null; labels: string[]; } {
   let before: { labels: string[]; state?: string; };
   try {
     before = fetchLabels(issueNumber);

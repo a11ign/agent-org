@@ -451,7 +451,7 @@ function takeHold(pr: HeldPr, session: string, holders: string[], { steal, until
   // READ BEFORE DISARMING, because after the disarm the two states the release has to tell apart are the
   // same. This is the one round trip the disarm's own heading argues against, and it is worth it here
   // for a different reason: it decides nothing about whether to disarm, only what to put back.
-  const wasArmed = readAutoMerge(pr)?.autoMergeRequest != null;
+  const wasArmed = (readAutoMerge(pr)?.autoMergeRequest ?? null) !== null;
   const disarm = disarmAutoMerge(pr);
   // THE MARKER IS READ BACK, because it is the only thing that survives to tell the release what to do
   // -- and on 2026-09-09 it did not land at all. `gh pr edit --add-label` REFUSES a label that does not

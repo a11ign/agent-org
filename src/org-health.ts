@@ -294,7 +294,10 @@ export function machineryValues({ facts, since, now, memo }: { facts: CanaryFact
   const conflicting = facts.conflictingIdle ?? null;
   const outside = facts.sessionPrOutside ?? null; // agent-org#1667: its own clock, kept the same way the conflict clock is
   const written = facts.verdictUndelivered ?? null;
-  const kept = Object.fromEntries(Object.entries(memo).filter(([key]) => !(facts.unarmed !== null && key.startsWith("unarmed:")) && !(facts.ownerless != null && key.startsWith("ownerless:")) && !(conflicting !== null && key.startsWith("conflict:")) && !(outside !== null && key.startsWith("outside:"))));
+  const ownerless = facts.ownerless ?? null;
+  const ejectedNetwork = facts.ejectedNetwork ?? null;
+  const authorFallbacks = facts.authorFallbacks ?? null;
+  const kept = Object.fromEntries(Object.entries(memo).filter(([key]) => !(facts.unarmed !== null && key.startsWith("unarmed:")) && !(ownerless !== null && key.startsWith("ownerless:")) && !(conflicting !== null && key.startsWith("conflict:")) && !(outside !== null && key.startsWith("outside:"))));
   const clocks = (keys: string[]) => Object.fromEntries(keys.map((key) => [key, memo[key] ?? now]));
   const seen = clocks((facts.unarmed ?? []).map((pr) => `unarmed:${pr}`));
   const ownerlessSeen = clocks((facts.ownerless ?? []).map((pr) => `ownerless:${pr}`)); // agent-org#1648: its own clock, the same as `unarmed`'s
@@ -319,11 +322,11 @@ export function machineryValues({ facts, since, now, memo }: { facts: CanaryFact
       [MACHINERY_SIGNALS.BOARD_TRUTH]: facts.boardTruthOffers ?? null, // a11ign#5681: the offers the tick made; unread is unknown, never zero
       [MACHINERY_SIGNALS.RATE_LIMIT_REFUSALS]: null,
       [MACHINERY_SIGNALS.RELEASE_FAILURES]: failedRuns,
-      [MACHINERY_SIGNALS.OWNERLESS_PR_UNREACHED]: facts.ownerless == null ? null : aged(ownerlessSeen),
+      [MACHINERY_SIGNALS.OWNERLESS_PR_UNREACHED]: ownerless === null ? null : aged(ownerlessSeen),
       // agent-org#1666: counted in the tick whose window holds it, and only while it is at most ten minutes old (a call older than that is not this tick's)
       // agent-org#1647: counted in the tick whose window holds the removal, so a pull request that stays the owner's for hours is one reading and not one a tick
-      [MACHINERY_SIGNALS.EJECTED_NETWORK_NOT_REQUEUED]: facts.ejectedNetwork == null ? null : facts.ejectedNetwork.filter(inSpan).length,
-      [MACHINERY_SIGNALS.GH_AUTHOR_FALLBACK]: facts.authorFallbacks == null ? null : facts.authorFallbacks.filter((at) => inSpan(at) && now - at <= AUTHOR_FALLBACK_MS).length,
+      [MACHINERY_SIGNALS.EJECTED_NETWORK_NOT_REQUEUED]: ejectedNetwork === null ? null : ejectedNetwork.filter(inSpan).length,
+      [MACHINERY_SIGNALS.GH_AUTHOR_FALLBACK]: authorFallbacks === null ? null : authorFallbacks.filter((at) => inSpan(at) && now - at <= AUTHOR_FALLBACK_MS).length,
     },
   };
 }

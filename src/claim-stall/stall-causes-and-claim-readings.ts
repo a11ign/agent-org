@@ -246,7 +246,7 @@ function overlayReading(facts: ClaimFacts, ctx: {
   if (held !== null) return held.kind === "nudged" && !counted ? idleAgainReading(held, idle, facts, ctx) : held;
   if (idle.kind === "stall") return { kind: "nudge", idle: true, lastMoveAt: ctx.now - idle.idleMs, idleMs: idle.idleMs };
   if (idle.kind === "watching") return { kind: "idle-watch", since: idle.since };
-  if (idle.kind === "unknown" && ctx.idleSince != null) return { kind: "idle-watch", since: ctx.idleSince };
+  if (idle.kind === "unknown" && ctx.idleSince !== null && ctx.idleSince !== undefined) return { kind: "idle-watch", since: ctx.idleSince };
   return base;
 }
 

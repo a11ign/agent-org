@@ -49,6 +49,7 @@ import { SecretFileRefusal } from "./secret.ts";
 import { accountIsDeclared, defaultLedgerPath, readChairman, trackerRepo } from "./state.ts";
 import type { Readers } from "./placeholders.ts";
 import { createWatchReaders, hostFiles } from "./watch-list.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 export const EXIT = Object.freeze({ ok: 0, failed: 1, refused: 2 });
 
@@ -208,9 +209,8 @@ export function startNoticeRetries({ signal, every = NOTICE_RETRY_EVERY_MS, ...p
   let inFlight: Promise<void> | null = null;
   const pass = async () => {
     try {
-      await retryUndeliveredNotices(port);
-    } catch (error) {
-      port.log(`messaging:listen: the undelivered notices could not be read: ${describeError(error)}`);
+      const retried = await attemptAsync(() => retryUndeliveredNotices(port));
+      if (!retried.ok) port.log(`messaging:listen: the undelivered notices could not be read: ${describeError(retried.error)}`);
     } finally {
       inFlight = null;
     }

@@ -457,7 +457,7 @@ export function armVerdict(prAfterArm: { autoMergeRequest?: unknown; state?: unk
     return { armed: true, reason: "it MERGED -- auto-merge did its job between the arm and this read, "
       + "which is why `autoMergeRequest` reads null" };
   }
-  if (prAfterArm?.autoMergeRequest != null) {
+  if ((prAfterArm?.autoMergeRequest ?? null) !== null) {
     return { armed: true, reason: "auto-merge is back on: `autoMergeRequest` reads non-null" };
   }
   return {
@@ -513,7 +513,7 @@ export function disarmVerdict(prAfterDisarm: { autoMergeRequest?: unknown; state
       + "`autoMergeRequest` reads null on a merged PR exactly as it does on a disarmed one, and treating "
       + "that as a successful disarm would report a hold over something that no longer exists." };
   }
-  if (prAfterDisarm?.autoMergeRequest == null) {
+  if ((prAfterDisarm?.autoMergeRequest ?? null) === null) {
     return { disarmed: true, reason: "auto-merge is off: `autoMergeRequest` is null" };
   }
   return {

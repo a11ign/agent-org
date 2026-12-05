@@ -11,7 +11,7 @@
 // teardown could. Change either and that rule stops matching.
 //
 //   - `setup` (the globalSetup entry, main process) makes the run root, publishes it in `A11Y_PRIVATE_TMP_RUN` for the workers, and returns the teardown.
-//   - `enterFileDir` (called by `private-tmp-setup.ts` in each test file's worker) makes that file's directory and points `TMPDIR` at it.
+//   - `makeFileDir` (called by `private-tmp-setup.ts` in each test file's worker) makes that file's directory, and the setup file points `TMPDIR` at it.
 //   - the teardown reads each file's directory, REPORTS the files that left something in it, then removes the run root. A leak is reported on a PASSING run
 //     too, because a test that passes and leaves a directory behind is exactly the one nobody is looking at.
 //
@@ -57,9 +57,10 @@ export type EntryDetail =
 export type Leak = { file: string; entries: string[]; details: EntryDetail[] };
 
 /**
- * Makes this test file's own directory under the run root and points `TMPDIR` at it, so `os.tmpdir()` and every child process the test spawns land there.
+ * Makes this test file's own directory under the run root and returns it, for the caller to point `TMPDIR` at, so `os.tmpdir()` and every child process the
+ * test spawns land there.
  */
-export async function enterFileDir({ runRoot, testPath, projectRoot, env = process.env, base = privateBase(env) }: {
+export async function makeFileDir({ runRoot, testPath, projectRoot, env = process.env, base = privateBase(env) }: {
   runRoot: string | undefined;
   testPath: string;
   projectRoot: string;
@@ -68,7 +69,6 @@ export async function enterFileDir({ runRoot, testPath, projectRoot, env = proce
 }): Promise<string> {
   const dir = join(requirePrivate(runRoot, base), fileDirName(testPath, projectRoot));
   await mkdir(dir, { recursive: true });
-  env.TMPDIR = dir;
   return dir;
 }
 

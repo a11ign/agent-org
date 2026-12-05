@@ -88,6 +88,7 @@ import type { OpenPullFiles } from "../plugins/contracts/code-host-rows-facts.ts
 import { readClaimedRows } from "../ticket-port/rows-by-label.ts";
 import { isAcceptancePath } from "../acceptance-file.ts";
 import { lookupBlockedByEdge } from "./blocked-by-edge-rule.ts";
+import { attempt } from "../lib/attempt.ts";
 
 // ADR 0044: and each pull request's own `.acceptance/` file, for the same reason -- a shared directory is no shared change.
 const isChangeset: (path: string) => boolean = (path): boolean => path.startsWith(".changeset/") || isAcceptancePath(path);
@@ -469,24 +470,36 @@ export function lookupOpenPrFiles({ run = gh, log = (line) => process.stderr.wri
     number: number; files: string[]; changedFiles: number; closes: number[]; held: boolean; branch?: string;
     blockersOf?: (row: number) => number[] | null;
 }[] | null {
-  return lookup(() => repos.flatMap(({ key, repo }) => openPrsOf({ key, repo }, { run, log, trackerRepo })));
+  return lookup(() => openPrsOfEach(repos, { run, log, trackerRepo }));
+}
+
+/**
+ * Every repository's open pull requests, read in order, or `null` at the first repository whose read failed: the repositories after it are not read.
+ * @param repos the repositories, each with its key
+ * @param deps the reader, the log and the tracker repository `openPrsOf` takes
+ */
+function openPrsOfEach(repos: readonly { key: string; repo: string; }[], deps: Parameters<typeof openPrsOf>[1]): NonNullable<ReturnType<typeof openPrsOf>> | null {
+  const [first, ...rest] = repos;
+  if (first === undefined) return [];
+  const prs = openPrsOf(first, deps);
+  if (prs === null) return null;
+  const others = openPrsOfEach(rest, deps);
+  return others === null ? null : [...prs, ...others];
 }
 
 /**
  * #2617: ONE REPOSITORY'S OPEN PULL REQUESTS, in the shape `fileOverlapReason` reads. A failed read is said aloud WITH the repository
- * and re-thrown, so the caller's `lookup` makes the whole read `null` -- INCONCLUSIVE -- and the line says which repository it was:
+ * and is `null`, so the caller makes the whole read `null` -- INCONCLUSIVE -- and the line says which repository it was:
  * with two, "the open pull requests could not be read" no longer says which half a person should go and look at.
  */
 function openPrsOf({ key, repo }: { key: string; repo: string; }, { run, log, trackerRepo }: { run: (args: string[]) => string; log: (line: string) => void; trackerRepo: string; }) {
-  let parsed: OpenPullFiles[];
-  try {
-    parsed = rows().openPullsWithFilesOf({ repo, run });
-  } catch (error) {
-    log(`row-claim: could not read ${repo}'s open pull requests (${String((error as Error).message).split("\n")[0]}) `
+  const read = attempt((): OpenPullFiles[] => rows().openPullsWithFilesOf({ repo, run }));
+  if (!read.ok) {
+    log(`row-claim: could not read ${repo}'s open pull requests (${String((read.error as Error).message).split("\n")[0]}) `
       + "-- B4 is INCONCLUSIVE, never \"no overlap\" (#2617).");
-    throw error;
+    return null;
   }
-  return parsed.map((pr) => {
+  return read.value.map((pr) => {
     const listed = pr.files.map((f) => f.path);
     const files = listed.length < pr.changedFiles ? pagedPrFiles(pr.number, listed, { run, log, repo }) : listed;
     const held = holdersOf((pr.labels ?? []).map((l) => l.name)).length > 0;

@@ -26,7 +26,7 @@ const documentWith = (messaging: unknown): unknown => ({ schema: 1, messaging })
 
 const parse = (parsed: unknown) => parseMessagingConfig(parsed, { home: HOME });
 
-function refusedAt(parsed: unknown, field: RegExp) {
+function assertRefusedAt(parsed: unknown, field: RegExp) {
   assert.throws(() => parse(parsed), (error) => error instanceof MessagingConfigRefusal && field.test(error.field), `expected a refusal naming ${field}`);
 }
 
@@ -76,7 +76,7 @@ describe("milestones is opt-in, a path inside the project (a11ign/a11ign#3414)",
   });
 
   for (const [name, value] of ([["a path that climbs out of the project", "../elsewhere.json"], ["an absolute path outside it", "/etc/passwd"], ["an empty string", ""], ["null", null], ["a number", 3]] as [string, unknown][])) {
-    test(`${name} is refused, naming messaging.milestones`, () => refusedAt(documentWith({ ...VALID, milestones: value }), /^messaging\.milestones$/));
+    test(`${name} is refused, naming messaging.milestones`, () => assertRefusedAt(documentWith({ ...VALID, milestones: value }), /^messaging\.milestones$/));
   }
 });
 
@@ -111,11 +111,11 @@ describe("summary is opt-in, its field defaults and its refusals (done-when 4)",
   });
 
   for (const at of ["8:00", "24:00", "08:60", "0800", "", 800, null]) {
-    test(`summary.at ${JSON.stringify(at)} is refused`, () => refusedAt(documentWith({ ...VALID, summary: { at } }), /^messaging\.summary\.at$/));
+    test(`summary.at ${JSON.stringify(at)} is refused`, () => assertRefusedAt(documentWith({ ...VALID, summary: { at } }), /^messaging\.summary\.at$/));
   }
 
-  test("a summary that is not an object is refused", () => refusedAt(documentWith({ ...VALID, summary: "08:00" }), /^messaging\.summary$/));
-  test("an unknown summary key is refused (a typo is not a silent default)", () => refusedAt(documentWith({ ...VALID, summary: { time: "08:00" } }), /^messaging\.summary\.time$/));
+  test("a summary that is not an object is refused", () => assertRefusedAt(documentWith({ ...VALID, summary: "08:00" }), /^messaging\.summary$/));
+  test("an unknown summary key is refused (a typo is not a silent default)", () => assertRefusedAt(documentWith({ ...VALID, summary: { time: "08:00" } }), /^messaging\.summary\.time$/));
 });
 
 describe("A11-162: the providers are the messaging plugins of the registry, and `enabled` is the plugin's switch", () => {
@@ -131,33 +131,33 @@ describe("A11-162: the providers are the messaging plugins of the registry, and 
   });
 
   test("a switched-off key is still read in full: a malformed one is refused by name, so `enable` cannot turn on a key the reader would refuse", () => {
-    refusedAt(documentWith({ ...VALID, enabled: false, tokenFile: "/etc/shadow" }), /^messaging\.tokenFile$/);
-    refusedAt(documentWith({ ...VALID, enabled: false, summary: { at: "8:00" } }), /^messaging\.summary\.at$/);
+    assertRefusedAt(documentWith({ ...VALID, enabled: false, tokenFile: "/etc/shadow" }), /^messaging\.tokenFile$/);
+    assertRefusedAt(documentWith({ ...VALID, enabled: false, summary: { at: "8:00" } }), /^messaging\.summary\.at$/);
   });
 
   for (const enabled of ["false", 0, null, "yes"]) {
-    test(`enabled ${JSON.stringify(enabled)} is refused by name: only true or false is a switch`, () => refusedAt(documentWith({ ...VALID, enabled }), /^messaging\.enabled$/));
+    test(`enabled ${JSON.stringify(enabled)} is refused by name: only true or false is a switch`, () => assertRefusedAt(documentWith({ ...VALID, enabled }), /^messaging\.enabled$/));
   }
 });
 
 describe("a malformed key is a NAMED refusal, never a silent off", () => {
   for (const [label, messaging] of ([["null", null], ["a string", "on"], ["an array", []], ["true", true]] as [string, unknown][])) {
-    test(`the key being ${label}`, () => refusedAt(documentWith(messaging), /^messaging$/));
+    test(`the key being ${label}`, () => assertRefusedAt(documentWith(messaging), /^messaging$/));
   }
 
-  test("an empty object is refused for its missing provider, not read as off", () => refusedAt(documentWith({}), /^messaging\.provider$/));
+  test("an empty object is refused for its missing provider, not read as off", () => assertRefusedAt(documentWith({}), /^messaging\.provider$/));
   test("an unknown provider is refused by name, with the messaging plugins the registry holds", () => {
     assert.throws(() => parse(documentWith({ ...VALID, provider: "carrier-pigeon" })), /`carrier-pigeon` is not a provider \(known: telegram\)/);
   });
-  test("a misspelt key is refused, naming it", () => refusedAt(documentWith({ ...VALID, tokenfile: "x" }), /^messaging\.tokenfile$/));
-  test("a missing tokenFile is refused", () => refusedAt(documentWith({ provider: "telegram", chairmanFile: VALID.chairmanFile }), /^messaging\.tokenFile$/));
-  test("a missing chairmanFile is refused", () => refusedAt(documentWith({ provider: "telegram", tokenFile: VALID.tokenFile }), /^messaging\.chairmanFile$/));
+  test("a misspelt key is refused, naming it", () => assertRefusedAt(documentWith({ ...VALID, tokenfile: "x" }), /^messaging\.tokenfile$/));
+  test("a missing tokenFile is refused", () => assertRefusedAt(documentWith({ provider: "telegram", chairmanFile: VALID.chairmanFile }), /^messaging\.tokenFile$/));
+  test("a missing chairmanFile is refused", () => assertRefusedAt(documentWith({ provider: "telegram", tokenFile: VALID.tokenFile }), /^messaging\.chairmanFile$/));
 
   for (const where of ["/etc/shadow", "~/.profile", "~/.config/agent-org/../../.profile", "relative/token", "~/.config/agent-org-evil/t"]) {
-    test(`a reference outside the secret directory is refused: ${where}`, () => refusedAt(documentWith({ ...VALID, tokenFile: where }), /^messaging\.tokenFile$/));
+    test(`a reference outside the secret directory is refused: ${where}`, () => assertRefusedAt(documentWith({ ...VALID, tokenFile: where }), /^messaging\.tokenFile$/));
   }
 
-  test("a document that is not an object is refused", () => refusedAt([], /^\(file\)$/));
+  test("a document that is not an object is refused", () => assertRefusedAt([], /^\(file\)$/));
 });
 
 /** A project root holding `document`. */

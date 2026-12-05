@@ -137,12 +137,15 @@ export function applyLine(state: Map<string, KeyRecord>, line: Record<string, an
   if (line.kind === ASKS_LIST_KIND) return;
   if (line.kind === "digest") {
     if (line.status !== STATUS.sent) return;
-    for (const covered of line.covers ?? []) if (state.has(covered)) (state.get(covered) as KeyRecord).pending = null;
+    for (const covered of line.covers ?? []) {
+      const coveredRecord = state.get(covered);
+      if (coveredRecord) coveredRecord.pending = null;
+    }
     return;
   }
   const record = recordFor(state, line.key);
   if (line.status === STATUS.sent || line.status === STATUS.digested) {
-    applyNotification(record, line, at);
+    Object.assign(record, notificationFields(record, line, at));
     record.pending = line.status === STATUS.digested ? { kind: line.kind, text: line.text ?? line.key } : null;
   } else if (line.status === STATUS.withdrawn) {
     Object.assign(record, { open: false, clearedAt: at, pending: null });
@@ -158,15 +161,19 @@ function recordFor(state: Map<string, KeyRecord>, key: string): KeyRecord {
   return record;
 }
 
-function applyNotification(record: KeyRecord, line: Record<string, any>, at: number) {
-  if (line.kind === "cleared") {
-    Object.assign(record, { open: false, clearedAt: at });
-  } else if (line.kind === "reminder") {
-    Object.assign(record, { reminders: line.reminder, lastNotifiedAt: at });
-  } else {
-    Object.assign(record, { open: true, lastNotifiedAt: at, reminders: 0, stateHash: line.stateHash, messageRef: null });
-  }
-  if (line.status === STATUS.sent) record.messageRef = line.providerMessageId ?? record.messageRef;
+/** The fields of `record` a sent or digested notification `line`, written at `at`, changes: a sent one also names the message it went as. PURE. */
+function notificationFields(record: KeyRecord, line: Record<string, any>, at: number): Partial<KeyRecord> {
+  const changed = changedByKind(line, at);
+  if (line.status !== STATUS.sent) return changed;
+  const messageRefBefore = changed.messageRef === undefined ? record.messageRef : changed.messageRef;
+  return { ...changed, messageRef: line.providerMessageId ?? messageRefBefore };
+}
+
+/** What a notification of `line`'s kind, written at `at`, changes: a clearing closes the key, a reminder counts, and anything else opens a new episode. PURE. */
+function changedByKind(line: Record<string, any>, at: number): Partial<KeyRecord> {
+  if (line.kind === "cleared") return { open: false, clearedAt: at };
+  if (line.kind === "reminder") return { reminders: line.reminder, lastNotifiedAt: at };
+  return { open: true, lastNotifiedAt: at, reminders: 0, stateHash: line.stateHash, messageRef: null };
 }
 
 /**

@@ -16,7 +16,6 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 import { TRACKER } from "./github-adapter.ts";
-import { PROJECT_NUMBER } from "../board-snapshot-scope.ts";
 import { loadedCodeHost, forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { fakeRow } from "../plugins/fakes/code-host-rows.ts";
@@ -25,8 +24,6 @@ import { readRowsOffBoard } from "../work-gate/causes/rows-off-board.ts";
 import { workGateSource } from "../lib/work-gate-source.ts";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-/** The board a node says it is an item of, by number: the gate's own `PROJECT_NUMBER`, never a copy of it. */
-const BOARD = PROJECT_NUMBER;
 
 // --- 1. the source test
 

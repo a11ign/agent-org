@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { brokenChecks, redChecks as redChecksOf, isBrokenRed, isHeldRed, holdsOn } from "../red-pr.ts";
 import { gatherChanges, readLedger as readHandFixLedger } from "../hand-fix-ledger.ts";
 import { EMERGENCY_PRIORITY_NOT_HONOURED_KIND, EMERGENCY_PRIORITY_USED_KIND, FAILURE_LEDGER_FILE, SPEC_LINT_REFUSED_KIND, parseFailureLedger, type FailureEntry, type FailureEvent } from "../failure-ledger.ts";
-import { idleClaimedHours, incidentSummary, type IdleClaimIncident } from "../idle-claim-incident.ts";
+import { incidentSummary, type IdleClaimIncident } from "../idle-claim-incident.ts";
 import type { Agent } from "../idle-claimant.ts";
 import { safetyCheckDenialSummary, type SafetyCheckDenialReading } from "../safety-check-denial-incident.ts";
 import { CLOSED_ON_MERGE_NOT_OUTCOME, inertOptionSummary, type InertOptionReading } from "../inert-option-incident.ts";

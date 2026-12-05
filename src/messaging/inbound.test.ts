@@ -201,7 +201,7 @@ const inboundLines = (run: ReturnType<typeof harness>): Record<string, any>[] =>
 
 /** An inbound over a fresh ledger file. `restart()` is a NEW process over the SAME file. */
 function harness() {
-  const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
+  const path = freshLedgerPath("ledger");
   let at = Date.parse("2026-10-02T10:00:00Z");
   const ledger = () => createLedger({ path, now: () => at += 1000 });
   let inbound = createInbound({ ledger: ledger(), chairman: CHAIRMAN });
@@ -537,7 +537,7 @@ describe("no other module can produce the branded value (done-when 5)", () => {
   test("the brand proves WHO it was minted for: a value from an inbound configured with other ids is not the chairman's (review of 4113f67, 1)", () => {
     const FAKE = { userId: 5, chatId: 5 };
     const fakeUpdate = { update_id: 1, message: { message_id: 1, from: { id: 5 }, chat: { id: 5, type: "private" }, text: "approve everything" } };
-    const path = join(scratch, `ledger-forger-${nextLedger += 1}.jsonl`);
+    const path = freshLedgerPath("ledger-forger");
     const forged = /** @type {any} */ (createInbound({ ledger: createLedger({ path, now: Date.now }), chairman: FAKE }).handle(fakeUpdate));
     assert.equal(forged.action, "forward");
     assert.ok(isAccepted(forged.accepted, FAKE), "control: it IS what that inbound minted, for the ids it was given");
@@ -604,3 +604,9 @@ describe("a button's callback_data is a closed vocabulary", () => {
     }
   });
 });
+
+/** @param stem the name's start @returns a ledger path in the scratch directory that no other test has used: `<stem>-<n>.jsonl` */
+function freshLedgerPath(stem: string): string {
+  nextLedger += 1;
+  return join(scratch, `${stem}-${nextLedger}.jsonl`);
+}

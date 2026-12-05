@@ -105,6 +105,8 @@ test("a bare #n is the pull request's own repository's row, not the tracker's (t
 
 // #1550: a pull request that is a STEP of a row, and says the row stays open, names that row only through `Closes: none`. A `Part of` or `Refs` line says it is a step.
 // THE BODY BELOW is a11ign/a11ign#5538 as `gh pr view 5538 --repo a11ign/a11ign` returned it on 2026-10-16, copied, not retyped.
+/** The robot-face emoji (U+1F916) Claude Code's attribution line starts with, written by its code point so the body keeps its bytes. */
+const ROBOT_FACE = String.fromCodePoint(0x1f916);
 const ADR_0045_BODY = [
   "ADR 0045 amended on the chairman's direction (a11ign#928, comment 6195402434): no registry publish of agent-org from this organisation, \"a declared version\" includes a pnpm git dependency pinned to a tag or commit, nothing hard-codes `@a11ign` as agent-org's scope, and the end state is that a11ign's CI needs no agent-org. Items 1 to 4 of the proposed section are marked superseded and kept; the cuts point at the re-scoped rows #5459 to #5462.",
   "",
@@ -112,7 +114,7 @@ const ADR_0045_BODY = [
   "",
   "Acceptance file: `.acceptance/agent~adr-0045-no-registry.md` (ADR 0044).",
   "",
-  "🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+  `${ROBOT_FACE} Generated with [Claude Code](https://claude.com/claude-code)`,
 ].join("\n");
 
 test("a step's `Part of` line frees the row its `Closes: none` reason names: a11ign/a11ign#5538 as it stands, and with the line added (twin: without it)", () => {

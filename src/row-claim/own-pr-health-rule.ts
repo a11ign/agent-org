@@ -156,9 +156,9 @@ import { headMatches, reviewVerdict } from "../review-verdict.ts";
 // #2126: `answer:<session>` is the org's own spelling for "somebody owes this row an answer", and
 // removing the label IS the act of answering -- so the escalation needs nothing else to remember it.
 import { ANSWER_PREFIX, todayIso, waitingOn } from "../waiting-condition.ts";
-// #2619 (child 3d of #69): the claim-lifecycle label and the `session:` prefix `lookupOtherHeldIssues`
-// searches by, moved to the project's declared vocabulary.
-import { CLAIM_LABEL, SESSION_PREFIX } from "../project-vocabulary.ts";
+// #2619 (child 3d of #69): the `session:` prefix `lookupOtherHeldIssues` searches by, moved to the
+// project's declared vocabulary.
+import { SESSION_PREFIX } from "../project-vocabulary.ts";
 
 // NO `git` SPAWN HERE, deliberately -- every lookup in this file goes through `gh` (issue/PR/GraphQL
 // reads), which needs no `sandboxGitEnv()` scrub: that helper exists for `execFileSync("git", ...)`
@@ -281,8 +281,7 @@ export function isInBuild(row: RowFacts): boolean {
   if (row.closingPr && row.closingPr.state !== "CLOSED") return false; // proposed, or delivered
   if (proposedByDeclaredDelivery(row.deliveringPr)) return false;      // #2026: proposed under `Delivers:`
   if (!row.declaresPaths) return false;                                // its deliverable is not a commit
-  if (row.subIssues > 0) return false;                                 // a parent: its sub-rows owe them
-  return true;
+  return !(row.subIssues > 0);                                         // a parent: its sub-rows owe them
 }
 
 /**

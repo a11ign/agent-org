@@ -50,12 +50,11 @@ async function judgeHarness(options?: Parameters<typeof harness>[0]) {
 
 /** @param {{ roster?: { label: string, status: string }[] | null, port?: ReturnType<typeof fakePort>, recorder?: ReturnType<typeof createRecorder>, prefill?: Record<string, number> }} [options] */
 function harness({ roster = WORKING, port = fakePort(), recorder = createRecorder(), prefill = {} }: { roster?: { label: string; status: string; }[] | null; port?: ReturnType<typeof fakePort>; recorder?: ReturnType<typeof createRecorder>; prefill?: Record<string, number>; } = {}) {
-  nextDir += 1;
-  const home = join(scratch, `home-${nextDir}`);
+  const home = freshHome("home");
   const queuePath = join(home, "queue");
   mkdirSync(home, { recursive: true });
   for (const [session, count] of Object.entries(prefill)) fillQueue(queuePath, count, session);
-  port.port.defaultQueuePath = () => queuePath;
+  port.useQueue(queuePath);
   const clock = { at: START };
   const now = () => clock.at;
   const sleep = async (/** @type {number} */ ms: number) => { clock.at += ms; };
@@ -95,7 +94,7 @@ function fakePort({ lies = false }: { lies?: boolean; } = {}) {
       return EXIT.QUEUED;
     },
   }));
-  return { port, typed };
+  return { port, typed, useQueue: (path: string) => { port.defaultQueuePath = () => path; } };
 }
 
 /** @param {string} path @param {number} count @param {string} session an inbox already holding `count` orders */
@@ -472,7 +471,7 @@ const UNSETTLED_TOP_LEVEL_AWAIT = 13;
 describe("the entry run as a process, which is how the tick starts it", () => {
   /** @returns {import("node:child_process").SpawnSyncReturns<string>} */
   function runTick(): import("node:child_process").SpawnSyncReturns<string> {
-    const home = join(scratch, `entry-home-${nextDir++}`);
+    const home = freshHome("entry-home");
     const { state } = selftestPaths(home);
     mkdirSync(dirname(state), { recursive: true });
     const pending = { version: "v0.0.1", handoff: "handoff/liaison/00000000", taker: "liaison", queuedAt: START, updateId: 1, degraded: false };
@@ -490,8 +489,11 @@ describe("the entry run as a process, which is how the tick starts it", () => {
   });
 
   test("the entry still SETS the exit code now that it does not await: a flag it refuses exits 2", () => {
-    const child = spawnSync(process.execPath, [ENTRY, "--send-to-chat"], { env: { ...process.env, HOME: join(scratch, `entry-home-${nextDir++}`) }, encoding: "utf8", timeout: 60_000 });
+    const child = spawnSync(process.execPath, [ENTRY, "--send-to-chat"], { env: { ...process.env, HOME: freshHome("entry-home") }, encoding: "utf8", timeout: 60_000 });
     assert.equal(child.status, 2, child.stderr);
     assert.match(child.stderr, /^messaging:selftest: /);
   });
 });
+
+/** @param stem the name's start @returns a home directory path in the scratch directory that no other test has used: `<stem>-<n>` */
+const freshHome = (stem: string): string => join(scratch, `${stem}-${(nextDir += 1)}`);

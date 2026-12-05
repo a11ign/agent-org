@@ -517,6 +517,15 @@ test("a failing write does not stop the offer, and says so", () => {
   assert.match(said.join(""), /today's reading was not recorded \(ENOSPC: no space left\)/);
 });
 
+test("a readings file that could not be read does not stop the offer, and says so (twin: the failing write above)", () => {
+  const said: string[] = [];
+  const orders = retrospectiveTick({ now: OFFER_NOW, stateDir: "/nonexistent", read: fixtureRead as never, log: (line) => said.push(line), readLedger: () => "", readUntiered: () => null,
+    record: () => "not recorded" });
+  assert.equal(orders.length, 1, "the order still goes out");
+  assert.match(said.join(""), /could not be read, so today's reading was not recorded\.\n/);
+  assert.doesNotMatch(said.join(""), /today's reading was not recorded \(/, "nothing was thrown, so no error is named");
+});
+
 test("a manual run of the CLI reads the previous line and writes nothing", () => {
   const home = tmpDir("org-retro-home-");
   const stateDir = join(home, ".cache", "a11ign");

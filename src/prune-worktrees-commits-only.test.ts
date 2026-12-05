@@ -61,7 +61,6 @@ const PRUNE_CLI = fileURLToPath(new URL("./prune-worktrees.ts", import.meta.url)
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env: sandboxGitEnv(), encoding: "utf8" });
 const NOBODY_CLAIMS = () => ({ refused: false as const });
 const OPEN = () => ({ closed: false as const, reason: "row is open, so the stamp is not stale (stub)" });
-const NEVER_ASKED = () => { assert.fail("must not be asked for a tree that cannot be removed anyway"); };
 const UNWRITABLE_LOG = () => { throw new Error("ENOSPC (simulated)"); };
 
 /** Every fixture was built moments ago, so "past the ten-minute command window (#220)" is a `now` that far ahead, standing in for time passing. */

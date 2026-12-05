@@ -42,7 +42,8 @@ import { untieredReadyRows, untieredLines, ghReadyReader, untieredOffer, untiere
 import { HAIKU_TIER_LABEL } from "./worker-profile.ts";
 import { underspecifiedLines } from "./spec-lint.ts";
 import { NUMBERS, PAUSED_SHARE, READINGS_FILE, buildReport, counted, emergencyPriorityLines, ledgerEntries, previousReading, readAll, readReadings, redPrStats, retroClasses, sharedFailureEvents, specLintRefusedLines, type SharedFailures, verdictFor } from "./org-retro/journal-stats-and-verdicts.ts";
-import { MERGED_READ_LIMIT, MS_PER_SECOND, RETRO_CAUSE, RETRO_TALLY, TICK_MINUTES, UNKNOWN, attemptDora, duration, freshRetroReads, median, readDeclaredDora, readText, type ClassBudget, type IdleClaimedHours, type PauseReading, type ReadClass, type RetroReads, utcDate } from "./org-retro/retro-window-and-journal-patterns.ts";
+import { attempt } from "./lib/attempt.ts";
+import { MERGED_READ_LIMIT, MS_PER_SECOND, RETRO_CAUSE, RETRO_TALLY, TICK_MINUTES, UNKNOWN, attemptDora, duration, freshRetroReads, readDeclaredDora, readText, type ClassBudget, type IdleClaimedHours, type PauseReading, type ReadClass, type RetroReads, utcDate } from "./org-retro/retro-window-and-journal-patterns.ts";
 
 /** @param {number | null} n @returns {string} */
 const shown = (n: number | null): string => (n === null ? UNKNOWN : grouped(n));
@@ -376,7 +377,7 @@ function dailyRetrospective({ now, stateDir, log, read, readLedger, record }: {
 export function readRetroReads(stateDir: string): RetroReads {
   const kept = attemptDora(() => JSON.parse(readFileSync(join(stateDir, RETRO_READS_FILE), "utf8")));
   const usable = kept !== null && typeof kept === "object" && kept.marks !== null && typeof kept.marks === "object" && kept.contents !== null && typeof kept.contents === "object";
-  const memory = usable ? { ...freshRetroReads(), marks: kept.marks, contents: kept.contents } : freshRetroReads({ unreadable: true });
+  const memory = usable ? freshRetroReads({ kept }) : freshRetroReads({ unreadable: true });
   memory.keep = () => keepRetroReads(stateDir, memory);
   return memory;
 }
@@ -659,11 +660,12 @@ export function retroReadsLine(memory: RetroReads): string {
 
 /** A reading that could not be kept must not stop the offer: the report is still true, and tomorrow's comparison says `no baseline` rather than guessing. */
 function keepReading(record: typeof recordReading, reading: Parameters<typeof recordReading>[0], log: (line: string) => void) {
-  try {
+  const recorded = attempt(() => {
     if (record(reading) === "not recorded") log(`org-retro: ${READINGS_FILE} could not be read, so today's reading was not recorded.\n`);
-  } catch (err: any) {
-    log(`org-retro: today's reading was not recorded (${String(err?.message ?? err).split("\n")[0]}).\n`);
-  }
+  });
+  if (recorded.ok) return;
+  const thrown = recorded.error as { message?: unknown } | null | undefined;
+  log(`org-retro: today's reading was not recorded (${String(thrown?.message ?? thrown).split("\n")[0]}).\n`);
 }
 
 function main() {

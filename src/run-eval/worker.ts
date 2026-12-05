@@ -17,6 +17,7 @@ import { briefLessons, type RepoLessons } from "../ticket-mode/retro/lessons-bri
 import { reposWithLessons } from "../ticket-mode/retro/lessons-store.ts";
 import { type Tokens, tokensOf } from "../trace/tokens.ts";
 import { STAND_INS } from "./sandbox.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /**
  * The switches of the host file that reach the eval's worker: the ones `HostBrief` carries into its brief or settings. `--key` may name only these (`key.ts`), since a switch the
@@ -63,7 +64,7 @@ export function evalBrief({ ticket, attachments, parent, place, host, repo, now 
 
 /** The folder's `.claude/settings.local.json`: a worker's settings, with no hooks, and the host's own `gh` and `agent-org` denied by their paths. PURE. */
 export function evalSettings({ model, place, host }: { model: string; place: Place; host: HostBrief }): Record<string, unknown> {
-  const { hooks: _hooks, ...settings } = workerSettings({ model, ticketDir: place.ticketDir, readDirs: Object.values(place.clones), hook: { node: "node", bin: "none" }, plugins: host.plugins });
+  const settings = withoutKeys(workerSettings({ model, ticketDir: place.ticketDir, readDirs: Object.values(place.clones), hook: { node: "node", bin: "none" }, plugins: host.plugins }), "hooks");
   const permissions = settings.permissions as Record<string, unknown>;
   return { ...settings, permissions: { ...permissions, deny: protectedPaths(host.binDir).map((path) => `Bash(${path}:*)`) } };
 }

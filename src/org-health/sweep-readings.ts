@@ -8,7 +8,7 @@ import { openIncidentsOf } from "../ticket-port/open-incidents.ts";
 import { closeIncident, closedIncidentsOf, createIncident, jobLogOf } from "../ticket-port/release-incidents.ts";
 import { COPY_COMPARED_IN, TEAM_LEVELS, isInstalledOriginal, type CopyPair, type SweepRead, type TeamAccessFact, type TeamRepository } from "./board-truth-and-access-readings.ts";
 import { COPIES_DIR, COPY_HEADER_CHANGES, COPY_HEADER_END, COPY_HEADER_START, DEFAULT_ROOT, MAX_NAMED, MAX_REASON_CHARS, MERGED_WINDOW, MINUTES_PER_TICK, MS_PER_MINUTE, SIGNALS, TOOL_ROOT, ageText, clear, type Reading, unknown } from "./thresholds.ts";
-import { openFor, readOrNull } from "./overdue-readings.ts";
+import { readOrNull } from "./overdue-readings.ts";
 
 /** agent-org#1418: `sweepMinutes` is `GRAPHQL_SWEEP_MINUTES`, the longest a repository may go unread on a webhook tick. */
 export type SweepFact = { sweepMinutes: number, repos: SweepRead[] };
@@ -318,7 +318,8 @@ export function readLatestMerge(run: (args: string[]) => string, repos: readonly
   if (asked.some(({ merge }) => merge === null)) return null;
   let latest: { at: number; repo: string; } | null = null;
   for (const { repo, merge } of asked) {
-    if (merge?.at != null && (latest === null || merge.at > latest.at)) latest = { at: merge.at, repo };
+    const at = merge?.at ?? null;
+    if (at !== null && (latest === null || at > latest.at)) latest = { at, repo };
   }
   return latest;
 }
