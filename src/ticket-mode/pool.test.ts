@@ -16,7 +16,7 @@ import { checkNote, promptNote, reasonOf } from "./board-view/run-reason.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { declineMessage } from "./safety-prompt.ts";
 import { ADD_DIR, ADD_DIR_TRUST, ASK_USER, DANGEROUS_RM } from "./safety-prompt-fixture.ts";
-import { MAIN_RM, SUBAGENT_RM } from "./safety-prompt-fixture.ts";
+import { MAIN_RM, PARSE_COMMAND, PARSE_RM, PARSE_WARNING_TEXT, SUBAGENT_RM } from "./safety-prompt-fixture.ts";
 import { stackBaseFile, writeStackBase } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { TICKET_ENV, main as worktreeMain } from "./worktree-command.ts";
@@ -687,6 +687,15 @@ test("A11-209: a main agent's prompt in the same Claude Code version is declined
   assert.ok(!message.includes("subagent"));
   assert.deepEqual(entry("NBF-1").declined, { command: RM_COMMAND, warning: RM_WARNING, at: 100, count: 1, told: true });
   assert.equal(promptNote(entry("NBF-1")), `A safety prompt was declined automatically: ${RM_COMMAND}`);
+});
+
+test("A11-509: a run on Claude Code 2.1.337's parse-safety prompt is answered esc on the first pass, never enter or a digit, and told once to rewrite the command in plain bash", async () => {
+  const { entry, message } = await declinedOn(PARSE_RM);
+  assert.equal(message, declineMessage({ command: PARSE_COMMAND, warning: PARSE_WARNING_TEXT }));
+  assert.match(message, /Claude Code could not parse the command, so rewrite it in plain bash/);
+  assert.ok(!message.includes("1:33"), "the countdown is not quoted");
+  assert.deepEqual(entry("NBF-1").declined, { command: PARSE_COMMAND, warning: PARSE_WARNING_TEXT, at: 100, count: 1, told: true });
+  assert.notEqual(entry("NBF-1").waiting, true, "the run is not waiting on a person");
 });
 
 test("A11-209: a subagent's prompt counts toward the run's bound together with the main agent's", async () => {

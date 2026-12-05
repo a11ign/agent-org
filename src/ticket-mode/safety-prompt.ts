@@ -29,12 +29,14 @@ const NO_CHOICE = /^No$/i;
 const TOOL_HEADING = /^(?:Bash command|(?:Edit|Create|Write|Read|Update|Delete) files?|Fetch|Web fetch|Web search|Tool use)(?: · from the (.+?) agent)?$/i;
 /** A line that is only a dashed rule, which 2.1.310 draws above and below the command. */
 const RULE = /^[╌╍┄┅┈┉╎╏\s]+$/;
-/** The line 2.1.310 adds to a dialog that has sat a while: it is neither the command nor the warning. */
-const AUTO_DENY_NOTICE = /^⚠.*automatically deny/i;
+/** The line 2.1.310 adds to a dialog that has sat a while ("automatically deny"), and 2.1.337 ("automatically block", A11-509): it is neither the command nor the warning. */
+const AUTO_DENY_NOTICE = /^⚠.*automatically (?:deny|block)/i;
 /** The warning Claude Code gives for an `rm` on a path built from a variable that could be empty. */
 export const EMPTY_VARIABLE_WARNING = /possibly-empty variable/i;
 /** The warning Claude Code gives for an `rm` on a path it cannot resolve before the command runs, such as `*` after `cd "$S/x"` (A11-209). */
 const UNRESOLVABLE_TARGET_WARNING = /statically-unresolvable target/i;
+/** The warning Claude Code gives for a command its bash parser cannot read, such as zsh's `${(f)…}` (A11-509): 2.1.337's wording, and the older one. */
+const PARSE_WARNING = /can't be sure it read this command the way the shell will|the shell may read it differently than it was parsed/i;
 
 /**
  * The question of every Claude Code trust dialog: the start dialog's ("a project", "is" in 2.1.336) and the one `--add-dir` and `/cd` raise since 2.1.326 ("a directory"). It starts its
@@ -51,16 +53,24 @@ export type PanePrompt =
 
 const squeeze = (lines: readonly string[], chars: number): string => lines.join(" ").replace(/\s+/g, " ").trim().slice(0, chars);
 
-/** A run of lines with no blank line, frame or dashed rule between them. `ruled` is whether a dashed rule closes it. */
+/**
+ * A run of lines with no blank line, frame or dashed rule between them. `ruled` is whether a dashed rule closes it, with at most one blank line between: 2.1.337 draws a blank line between the
+ * description and the rule above the command, where 2.1.310 drew none (A11-509).
+ */
 type Block = { lines: string[]; ruled: boolean };
 
 /** The lines above the question in blocks, nearest the question last. */
 function blocksOf(above: readonly string[]): Block[] {
   const blocks: Block[] = [{ lines: [], ruled: false }];
+  /** The block a dashed rule here would close: the last one with lines, while at most one blank line has followed it. */
+  let open: Block | undefined;
+  let blanks = 0;
   for (const line of above) {
-    if (RULE.test(line)) blocks[blocks.length - 1].ruled = true;
+    if (RULE.test(line) && open !== undefined && blanks <= 1) open.ruled = true;
     if (line === "" || isFrame(line) || RULE.test(line)) blocks.push({ lines: [], ruled: false });
     else blocks[blocks.length - 1].lines.push(line);
+    blanks = line === "" ? blanks + 1 : 0;
+    if (line !== "") open = blocks[blocks.length - 1].lines.length > 0 ? blocks[blocks.length - 1] : undefined;
   }
   return blocks.filter((block) => block.lines.length > 0);
 }
@@ -144,10 +154,16 @@ function trustPrompt(box: readonly string[]): PanePrompt | null {
 
 const GUARD_ADVICE = 'Guard variable paths with ${VAR:?}, for example rm -rf "${DIR:?}/x", run it again that way, and carry on.';
 const EXPLICIT_PATH_ADVICE = 'Name an explicit path guarded with ${VAR:?}, for example rm -rf "${S:?}/x", never a bare * after cd, run it again that way, and carry on.';
+const PARSE_ADVICE = "Claude Code could not parse the command, so rewrite it in plain bash that zsh also reads, with no zsh-only syntax such as `${(f)…}`, `${=…}`, `*(.)` or `=(…)`: "
+  + "read a file list with `xargs -d '\\n' cmd < file` or a `while IFS= read -r` loop, run it again that way, and carry on.";
 const SUBAGENT_ADVICE = "Subagents follow the same rules on an unattended run: tell your subagent, or run the command yourself, guarded.";
 
-/** The advice for the warning: guard a path that could be empty, name an explicit path where one cannot be resolved, and "another way" for any other prompt. PURE. */
+/**
+ * The advice for the warning: rewrite in plain bash a command that could not be parsed, guard a path that could be empty, name an explicit path where one cannot be resolved, and "another
+ * way" for any other prompt. PURE.
+ */
 function adviceFor(warning: string): string {
+  if (PARSE_WARNING.test(warning)) return PARSE_ADVICE;
   if (EMPTY_VARIABLE_WARNING.test(warning)) return GUARD_ADVICE;
   return UNRESOLVABLE_TARGET_WARNING.test(warning) ? EXPLICIT_PATH_ADVICE : "Do it another way that raises no prompt, and carry on.";
 }
@@ -162,7 +178,7 @@ function subagentCommand(command: string, agent: string): string {
 }
 
 /**
- * The one message that tells the agent what was refused and why. Guard advice for the empty-variable warning, an explicit guarded path for the unresolvable-target one, and "another way"
+ * The one message that tells the agent what was refused and why. A rewrite in plain bash for the parse warning, guard advice for the empty-variable warning, an explicit guarded path for the unresolvable-target one, and "another way"
  * for any other prompt. PURE. The warning is quoted when there is one, and the command is named. A subagent's prompt names the subagent and says it follows the same rules (A11-209).
  */
 export function declineMessage({ command, warning, agent }: { command: string; warning: string; agent?: string }): string {
