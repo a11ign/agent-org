@@ -92,7 +92,7 @@ test("`usesIn` reads the gate's own ref and skips one it does not recognise", ()
 });
 
 test("the watcher's source asks nothing of a caller whose readers name no failure ledger, and asks the ledger of one that does", async () => withDir(async (dir) => {
-  const context = (readers: Record<string, any>, api: (path: string) => unknown) => ({ github: { api }, repo: REPO, now: T0, openKeys: [], summary: null, readers, history: [], releaseRepos: [], milestonesPath: null, watchReaders: undefined });
+  const context = (readers: Record<string, any>, api: (path: string) => unknown) => ({ github: { api }, repo: REPO, now: T0, summary: null, readers, history: [], releaseRepos: [], milestonesPath: null, watchReaders: undefined });
   const paths: string[] = [];
   const api = (path: string) => { paths.push(path); return ROW; };
   assert.deepEqual(await EMERGENCY_PRIORITY.observe(context({}, api)), { events: [], notes: [] });
