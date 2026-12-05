@@ -657,11 +657,11 @@ function rereviewBrief(brief: ReviewBrief, held: Entry | undefined, { replies, c
   return { ...brief, rereview: { replies, ...(changed.length === 0 ? {} : { body: changed }), ...(decided.length === 0 ? {} : { decisions: decided }), ...(amended.length === 0 ? {} : { planDecisions: amended }), ...(unsupported.length === 0 ? {} : { unsupported }) } };
 }
 
-/** Hands the run that holds a block it has no round left to answer to a person (once), instead of starting the reviewer (A11-235). */
+/** Routes the run that holds a block it has no round left to answer to the cap round's deciding agent (A11-495), or hands it to a person (once) when the board does not watch it, instead of starting the reviewer (A11-235). */
 function handBackUnreviewed(ctx: PoolContext, held: Entry, answered: string): void {
   if (held.handedBack !== undefined) return;
   log(`${held.ticket.key}: ${answered}; it has no round left`);
-  update(ctx, (queue) => handBackRereview(queue, held.ticket.key, answered, ctx.now(), { planner: ctx.settings.planner !== null }));
+  update(ctx, (queue) => handBackRereview(queue, held.ticket.key, answered, ctx.now()));
 }
 
 /**

@@ -10,6 +10,7 @@ import { findingsOf, planFiles } from "./pool-ticket-text.ts";
 import { bodyHash } from "./standoff-body-hash.ts";
 import { standoffPlanBriefText } from "./standoff-brief.ts";
 import { capPlanBriefText } from "./cap-brief.ts";
+import { attachesPlans } from "./pool-cap.ts";
 import { CAP_DECISION_FILE, CAP_PLANNER_FILE } from "./cap-files.ts";
 import { isCapPlanner } from "./queue/queue-cap.ts";
 import { logOf } from "./queue/run-log.ts";
@@ -259,7 +260,7 @@ async function writeCapPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folde
   const pathsDir = join(dir, "paths");
   const rounds = logOf(ctx.store.get(), ticket.key).flatMap((event) => (event.kind === "round" ? [`${event.cause}${event.reason === null ? "" : `: ${event.reason}`}`] : []));
   const blockers = (entry.blockers ?? []).filter(({ state }) => !waitEndsIn(state)).map(({ key, state }) => `${key} (${state})`);
-  writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.capRound?.latest ?? entry.feedback ?? ""), facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read }));
+  writeFileSync(join(dir, BRIEF_FILE), capPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.capRound?.latest ?? entry.feedback ?? ""), facts: { rounds, blockers, asked: entry.capPlans ?? 1 }, notes, connectors, read, takesPlans: attachesPlans(ctx) }));
 }
 
 /**

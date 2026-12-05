@@ -2,12 +2,14 @@
 // module: a run that used up the board's own rounds goes to the planner and not to a person (A11-343) -- the planner's round, its three outcomes (one more round with a Decision, a wait on a ticket, an escalation) and the wait's end
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fakeTicket } from "../plugins/fakes/tracker.ts";
 import { runStatus } from "./board-view/pull-status-and-notes.ts";
 import { reasonOf } from "./board-view/run-reason.ts";
 import { CAP_DECISION_FILE, CAP_PLANNER_FILE } from "./cap-files.ts";
+import { NO_AMENDED_PLAN } from "./cap-brief.ts";
+import { PLAN_DIR } from "./worker-files.ts";
 import { herdrName } from "./pool-herdr.ts";
 import { clock, MINUTE, PLANNER, settled, standoffRun, trackerWith } from "./pool-standoff-fixture.ts";
 import { WAIT_LIMIT_MS } from "./pool-cap.ts";
@@ -37,16 +39,24 @@ test("A11-343: a run that reaches the round cap gets a planner round and no Need
   for (const named of ["New review feedback on", CAP_DECISION_FILE, "\"decision\": \"waiting\"", "Escalate", "`contradicts`", "A round cap is not on the escalation list"]) {
     assert.ok(brief.includes(named), `the planner is told: ${named}`);
   }
+  assert.equal(brief.includes(NO_AMENDED_PLAN), false, "CONTROL: a machine that attaches plans asks for an amended plan as before (A11-495)");
   assert.ok(existsSync(join(dir, CAP_PLANNER_FILE)), "its Stop is held to a decision");
   assert.ok(readFileSync(join(dir, "deny.json"), "utf8").includes("a planning run changes no repository"), "and it changes no repository");
 });
 
-test("A11-343: CONTROL: a machine with no planner still hands the run to a person at the cap, as before", async () => {
-  const { entry, status, reachCap } = await cappedRun({ planner: false });
+test("A11-495: a machine with no planner configured starts the deciding agent at the cap too, not Needs you: its brief asks for no amended plan, and one it writes anyway is ignored, not refused", async () => {
+  const { entry, fixture, dir, status, reachCap, plannerEnds } = await cappedRun({ planner: false, attaches: false });
   await reachCap();
-  assert.match(entry().handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\./);
-  assert.equal(status(), "needs-you");
-  assert.equal(entry().capRound, undefined);
+  assert.deepEqual([entry().handedBack, entry().phase, entry().capRound !== undefined], [undefined, "running", true], "the deciding agent's round is under way, and no person is handed the run");
+  assert.notEqual(status(), "needs-you");
+  assert.ok(readFileSync(join(dir, "brief.md"), "utf8").includes(NO_AMENDED_PLAN), "it is told this machine attaches no plans");
+  mkdirSync(join(dir, PLAN_DIR), { recursive: true });
+  writeFileSync(join(dir, PLAN_DIR, "NBF-1-0001-plan-amended.md"), "# amended\n");
+  await plannerEnds({ decision: "round", reason: "Answer the review comment; the red check is not this change's." });
+  assert.deepEqual([entry().capRound, entry().outcome?.kind === "needs-human"], [undefined, false], "the decision alone is recorded");
+  assert.match(entry().feedback ?? "", /> Answer the review comment/);
+  const causes = logOf(fixture.store.get(), "NBF-1").flatMap((event) => (event.kind === "round" ? [event.cause] : []));
+  assert.deepEqual(causes, ["cap-planner", "cap-round"]);
 });
 
 test("A11-343: the planner records a Decision: one more round of the worker starts with it, and it counts toward no cap", async () => {
@@ -179,7 +189,7 @@ test("A11-343: the planner is bounded: past MAX_CAP_PLANS a `round` decision is 
 test("A11-343: uncounted rounds are bounded too: after MAX_FEEDBACK_ROUNDS of them, the next round counts and a run at its cap goes to the planner", () => {
   const queue = finish(enqueue(emptyQueue(2), [{ key: "A", title: "A", description: "", url: "u", branch: "a", status: "Todo", statusOrder: 0, team: "T", project: null, priority: 0 } as never], { model: "opus", effort: "high" }, 1), "A", { kind: "ready-pr", prs: [{ repo: "r", url: "https://github.com/a11ign/r/pull/1" }] }, 3);
   const spent = { ...queue, entries: queue.entries.map((entry) => ({ ...entry, rounds: MAX_FEEDBACK_ROUNDS, freeRounds: MAX_FEEDBACK_ROUNDS, pullStates: { "https://github.com/a11ign/r/pull/1": "open" as const } })) };
-  const routed = feedbackRound(spent, "A", "capture is red", 9, undefined, { planner: true, uncounted: true });
+  const routed = feedbackRound(spent, "A", "capture is red", 9, undefined, { uncounted: true });
   assert.equal(routed.entries[0].capRound !== undefined, true);
 });
 
@@ -191,10 +201,14 @@ async function waitingOn(ticket: string) {
   return run;
 }
 
-/** A run NBF-1 with all its rounds used, whose pull request got new review feedback after its last round ended, so the next watch is at the cap; the tracker holds NBF-2, which a planner may wait on. */
-async function cappedRun(over: { planner?: boolean } = {}) {
-  const tracker = trackerWith("Make the pages draw their last data at once.");
-  tracker.seed(fakeTicket(WAITED));
+/**
+ * A run NBF-1 with all its rounds used, whose pull request got new review feedback after its last round ended, so the next watch is at the cap; the tracker holds NBF-2, which a planner may wait on. `planner: false` is a machine with no planner
+ * configured, and `attaches: false` one whose tracker takes no plan files (A11-495).
+ */
+async function cappedRun(over: { planner?: boolean; attaches?: boolean } = {}) {
+  const seeded = trackerWith("Make the pages draw their last data at once.");
+  seeded.seed(fakeTicket(WAITED));
+  const tracker = over.attaches === false ? { ...seeded, attachPlan: undefined } : seeded;
   const run = await standoffRun({ tickets: over.planner === false ? {} : PLANNER, tracker, rounds: MAX_FEEDBACK_ROUNDS });
   run.pull.feedback = { feedbackAt: clock.ms + MINUTE, authors: ["a-human"] };
   const dir = ticketDir(run.fixture.settings, "NBF-1");

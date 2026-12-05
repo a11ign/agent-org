@@ -2237,15 +2237,15 @@ test("A11-150: a parked run's workspace is open, so the sweep merges nothing int
   assert.equal(closes(h, "w1"), 0, "the parked workspace is not closed by the sweep");
 });
 
-test("A11-150: a conflicting merge at the board's round cap, at the head the last conflict round was started against, starts no round, and the note names the cap, not the conflict", async () => {
+test("A11-150: a conflicting merge at the board's round cap, at the head the last conflict round was started against, starts no worker's round: the cap round's deciding agent decides (A11-495), and the card names the cap only while the run is handed back", async () => {
   const { pool, entry, setRun, moveBlocker } = stackedRun("ticket-pool-stack-capped-");
   const moved = moveBlocker("ticket.txt", "theirs\n");
   setRun({ ...FINISHED_WATCHED, rounds: 3, conflictBase: { [PULL.url]: `NBF-1 ${moved}` } });
   await pool.rebaseStacked();
-  assert.equal(entry("NBF-2").phase, "finished", "no round is queued");
-  assert.match(entry("NBF-2").handedBack ?? "", /^The pull requests keep getting feedback: the board answered 3 rounds/);
+  assert.deepEqual([entry("NBF-2").phase, entry("NBF-2").rounds, entry("NBF-2").handedBack, entry("NBF-2").capRound !== undefined], ["queued", 3, undefined, true], "the deciding agent's round is queued, and no person is handed the run");
   assert.deepEqual(entry("NBF-2").stackBase?.conflict, { head: moved, files: ["ticket.txt"], capped: 3 });
-  assert.equal(rebaseNote(entry("NBF-2")), "The board's 3 rounds are used up before the merge with NBF-1 was resolved: Respond to review starts another");
+  assert.equal(rebaseNote(entry("NBF-2")), null, "no Respond to review is offered while the deciding agent decides");
+  assert.equal(rebaseNote({ ...entry("NBF-2"), handedBack: "x" }), "The board's 3 rounds are used up before the merge with NBF-1 was resolved: Respond to review starts another", "a run handed back still reads it");
 });
 
 test("A11-150: a finished run with no pull request is merged in when its blocker moves, and a conflict there starts no round", async () => {
@@ -2735,7 +2735,7 @@ test("A11-82: a conflict on a run awaiting review is a round too, and a draft's 
     "a draft is not woken, and its files are kept for the footprint");
 });
 
-test("A11-82: a merged pull request that reads conflicting gets no round, and a run at its cap hands a conflict to a person, whose Respond to review starts again", async () => {
+test("A11-82: a merged pull request that reads conflicting gets no round, and a run at its cap gives a conflict to the cap round's deciding agent, not a person (A11-495)", async () => {
   const merged = await readyRun(ghFor({ 1: feedbackPull({ state: "MERGED", mergeable: "CONFLICTING" }) }));
   await merged.pool.watchFeedback();
   await roundStarted();
@@ -2746,12 +2746,8 @@ test("A11-82: a merged pull request that reads conflicting gets no round, and a 
   capped.h.calls.length = 0;
   await capped.pool.watchFeedback();
   await roundStarted();
-  assert.equal(capped.entry("NBF-1").phase, "finished", "the fourth conflict starts no run");
-  assert.equal(capped.h.calls.filter((args) => args.includes("start")).length, 0);
-  assert.equal(capped.entry("NBF-1").handedBack, `The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped. Respond to review starts another. The latest: ${approvedPr.url} conflicts with its base branch main.`);
-  capped.store.set(respond(capped.store.get(), "NBF-1", 200));
-  await capped.pool.tick();
-  assert.deepEqual([capped.entry("NBF-1").phase, capped.entry("NBF-1").rounds, capped.entry("NBF-1").asked], ["running", undefined, true], "Respond to review starts the count again");
+  assert.deepEqual([capped.entry("NBF-1").rounds, capped.entry("NBF-1").handedBack], [3, undefined], "the fourth conflict counts no round and hands nothing to a person");
+  assert.equal(capped.entry("NBF-1").capRound?.latest, `${approvedPr.url} conflicts with its base branch main.`, "the deciding agent's round carries the conflict");
 });
 
 test("A11-89: a parked run whose pull request conflicts is resumed: its workspace is closed once, the same worker resumes once with the conflict named, and its brief merges the base in", async () => {
@@ -5903,8 +5899,14 @@ test("A11-154: a check whose log cannot be read is named as such, and a head wit
   assert.equal(quoted.at(-1), "  Error: failure number 99");
 });
 
-test("A11-154: at the round cap a red check hands any run to a person, who reads Needs you and answers with Respond", async () => {
-  for (const make of [(gh: World) => readyRun(gh), needsHumanRun, (gh: World) => parkedOnQuestion(gh)]) {
+test("A11-154: at the round cap a red check hands a run the board does not watch to a person, who reads Needs you and answers with Respond; a watched one goes to the cap round's deciding agent (A11-495)", async () => {
+  const watchedCi = withCi(ghFor({ 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
+  const watched = await readyRun(watchedCi);
+  watched.store.set({ ...watched.store.get(), entries: watched.store.get().entries.map((e) => ({ ...e, rounds: 3 })) });
+  await rerunThenRound(watched.pool);
+  assert.deepEqual([watched.entry("NBF-1").rounds, watched.entry("NBF-1").handedBack, watched.entry("NBF-1").capRound?.latest.startsWith("test failed on the head commit")], [3, undefined, true]);
+  assert.notEqual(runStatus(watched.entry("NBF-1")), "needs-you");
+  for (const make of [needsHumanRun, (gh: World) => parkedOnQuestion(gh)]) {
     const ci = withCi(ghFor({ 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
     const ctx = await make(ci);
     ctx.store.set({ ...ctx.store.get(), entries: ctx.store.get().entries.map((e) => ({ ...e, rounds: 3 })) });

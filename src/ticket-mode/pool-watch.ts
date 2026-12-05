@@ -226,7 +226,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
         recordQueueAnswer(ctx, entry, removals.heads);
         if (blocks.length > 0) update(ctx, (queue) => recordBlockAsked(queue, entry.ticket.key, Object.fromEntries(blocks.map(({ url, head }) => [url, head]))));
         // A round that answers only checks which count toward no cap (A11-343) is not one of the board's own rounds, and a run that has used them goes to the planner and not to a person.
-        update(ctx, (queue) => feedbackRound(queue, entry.ticket.key, lines.join("\n"), now(), checks.heads, conflictAware(ctx, checksRoundOptions(ctx, checks, lines), { readable, lines })));
+        update(ctx, (queue) => feedbackRound(queue, entry.ticket.key, lines.join("\n"), now(), checks.heads, conflictAware(ctx, checksRoundOptions(checks, lines), { readable, lines })));
         queued = true;
       }
       continue;
@@ -808,11 +808,8 @@ function blocksToAskNow(ctx: PoolContext, key: string, asked: readonly string[])
 /** Whether the round's only feedback is the red checks that count toward no cap (A11-343): nothing else (a review, a conflict, a removal) asks for it. PURE. */
 const answersOnlyUncounted = (checks: CheckAnswer, lines: readonly string[]): boolean => checks.uncounted && lines.length === 1 && lines[0] === checks.feedback;
 
-/** How a round at the cap is answered on this machine (A11-343): to the planner when it has one, and not counted when it answers only checks that count toward no cap. */
-const roundOptions = (ctx: PoolContext): RoundOptions => ({ planner: ctx.settings.planner !== null });
-
-/** The same, for a pass whose only feedback is `checks`' red checks that count toward no cap (A11-343): the round is the worker's and counts toward nothing. */
-const checksRoundOptions = (ctx: PoolContext, checks: CheckAnswer, lines: readonly string[]): RoundOptions => ({ ...roundOptions(ctx), uncounted: answersOnlyUncounted(checks, lines) });
+/** How a round for a pass whose only feedback is `checks`' red checks that count toward no cap is answered (A11-343): the round is the worker's and counts toward nothing. */
+const checksRoundOptions = (checks: CheckAnswer, lines: readonly string[]): RoundOptions => ({ uncounted: answersOnlyUncounted(checks, lines) });
 
 /** `options` with the conflicts the round answers when they are all it answers, so it is not one of the board's own rounds (A11-374): the run has one line of feedback, the conflict lines of its pull requests. PURE apart from the read of the base merges. */
 function conflictAware(ctx: PoolContext, options: RoundOptions, { readable, lines }: { readable: readonly { url: string; read: PullFeedback }[]; lines: readonly string[] }): RoundOptions {
@@ -1040,7 +1037,7 @@ async function resumeUnwatched(ctx: PoolContext, entry: Entry, readable: readonl
   if (!(conflictOnly === undefined ? roundsLeft(entry) : conflictRoundLeft(entry, conflictOnly))) {
     if (red.length > 0) {
       recordQueueAnswer(ctx, entry, removals.heads);
-      update(ctx, (queue) => checkRound(queue, key, feedback, now(), checks.heads, roundOptions(ctx)));
+      update(ctx, (queue) => checkRound(queue, key, feedback, now(), checks.heads));
     } else recordWithoutRound(ctx, entry, checks, removals);
     return false;
   }
@@ -1054,7 +1051,7 @@ async function resumeUnwatched(ctx: PoolContext, entry: Entry, readable: readonl
     return false;
   }
   recordQueueAnswer(ctx, entry, removals.heads);
-  update(ctx, (queue) => checkRound(queue, key, feedback, now(), checks.heads, { ...checksRoundOptions(ctx, checks, lines), ...(conflictOnly === undefined ? {} : { conflictOnly }) }));
+  update(ctx, (queue) => checkRound(queue, key, feedback, now(), checks.heads, { ...checksRoundOptions(checks, lines), ...(conflictOnly === undefined ? {} : { conflictOnly }) }));
   return true;
 }
 
@@ -1067,5 +1064,5 @@ export function startStackConflictRound(ctx: PoolContext, key: string, feedback:
   const { now } = ctx;
   const entry = ctx.store.get().entries.find((e) => e.ticket.key === key);
   if (entry === undefined) return;
-  update(ctx, (queue) => (isWatched(entry) ? feedbackRound(queue, key, feedback, now(), undefined, { ...roundOptions(ctx), conflictOnly: on }) : conflictRound(queue, key, feedback, now(), on)));
+  update(ctx, (queue) => (isWatched(entry) ? feedbackRound(queue, key, feedback, now(), undefined, { conflictOnly: on }) : conflictRound(queue, key, feedback, now(), on)));
 }
