@@ -49,8 +49,11 @@ export function loadAnswers(path: string): AnswersFile {
   return { answers };
 }
 
-/** A run waiting on one ask of the session: the ticket it is named by, every ticket of the run (a batch has several), where it is, its pull requests, the ask, and when the worker declared it. */
-export type WaitingRun = Readonly<{ key: string; keys: readonly string[]; url: string; pullRequests: readonly string[]; ask: string; at: number }>;
+/**
+ * A run waiting on one ask of the session: the ticket it is named by, every ticket of the run (a batch has several), where it is, its pull requests, the ask, when the worker declared it, and the escalation id the wait names
+ * (A11-460), absent when it names none.
+ */
+export type WaitingRun = Readonly<{ key: string; keys: readonly string[]; url: string; pullRequests: readonly string[]; ask: string; at: number; escalation?: string }>;
 
 /** Whether a note is a wait still on: its worker has not been woken for it, it is not marked stalled, and the board reads it (a repeat is not read). */
 const stillWaiting = (note: WorkingNote): boolean => note.woke === undefined && note.stalled !== true && note.repeat !== true;
@@ -66,7 +69,11 @@ export function waitingRuns(queue: Queue): WaitingRun[] {
     const note = first.working;
     if (note === undefined || !stillWaiting(note)) return [];
     const keys = [first, ...rest].map((member) => member.ticket.key);
-    return (note.waits ?? []).flatMap((wait) => wait.kind === "session" ? [{ key: first.ticket.key, keys, url: first.ticket.url, pullRequests: pullRequestsOf(first), ask: wait.ask, at: note.at }] : []);
+    return (note.waits ?? []).flatMap((wait): WaitingRun[] => {
+      if (wait.kind !== "session") return [];
+      const run = { key: first.ticket.key, keys, url: first.ticket.url, pullRequests: pullRequestsOf(first), ask: wait.ask, at: note.at };
+      return [wait.escalation === undefined ? run : { ...run, escalation: wait.escalation }];
+    });
   });
 }
 
