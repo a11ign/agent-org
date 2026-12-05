@@ -8,6 +8,19 @@ liaison, and not to `ceo`.** The build is thirteen rows and then nineteen more u
 The repository is public. Nothing in this document, the code or its tests may carry a token, a chat id or a user id: those are
 read from files on the host, by reference (decision 1, "Secret by reference only").
 
+## The request source is gone (A11-502)
+
+`messaging:watch` no longer turns a `needs:chairman` row into a request. It was the only sender of requests, its timer
+(`a11ign-chairman-watch.timer`) is disabled on the agents host, and ticket mode labels no row `needs:chairman`. A brief it refused
+("alert not sent") left the row labelled and told nobody, so the source went rather than the refusal alone. What stays:
+
+- `sources/requests.ts` keeps `requestEvent` and its refusal reasons, which `chairman:correct` (`correct.ts`) still uses to validate a brief,
+  and the parsers the listener's answers and walk-throughs read.
+- The watch still runs its other sources (the summary, releases, milestones, the watched list and the host sources) when they are declared.
+- The listener still answers a request message it is shown; its tests send that message through `brief-source.test.support.ts`.
+
+The rest of `messaging:watch`, its unit and `correct.ts` are ADR 0019's to decide.
+
 ## Providers are agent-org plugins (A11-162)
 
 A provider is an **agent-org plugin** of the messaging concern: a code module behind the messaging contract (`src/plugins/contracts/messaging.ts`, version 1.1), in `plugins/<name>`. Telegram is
@@ -69,6 +82,10 @@ decision 8).
   question that names nothing that clears it (below). **One exception, and it is the chairman's (2026-10-04, `a11ign/a11ign#3538`): a message the
   liaison's queue refuses (the seat is not running, its inbox is full) is passed to `ceo` and the chairman is told so in plain words, because his message
   is never dropped.** `converse.ts` holds the two recipients as constants, and a test scans every file under `src/messaging/` for a second caller of the queue.
+  **When neither queue takes it, he is told it was not delivered** (`tellingWhenUndelivered`, `listen.ts`), and when that notice cannot be sent either, the
+  listener sends it again every minute, as a reply to his message, up to three times (`retryUndeliveredNotices`, A11-502). Each try is one `converse-notice`
+  ledger line; a refusal more than a day old is not replayed at start, and the third failure is said once on the journal. Only the notice is sent again: the
+  ledger never holds his words, so the message itself cannot be.
   **There is no code path from a chat message to a worker.** `createInbound(...).handle` forwards a value branded with a
   module-private symbol (after the classifier, for the configured chairman), and the only function that writes a chairman-attributed
   row comment accepts nothing else.
@@ -181,7 +198,7 @@ is cleared before each order and has no memory of the conversation.
 | 1 | The provider-free core, the delivery log, the provider contract and its conformance test | `core.ts`, `ledger.ts`, `rate-limit.ts`, `provider-contract.ts`, `fake-provider.ts` |
 | 2 | The `messaging` key, `messaging:check`, and the `chairman-watch` unit pair (optional, off without the key) | `config.ts`, `check.ts`, `host/chairman-watch.*.in` |
 | 3 | The Telegram provider: send, silent, split, retry, pairing | `plugins/telegram/send.ts`, `plugins/telegram/pair.ts`, `pair.ts` |
-| 4 | The one-shot program the timer runs, and the request and summary sources | `watch.ts`, `sources/requests.ts`, `sources/summary.ts` |
+| 4 | The one-shot program the timer runs, and the request and summary sources (the request source is removed: see "The request source is gone", above) | `watch.ts`, `sources/requests.ts`, `sources/summary.ts` |
 | 5 | The stall and incident sources, every read injected | `sources/stall.ts`, `sources/incidents.ts` |
 | 5b | The real reads for row 5, wired into `watch.ts`, and the `messaging:watch` package script | `sources/readers.ts`, `watch.ts`, `package.json` |
 | 6 | **Live, first real message and the units installed** (a host act; closed 2026-10-04) | `host/chairman-watch.*.in` |
@@ -431,7 +448,7 @@ Each is a decision a later row may revisit, and each is pinned by a test.
   `approve`, `done`, `stuck`, `later`, `explain`, `forme`. Anything else is dropped as `unknown-callback-data`, with a hash of the data in
   its ledger line, and is never forwarded. The press is then routed by the ledger-known message it sits under, never by the data
   (`answers.ts`): an option, `approve` or `done` resolves the request; `later` snoozes its reminders for 24 hours (one ledger line, the label
-  stays, so it is not an answer, and the watcher does not observe the request until the snooze ends, or the request is answered or cleared);
+  stays, so it is not an answer);
   `explain` and `stuck` each queue ONE order for the `liaison` (through `converse.ts`, the only module that queues); `forme` ("Do it for me") writes ONE ledger line,
   `{direction: "answer", step: "forme", via: "button", messageRef}` (`answers.ts`), leaves the label alone because a press is not an answer, and tells him
   his session was asked. A press on a message whose request is answered or no longer asking is told so and its keyboard is taken off

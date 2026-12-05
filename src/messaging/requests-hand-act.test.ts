@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { observeRequests, requestEvent } from "./sources/requests.ts";
+import { requestEvent } from "./sources/requests.ts";
 
 const REPO = "a11ign/agent-org";
 const NOW = Date.parse("2026-10-16T09:00:00Z");
@@ -145,12 +145,10 @@ describe("a procedure is read step by step: a step that sends him to a worker is
   });
 });
 
-describe("the watcher records the refusal once, as a problem of the observed tick", () => {
-  test("a refused brief yields no event, and its reason is in `problems` under its request key", () => {
-    const { events, problems } = observeRequests({ repo: REPO, rows: [row([brief(`Ask: press Restart now on worker 15`, ...REQUIRED)])], openKeys: [], now: NOW });
-    assert.deepEqual(events, []);
-    assert.equal(problems.length, 1);
-    assert.equal(problems[0].key, `request:${REPO}#1566`);
-    assert.match(problems[0].reason, /^alert not sent:/);
+describe("the refusal is returned as the brief's problem, not as an event", () => {
+  test("a refused brief yields no event, and its reason begins `alert not sent:`", () => {
+    const { event, problem } = requestEvent({ repo: REPO, row: row([brief(`Ask: press Restart now on worker 15`, ...REQUIRED)]), now: NOW });
+    assert.equal(event, null);
+    assert.match(String(problem), /^alert not sent:/);
   });
 });
