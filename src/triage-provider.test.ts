@@ -37,6 +37,18 @@ const mixed = (say: Partial<Record<QuestionName, readonly [string, number]>>, ba
 /** The probabilities `compose` reads: P(yes) per question, `say` overriding a quiet reading (asks the seat, nothing else). */
 const QUIET_P: Readings = { "asks-this-seat": 0.95, repeat: 0.05, "names-red-main": 0.05, "names-chairman-direction": 0.05, "informational-only": 0.05 };
 
+/** Everything one run can leak through, collected so the key's text can be searched for in ALL of it. */
+function rig(triage: unknown, reply: Reply | (() => Reply) = { body: answered({}, 1) }, readKey?: (path: string) => string) {
+  const net = fakeFetch(reply);
+  const lines: string[] = [];
+  const reads: string[] = [];
+  const deps = {
+    host: withTriage(triage), fetch: net.fn, state: freshState(), timeoutMs: 50, diagnostic: (line: string) => lines.push(line),
+    readKey: readKey ?? ((path: string) => { reads.push(path); return FAKE_KEY; }),
+  };
+  return { deps, net, lines, reads };
+}
+
 /** A fake `fetch` that records every call and answers `reply`. */
 function fakeFetch(reply: Reply | (() => Reply)) {
   const calls: { url: string; init: any }[] = [];
@@ -48,18 +60,6 @@ function fakeFetch(reply: Reply | (() => Reply)) {
     return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
   }) as unknown as typeof fetch;
   return { fn, calls };
-}
-
-/** Everything one run can leak through, collected so the key's text can be searched for in ALL of it. */
-function rig(triage: unknown, reply: Reply | (() => Reply) = { body: answered({}, 1) }, readKey?: (path: string) => string) {
-  const net = fakeFetch(reply);
-  const lines: string[] = [];
-  const reads: string[] = [];
-  const deps = {
-    host: withTriage(triage), fetch: net.fn, state: freshState(), timeoutMs: 50, diagnostic: (line: string) => lines.push(line),
-    readKey: readKey ?? ((path: string) => { reads.push(path); return FAKE_KEY; }),
-  };
-  return { deps, net, lines, reads };
 }
 
 const orders = (n: number) => Array.from({ length: n }, (_, index) => ({ ...ORDER, causeKey: `k${index}` }));
@@ -202,7 +202,7 @@ test("the fake key's text appears in nothing the run printed or returned", async
   assert.ok(JSON.stringify(sent.net.calls).includes(FAKE_KEY));
 });
 
-// --- the composition, on probabilities (#4889) ------------------------------------------------------------------------------------------------------------------------------
+// --- the composition, on probabilities (#4889)
 const ask = (say: Partial<Record<QuestionName, number | null>>, age: number | null | undefined = undefined) => compose({ ...QUIET_P, ...say }, age);
 /** Informational and asking nothing of this seat, as the provider would read a digestible order. */
 const INFORMATIONAL = { "informational-only": 0.75, "asks-this-seat": 0.1 } as const;

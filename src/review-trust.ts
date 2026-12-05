@@ -102,15 +102,6 @@ function declaredHost(): HostConfig | null {
 }
 
 /**
- * Is `login` one the host declares as its own. Logins are compared without regard to case, as GitHub compares them.
- */
-export function isDeclaredLogin(login: string, declared: DeclaredIdentities): boolean {
-  if (login === "") return false;
-  const lower = login.toLowerCase();
-  return declared.exact.some((name) => name.toLowerCase() === lower) || declared.pattern.some((re) => re.test(login));
-}
-
-/**
  * THE TRUST OF A PULL REQUEST. INSIDE only when it is not from a fork AND its author is declared; OUTSIDE for every other reading, a field
  * GitHub did not return included. `isCrossRepository` is read, not inferred from the author: a same-repository branch by an undeclared
  * account is a person the org did not name, and is read as a stranger's.
@@ -119,6 +110,15 @@ export function reviewTrustOf(pr: { isCrossRepository?: unknown; author?: { logi
   declared: DeclaredIdentities): ReviewTrust {
   if (pr?.isCrossRepository !== false) return OUTSIDE;
   return isDeclaredLogin(String(pr.author?.login ?? ""), declared) ? INSIDE : OUTSIDE;
+}
+
+/**
+ * Is `login` one the host declares as its own. Logins are compared without regard to case, as GitHub compares them.
+ */
+export function isDeclaredLogin(login: string, declared: DeclaredIdentities): boolean {
+  if (login === "") return false;
+  const lower = login.toLowerCase();
+  return declared.exact.some((name) => name.toLowerCase() === lower) || declared.pattern.some((re) => re.test(login));
 }
 
 /**
@@ -177,36 +177,6 @@ export const VERDICT_DELIVERY_FLAG = "reviews.verdictDelivery";
 /** Codex panes put a bullet in front of the first line of a final message (`• BEGIN ...`); a control line is matched without it. */
 const PANE_BULLET = /^[•●]\s+/;
 
-/**
- * THE LAST COMPLETE VERDICT BLOCK FOR `pr` IN A PANE'S TEXT, or `null` when there is none. A block that never closes is not a verdict, and
- * the prompt's own template (`<n>`, `<full head sha>`) cannot match, since the head must be forty hex digits. The head is the block's own;
- * the door refuses it when the pull request has moved on, so this reader need not know the current head.
- * `bulleted` reads a block whose BEGIN line carries the pane's bullet (agent-org#1649: the strict reader rejected a verdict the reviewer had
- * written, so the door was never called and the verdict reached no pull request). Off, the reader is as it was.
- */
-export function outsideVerdictBlock(paneText: string | null, pr: number | string, { bulleted = false }: { bulleted?: boolean; } = {}): OutsideVerdict | null {
-  if (paneText === null) return null;
-  const lines = paneText.split("\n").map((line) => line.trim());
-  // THE BULLET IS STRIPPED FROM THE CONTROL LINES ONLY, so a body that uses a bullet of its own is posted as written.
-  const control = (line: string) => (bulleted ? line.replace(PANE_BULLET, "") : line);
-  const begin = new RegExp(`^BEGIN REVIEW VERDICT #${pr} at ([0-9a-f]{40})$`);
-  const end = `END REVIEW VERDICT #${pr}`;
-  let found: OutsideVerdict | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const opened = begin.exec(control(lines[i]));
-    if (opened === null) continue;
-    const closing = lines.findIndex((line, at) => at > i && control(line) === end);
-    if (closing === -1) continue;
-    const inner = lines.slice(i + 1, closing).filter((line) => line !== "");
-    const word = /^verdict: (convinced|not-convinced)$/.exec(inner[0] ?? "");
-    const body = inner.slice(1).join("\n").trim();
-    if (word === null || body === "") continue;
-    found = { head: opened[1], verdict: word[1] as OutsideVerdict["verdict"], body };
-    i = closing;
-  }
-  return found;
-}
-
 /** The verdict door's exit codes the gate reads: `3` is a verdict already standing at an equal patch, which is the same outcome as a post. */
 const DOOR_STANDING = 3;
 
@@ -216,31 +186,6 @@ export type DoorRun = (file: string, args: string[], env: Record<string, string>
 export const runDoor: DoorRun = (file, args, env) => {
   execFileSync(file, args, { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env }, stdio: ["ignore", "pipe", "pipe"] });
 };
-
-/**
- * POST AN OUTSIDE REVIEWER'S VERDICT, FROM THE GATE, outside the sandbox. The body is written to a file the door reads, and the door is run
- * with the reviewer's identity (`env`, which is `reviewerEnvironment`'s, `GH_CONFIG_DIR` and all): the sandbox never had it, and the gate
- * posts as the reviewer it started. The door refuses a stale head (exit 5) and a second verdict at an equal patch (exit 3); the second is
- * a verdict that already stands, so it reads as posted.
- */
-export function postOutsideVerdict({ pr, verdict, env, door, run = runDoor }: {
-  pr: number; verdict: OutsideVerdict; env: Record<string, string>; door: string; run?: DoorRun;
-}): { posted: true; } | { refusal: string; } {
-  const dir = mkdtempSync(join(tmpdir(), "outside-verdict-"));
-  try {
-    const file = join(dir, "verdict.md");
-    writeFileSync(file, `${verdict.body}\n`);
-    run(door, [String(pr), verdict.verdict, file], env);
-    return { posted: true };
-  } catch (err) {
-    const status = (err as { status?: number; }).status;
-    if (status === DOOR_STANDING) return { posted: true };
-    const detail = String((err as { stderr?: unknown; }).stderr ?? (err as Error).message ?? err).split("\n")[0];
-    return { refusal: `the verdict for #${pr} at ${verdict.head.slice(0, 8)} was not posted (door exit ${status ?? "?"}: ${detail})` };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
 
 /**
  * The outside verdicts this process has already posted, keyed `session@head`. A verdict block stays in a pane's scrollback for many ticks, and
@@ -273,4 +218,59 @@ export function postOutsideVerdicts({ outside, read, env, door, run, delivery = 
     lines.push(`posted the ${verdict.verdict} verdict for #${pr} at ${verdict.head.slice(0, 8)} from outside reviewer ${session}`);
   }
   return lines;
+}
+
+/**
+ * POST AN OUTSIDE REVIEWER'S VERDICT, FROM THE GATE, outside the sandbox. The body is written to a file the door reads, and the door is run
+ * with the reviewer's identity (`env`, which is `reviewerEnvironment`'s, `GH_CONFIG_DIR` and all): the sandbox never had it, and the gate
+ * posts as the reviewer it started. The door refuses a stale head (exit 5) and a second verdict at an equal patch (exit 3); the second is
+ * a verdict that already stands, so it reads as posted.
+ */
+export function postOutsideVerdict({ pr, verdict, env, door, run = runDoor }: {
+  pr: number; verdict: OutsideVerdict; env: Record<string, string>; door: string; run?: DoorRun;
+}): { posted: true; } | { refusal: string; } {
+  const dir = mkdtempSync(join(tmpdir(), "outside-verdict-"));
+  try {
+    const file = join(dir, "verdict.md");
+    writeFileSync(file, `${verdict.body}\n`);
+    run(door, [String(pr), verdict.verdict, file], env);
+    return { posted: true };
+  } catch (err) {
+    const status = (err as { status?: number; }).status;
+    if (status === DOOR_STANDING) return { posted: true };
+    const detail = String((err as { stderr?: unknown; }).stderr ?? (err as Error).message ?? err).split("\n")[0];
+    return { refusal: `the verdict for #${pr} at ${verdict.head.slice(0, 8)} was not posted (door exit ${status ?? "?"}: ${detail})` };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * THE LAST COMPLETE VERDICT BLOCK FOR `pr` IN A PANE'S TEXT, or `null` when there is none. A block that never closes is not a verdict, and
+ * the prompt's own template (`<n>`, `<full head sha>`) cannot match, since the head must be forty hex digits. The head is the block's own;
+ * the door refuses it when the pull request has moved on, so this reader need not know the current head.
+ * `bulleted` reads a block whose BEGIN line carries the pane's bullet (agent-org#1649: the strict reader rejected a verdict the reviewer had
+ * written, so the door was never called and the verdict reached no pull request). Off, the reader is as it was.
+ */
+export function outsideVerdictBlock(paneText: string | null, pr: number | string, { bulleted = false }: { bulleted?: boolean; } = {}): OutsideVerdict | null {
+  if (paneText === null) return null;
+  const lines = paneText.split("\n").map((line) => line.trim());
+  // THE BULLET IS STRIPPED FROM THE CONTROL LINES ONLY, so a body that uses a bullet of its own is posted as written.
+  const control = (line: string) => (bulleted ? line.replace(PANE_BULLET, "") : line);
+  const begin = new RegExp(`^BEGIN REVIEW VERDICT #${pr} at ([0-9a-f]{40})$`);
+  const end = `END REVIEW VERDICT #${pr}`;
+  let found: OutsideVerdict | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const opened = begin.exec(control(lines[i]));
+    if (opened === null) continue;
+    const closing = lines.findIndex((line, at) => at > i && control(line) === end);
+    if (closing === -1) continue;
+    const inner = lines.slice(i + 1, closing).filter((line) => line !== "");
+    const word = /^verdict: (convinced|not-convinced)$/.exec(inner[0] ?? "");
+    const body = inner.slice(1).join("\n").trim();
+    if (word === null || body === "") continue;
+    found = { head: opened[1], verdict: word[1] as OutsideVerdict["verdict"], body };
+    i = closing;
+  }
+  return found;
 }

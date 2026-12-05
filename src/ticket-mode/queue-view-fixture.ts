@@ -36,6 +36,14 @@ const IN_PROGRESS = { status: "In Progress", statusType: "started" } as const;
 
 const pullOf = (n: number) => `https://github.com/a11ign/agent-org/pull/${1000 + n}`;
 
+/** A run that finished and whose ticket was completed: its pull request merged. */
+const settledOf = (n: number): Entry => ({
+  ...baseOf(n, "finished", DONE), startedAt: NOW - (180 - n) * 9 * MINUTE, finishedAt: NOW - (170 - n) * 8 * MINUTE, trackerState: "completed",
+  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(n) }] }, pullStates: { [pullOf(n)]: "merged" }, declared: { kind: "closes", urls: [pullOf(n)] },
+  ...(n % 2 === 0 ? { review: [{ repo: "agent-org", url: pullOf(n) }] } : {}),
+  afterMerge: [{ line: "On the chairman's Mac after the release, the page draws within 1 s.", owner: "Chairman session", role: null }],
+} as unknown as Entry);
+
 /** What every run carries: the choice it was queued with, its times, and the lists a worker leaves on it. */
 function baseOf(n: number, phase: Entry["phase"], state: Readonly<{ status: string; statusType: string }>): Record<string, unknown> {
   return {
@@ -49,14 +57,6 @@ function baseOf(n: number, phase: Entry["phase"], state: Readonly<{ status: stri
     tokens: { input: 19_351_777 + n, output: 215_932 }, session: `session-${n}`, plannedSteps: [{ n: 1, title: "the first step" }, { n: 2, title: "the second step" }],
   };
 }
-
-/** A run that finished and whose ticket was completed: its pull request merged. */
-const settledOf = (n: number): Entry => ({
-  ...baseOf(n, "finished", DONE), startedAt: NOW - (180 - n) * 9 * MINUTE, finishedAt: NOW - (170 - n) * 8 * MINUTE, trackerState: "completed",
-  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(n) }] }, pullStates: { [pullOf(n)]: "merged" }, declared: { kind: "closes", urls: [pullOf(n)] },
-  ...(n % 2 === 0 ? { review: [{ repo: "agent-org", url: pullOf(n) }] } : {}),
-  afterMerge: [{ line: "On the chairman's Mac after the release, the page draws within 1 s.", owner: "Chairman session", role: null }],
-} as unknown as Entry);
 
 /** A run that finished with its pull request open and its ticket still in progress: it holds its files. */
 const openOf = (n: number): Entry => ({

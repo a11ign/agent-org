@@ -49,6 +49,13 @@ const fake = createFakeTracker();
 const reasonOf = (outcome: Outcome | undefined): string => (outcome?.kind === "needs-human" ? outcome.reason : "");
 const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
+/** A planner for a ticket whose description is `description` ends on the plan `text`: what the board did with it. */
+async function settledPlan(description: string, text: string) {
+  const run = await planning(description);
+  await run.end(text);
+  return { outcome: run.entry().outcome, reason: reasonOf(run.entry().outcome), attached: run.attached, briefed: run.brief(), prompts: run.prompts() };
+}
+
 /** A pool with A11-250 started as a planning run whose ticket's description is `description`, and a tracker that records what it is asked to attach. */
 async function planning(description: string) {
   const attached: string[] = [];
@@ -66,13 +73,6 @@ async function planning(description: string) {
     await settled();
   };
   return { entry: () => made.entry("A11-250"), attached, end, brief: () => made.entry("A11-250").briefedAgainst?.description, prompts: () => made.herdr.calls.filter((args) => args.includes("agent") && args.includes("prompt")).map((args) => String(args.at(-1))) };
-}
-
-/** A planner for a ticket whose description is `description` ends on the plan `text`: what the board did with it. */
-async function settledPlan(description: string, text: string) {
-  const run = await planning(description);
-  await run.end(text);
-  return { outcome: run.entry().outcome, reason: reasonOf(run.entry().outcome), attached: run.attached, briefed: run.brief(), prompts: run.prompts() };
 }
 
 test("A11-250: a plan with no Ticket decisions section for a ticket that has Decisions is refused and sent back to its planner (A11-484), naming the defect, and nothing is attached", async () => {

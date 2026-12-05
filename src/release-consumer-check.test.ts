@@ -28,9 +28,14 @@ import { parse } from "yaml";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONSUMER = process.env["A11IGN_CHECKOUT"];
 
-// ---- the declaration, READ from the file that pins it so that there is one list and not two ----------------------------------------------
+// ---- the declaration, READ from the file that pins it so that there is one list and not two
 
 type Declared = { exports: Record<string, readonly string[]>; data: readonly string[] };
+
+function readDeclared(file: string = join(ROOT, "src", "public-interface.test.ts")): Declared {
+  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
+  return { exports: literalOf(source, "DECLARED_EXPORTS") as Declared["exports"], data: literalOf(source, "DATA_EXPORTS") as string[] };
+}
 
 /** The string-literal object/array initialiser of `name` in `source`, unwrapped from `as`/`satisfies`. A shape it cannot read throws: an unreadable pin must not pass as an empty one. */
 function literalOf(source: ts.SourceFile, name: string): unknown {
@@ -56,12 +61,7 @@ function evaluate(node: ts.Expression): unknown {
   throw new Error(`a ${ts.SyntaxKind[node.kind]} in the declared list, which this reader does not evaluate`);
 }
 
-function readDeclared(file: string = join(ROOT, "src", "public-interface.test.ts")): Declared {
-  const source = ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest, true);
-  return { exports: literalOf(source, "DECLARED_EXPORTS") as Declared["exports"], data: literalOf(source, "DATA_EXPORTS") as string[] };
-}
-
-// ---- the consumer's use: every `agent-org/<subpath>` it imports, and the names it takes from it ---------------------------------------------
+// ---- the consumer's use: every `agent-org/<subpath>` it imports, and the names it takes from it
 
 type Use = { file: string; specifier: string; names: string[] };
 const SPECIFIER = /^agent-org(?:\/.*)?$/;
@@ -69,38 +69,75 @@ const SOURCE_EXTENSIONS = new Set([".mjs", ".cjs", ".js", ".ts", ".mts", ".cts"]
 const WORKFLOW_EXTENSIONS = new Set([".yml", ".yaml"]);
 const NOT_THE_PROJECT = new Set([".git", "node_modules", "runs"]);
 
+test("a11ign's declared-name use is a subset of the declared interface (the release job's reading of the real tree)", {
+  skip: CONSUMER === undefined ? "A11IGN_CHECKOUT is unset: only release.yml's consumer-check job has a11ign's tree, and the workflow test below pins that it sets this" : false,
+}, () => {
+  const { uses, filesRead } = scan(CONSUMER as string);
+  // POSITIVE CONTROL for the emptiness below: a checkout that was not laid, or laid elsewhere, reads no files and would pass with `[]`.
+  assert.ok(filesRead > 100, `read only ${filesRead} files under ${CONSUMER}: not a11ign's tree`);
+  assert.deepEqual(consumerProblems(uses, readDeclared()), []);
+});
+
+// ---- the controls on the scan, on fixture trees
+
+const DECLARED: Declared = { exports: { "./thing": ["kept", "alsoKept"] }, data: ["./package.json"] };
+
+function problemsOfTree(files: Record<string, string>): { problems: string[]; uses: number } {
+  const root = consumerFixture(files);
+  try {
+    const { uses } = scan(root);
+    return { problems: consumerProblems(uses, DECLARED).map((p) => p.replace(root, "")), uses: uses.length };
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+function consumerFixture(files: Record<string, string>): string {
+  const root = mkdtempSync(join(tmpdir(), "release-consumer-check-"));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+/** Every use the declaration does not carry: a subpath it does not name, or a name that subpath is not declared to give. */
+function consumerProblems(uses: readonly Use[], declared: Declared): string[] {
+  const problems: string[] = [];
+  for (const use of uses) {
+    const subpath = use.specifier.replace(/^agent-org/, ".");
+    const names = declared.exports[subpath];
+    if (names === undefined && declared.data.includes(subpath)) continue;
+    if (names === undefined) {
+      problems.push(`${use.file}: imports ${use.specifier}, which the declared interface does not name`);
+      continue;
+    }
+    for (const name of use.names) if (!names.includes(name)) problems.push(`${use.file}: takes ${name} from ${use.specifier}, which is not a declared name`);
+  }
+  return problems;
+}
+
+/** Every use under `root`, and how many files were read: a scan that read none found nothing for the wrong reason. */
+function scan(root: string): { uses: Use[]; filesRead: number } {
+  const uses: Use[] = [];
+  let filesRead = 0;
+  for (const file of filesUnder(root)) {
+    const extension = extname(file);
+    const isSource = SOURCE_EXTENSIONS.has(extension);
+    if (!isSource && !WORKFLOW_EXTENSIONS.has(extension)) continue;
+    filesRead += 1;
+    const text = readFileSync(file, "utf8");
+    uses.push(...(isSource ? usesInSource(file, text) : usesInWorkflow(file, text)));
+  }
+  return { uses, filesRead };
+}
+
 function* filesUnder(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     if (NOT_THE_PROJECT.has(entry.name)) continue;
     if (entry.isDirectory()) yield* filesUnder(join(dir, entry.name));
     else if (entry.isFile()) yield join(dir, entry.name);
   }
-}
-
-/** `{ a, b as c }` of an import/export clause, or of a destructuring of `await import(...)`: the names the SOURCE exports, not the local ones. */
-function boundNames(node: ts.Node): string[] {
-  if (ts.isImportDeclaration(node)) {
-    const clause = node.importClause;
-    const named = clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements.map((e) => (e.propertyName ?? e.name).text) : [];
-    return [...(clause?.name === undefined ? [] : ["default"]), ...named];
-  }
-  if (ts.isExportDeclaration(node)) return node.exportClause !== undefined && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((e) => (e.propertyName ?? e.name).text) : [];
-  return [];
-}
-
-/** `const { a } = await import("agent-org/x")`: the pattern the call sits in, if any. */
-function destructuredNames(call: ts.CallExpression): string[] {
-  let parent: ts.Node = call.parent;
-  while (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent)) parent = parent.parent;
-  if (!ts.isVariableDeclaration(parent) || !ts.isObjectBindingPattern(parent.name)) return [];
-  return parent.name.elements.map((e) => (e.propertyName ?? e.name)).filter(ts.isIdentifier).map((id) => id.text);
-}
-
-/** A call that names a module by string: `import("x")`, `require("x")`, `createRequire(..).resolve("x")`. */
-function isModuleCall(call: ts.CallExpression): boolean {
-  const callee = call.expression;
-  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
-  return (ts.isIdentifier(callee) && callee.text === "require") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve");
 }
 
 function usesInSource(file: string, text: string): Use[] {
@@ -120,6 +157,32 @@ function usesInSource(file: string, text: string): Use[] {
   return uses;
 }
 
+/** A call that names a module by string: `import("x")`, `require("x")`, `createRequire(..).resolve("x")`. */
+function isModuleCall(call: ts.CallExpression): boolean {
+  const callee = call.expression;
+  if (callee.kind === ts.SyntaxKind.ImportKeyword) return true;
+  return (ts.isIdentifier(callee) && callee.text === "require") || (ts.isPropertyAccessExpression(callee) && callee.name.text === "resolve");
+}
+
+/** `const { a } = await import("agent-org/x")`: the pattern the call sits in, if any. */
+function destructuredNames(call: ts.CallExpression): string[] {
+  let parent: ts.Node = call.parent;
+  while (ts.isAwaitExpression(parent) || ts.isParenthesizedExpression(parent)) parent = parent.parent;
+  if (!ts.isVariableDeclaration(parent) || !ts.isObjectBindingPattern(parent.name)) return [];
+  return parent.name.elements.map((e) => (e.propertyName ?? e.name)).filter(ts.isIdentifier).map((id) => id.text);
+}
+
+/** `{ a, b as c }` of an import/export clause, or of a destructuring of `await import(...)`: the names the SOURCE exports, not the local ones. */
+function boundNames(node: ts.Node): string[] {
+  if (ts.isImportDeclaration(node)) {
+    const clause = node.importClause;
+    const named = clause?.namedBindings !== undefined && ts.isNamedImports(clause.namedBindings) ? clause.namedBindings.elements.map((e) => (e.propertyName ?? e.name).text) : [];
+    return [...(clause?.name === undefined ? [] : ["default"]), ...named];
+  }
+  if (ts.isExportDeclaration(node)) return node.exportClause !== undefined && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((e) => (e.propertyName ?? e.name).text) : [];
+  return [];
+}
+
 /**
  * A workflow imports a module only inside a `run:` script, as `import('x')`, `require('x')`, `.resolve('x')` or `from 'x'`: a quoted `"agent-org"` is the COMMAND's name (a11ign's workflows
  * run it dozens of times) and a comment line is prose, and neither is a use.
@@ -128,69 +191,6 @@ function usesInWorkflow(file: string, text: string): Use[] {
   const code = text.split("\n").filter((line) => !line.trimStart().startsWith("#")).join("\n");
   const call = /(?:\bimport\s*\(|\brequire\s*\(|\bresolve\s*\(|\bfrom)\s*["'`](agent-org(?:\/[A-Za-z0-9_./-]+)?)["'`]/g;
   return [...code.matchAll(call)].map((m) => ({ file, specifier: m[1] as string, names: [] }));
-}
-
-/** Every use under `root`, and how many files were read: a scan that read none found nothing for the wrong reason. */
-function scan(root: string): { uses: Use[]; filesRead: number } {
-  const uses: Use[] = [];
-  let filesRead = 0;
-  for (const file of filesUnder(root)) {
-    const extension = extname(file);
-    const isSource = SOURCE_EXTENSIONS.has(extension);
-    if (!isSource && !WORKFLOW_EXTENSIONS.has(extension)) continue;
-    filesRead += 1;
-    const text = readFileSync(file, "utf8");
-    uses.push(...(isSource ? usesInSource(file, text) : usesInWorkflow(file, text)));
-  }
-  return { uses, filesRead };
-}
-
-/** Every use the declaration does not carry: a subpath it does not name, or a name that subpath is not declared to give. */
-function consumerProblems(uses: readonly Use[], declared: Declared): string[] {
-  const problems: string[] = [];
-  for (const use of uses) {
-    const subpath = use.specifier.replace(/^agent-org/, ".");
-    const names = declared.exports[subpath];
-    if (names === undefined && declared.data.includes(subpath)) continue;
-    if (names === undefined) {
-      problems.push(`${use.file}: imports ${use.specifier}, which the declared interface does not name`);
-      continue;
-    }
-    for (const name of use.names) if (!names.includes(name)) problems.push(`${use.file}: takes ${name} from ${use.specifier}, which is not a declared name`);
-  }
-  return problems;
-}
-
-test("a11ign's declared-name use is a subset of the declared interface (the release job's reading of the real tree)", {
-  skip: CONSUMER === undefined ? "A11IGN_CHECKOUT is unset: only release.yml's consumer-check job has a11ign's tree, and the workflow test below pins that it sets this" : false,
-}, () => {
-  const { uses, filesRead } = scan(CONSUMER as string);
-  // POSITIVE CONTROL for the emptiness below: a checkout that was not laid, or laid elsewhere, reads no files and would pass with `[]`.
-  assert.ok(filesRead > 100, `read only ${filesRead} files under ${CONSUMER}: not a11ign's tree`);
-  assert.deepEqual(consumerProblems(uses, readDeclared()), []);
-});
-
-// ---- the controls on the scan, on fixture trees ---------------------------------------------------------------------------------------
-
-const DECLARED: Declared = { exports: { "./thing": ["kept", "alsoKept"] }, data: ["./package.json"] };
-
-function consumerFixture(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), "release-consumer-check-"));
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), text);
-  }
-  return root;
-}
-
-function problemsOfTree(files: Record<string, string>): { problems: string[]; uses: number } {
-  const root = consumerFixture(files);
-  try {
-    const { uses } = scan(root);
-    return { problems: consumerProblems(uses, DECLARED).map((p) => p.replace(root, "")), uses: uses.length };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
 }
 
 test("CONTROL (positive): a consumer using only declared subpaths and names, in every form the scan reads, passes, and the scan SAW each use", () => {
@@ -243,7 +243,7 @@ test("the declared list is READ from public-interface.test.ts, not copied: it ho
   }
 });
 
-// ---- release.yml: the check runs, and runs BEFORE the tag -----------------------------------------------------------------------------
+// ---- release.yml: the check runs, and runs BEFORE the tag
 
 interface Step { name?: string; run?: string; uses?: string; with?: Record<string, unknown>; env?: Record<string, string>; if?: unknown; "continue-on-error"?: unknown }
 interface Job { needs?: string | string[]; steps?: Step[]; uses?: string; if?: unknown; "continue-on-error"?: unknown }

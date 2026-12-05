@@ -117,7 +117,7 @@ test("with ONE declared tracker the output is today's: no header, no key form, t
   assert.deepEqual(one.result.refused, []);
 });
 
-// --- #5076: `fetchReadyRowsWithBodies` LISTS BY A CONNECTION, NOT BY `gh issue list --label` (a GitHub SEARCH) ----------------------------------------------------------
+// --- #5076: `fetchReadyRowsWithBodies` LISTS BY A CONNECTION, NOT BY `gh issue list --label` (a GitHub SEARCH)
 // That the read is a connection and never a search (no `--label`, no `--search` in the argument list) is the plugin's: `plugins/github/rows/rows-by-label.ts` builds it and its tests hold it. What is held here is
 // what the audit makes of the rows the code host gives it, and what it refuses.
 

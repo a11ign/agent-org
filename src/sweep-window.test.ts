@@ -58,7 +58,7 @@ const SWEEP = 4389;
 const ASKER = 5000;
 const NOW = Date.UTC(2026, 9, 9, 18, 0, 0);
 
-// --- the pure state --------------------------------------------------------------------------------------------------------------
+// --- the pure state
 
 test("the constants are the numbers the row fixes", () => {
   assert.equal(SWEEP_CI_BOX_MINUTES, 60);
@@ -93,7 +93,7 @@ test("minutes left count down to the release and never read 0 while the window s
   assert.equal(left(61), 0);
 });
 
-// --- the fixtures for the real claim ----------------------------------------------------------------------------------------------
+// --- the fixtures for the real claim
 
 const rowBody = (...files: string[]) => `## Region\n\n\`\`\`\n${files.join("\n")}\n\`\`\`\n\nSweep: one rename, or concurrent edits conflict\n`;
 const plainBody = (...files: string[]) => `## Region\n\n\`\`\`\n${files.join("\n")}\n\`\`\`\n`;
@@ -114,40 +114,12 @@ afterEach(() => forgetActivation());
 const pullOf = (pr: ReturnType<typeof sweepPr>) => ({ number: pr.number, body: pr.body, headRefName: pr.headRefName, labels: [] as string[], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: pr.created_at,
   comments: [] as string[], files: pr.files.map((file) => file.path) });
 
-/**
- * The fake code host the claim runs on: the sweep rows (claimed, with the comments the claim record is read from), the asker's row with the Region it asks for, and the open pull requests. It RECORDS the writes
- * the code host was asked for (`written`: the bodies of the comments posted on any row since), so a row write can be counted.
- */
-function claimWorld({ sweeps, comments, prs = [], asker = ["agent-org:src/b.ts"] }: {
-  sweeps: ReturnType<typeof listed>[]; comments: { body: string; createdAt: string; author?: { login: string } }[]; prs?: ReturnType<typeof sweepPr>[]; asker?: string[];
-}) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = TRACKER;
-  world.rows.set(ASKER, fakeRow(world, ASKER, { title: "A row", body: plainBody(...asker) }));
-  for (const sweep of sweeps) {
-    world.rows.set(sweep.number, fakeRow(world, sweep.number, { body: sweep.body, labels: sweep.labels.map((label) => label.name),
-      comments: comments.map((comment, i) => ({ id: i + 1, body: comment.body, createdAt: comment.createdAt, author: comment.author?.login })) }));
-  }
-  // The sweep's pull request is the CODE repository's (`AGENT_ORG`): the claim reads its files there, and the sweep's own read lists the open pull requests of the world.
-  const codeRepoPulls = new Map<number, ReturnType<typeof pullOf>>();
-  for (const pr of prs) {
-    const pull = pullOf(pr);
-    world.pulls.set(pr.number, pull);
-    codeRepoPulls.set(pr.number, pull);
-  }
-  world.rules.otherRepos.set(AGENT_ORG.repo, codeRepoPulls);
-  const before = new Map([...world.rows].map(([number, row]) => [number, row.comments.length]));
-  substituteCodeHost(host);
-  const written = { get all(): string[] { return [...world.rows].flatMap(([number, row]) => row.comments.slice(before.get(number) ?? 0).map((comment) => comment.body)); } };
-  return { world, written };
-}
 const claimFor = () => sessionEligibilityReason(ASKER, "worker-5000", { repo: TRACKER, repos: [AGENT_ORG] });
 const ledger = () => { try { return readFileSync(join(STATE_DIR, FAILURE_LEDGER_FILE), "utf8"); } catch { return ""; } };
 
 const sweepRow = listed(SWEEP, rowBody("agent-org:src/"), "worker-4389");
 
-// --- (1) THE CLAIM RULE refuses inside a declared window ---------------------------------------------------------------------------
+// --- (1) THE CLAIM RULE refuses inside a declared window
 
 test("(1) a claim INSIDE a declared window is refused, naming the sweep row and the minutes left -- though the sweep's pull request touches none of the asker's files", () => {
   claimWorld({ sweeps: [sweepRow], comments: [claimRecord(90)], prs: [sweepPr(30)] });
@@ -192,7 +164,7 @@ test("(1) a sweep that could not be read refuses as INCONCLUSIVE, never as clear
   assert.match(claimFor() ?? "", /INCONCLUSIVE/);
 });
 
-// --- (2) OVERRUN: released by construction, recorded once, the holder told -----------------------------------------------------------
+// --- (2) OVERRUN: released by construction, recorded once, the holder told
 
 test("(2) a sweep that OVERRAN is RELEASED: the claim is no longer refused, the overrun is recorded ONCE and the holder is told to revert or split", () => {
   const { written } = claimWorld({ sweeps: [sweepRow], comments: [claimRecord(200)], prs: [sweepPr(61)] });
@@ -218,7 +190,7 @@ test("(2) the pure rule agrees: the same sweep refuses at 59 minutes and release
   assert.equal(ask(61), null);
 });
 
-// --- (3) STALLED: a row write, once ---------------------------------------------------------------------------------------------
+// --- (3) STALLED: a row write, once
 
 test("(3) a sweep with NO pull request 15 minutes after its claim is reported as stalled on the row, once, and its freeze still holds", () => {
   const { written } = claimWorld({ sweeps: [sweepRow], comments: [claimRecord(16)], prs: [] });
@@ -243,7 +215,7 @@ test("(3) a report that cannot be written is one stderr line and never stops the
   assert.match(lines.join("\n"), /could not report #4389 stalled \(HTTP 502\)/);
 });
 
-// --- (4) FOLLOW-UPS ARE FILED ONLY AFTER THE MERGE --------------------------------------------------------------------------------
+// --- (4) FOLLOW-UPS ARE FILED ONLY AFTER THE MERGE
 
 const sweepsAt = (minutes: number | null) => [{ number: SWEEP, session: "worker-4389", files: ["agent-org:src/"], claimedAt: NOW - 120 * MIN, prOpenedAt: minutes === null ? null : NOW - minutes * MIN, reported: { stalled: false, overrun: false } }];
 
@@ -257,17 +229,6 @@ test("(4) the pure filing rule refuses the sweep's holder a row overlapping the 
 });
 
 const FILING_BODY = (region: string) => `${plainBody(region)}\n## Acceptance\n\n\`\`\`\nnpx tsx --test x\n\`\`\`\n\n## Open-check\n\n\`\`\`\ngh issue view 735 --json state\n\`\`\`\n`;
-
-/**
- * The fake code host a whole filing runs on, with the sweep held by `worker-4389` and its pull request opened `prMinutesAgo` ago (the claim's world), the code repository's tree (the files the Region names), and row #900,
- * the one `spawnGh` answers, reading back as `body`.
- */
-function filingWorld(prMinutesAgo: number, body: string) {
-  const { world } = claimWorld({ sweeps: [sweepRow], comments: [claimRecord(200)], prs: [sweepPr(prMinutesAgo)] });
-  world.tail.readouts.trees.set(AGENT_ORG.repo, ["src/a.ts", "src/follow-up.ts"]);
-  seedFiledRow(world, body);
-  return world;
-}
 
 function fileThroughCreateIssue({ session, region, prMinutesAgo }: { session: string; region: string; prMinutesAgo: number }) {
   const created: string[][] = [];
@@ -287,6 +248,45 @@ function fileThroughCreateIssue({ session, region, prMinutesAgo }: { session: st
   } finally {
     process.stderr.write = original;
   }
+}
+
+/**
+ * The fake code host a whole filing runs on, with the sweep held by `worker-4389` and its pull request opened `prMinutesAgo` ago (the claim's world), the code repository's tree (the files the Region names), and row #900,
+ * the one `spawnGh` answers, reading back as `body`.
+ */
+function filingWorld(prMinutesAgo: number, body: string) {
+  const { world } = claimWorld({ sweeps: [sweepRow], comments: [claimRecord(200)], prs: [sweepPr(prMinutesAgo)] });
+  world.tail.readouts.trees.set(AGENT_ORG.repo, ["src/a.ts", "src/follow-up.ts"]);
+  seedFiledRow(world, body);
+  return world;
+}
+/**
+ * The fake code host the claim runs on: the sweep rows (claimed, with the comments the claim record is read from), the asker's row with the Region it asks for, and the open pull requests. It RECORDS the writes
+ * the code host was asked for (`written`: the bodies of the comments posted on any row since), so a row write can be counted.
+ */
+function claimWorld({ sweeps, comments, prs = [], asker = ["agent-org:src/b.ts"] }: {
+  sweeps: ReturnType<typeof listed>[]; comments: { body: string; createdAt: string; author?: { login: string } }[]; prs?: ReturnType<typeof sweepPr>[]; asker?: string[];
+}) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = TRACKER;
+  world.rows.set(ASKER, fakeRow(world, ASKER, { title: "A row", body: plainBody(...asker) }));
+  for (const sweep of sweeps) {
+    world.rows.set(sweep.number, fakeRow(world, sweep.number, { body: sweep.body, labels: sweep.labels.map((label) => label.name),
+      comments: comments.map((comment, i) => ({ id: i + 1, body: comment.body, createdAt: comment.createdAt, author: comment.author?.login })) }));
+  }
+  // The sweep's pull request is the CODE repository's (`AGENT_ORG`): the claim reads its files there, and the sweep's own read lists the open pull requests of the world.
+  const codeRepoPulls = new Map<number, ReturnType<typeof pullOf>>();
+  for (const pr of prs) {
+    const pull = pullOf(pr);
+    world.pulls.set(pr.number, pull);
+    codeRepoPulls.set(pr.number, pull);
+  }
+  world.rules.otherRepos.set(AGENT_ORG.repo, codeRepoPulls);
+  const before = new Map([...world.rows].map(([number, row]) => [number, row.comments.length]));
+  substituteCodeHost(host);
+  const written = { get all(): string[] { return [...world.rows].flatMap(([number, row]) => row.comments.slice(before.get(number) ?? 0).map((comment) => comment.body)); } };
+  return { world, written };
 }
 
 test("(4) WIRING: `row-file` refuses the holder of a claimed sweep a follow-up into its area, with nothing created -- and files it for another session, and once the window overran", () => {

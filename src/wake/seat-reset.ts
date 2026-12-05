@@ -13,14 +13,6 @@ import { REVIEWER_DEAD_AFTER_TICKS, hasNoAgent, removeReviewCheckout, reviewerPa
 import { WAKEABLE, codeRepositoryOf, defaultGh, defaultRun } from "./exit-and-limits.ts";
 
 /**
- * THE RUNS OF A RETIRED SEAT'S CAUSES END WITH IT (agent-org#1392): one RESET line for each cause the seat owns that has a run in the
- * ledger. The ledger stays append-only, so the six deliveries that capped the cause are still there, read before the reset.
- */
-export function endSeatRuns(ledgerPath: string, session: string) {
-  for (const key of seatRunKeys(session, deliveryCounts(ledgerPath))) writeFileSync(ledgerPath, `${Date.now()}\t${RESET}\t${key}\n`, { flag: "a" });
-}
-
-/**
  * `absentTicks` counts complete listings that lacked it; `absentNoted` is the last thing written to the absences ledger about it, so a state that does not change writes one line and not one per tick. `duplicateNoted` is how many agentless duplicates the ledger last said it saw (#3482).
  */
 export type ReviewerInstance = {spawnedAt: number, absentTicks?: number, absentNoted?: string, duplicateNoted?: number};
@@ -28,50 +20,88 @@ export type ReviewerInstance = {spawnedAt: number, absentTicks?: number, absentN
 /** `listingIsComplete` moved to `./herdr-agents.ts` (#2747), which `claim-stall.ts` needs too; imported above and re-exported below. */
 
 /**
- * What one tick's listing does to a registered reviewer whose pull request is still open: its next registry entry
- * (`null` when it is dead and the key goes) and the line worth writing, or `null` when nothing changed that a
- * reader would want.
- *
- *  - LISTED: alive, and the count starts again -- presence is positive evidence even in a partial listing.
- *  - ABSENT FROM A PARTIAL LISTING: nothing learned. The count is HELD, not reset, so a listing that keeps
- *    failing cannot starve a real death of its ticks, and not advanced, so it cannot manufacture one.
- *  - ABSENT FROM A COMPLETE LISTING: one more tick, and dead at {@link REVIEWER_DEAD_AFTER_TICKS}.
- *
- * `listed` is presence WITH an agent. A workspace that holds none (`agentless`, #2534) is `listed: false`: it is absent as
- * far as the count goes, and the caller closes it when the count says dead, since its label is what blocks a respawn.
- */
-export function observeOpenReviewer(entry: ReviewerInstance, { listed, complete, agentless = false }: { listed: boolean; complete: boolean; agentless?: boolean; }): { entry: ReviewerInstance | null; event: string | null; absentTicks: number; } {
-  const { absentTicks = 0, absentNoted, ...kept } = entry;
-  if (listed) return { entry: kept, event: null, absentTicks: 0 };
-  const kind = agentless ? "agentless" : "absent";
-  if (!complete) {
-    const event = absentNoted === "unconfirmed" ? null : `${kind}-unconfirmed`;
-    return { entry: { ...kept, absentTicks, absentNoted: "unconfirmed" }, event, absentTicks };
-  }
-  const ticks = absentTicks + 1;
-  if (ticks >= REVIEWER_DEAD_AFTER_TICKS) return { entry: null, event: "cleared", absentTicks: ticks };
-  return { entry: { ...kept, absentTicks: ticks, absentNoted: `seen-${ticks}` }, event: `${kind}-seen`, absentTicks: ticks };
-}
-
-/**
- * The state of the pull request a reviewer instance reviews -- asked of ITS repository -- or `null`, saying so, when it could
- * not be read (the instance is then left running: an unreadable state is never "closed").
- */
-function reviewedPullRequestState(session: string, instance: { key: string; number: number; } | null, deps: { prState: (pr: number, key: string) => string | null; warn: (line: string) => void; }): string | null {
-  if (instance === null) return null;
-  const state = deps.prState(instance.number, instance.key);
-  if (state === null) {
-    deps.warn(`reviewer teardown: could not read PR ${subjectMention({ repoKey: instance.key, number: instance.number })}'s state -- leaving "${session}" running.`);
-  }
-  return state;
-}
-
-/**
  * The standing pane whose name has the SHAPE of an instance (`reviewer-1` reads as pull request 1's) and is not one. `reviewer-2` is
  * excluded by {@link reviewerInstance} itself (`RETIRED_REVIEWERS`); this one is not retired, so it is named HERE, where the sweep that
  * would otherwise end it is, and not in the attribution module whose "retired" is a claim about history.
  */
 const STANDING_REVIEWER_PANES = Object.freeze(["reviewer-1"]);
+
+/**
+ * MAY THIS WORKSPACE BE CLOSED NOW. A registered instance is left until it is between turns (`WAKEABLE`). A RESTORED one is left only while it
+ * reads as WORKING: the pane herdr restores sits at a prompt and reports neither idle nor done, so asking it to be "between turns" would leave
+ * exactly the pane this exists for. Its pull request is closed, so there is no review for it to be in the middle of.
+ */
+const mayBeEnded = (agent: { status: string; }, { restored }: { restored: boolean; }) => (restored ? agent.status !== "working" : WAKEABLE.includes(agent.status));
+
+/** {@link closeReviewer} without holding the loop (A11-379): the same listing, the same closes in the same order, the same warnings and answer, over an async runner. */
+export async function closeReviewerAsync(session: string, deps: { run: (args: string[]) => Promise<string>; warn: (line: string) => void; }): Promise<boolean> {
+  const ids = await workspaceIdsOfAsync(deps.run, session);
+  if (ids.length === 0) {
+    deps.warn(noWorkspaceWarning(session));
+    return false;
+  }
+  const failed: string[] = [];
+  for (const id of ids) if (!await closeWorkspaceAsync(session, id, deps)) failed.push(id);
+  if (ids.length > 1) deps.warn(manyWorkspacesWarning(session, ids, failed.length));
+  return failed.length === 0;
+}
+
+const noWorkspaceWarning = (session: string) => `reviewer teardown: "${session}" is finished but no workspace is listed under its label -- left running.`;
+
+const manyWorkspacesWarning = (session: string, ids: string[], failed: number) => `reviewer teardown: "${session}" held ${ids.length} workspaces (${ids.join(", ")}); ${ids.length - failed} closed.`;
+
+const closeWorkspaceArgs = (id: string) => ["--session", "org", "workspace", "close", id];
+
+const notClosedWarning = (session: string, id: string, err: unknown) => `reviewer teardown: "${session}" (${id}) could not be closed (${firstLine(err)}) -- retried next tick.`;
+
+/** {@link closeWorkspace} over an async runner. */
+async function closeWorkspaceAsync(session: string, id: string, deps: { run: (args: string[]) => Promise<string>; warn: (line: string) => void; }) {
+  try {
+    await deps.run(closeWorkspaceArgs(id));
+    return true;
+  } catch (err) {
+    deps.warn(notClosedWarning(session, id, err));
+    return false;
+  }
+}
+
+/**
+ * The reviewer teardown with its real dependencies, called by `work-tick` on every tick beside {@link tearDownSpares}
+ * and for the same reason: a merge produces no order, so a quiet gate is the tick a finished instance needs ending.
+ * Reports and never throws.
+ */
+export function tearDownReviewers(agents: { label: string; status: string; }[], ledgerPath: string, say: (line: string) => void = (line) => process.stderr.write(line)) {
+  try {
+    const paths = reviewerPathsFrom(ledgerPath);
+    const before = readReviewerRegistry(paths.registry);
+    if (Object.keys(before).length === 0 && restoredReviewers(agents, before).length === 0) return;
+    const appendTo = (path: string) => (line: object) => writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "a" });
+    const { ended, cleared, registry } = endFinishedReviewers(agents, { registry: before, now: Date.now(),
+      run: defaultRun, prState: pullRequestState, removeCheckout: (session, pr, key) => removeReviewCheckout({ session, pr, key }),
+      warn: (line) => say(`${line}\n`), record: appendTo(paths.endings), recordAbsence: appendTo(paths.absences),
+      endRuns: (session) => endSeatRuns(ledgerPath, session) });
+    writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
+    for (const session of ended) say(`ENDED ${session}: its pull request is no longer open\n`);
+    for (const session of cleared) say(`CLEARED ${session}: its pull request is open and it is gone from herdr -- the next tick starts a fresh one\n`);
+  } catch (err) {
+    say(`reviewer teardown FAILED (${firstLine(err)}): no reviewer instance was ended this tick.\n`);
+  }
+}
+
+/**
+ * `open`, `closed` (merged pulls are closed too) or `null` for anything GitHub would not say -- REST, so the
+ * per-tick lookup spends the CORE pool and not the GRAPHQL one the gate already leans on. A pull request of another
+ * repository is asked of THAT repository (`key`), and a key the declaration does not list is unreadable, not the primary's.
+ */
+function pullRequestState(pr: number, key: string = ""): string | null {
+  try {
+    const repo = codeRepositoryOf(key);
+    if (repo === null) return null;
+    return rows().pullStateWordOf({ repo, number: pr, run: defaultGh });
+  } catch {
+    return null;
+  }
+}
 
 /**
  * THE REVIEWER WORKSPACES ON THE LISTING THAT THE REGISTRY DOES NOT HOLD (#3458): the label of an instance shape, once each, minus the
@@ -82,47 +112,6 @@ const STANDING_REVIEWER_PANES = Object.freeze(["reviewer-1"]);
 export function restoredReviewers(agents: { label: string; }[], registry: Record<string, unknown>): string[] {
   const labels = new Set(agents.map((a) => a.label));
   return [...labels].filter((label) => !Object.hasOwn(registry, label) && !STANDING_REVIEWER_PANES.includes(label) && reviewerInstance(label) !== null);
-}
-
-/**
- * MAY THIS WORKSPACE BE CLOSED NOW. A registered instance is left until it is between turns (`WAKEABLE`). A RESTORED one is left only while it
- * reads as WORKING: the pane herdr restores sits at a prompt and reports neither idle nor done, so asking it to be "between turns" would leave
- * exactly the pane this exists for. Its pull request is closed, so there is no review for it to be in the middle of.
- */
-const mayBeEnded = (agent: { status: string; }, { restored }: { restored: boolean; }) => (restored ? agent.status !== "working" : WAKEABLE.includes(agent.status));
-
-/**
- * MAY THE WORKSPACES UNDER ONE LABEL ALL BE CLOSED NOW (#3482). A duplicate that holds no agent is not a reviewer in the middle of a
- * turn, and its `unknown` status would otherwise stop the instance whose OTHER workspace is idle from ever being ended; it counts only
- * when it is all there is, which is the lone agentless workspace {@link mayBeEnded} has always judged.
- */
-function holdersMayBeEnded(holders: { status: string; }[], { restored }: { restored: boolean; }) {
-  const withAgent = holders.filter((h) => !hasNoAgent(h));
-  return (withAgent.length > 0 ? withAgent : holders).every((h) => mayBeEnded(h, { restored }));
-}
-
-/**
- * END ONE FINISHED INSTANCE: its workspace, its checkout, then the ledger line -- in that order, and `false` with a warning at the first step that
- * would not. The registry's key is the CALLER's to drop on `true`, so a restored workspace (no key) and a registered one end the same way.
- */
-function endFinishedReviewer({ session, instance, state, restored }: { session: string; instance: { key: string; number: number; } | null; state: string; restored: boolean; }, agents: { label: string; status: string; }[], deps: {
-        now: number; run: (args: string[]) => string; removeCheckout: (session: string, pr: number, key: string) => string | null;
-        record: (line: object) => void; warn: (line: string) => void;
-    }): boolean {
-  const pr = instance === null ? null : instance.number;
-  const holders = agents.filter((a) => a.label === session);
-  const present = holders.length > 0;
-  if (present && !holdersMayBeEnded(holders, { restored })) return false;
-  if (present && !closeReviewer(session, deps)) return false;
-  const left = deps.removeCheckout(session, Number(pr), instance?.key ?? "");
-  if (left !== null) {
-    deps.warn(`reviewer teardown: "${session}" is finished but its checkout was not removed (${left}) -- retried next tick.`);
-    return false;
-  }
-  deps.record({ session, pr, state, at: new Date(deps.now).toISOString(),
-    workspace: present ? "closed" : "already gone", checkout: "removed" });
-  if (restored) deps.warn(`reviewer teardown: "${session}" was not registered -- herdr brought it back after an ending -- and PR #${pr} is ${state}.`);
-  return true;
 }
 
 /**
@@ -206,6 +195,46 @@ function reconcileOpenReviewer({ session, pr, agents, registry }: { session: str
 }
 
 /**
+ * Close EVERY workspace under one reviewer instance's label; `false`, with a warning, when none was found or any would not close.
+ * Two workspaces under one label (#3482: herdr listed `reviewer-3460` twice) are both the instance's: closing neither left the
+ * pull request's teardown "left running" on every tick for as long as they lived. Each close is tried even after one fails, so a
+ * retry has less to do, and the instance stays registered until all are gone.
+ */
+export function closeReviewer(session: string, deps: { run: (args: string[]) => string; warn: (line: string) => void; }) {
+  const ids = workspaceIdsOf(deps.run, session);
+  if (ids.length === 0) {
+    deps.warn(noWorkspaceWarning(session));
+    return false;
+  }
+  const failed = ids.filter((id) => !closeWorkspace(session, id, deps));
+  if (ids.length > 1) deps.warn(manyWorkspacesWarning(session, ids, failed.length));
+  return failed.length === 0;
+}
+
+/** One `workspace close`; `false`, with a warning, when it would not. */
+function closeWorkspace(session: string, id: string, deps: { run: (args: string[]) => string; warn: (line: string) => void; }) {
+  try {
+    deps.run(closeWorkspaceArgs(id));
+    return true;
+  } catch (err) {
+    deps.warn(notClosedWarning(session, id, err));
+    return false;
+  }
+}
+
+/**
+ * Write one absence observation to the ledger and to the tick's stderr. `agentless` says which of the two it was: a
+ * workspace that is not in the listing, or one that is and holds no agent (#2534).
+ */
+function noteAbsence({ session, pr, event, ticks, complete, agentless }: { session: string; pr: number; event: string; ticks: number; complete: boolean; agentless: boolean; }, deps: { now: number; warn: (line: string) => void; recordAbsence?: (line: object) => void; }) {
+  deps.recordAbsence?.({ session, pr, at: new Date(deps.now).toISOString(), event, absentTicks: ticks,
+    needed: REVIEWER_DEAD_AFTER_TICKS, listing: complete ? "complete" : "partial",
+    presence: agentless ? "workspace with no agent" : "absent from the listing" });
+  deps.warn(`reviewer teardown: "${session}" is registered for OPEN PR #${pr} and herdr's ${complete ? "complete" : "PARTIAL"} `
+    + `listing ${agentless ? "shows a workspace with NO AGENT in it" : "does not show it"} (${event}, ${ticks}/${REVIEWER_DEAD_AFTER_TICKS}).`);
+}
+
+/**
  * A workspace with NO AGENT under a label whose other workspace HOLDS one (#3482), written to the absences ledger ONCE, so the
  * duplicate is seen while the pull request is open and not only the day the teardown cannot end it. `duplicateNoted` on the registry
  * entry (the caller's copy) is what makes it once, and is dropped when the duplicate goes so a later one is reported again.
@@ -225,113 +254,84 @@ function noteDuplicates({ session, pr, holders }: { session: string; pr: number;
 }
 
 /**
- * Write one absence observation to the ledger and to the tick's stderr. `agentless` says which of the two it was: a
- * workspace that is not in the listing, or one that is and holds no agent (#2534).
+ * What one tick's listing does to a registered reviewer whose pull request is still open: its next registry entry
+ * (`null` when it is dead and the key goes) and the line worth writing, or `null` when nothing changed that a
+ * reader would want.
+ *
+ *  - LISTED: alive, and the count starts again -- presence is positive evidence even in a partial listing.
+ *  - ABSENT FROM A PARTIAL LISTING: nothing learned. The count is HELD, not reset, so a listing that keeps
+ *    failing cannot starve a real death of its ticks, and not advanced, so it cannot manufacture one.
+ *  - ABSENT FROM A COMPLETE LISTING: one more tick, and dead at {@link REVIEWER_DEAD_AFTER_TICKS}.
+ *
+ * `listed` is presence WITH an agent. A workspace that holds none (`agentless`, #2534) is `listed: false`: it is absent as
+ * far as the count goes, and the caller closes it when the count says dead, since its label is what blocks a respawn.
  */
-function noteAbsence({ session, pr, event, ticks, complete, agentless }: { session: string; pr: number; event: string; ticks: number; complete: boolean; agentless: boolean; }, deps: { now: number; warn: (line: string) => void; recordAbsence?: (line: object) => void; }) {
-  deps.recordAbsence?.({ session, pr, at: new Date(deps.now).toISOString(), event, absentTicks: ticks,
-    needed: REVIEWER_DEAD_AFTER_TICKS, listing: complete ? "complete" : "partial",
-    presence: agentless ? "workspace with no agent" : "absent from the listing" });
-  deps.warn(`reviewer teardown: "${session}" is registered for OPEN PR #${pr} and herdr's ${complete ? "complete" : "PARTIAL"} `
-    + `listing ${agentless ? "shows a workspace with NO AGENT in it" : "does not show it"} (${event}, ${ticks}/${REVIEWER_DEAD_AFTER_TICKS}).`);
+export function observeOpenReviewer(entry: ReviewerInstance, { listed, complete, agentless = false }: { listed: boolean; complete: boolean; agentless?: boolean; }): { entry: ReviewerInstance | null; event: string | null; absentTicks: number; } {
+  const { absentTicks = 0, absentNoted, ...kept } = entry;
+  if (listed) return { entry: kept, event: null, absentTicks: 0 };
+  const kind = agentless ? "agentless" : "absent";
+  if (!complete) {
+    const event = absentNoted === "unconfirmed" ? null : `${kind}-unconfirmed`;
+    return { entry: { ...kept, absentTicks, absentNoted: "unconfirmed" }, event, absentTicks };
+  }
+  const ticks = absentTicks + 1;
+  if (ticks >= REVIEWER_DEAD_AFTER_TICKS) return { entry: null, event: "cleared", absentTicks: ticks };
+  return { entry: { ...kept, absentTicks: ticks, absentNoted: `seen-${ticks}` }, event: `${kind}-seen`, absentTicks: ticks };
 }
 
 /**
- * Close EVERY workspace under one reviewer instance's label; `false`, with a warning, when none was found or any would not close.
- * Two workspaces under one label (#3482: herdr listed `reviewer-3460` twice) are both the instance's: closing neither left the
- * pull request's teardown "left running" on every tick for as long as they lived. Each close is tried even after one fails, so a
- * retry has less to do, and the instance stays registered until all are gone.
+ * The state of the pull request a reviewer instance reviews -- asked of ITS repository -- or `null`, saying so, when it could
+ * not be read (the instance is then left running: an unreadable state is never "closed").
  */
-export function closeReviewer(session: string, deps: { run: (args: string[]) => string; warn: (line: string) => void; }) {
-  const ids = workspaceIdsOf(deps.run, session);
-  if (ids.length === 0) {
-    deps.warn(noWorkspaceWarning(session));
-    return false;
+function reviewedPullRequestState(session: string, instance: { key: string; number: number; } | null, deps: { prState: (pr: number, key: string) => string | null; warn: (line: string) => void; }): string | null {
+  if (instance === null) return null;
+  const state = deps.prState(instance.number, instance.key);
+  if (state === null) {
+    deps.warn(`reviewer teardown: could not read PR ${subjectMention({ repoKey: instance.key, number: instance.number })}'s state -- leaving "${session}" running.`);
   }
-  const failed = ids.filter((id) => !closeWorkspace(session, id, deps));
-  if (ids.length > 1) deps.warn(manyWorkspacesWarning(session, ids, failed.length));
-  return failed.length === 0;
-}
-
-/** {@link closeReviewer} without holding the loop (A11-379): the same listing, the same closes in the same order, the same warnings and answer, over an async runner. */
-export async function closeReviewerAsync(session: string, deps: { run: (args: string[]) => Promise<string>; warn: (line: string) => void; }): Promise<boolean> {
-  const ids = await workspaceIdsOfAsync(deps.run, session);
-  if (ids.length === 0) {
-    deps.warn(noWorkspaceWarning(session));
-    return false;
-  }
-  const failed: string[] = [];
-  for (const id of ids) if (!await closeWorkspaceAsync(session, id, deps)) failed.push(id);
-  if (ids.length > 1) deps.warn(manyWorkspacesWarning(session, ids, failed.length));
-  return failed.length === 0;
-}
-
-const noWorkspaceWarning = (session: string) => `reviewer teardown: "${session}" is finished but no workspace is listed under its label -- left running.`;
-
-const manyWorkspacesWarning = (session: string, ids: string[], failed: number) => `reviewer teardown: "${session}" held ${ids.length} workspaces (${ids.join(", ")}); ${ids.length - failed} closed.`;
-
-const closeWorkspaceArgs = (id: string) => ["--session", "org", "workspace", "close", id];
-
-const notClosedWarning = (session: string, id: string, err: unknown) => `reviewer teardown: "${session}" (${id}) could not be closed (${firstLine(err)}) -- retried next tick.`;
-
-/** One `workspace close`; `false`, with a warning, when it would not. */
-function closeWorkspace(session: string, id: string, deps: { run: (args: string[]) => string; warn: (line: string) => void; }) {
-  try {
-    deps.run(closeWorkspaceArgs(id));
-    return true;
-  } catch (err) {
-    deps.warn(notClosedWarning(session, id, err));
-    return false;
-  }
-}
-
-/** {@link closeWorkspace} over an async runner. */
-async function closeWorkspaceAsync(session: string, id: string, deps: { run: (args: string[]) => Promise<string>; warn: (line: string) => void; }) {
-  try {
-    await deps.run(closeWorkspaceArgs(id));
-    return true;
-  } catch (err) {
-    deps.warn(notClosedWarning(session, id, err));
-    return false;
-  }
+  return state;
 }
 
 /**
- * `open`, `closed` (merged pulls are closed too) or `null` for anything GitHub would not say -- REST, so the
- * per-tick lookup spends the CORE pool and not the GRAPHQL one the gate already leans on. A pull request of another
- * repository is asked of THAT repository (`key`), and a key the declaration does not list is unreadable, not the primary's.
+ * END ONE FINISHED INSTANCE: its workspace, its checkout, then the ledger line -- in that order, and `false` with a warning at the first step that
+ * would not. The registry's key is the CALLER's to drop on `true`, so a restored workspace (no key) and a registered one end the same way.
  */
-function pullRequestState(pr: number, key: string = ""): string | null {
-  try {
-    const repo = codeRepositoryOf(key);
-    if (repo === null) return null;
-    return rows().pullStateWordOf({ repo, number: pr, run: defaultGh });
-  } catch {
-    return null;
+function endFinishedReviewer({ session, instance, state, restored }: { session: string; instance: { key: string; number: number; } | null; state: string; restored: boolean; }, agents: { label: string; status: string; }[], deps: {
+        now: number; run: (args: string[]) => string; removeCheckout: (session: string, pr: number, key: string) => string | null;
+        record: (line: object) => void; warn: (line: string) => void;
+    }): boolean {
+  const pr = instance === null ? null : instance.number;
+  const holders = agents.filter((a) => a.label === session);
+  const present = holders.length > 0;
+  if (present && !holdersMayBeEnded(holders, { restored })) return false;
+  if (present && !closeReviewer(session, deps)) return false;
+  const left = deps.removeCheckout(session, Number(pr), instance?.key ?? "");
+  if (left !== null) {
+    deps.warn(`reviewer teardown: "${session}" is finished but its checkout was not removed (${left}) -- retried next tick.`);
+    return false;
   }
+  deps.record({ session, pr, state, at: new Date(deps.now).toISOString(),
+    workspace: present ? "closed" : "already gone", checkout: "removed" });
+  if (restored) deps.warn(`reviewer teardown: "${session}" was not registered -- herdr brought it back after an ending -- and PR #${pr} is ${state}.`);
+  return true;
 }
 
 /**
- * The reviewer teardown with its real dependencies, called by `work-tick` on every tick beside {@link tearDownSpares}
- * and for the same reason: a merge produces no order, so a quiet gate is the tick a finished instance needs ending.
- * Reports and never throws.
+ * MAY THE WORKSPACES UNDER ONE LABEL ALL BE CLOSED NOW (#3482). A duplicate that holds no agent is not a reviewer in the middle of a
+ * turn, and its `unknown` status would otherwise stop the instance whose OTHER workspace is idle from ever being ended; it counts only
+ * when it is all there is, which is the lone agentless workspace {@link mayBeEnded} has always judged.
  */
-export function tearDownReviewers(agents: { label: string; status: string; }[], ledgerPath: string, say: (line: string) => void = (line) => process.stderr.write(line)) {
-  try {
-    const paths = reviewerPathsFrom(ledgerPath);
-    const before = readReviewerRegistry(paths.registry);
-    if (Object.keys(before).length === 0 && restoredReviewers(agents, before).length === 0) return;
-    const appendTo = (path: string) => (line: object) => writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "a" });
-    const { ended, cleared, registry } = endFinishedReviewers(agents, { registry: before, now: Date.now(),
-      run: defaultRun, prState: pullRequestState, removeCheckout: (session, pr, key) => removeReviewCheckout({ session, pr, key }),
-      warn: (line) => say(`${line}\n`), record: appendTo(paths.endings), recordAbsence: appendTo(paths.absences),
-      endRuns: (session) => endSeatRuns(ledgerPath, session) });
-    writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
-    for (const session of ended) say(`ENDED ${session}: its pull request is no longer open\n`);
-    for (const session of cleared) say(`CLEARED ${session}: its pull request is open and it is gone from herdr -- the next tick starts a fresh one\n`);
-  } catch (err) {
-    say(`reviewer teardown FAILED (${firstLine(err)}): no reviewer instance was ended this tick.\n`);
-  }
+function holdersMayBeEnded(holders: { status: string; }[], { restored }: { restored: boolean; }) {
+  const withAgent = holders.filter((h) => !hasNoAgent(h));
+  return (withAgent.length > 0 ? withAgent : holders).every((h) => mayBeEnded(h, { restored }));
+}
+
+/**
+ * THE RUNS OF A RETIRED SEAT'S CAUSES END WITH IT (agent-org#1392): one RESET line for each cause the seat owns that has a run in the
+ * ledger. The ledger stays append-only, so the six deliveries that capped the cause are still there, read before the reset.
+ */
+export function endSeatRuns(ledgerPath: string, session: string) {
+  for (const key of seatRunKeys(session, deliveryCounts(ledgerPath))) writeFileSync(ledgerPath, `${Date.now()}\t${RESET}\t${key}\n`, { flag: "a" });
 }
 
 /**
@@ -366,7 +366,6 @@ export function parseOrders(text: string): { session: string; causeKey: string; 
   });
 }
 
-// ---------------------------------------------------------------------------------------------------
 // HANDOFFS -- THE ORDERS AN AUTHOR WROTE AND `prompt-session.ts` COULD NOT DELIVER.
 //
 // EVERY ORDER ABOVE THIS LINE IS DERIVED; EVERY ORDER BELOW IT IS AUTHORED, AND THE DIFFERENCE DECIDES
@@ -425,55 +424,6 @@ export function ledgerPathFrom(argv: string[]): string {
 }
 
 /**
- * THE IDENTITY OF AN AUTHORED ORDER, and it is deliberately NOT a `causeKey`.
- *
- * A causeKey is derived from GitHub so that an unchanged world produces an unchanged key and the ledger
- * can stay quiet. Nothing about an author's prompt is in GitHub, so there is nothing to derive it from
- * but the order itself: the TARGET and the TEXT. Two calls that would send the same words to the same
- * session are the same order -- an author who ran the command twice because the first printed a refusal
- * leaves one queued order, not two -- and anything else about it differs.
- *
- * DELIVERY IS THE END OF IT, WHICH IS WHY THIS NEEDS NO TTL, NO RUN AND NO `MAX_DELIVERIES`. Those exist
- * because a derived cause stays true after it has been answered and must be re-offered, then eventually
- * capped. An authored order is answered by being delivered once; the queue drops it, and no mechanism has
- * to decide when it stopped being true.
- */
-export function handoffId(session: string, prompt: string): string {
-  return `handoff/${session}/${createHash("sha256").update(prompt).digest("hex").slice(0, 8)}`;
-}
-
-/**
- * DID THE SENDER DECLARE THAT THIS ORDER ASKS FOR AN ANSWER (#2222)?
- *
- * ONLY A LITERAL `true` COUNTS, and an order with no field -- one written before the flag existed, or by a
- * sender that never adopted it -- is FYI. That default is the row's own ruling: refusing an undeclared
- * order would block every sender until all of them had adopted the flag, which is how a protocol change
- * strands the queue it was meant to fix. The default is stated to the reader ({@link decisionHeader}) so
- * it is never a silent one.
- */
-export function declaresDecision(order: unknown): boolean {
-  return (order as any)?.decision === true;
-}
-
-/**
- * A DELIVERY IS A LINE OF ITS OWN, NEVER THE ABSENCE OF ONE. See {@link dropHandoffs}.
- *  @returns the id this line retires, or `null` if it queues one
- */
-export function deliveredId(entry: unknown): string | null {
-  const id = (entry as any)?.delivered;
-  return typeof id === "string" ? id : null;
-}
-
-/**
- * A DROP IS A LINE OF ITS OWN TOO, AND IT IS NOT A DELIVERY (#2459). See {@link recordDrop}.
- *  @returns the id this line retires as DROPPED, or `null`
- */
-function droppedId(entry: unknown): string | null {
-  const id = (entry as any)?.dropped;
-  return typeof id === "string" ? id : null;
-}
-
-/**
  * Every order still waiting in the queue: the file REPLAYED IN ORDER, not filtered.
  *
  * THE FILE IS A LOG AND THIS IS ITS FOLD, which is what lets {@link dropHandoffs} append instead of
@@ -526,6 +476,37 @@ export function readHandoffs(path: string, read: (p: any, enc: any) => any = rea
 }
 
 /**
+ * A DROP IS A LINE OF ITS OWN TOO, AND IT IS NOT A DELIVERY (#2459). See {@link recordDrop}.
+ *  @returns the id this line retires as DROPPED, or `null`
+ */
+function droppedId(entry: unknown): string | null {
+  const id = (entry as any)?.dropped;
+  return typeof id === "string" ? id : null;
+}
+
+/**
+ * A DELIVERY IS A LINE OF ITS OWN, NEVER THE ABSENCE OF ONE. See {@link dropHandoffs}.
+ *  @returns the id this line retires, or `null` if it queues one
+ */
+export function deliveredId(entry: unknown): string | null {
+  const id = (entry as any)?.delivered;
+  return typeof id === "string" ? id : null;
+}
+
+/**
+ * DID THE SENDER DECLARE THAT THIS ORDER ASKS FOR AN ANSWER (#2222)?
+ *
+ * ONLY A LITERAL `true` COUNTS, and an order with no field -- one written before the flag existed, or by a
+ * sender that never adopted it -- is FYI. That default is the row's own ruling: refusing an undeclared
+ * order would block every sender until all of them had adopted the flag, which is how a protocol change
+ * strands the queue it was meant to fix. The default is stated to the reader ({@link decisionHeader}) so
+ * it is never a silent one.
+ */
+export function declaresDecision(order: unknown): boolean {
+  return (order as any)?.decision === true;
+}
+
+/**
  * Leave an order for the next tick to deliver. Returns the entry, so the caller can name it to its user.
  *
  * APPEND, NEVER READ-MODIFY-WRITE, because the writers are authors' terminals and there is no lock: a
@@ -551,6 +532,24 @@ export function queueHandoff(path: string, { session, prompt, decision = false, 
   mkdir(dirname(path), { recursive: true });
   write(path, `${JSON.stringify(entry)}\n`, { flag: "a" });
   return entry;
+}
+
+/**
+ * THE IDENTITY OF AN AUTHORED ORDER, and it is deliberately NOT a `causeKey`.
+ *
+ * A causeKey is derived from GitHub so that an unchanged world produces an unchanged key and the ledger
+ * can stay quiet. Nothing about an author's prompt is in GitHub, so there is nothing to derive it from
+ * but the order itself: the TARGET and the TEXT. Two calls that would send the same words to the same
+ * session are the same order -- an author who ran the command twice because the first printed a refusal
+ * leaves one queued order, not two -- and anything else about it differs.
+ *
+ * DELIVERY IS THE END OF IT, WHICH IS WHY THIS NEEDS NO TTL, NO RUN AND NO `MAX_DELIVERIES`. Those exist
+ * because a derived cause stays true after it has been answered and must be re-offered, then eventually
+ * capped. An authored order is answered by being delivered once; the queue drops it, and no mechanism has
+ * to decide when it stopped being true.
+ */
+export function handoffId(session: string, prompt: string): string {
+  return `handoff/${session}/${createHash("sha256").update(prompt).digest("hex").slice(0, 8)}`;
 }
 
 /**
@@ -659,30 +658,6 @@ export function isLeadSeat(label: string, path: string | URL = SESSIONS_FILE) {
 export const JUDGMENT_TTL_MS = 2 * 60 * 60 * 1000;
 
 /**
- * The causeKey out of what follows a ledger line's timestamp, WHATEVER ELSE THE LINE CARRIES (#2226).
- *
- * A line is `<epochMs>\t<causeKey>[\t<recipient>]`, or `<epochMs>\tRESET\t<causeKey>`,
- * `<epochMs>\tESCALATED\t<causeKey>` or `<epochMs>\tVOIDED\t<causeKey>\t<deliveredAt>` (the three markers). The recipient is
- * evidence and never identity: a reader that took everything after the first tab as the key would count
- * `k\tworker-judge` and `k\tworker-tooling` as two causes, and the dedupe this ledger exists for would go.
- */
-export function ledgerKeyOf(rest: string): string {
-  const fields = rest.split("\t");
-  return fields[0] === RESET || fields[0] === ESCALATED || fields[0] === VOIDED ? fields.slice(0, 2).join("\t") : fields[0];
-}
-
-/**
- * Does this delivery begin a new run -- i.e. was nobody told for longer than `RUN_IDLE_RESET_MS`?
- *
- * Extracted from `deliveryCounts`, which reached `complexity` 16 with it inline. An undated line (no
- * timestamp) can never start a run: unknown age is not evidence of silence.
- */
-function startsNewRun(at: number, previous: number | undefined) {
-  if (!Number.isFinite(at) || previous === undefined) return false;
-  return at - previous > RUN_IDLE_RESET_MS;
-}
-
-/**
  * How many times each causeKey has been delivered IN ITS CURRENT RUN -- since the last `RESET`, which
  * `endedRuns` writes when a cause stops being emitted. See that function for why a run, and not a time
  * window, is the unit.
@@ -715,6 +690,30 @@ export function deliveryCounts(path: string, read: (p: any, enc: any) => any = r
     if (Number.isFinite(at)) lastAt.set(key, at);
   }
   return counts;
+}
+
+/**
+ * Does this delivery begin a new run -- i.e. was nobody told for longer than `RUN_IDLE_RESET_MS`?
+ *
+ * Extracted from `deliveryCounts`, which reached `complexity` 16 with it inline. An undated line (no
+ * timestamp) can never start a run: unknown age is not evidence of silence.
+ */
+function startsNewRun(at: number, previous: number | undefined) {
+  if (!Number.isFinite(at) || previous === undefined) return false;
+  return at - previous > RUN_IDLE_RESET_MS;
+}
+
+/**
+ * The causeKey out of what follows a ledger line's timestamp, WHATEVER ELSE THE LINE CARRIES (#2226).
+ *
+ * A line is `<epochMs>\t<causeKey>[\t<recipient>]`, or `<epochMs>\tRESET\t<causeKey>`,
+ * `<epochMs>\tESCALATED\t<causeKey>` or `<epochMs>\tVOIDED\t<causeKey>\t<deliveredAt>` (the three markers). The recipient is
+ * evidence and never identity: a reader that took everything after the first tab as the key would count
+ * `k\tworker-judge` and `k\tworker-tooling` as two causes, and the dedupe this ledger exists for would go.
+ */
+export function ledgerKeyOf(rest: string): string {
+  const fields = rest.split("\t");
+  return fields[0] === RESET || fields[0] === ESCALATED || fields[0] === VOIDED ? fields.slice(0, 2).join("\t") : fields[0];
 }
 
 /**

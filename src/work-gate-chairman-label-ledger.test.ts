@@ -35,6 +35,21 @@ const noGh = (): string => {
 };
 afterEach(() => forgetActivation());
 
+function withDir<T>(body: (dir: string) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "work-gate-chairman-label-ledger-"));
+  const write = process.stderr.write.bind(process.stderr);
+  process.stderr.write = (() => true) as typeof process.stderr.write; // the gate says IGNORED on stderr every tick, and that is not what is under test
+  try { return body(dir); } finally { process.stderr.write = write; rmSync(dir, { recursive: true, force: true }); }
+}
+
+/** One tick through the real path: the hierarchy read and recorded, then the orders `decide` makes of it. */
+function tick(rows: Row[], { dir, run, minutes }: { dir: string; run: (n: number) => string; minutes: number }) {
+  holdHistory(rows, run);
+  const hierarchy = offerHierarchyNow(rows, rows, { run: noGh, stateDir: dir, now: T0 + minutes * MIN });
+  const orders = decide({ prs: [], readyRows: rows, engineerStarts: [], projectDeclaration: DECLARATION, shareLog: () => {}, offerHierarchy: hierarchy } as Parameters<typeof decide>[0]);
+  return { hierarchy, ignoredOrders: orders.filter((order) => order.causeKey.startsWith("ceo/chairman-label-ignored/")) };
+}
+
 /** The fake code host whose world holds each row's label history as `who` gives it; a `who` that throws is a history the code host cannot read. */
 function holdHistory(rows: Row[], who: (n: number) => string): void {
   const host = createFakeCodeHost();
@@ -49,21 +64,6 @@ function holdHistory(rows: Row[], who: (n: number) => string): void {
     }
   }
   substituteCodeHost(host);
-}
-
-function withDir<T>(body: (dir: string) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "work-gate-chairman-label-ledger-"));
-  const write = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (() => true) as typeof process.stderr.write; // the gate says IGNORED on stderr every tick, and that is not what is under test
-  try { return body(dir); } finally { process.stderr.write = write; rmSync(dir, { recursive: true, force: true }); }
-}
-
-/** One tick through the real path: the hierarchy read and recorded, then the orders `decide` makes of it. */
-function tick(rows: Row[], { dir, run, minutes }: { dir: string; run: (n: number) => string; minutes: number }) {
-  holdHistory(rows, run);
-  const hierarchy = offerHierarchyNow(rows, rows, { run: noGh, stateDir: dir, now: T0 + minutes * MIN });
-  const orders = decide({ prs: [], readyRows: rows, engineerStarts: [], projectDeclaration: DECLARATION, shareLog: () => {}, offerHierarchy: hierarchy } as Parameters<typeof decide>[0]);
-  return { hierarchy, ignoredOrders: orders.filter((order) => order.causeKey.startsWith("ceo/chairman-label-ignored/")) };
 }
 
 const entriesIn = (dir: string) => existsSync(join(dir, FAILURE_LEDGER_FILE)) ? parseFailureLedger(readFileSync(join(dir, FAILURE_LEDGER_FILE), "utf8")) : [];

@@ -37,16 +37,6 @@ const PARTIAL = panes("reviewer-2454"); // the listing #spawnableReviewer's refu
 type Line = Record<string, unknown>;
 type Registry = Record<string, { spawnedAt: number; absentTicks?: number; absentNoted?: string }>;
 
-/** One teardown pass over an OPEN pull request, with the seams recorded; returns the registry to feed the next tick. */
-function pass(agents: { label: string; status: string }[], registry: Registry, seams: { lines: Line[]; warns: string[]; run?: (args: string[]) => string }) {
-  return endFinishedReviewers(agents, {
-    registry, now: T0, run: seams.run ?? (() => ""), prState: () => "open",
-    removeCheckout: () => { throw new Error("an OPEN pull request's checkout must never be removed"); },
-    record: () => { throw new Error("no ENDING is recorded for an instance whose pull request is open"); },
-    recordAbsence: (line: object) => { seams.lines.push(line as Line); }, warn: (line: string) => seams.warns.push(line),
-  });
-}
-
 /** `ticks` passes over `agents`, each fed the last one's registry. */
 function passes(ticks: number, agents: { label: string; status: string }[], start: Registry, run?: (args: string[]) => string) {
   const seams = { lines: [] as Line[], warns: [] as string[], run };
@@ -58,6 +48,16 @@ function passes(ticks: number, agents: { label: string; status: string }[], star
     cleared.push(got.cleared);
   }
   return { registry, cleared, lines: seams.lines, warns: seams.warns };
+}
+
+/** One teardown pass over an OPEN pull request, with the seams recorded; returns the registry to feed the next tick. */
+function pass(agents: { label: string; status: string }[], registry: Registry, seams: { lines: Line[]; warns: string[]; run?: (args: string[]) => string }) {
+  return endFinishedReviewers(agents, {
+    registry, now: T0, run: seams.run ?? (() => ""), prState: () => "open",
+    removeCheckout: () => { throw new Error("an OPEN pull request's checkout must never be removed"); },
+    record: () => { throw new Error("no ENDING is recorded for an instance whose pull request is open"); },
+    recordAbsence: (line: object) => { seams.lines.push(line as Line); }, warn: (line: string) => seams.warns.push(line),
+  });
 }
 
 test("#2465 (a) a COMPLETE listing that keeps lacking the instance CLEARS it, and the next start is allowed", () => {

@@ -40,6 +40,12 @@ function declaration(contents: unknown): string {
   return path;
 }
 
+const CLOSED = { 2701: { state: "closed", closed_at: CLOSED_AT, html_url: `https://github.com/${TRACKER}/issues/2701` } };
+const OPEN = { 2701: { state: "open", closed_at: null, html_url: `https://github.com/${TRACKER}/issues/2701` } };
+
+/** @param {Parameters<typeof observeMilestones>[0]["milestones"]} milestones @param {ReturnType<typeof readers>} fixture @param {Set<string>} seen */
+const observe = (milestones: Parameters<typeof observeMilestones>[0]["milestones"], fixture: ReturnType<typeof readers>, seen: Set<string>) => observeMilestones({ milestones, readers: fixture, seen, defaultRepo: TRACKER });
+
 /**
  * The three REST reads as fixtures, keyed the way a caller asks. A key that is not in the table THROWS, which is how a condition that cannot be read is made.
  * @param {{ issues?: Record<number, Record<string, any>>, pulls?: Record<number, Record<string, any>>, releases?: Record<string, any>[] }} [world]
@@ -67,12 +73,6 @@ function readers({ issues = {}, pulls = {}, releases = [] }: { issues?: Record<n
     },
   };
 }
-
-const CLOSED = { 2701: { state: "closed", closed_at: CLOSED_AT, html_url: `https://github.com/${TRACKER}/issues/2701` } };
-const OPEN = { 2701: { state: "open", closed_at: null, html_url: `https://github.com/${TRACKER}/issues/2701` } };
-
-/** @param {Parameters<typeof observeMilestones>[0]["milestones"]} milestones @param {ReturnType<typeof readers>} fixture @param {Set<string>} seen */
-const observe = (milestones: Parameters<typeof observeMilestones>[0]["milestones"], fixture: ReturnType<typeof readers>, seen: Set<string>) => observeMilestones({ milestones, readers: fixture, seen, defaultRepo: TRACKER });
 
 describe("a declared moment whose condition holds is told once, with its sentence (done-when 1, acceptance 1 to 3)", () => {
   test("(1) a closed row yields ONE event, carrying the `what` sentence, the moment it closed and the row's link", async () => {

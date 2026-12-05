@@ -54,19 +54,6 @@ export const a11ign = (fields: Partial<ClaudePlugin> = {}): ClaudePlugin => clau
 const NO_PROJECT: MessagingState = { provider: null, why: "this machine declares no project" };
 
 
-/**
- * The answer of `/api/plugins` for a host, the doctor checks of each plugin by name, the Claude plugins the host lists, and what the project says of messaging, with when the checks finished
- * (just now, unless a check says otherwise) and whether they are running again.
- */
-export function answerOf({ host = BOARD_HOST, checks = {}, claude = NO_CLAUDE, note = null, messaging = NO_PROJECT, refused = [], checkedAt = new Date().toISOString(), checking = false, platform = "linux" }: Readonly<{
-  host?: unknown; checks?: Readonly<Record<string, readonly PluginCheck[]>>; claude?: ClaudePlugins; note?: string | null; messaging?: MessagingState; refused?: readonly Readonly<{ plugin: string; why: string }>[];
-  checkedAt?: string | null; checking?: boolean; platform?: string;
-}> = {}): PluginsAnswer {
-  const catalog = defaultCatalog();
-  const health = pluginHealth({ catalog: { ...catalog, refusals: [...catalog.refusals, ...refused] }, providers: resolveProviders(host, catalog), messaging, load: { loaded: [], unbuilt: [], refusals: [] }, checks, version: "v0.289.0", platform });
-  return { ...health, claude, attention: attentionOf(health, claude), note, bases: { "host.json": "base-1", "project.json": "base-p1" }, checkedAt, checking };
-}
-
 /** A failing doctor check, as a plugin reports one. */
 export const failing = (name: string, detail: string, fix: string): PluginCheck => ({ name, ok: false, detail, fix });
 
@@ -94,6 +81,19 @@ export type PluginsStand = {
 
 export const standOf = (fields: Partial<PluginsStand> = {}): PluginsStand => ({ answer: () => answerOf(), base: "base-1", ...fields });
 
+/**
+ * The answer of `/api/plugins` for a host, the doctor checks of each plugin by name, the Claude plugins the host lists, and what the project says of messaging, with when the checks finished
+ * (just now, unless a check says otherwise) and whether they are running again.
+ */
+export function answerOf({ host = BOARD_HOST, checks = {}, claude = NO_CLAUDE, note = null, messaging = NO_PROJECT, refused = [], checkedAt = new Date().toISOString(), checking = false, platform = "linux" }: Readonly<{
+  host?: unknown; checks?: Readonly<Record<string, readonly PluginCheck[]>>; claude?: ClaudePlugins; note?: string | null; messaging?: MessagingState; refused?: readonly Readonly<{ plugin: string; why: string }>[];
+  checkedAt?: string | null; checking?: boolean; platform?: string;
+}> = {}): PluginsAnswer {
+  const catalog = defaultCatalog();
+  const health = pluginHealth({ catalog: { ...catalog, refusals: [...catalog.refusals, ...refused] }, providers: resolveProviders(host, catalog), messaging, load: { loaded: [], unbuilt: [], refusals: [] }, checks, version: "v0.289.0", platform });
+  return { ...health, claude, attention: attentionOf(health, claude), note, bases: { "host.json": "base-1", "project.json": "base-p1" }, checkedAt, checking };
+}
+
 const IN_FORCE = "in force after the board restarts: ticket:serve and ticket:ui.";
 const PAST: Readonly<Record<ActionBody["action"], string>> = { install: "installed", enable: "enabled", disable: "disabled", uninstall: "uninstalled" };
 
@@ -101,22 +101,6 @@ const isFailure = (value: unknown): value is Failure => typeof value === "object
 
 /** A read of the plugins: the page's own, and the one that asks the instance to run the checks again (`?check`, A11-270), which a hold holds alike. */
 const PLUGINS_READ = /\/api\/plugins(\?check)?$/;
-
-/** The answer the instance gives to an action: what `runAction` decides, without writing a file. A stale `base` is the conflict, an unconfirmed uninstall or replacing install is refused, and so is a control the plan refuses. */
-export function answerAction(state: PluginsStand, body: ActionBody): PluginActionDone | Failure {
-  const own = state.action?.(body);
-  if (own !== undefined) return own;
-  const refusal = (error: string): Failure => ({ status: 400, error });
-  const answer = state.answer();
-  const plugin = answer.concerns.flatMap((concern) => concern.plugins).find(({ name }) => name === body.name);
-  if (plugin === undefined) return refusal(`no plugin is named ${body.name}: \`agent-org plugin list\` shows the plugins`);
-  const refused = plugin.controls.refused[body.action as keyof typeof plugin.controls.refused];
-  if (refused !== undefined) return refusal(refused);
-  const asks = body.action === "uninstall" || (body.action === "install" && plugin.controls.confirm.install !== undefined);
-  if (asks && body.confirmed !== true) return refusal(`${body.action} ${body.name} needs the person's confirmation first: ask again with it`);
-  if (body.base !== state.base) return refusal(CONFLICT_SENTENCE);
-  return { said: `${PAST[body.action]} ${body.name}`, changed: true, inForce: [IN_FORCE], backup: "/home/agents/.agent-org/host.json.bak" };
-}
 
 const reply = (body: unknown, status = 200): { status: number; body: string } => ({ status, body: JSON.stringify(body) });
 /** A failure is answered with its sentence, and with the last answer the proxy kept when it names one. */
@@ -127,19 +111,6 @@ const read = (state: PluginsStand): PluginsAnswer => {
   const answer = state.answer();
   return { ...answer, bases: { ...answer.bases, "host.json": state.base } };
 };
-
-/** The answer to a plugins call (`GET /api/plugins`, `POST /api/plugins/action`, and the queue when it fails), or null for a route this stand-in does not know. */
-export function answerPlugins(state: PluginsStand, path: string, request: Readonly<{ method: string; body?: unknown }>): { status: number; body: string } | null {
-  const route = /(\/api\/[^?]+)/.exec(path)?.[1];
-  if (request.method === "GET" && route === "/api/queue" && state.queueFails !== undefined) return answered(state.queueFails);
-  if (request.method === "GET" && route === "/api/plugins") return state.fails === undefined ? reply(read(state)) : answered(state.fails);
-  if (request.method === "POST" && route === "/api/plugins/action") return answered(answerAction(state, request.body as ActionBody));
-  if (request.method === "POST" && route === "/api/plugins/secret") {
-    const body = request.body as SecretBody;
-    return answered(state.secret?.(body) ?? { said: `stored ${body.setting} of ${body.name}`, inForce: [], backup: null, checks: [], checkedAt: new Date().toISOString() });
-  }
-  return null;
-}
 
 /**
  * A `fetch` for the component checks: the plugins routes from `state`, the Settings routes (`/api/settings` and its preview, save and restore) from `settings`, and every other route from the shell's
@@ -162,6 +133,35 @@ export function pluginsFetch(stand: Stand, state: PluginsStand, settings: Settin
     return /\/api\/settings(\/|\?|$)/.test(path) ? settled(input, init) : inner(input, init);
   };
   return Object.assign(serve as Fetch, { paths, requests });
+}
+
+/** The answer to a plugins call (`GET /api/plugins`, `POST /api/plugins/action`, and the queue when it fails), or null for a route this stand-in does not know. */
+export function answerPlugins(state: PluginsStand, path: string, request: Readonly<{ method: string; body?: unknown }>): { status: number; body: string } | null {
+  const route = /(\/api\/[^?]+)/.exec(path)?.[1];
+  if (request.method === "GET" && route === "/api/queue" && state.queueFails !== undefined) return answered(state.queueFails);
+  if (request.method === "GET" && route === "/api/plugins") return state.fails === undefined ? reply(read(state)) : answered(state.fails);
+  if (request.method === "POST" && route === "/api/plugins/action") return answered(answerAction(state, request.body as ActionBody));
+  if (request.method === "POST" && route === "/api/plugins/secret") {
+    const body = request.body as SecretBody;
+    return answered(state.secret?.(body) ?? { said: `stored ${body.setting} of ${body.name}`, inForce: [], backup: null, checks: [], checkedAt: new Date().toISOString() });
+  }
+  return null;
+}
+
+/** The answer the instance gives to an action: what `runAction` decides, without writing a file. A stale `base` is the conflict, an unconfirmed uninstall or replacing install is refused, and so is a control the plan refuses. */
+export function answerAction(state: PluginsStand, body: ActionBody): PluginActionDone | Failure {
+  const own = state.action?.(body);
+  if (own !== undefined) return own;
+  const refusal = (error: string): Failure => ({ status: 400, error });
+  const answer = state.answer();
+  const plugin = answer.concerns.flatMap((concern) => concern.plugins).find(({ name }) => name === body.name);
+  if (plugin === undefined) return refusal(`no plugin is named ${body.name}: \`agent-org plugin list\` shows the plugins`);
+  const refused = plugin.controls.refused[body.action as keyof typeof plugin.controls.refused];
+  if (refused !== undefined) return refusal(refused);
+  const asks = body.action === "uninstall" || (body.action === "install" && plugin.controls.confirm.install !== undefined);
+  if (asks && body.confirmed !== true) return refusal(`${body.action} ${body.name} needs the person's confirmation first: ask again with it`);
+  if (body.base !== state.base) return refusal(CONFLICT_SENTENCE);
+  return { said: `${PAST[body.action]} ${body.name}`, changed: true, inForce: [IN_FORCE], backup: "/home/agents/.agent-org/host.json.bak" };
 }
 
 /** Answers the plugins calls of a Playwright context from `state`, ahead of the shell's stand-in and the Settings stand-in, and records the requests. */

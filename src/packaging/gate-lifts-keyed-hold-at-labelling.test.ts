@@ -43,18 +43,6 @@ type Issue = { state: "open" | "closed"; merged_at: string | null; closed_at: st
 const MERGED: Issue = { state: "closed", merged_at: ISO(MERGED_AT), closed_at: ISO(MERGED_AT) };
 const OPENED: Issue = { state: "open", merged_at: null, closed_at: null };
 
-/** A `gh` that answers `repos/<owner>/<repo>/issues/<n>` from `issues` and refuses anything else, as an unreadable reference. */
-function fakeRun(issues: Record<string, Issue>) {
-  const reads: string[] = [];
-  const run = (args: string[]) => {
-    reads.push(args[1]);
-    const issue = issues[String(args[1]).replace(/^repos\//, "")];
-    if (!issue) throw new Error(`refused: ${args[1]}`);
-    return JSON.stringify({ ...issue, updated_at: ISO(MERGED_AT), labels: [] });
-  };
-  return { run, reads };
-}
-
 /**
  * One tick of `orgHealthNow`, with `release` recording what it was asked to release and answering `ok`. `keyed` is the declared repositories' open pull requests, which the gate hands
  * over as `keyedPrsRead` and never inside `prsRead`, the first repository's own list (work-gate.ts `pullRequestsOfOthers`).
@@ -74,6 +62,18 @@ function tick({ prs = [], keyed = [] }: { prs?: Record<string, unknown>[]; keyed
   return { asked, reads, orders: orders as { session: string; subject: string }[] };
 }
 
+/** A `gh` that answers `repos/<owner>/<repo>/issues/<n>` from `issues` and refuses anything else, as an unreadable reference. */
+function fakeRun(issues: Record<string, Issue>) {
+  const reads: string[] = [];
+  const run = (args: string[]) => {
+    reads.push(args[1]);
+    const issue = issues[String(args[1]).replace(/^repos\//, "")];
+    if (!issue) throw new Error(`refused: ${args[1]}`);
+    return JSON.stringify({ ...issue, updated_at: ISO(MERGED_AT), labels: [] });
+  };
+  return { run, reads };
+}
+
 const staleOrders = <T extends { subject: string }>(orders: T[]) => orders.filter((o) => o.subject.startsWith("stale-wait"));
 const FULL = `${REPO}#${BLOCKER}`;
 const LIFTED: Release[] = [{ number: HELD, session: "worker-4175", repoKey: KEY }];
@@ -82,7 +82,7 @@ test("the host declares the key the cases use (positive control for every keyed 
   assert.ok(homeProjectDeclaration().code.some((entry) => entry.key === KEY), `the host's declaration has no \`${KEY}\` code key; the Acceptance sets AGENT_ORG_HOST`);
 });
 
-// --- the failing case, and its positive control ---------------------------------------------------------------------------------
+// --- the failing case, and its positive control
 
 test("THE INCIDENT: a keyed PR labelled AFTER its blocker merged is lifted by the next tick, with its key", () => {
   const holdAfterMerge = keyedPr(["hold:worker-4175"], [`merged ${FULL}`], { heldAt: MERGED_AT + 17_000 });
@@ -102,7 +102,7 @@ test("the bare spelling on a keyed PR names the PR's own repository, and is lift
   assert.deepEqual(tick({ keyed: [bare] }, { [`${REPO}/issues/${BLOCKER}`]: MERGED }).asked, LIFTED);
 });
 
-// --- negative controls, each silent -----------------------------------------------------------------------------------------------
+// --- negative controls, each silent
 
 const NEGATIVES: { name: string; pr: Record<string, unknown>; issues: Record<string, Issue> }[] = [
   { name: "the blocker is still open", pr: keyedPr(["hold:worker-4175"], [`merged ${FULL}`], { heldAt: MERGED_AT }), issues: { [`${REPO}/issues/${BLOCKER}`]: OPENED } },
@@ -121,7 +121,7 @@ for (const { name, pr, issues } of NEGATIVES) {
   });
 }
 
-// --- the release is aimed at the PR's repository ----------------------------------------------------------------------------------
+// --- the release is aimed at the PR's repository
 
 test("the lift calls `release` with the item's `repoKey`, and a first-repository PR of the same number is released without one", () => {
   const first = { number: HELD, labels: [{ name: "hold:worker-9" }], body: "", comments: [marker(MERGED_AT + 17_000, [`merged #${BLOCKER}`])], updatedAt: ISO(MERGED_AT) };

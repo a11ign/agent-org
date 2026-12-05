@@ -61,12 +61,6 @@ export type Readers = {
 
 export type Placeholder = { raw: string; kind: string; id: string | null; field: string; fixed?: string };
 
-/** Returns `value`, which must be a non-empty string. */
-function fieldValue(value: unknown, what: string): string {
-  if (typeof value !== "string" || value.trim() === "") throw new TypeError(`${what} came back empty`);
-  return value;
-}
-
 /**
  * `{{run:ID.status}}`: where a run is while it runs (`queued`, `in_progress`), and its conclusion once it has one, so one field follows a run from start to end.
  * A run GitHub calls `completed` that carries no conclusion is a throw and not "completed": that word is the status, never a final state.
@@ -75,19 +69,16 @@ function runStatus({ status, conclusion }: { status: string; conclusion: string 
   return fieldValue(conclusion ?? (status === "completed" ? null : status), "the run's status");
 }
 
+/** Returns `value`, which must be a non-empty string. */
+function fieldValue(value: unknown, what: string): string {
+  if (typeof value !== "string" || value.trim() === "") throw new TypeError(`${what} came back empty`);
+  return value;
+}
+
 /** The conclusion, which a run still in progress does not have. */
 function runConclusion({ status, conclusion }: { status: string; conclusion: string | null; }): string {
   if (conclusion === null || conclusion === undefined) throw new RangeError(`the run has not concluded (status ${status})`);
   return fieldValue(conclusion, "the conclusion");
-}
-
-/** "3d 4h", "2h 15m" or "40m": the two most significant units, never a rounded-up one. */
-export function describeAge(elapsedMs: number): string {
-  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new RangeError(`an age of ${elapsedMs} ms is not an age`);
-  const minutes = Math.floor(elapsedMs / MS_PER_MINUTE);
-  const hours = Math.floor(minutes / MINUTES_PER_HOUR);
-  if (hours >= HOURS_PER_DAY) return `${Math.floor(hours / HOURS_PER_DAY)}d ${hours % HOURS_PER_DAY}h`;
-  return hours > 0 ? `${hours}h ${minutes % MINUTES_PER_HOUR}m` : `${minutes}m`;
 }
 
 /** The body quoted line by line, then the link: the one thing to act on. */
@@ -100,6 +91,15 @@ function quoteOf({ body, url }: { body: string; url: string; }): string {
 /** The names, and how old the poll is: the stamp is the send's, the reading is fleet-watch's. */
 function namesOf(names: string[], { polledAt }: { polledAt: number; }, at: number): string {
   return `${names.length === 0 ? "none" : names.join(", ")} (fleet-watch poll ${describeAge(at - polledAt)} ago)`;
+}
+
+/** "3d 4h", "2h 15m" or "40m": the two most significant units, never a rounded-up one. */
+export function describeAge(elapsedMs: number): string {
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) throw new RangeError(`an age of ${elapsedMs} ms is not an age`);
+  const minutes = Math.floor(elapsedMs / MS_PER_MINUTE);
+  const hours = Math.floor(minutes / MINUTES_PER_HOUR);
+  if (hours >= HOURS_PER_DAY) return `${Math.floor(hours / HOURS_PER_DAY)}d ${hours % HOURS_PER_DAY}h`;
+  return hours > 0 ? `${hours}h ${minutes % MINUTES_PER_HOUR}m` : `${minutes}m`;
 }
 
 /**
@@ -145,28 +145,6 @@ export const PLACEHOLDER_NAMES = Object.freeze(
   Object.entries(VOCABULARY).flatMap(([kind, entry]) => Object.keys(entry.fields).map((field) => `${kind}${entry.id === null ? "" : `:<${entry.idName}>`}.${field}`)),
 );
 
-/** `spec` is `kind[:id].field`. @throws {TypeError} when `spec` is not in the vocabulary */
-function parseSpec(raw: string, spec: string): Placeholder {
-  const match = GRAMMAR.exec(spec);
-  if (match === null) throw new TypeError(`${raw}: not of the form {{kind:id.field}} or {{kind.field}}`);
-  const [, kind, id = null, field] = match;
-  const entry = Object.hasOwn(VOCABULARY, kind) ? VOCABULARY[kind] : undefined;
-  if (entry === undefined) throw new TypeError(`${raw}: "${kind}" is not a kind of fact (the kinds: ${Object.keys(VOCABULARY).join(", ")}, unchecked)`);
-  if ((entry.id === null) !== (id === null) || (entry.id !== null && !entry.id.test(String(id)))) {
-    throw new TypeError(`${raw}: "${kind}" ${entry.id === null ? "takes no id" : "needs an id of the right shape"}`);
-  }
-  if (!Object.hasOwn(entry.fields, field)) throw new TypeError(`${raw}: "${kind}" has no field "${field}" (its fields: ${Object.keys(entry.fields).join(", ")})`);
-  return { raw, kind, id, field };
-}
-
-/** `raw` is `{{...}}` as written; `inner` is what is between the braces. @throws {TypeError} */
-function parseOne(raw: string, inner: string): Placeholder {
-  const match = /^unchecked:(.+)$/.exec(inner);
-  if (match === null) return parseSpec(raw, inner);
-  const named = parseSpec(raw, match[1]);
-  return { ...named, fixed: `[${match[1]}]` };
-}
-
 /**
  * Splits `text` into the words and the placeholders in them. `masked` is `text` with each placeholder replaced by `MASK`; `problems` is every
  * placeholder that is not in the vocabulary, and a stray brace.
@@ -196,20 +174,31 @@ export function parsePlaceholders(text: string): { segments: (string | Placehold
   return { segments, masked, placeholders, problems };
 }
 
+/** `raw` is `{{...}}` as written; `inner` is what is between the braces. @throws {TypeError} */
+function parseOne(raw: string, inner: string): Placeholder {
+  const match = /^unchecked:(.+)$/.exec(inner);
+  if (match === null) return parseSpec(raw, inner);
+  const named = parseSpec(raw, match[1]);
+  return { ...named, fixed: `[${match[1]}]` };
+}
+
+/** `spec` is `kind[:id].field`. @throws {TypeError} when `spec` is not in the vocabulary */
+function parseSpec(raw: string, spec: string): Placeholder {
+  const match = GRAMMAR.exec(spec);
+  if (match === null) throw new TypeError(`${raw}: not of the form {{kind:id.field}} or {{kind.field}}`);
+  const [, kind, id = null, field] = match;
+  const entry = Object.hasOwn(VOCABULARY, kind) ? VOCABULARY[kind] : undefined;
+  if (entry === undefined) throw new TypeError(`${raw}: "${kind}" is not a kind of fact (the kinds: ${Object.keys(VOCABULARY).join(", ")}, unchecked)`);
+  if ((entry.id === null) !== (id === null) || (entry.id !== null && !entry.id.test(String(id)))) {
+    throw new TypeError(`${raw}: "${kind}" ${entry.id === null ? "takes no id" : "needs an id of the right shape"}`);
+  }
+  if (!Object.hasOwn(entry.fields, field)) throw new TypeError(`${raw}: "${kind}" has no field "${field}" (its fields: ${Object.keys(entry.fields).join(", ")})`);
+  return { raw, kind, id, field };
+}
+
 /** The words with each placeholder replaced by what was read. */
 export function renderSegments(segments: (string | Placeholder)[], values: Map<string, string>): string {
   return segments.map((segment) => (typeof segment === "string" ? segment : String(values.get(segment.raw)))).join("");
-}
-
-/** `thing` is `kind:id`. Returns the read, or why it failed: never a throw. */
-async function readThing(thing: string, readers: Readers): Promise<{ value: any; } | { error: unknown; }> {
-  const [kind, ...rest] = thing.split(":");
-  const id = rest.join(":");
-  try {
-    return { value: await VOCABULARY[kind].read(readers, id === "" ? null : id) };
-  } catch (error) {
-    return { error };
-  }
 }
 
 /**
@@ -235,23 +224,15 @@ export async function readPlaceholders(placeholders: Placeholder[], { readers, n
   return { values, failures, at };
 }
 
-/**
- * How many ROWS are open: the issues, never the pull requests the issues endpoint lists beside them (`repos/<repo>.open_issues_count` counts both, so it is
- * not this fact). Paged to the end, so a count over one page is the count and not the page's size.
- */
-async function countOpenRows(github: { api: (path: string) => Promise<any>; }, repo: string): Promise<number> {
-  let count = 0;
-  for (let page = 1; ; page += 1) {
-    const listed = await github.api(`repos/${repo}/issues?state=open&per_page=${ROWS_PER_PAGE}&page=${page}`);
-    if (!Array.isArray(listed)) throw new TypeError("GitHub's list of open issues was not a list");
-    count += listed.filter((issue) => issue.pull_request === undefined).length;
-    if (listed.length < ROWS_PER_PAGE) return count;
+/** `thing` is `kind:id`. Returns the read, or why it failed: never a throw. */
+async function readThing(thing: string, readers: Readers): Promise<{ value: any; } | { error: unknown; }> {
+  const [kind, ...rest] = thing.split(":");
+  const id = rest.join(":");
+  try {
+    return { value: await VOCABULARY[kind].read(readers, id === "" ? null : id) };
+  } catch (error) {
+    return { error };
   }
-}
-
-/** `text` is `systemctl show` output, `Key=value` per line. */
-function parseProperties(text: string): Record<string, string> {
-  return Object.fromEntries(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
 }
 
 /**
@@ -316,4 +297,23 @@ export function createGhReaders({ gh, systemctl, repo, fleet, gateRecordPath, no
       return { tag: release.tag_name };
     },
   };
+}
+
+/** `text` is `systemctl show` output, `Key=value` per line. */
+function parseProperties(text: string): Record<string, string> {
+  return Object.fromEntries(text.split("\n").filter((line) => line.includes("=")).map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
+}
+
+/**
+ * How many ROWS are open: the issues, never the pull requests the issues endpoint lists beside them (`repos/<repo>.open_issues_count` counts both, so it is
+ * not this fact). Paged to the end, so a count over one page is the count and not the page's size.
+ */
+async function countOpenRows(github: { api: (path: string) => Promise<any>; }, repo: string): Promise<number> {
+  let count = 0;
+  for (let page = 1; ; page += 1) {
+    const listed = await github.api(`repos/${repo}/issues?state=open&per_page=${ROWS_PER_PAGE}&page=${page}`);
+    if (!Array.isArray(listed)) throw new TypeError("GitHub's list of open issues was not a list");
+    count += listed.filter((issue) => issue.pull_request === undefined).length;
+    if (listed.length < ROWS_PER_PAGE) return count;
+  }
 }

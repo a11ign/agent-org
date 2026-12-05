@@ -63,12 +63,6 @@ const HOUR_MS = 3_600_000;
 const NOW = Date.parse("2026-10-01T12:00:00Z");
 
 afterEach(() => forgetActivation());
-/** The fake code host with its rows watched, put where core finds it; the `run` the readings are handed is never used by it. */
-function watched() {
-  const watchedHost = watchedRows(createFakeCodeHost());
-  substituteCodeHost(watchedHost.host);
-  return { host: watchedHost.host as typeof watchedHost.host & { rowsWorld: ReturnType<typeof createFakeCodeHost>["rowsWorld"] }, calls: watchedHost.calls };
-}
 const unusedRun = (args: string[]): string => { throw new Error(`the code host answers this, not a gh: ${args.join(" ")}`); };
 const pullOf = (number: number, over: object) => ({ number, body: "", headRefName: `agent/p-${number}`, labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-09-30T00:00:00Z", comments: [], ...over });
 const mergedPull = (number: number, mergedAt: string) => pullOf(number, { merged: true, mergedAt });
@@ -84,7 +78,7 @@ type Order = { session: string; cause: string; subject: string; discriminator: s
 /** The facts every signal reads, every one CLEAR, so a test names only the one it moves. */
 const quiet = (over: Record<string, unknown> = {}) => ({ now: NOW, lastMergedAt: NOW - HOUR_MS, work: WORK, redPrs: [], refusals: {}, drift: CURRENT, primarySince: null, autoOff: { refusal: null, readAt: NOW }, ...over });
 
-// --- the table's numbers, in one place ------------------------------------------------------------------------------
+// --- the table's numbers, in one place
 
 test("the constants are the table's: N = 3 h, M = 120 min, 75 ticks, 60 min, and the refused-row threshold sits above `product-manager`'s", () => {
   assert.equal(NO_MERGE_HOURS, 3);
@@ -95,7 +89,7 @@ test("the constants are the table's: N = 3 h, M = 120 min, 75 ticks, 60 min, and
   assert.ok(REFUSED_TICKS > UNCLAIMABLE_AFTER_TICKS, "ceo is told AFTER product-manager has had its window, never before");
 });
 
-// --- 1. no-merge-while-work-exists ----------------------------------------------------------------------------------
+// --- 1. no-merge-while-work-exists
 
 test("no-merge: trips at exactly 3 h since the last merge with work waiting, and not one millisecond under", () => {
   const atThreshold = noMergeReading({ now: NOW, lastMergedAt: NOW - 3 * HOUR_MS, work: WORK });
@@ -141,7 +135,7 @@ test("no-merge: a signal that CLEARS stops being offered", () => {
   assert.deepEqual(orgHealthOrders(orgHealthReadings({ ...tripped, work: NO_WORK } as never)), [], "the work was done or withdrawn");
 });
 
-// --- 2. red-pr-unattended -------------------------------------------------------------------------------------------
+// --- 2. red-pr-unattended
 
 const redPr = (over: Record<string, unknown> = {}) => ({ number: 2901, owner: "worker-2901", redSince: NOW - 120 * MINUTE_MS, ownerCommentAts: [] as number[], ...over });
 
@@ -185,7 +179,7 @@ test("red-pr: ONE order for the set, oldest first and capped at five, keyed on t
   assert.equal(order.discriminator, "red-pr-unattended@2026-10-01T05", "the oldest went red at 03:00 (nine hours before NOW), so it tripped at 05:00");
 });
 
-// --- 3. ready-row-refused -------------------------------------------------------------------------------------------
+// --- 3. ready-row-refused
 
 test("refused-row: trips at exactly 75 ticks and not at 74, quoting the refusal and naming the row", () => {
   const seen = (ticks: number) => ({ "2845": { reason: "--worktree=../wt-2845 ALREADY EXISTS, stamped by `worker-9`", ticks } });
@@ -204,7 +198,7 @@ test("refused-row: the counter is READ, not recounted -- the key does not move a
   assert.equal(refusedRowReading({ refusals: null }).status, "unknown");
 });
 
-// --- 4. primary-not-at-main -----------------------------------------------------------------------------------------
+// --- 4. primary-not-at-main
 
 test("primary: trips at exactly 60 min off origin/main and not one millisecond under; a current primary is clear at any age", () => {
   const since = NOW - 60 * MINUTE_MS;
@@ -233,7 +227,7 @@ test("primary: the age is the OLDEST of the oldest missing commit and the oldest
   assert.equal(primaryStandingSince(null, { root: "/p" }), null);
 });
 
-// --- the last merge, read -------------------------------------------------------------------------------------------
+// --- the last merge, read
 
 test("readLastMergedAt: the latest merged_at, ONE call; a refusal, no merged PR and nonsense are all null -- never a long time ago", () => {
   const { host, calls } = watched();
@@ -248,7 +242,7 @@ test("readLastMergedAt: the latest merged_at, ONE call; a refusal, no merged PR 
   assert.equal(readLastMergedAt(unusedRun, "a11ign/a11ign"), null, "CONTROL: the read that answered above, refused, is unknown");
 });
 
-// --- (#4047) the org's latest merge, across the project and agent-org ------------------------------------------------
+// --- (#4047) the org's latest merge, across the project and agent-org
 
 const PROJECT_REPO = "a11ign/a11ign";
 const TOOL_REPO = "a11ign/agent-org";
@@ -259,6 +253,12 @@ function mergesOf(byRepo: Record<string, string>) {
     if (at !== "refused") host.rowsWorld.reports.health.foreignPulls.set(repo, [at === "null" ? closedPull(1) : mergedPull(1, at)]);
   }
   return { run: unusedRun, calls: () => calls.map((call) => call.request.repo as string) };
+}
+/** The fake code host with its rows watched, put where core finds it; the `run` the readings are handed is never used by it. */
+function watched() {
+  const watchedHost = watchedRows(createFakeCodeHost());
+  substituteCodeHost(watchedHost.host);
+  return { host: watchedHost.host as typeof watchedHost.host & { rowsWorld: ReturnType<typeof createFakeCodeHost>["rowsWorld"] }, calls: watchedHost.calls };
 }
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
 const CLAIMABLE = { greenPrs: 0, claimableRows: 1 };
@@ -310,7 +310,7 @@ test("#4047: the tick's default reads every declared code repository through rea
   assert.match(source, /\.\.\.lastMerge\(lastMergedAt\(\)\)/);
 });
 
-// --- orders and the tick --------------------------------------------------------------------------------------------
+// --- orders and the tick
 
 test("two tripped signals are TWO orders, each carrying the other, and unknowns and clears emit nothing", () => {
   const facts = quiet({ lastMergedAt: NOW - 4 * HOUR_MS, drift: STALE, primarySince: NOW - 5 * HOUR_MS, refusals: null });
@@ -337,7 +337,7 @@ test("the tick SAYS each unknown on stderr and does not say a tripped signal; it
   assert.match(broke.join(""), /org-health: could not run/);
 });
 
-// --- the causes exist and are classified ----------------------------------------------------------------------------
+// --- the causes exist and are classified
 
 test("`org-health` is declared once: in CAUSES and JUDGMENT_CAUSES, NOT a START cause, with a profile that is not a refusal", () => {
   assert.ok(CAUSES.includes("org-health"));
@@ -350,7 +350,7 @@ test("`org-health` is declared once: in CAUSES and JUDGMENT_CAUSES, NOT a START 
   assert.ok(GH_READS.unconditional.some((r: string) => r.includes("readLastMergedAt")), "the one new read is counted where reads are counted");
 });
 
-// --- POSITIVE CONTROL, replayed from the record ---------------------------------------------------------------------
+// --- POSITIVE CONTROL, replayed from the record
 
 /** The latest merge of the list as the last-merge reading reads it: the list is the repository's pull requests on the fake code host, the closed unmerged one among them. */
 const lastMergedAtOf = (list: { number: number; merged_at: string | null }[]) => {
@@ -409,7 +409,7 @@ test("redPrFacts consumes the orders `pr-checks-failing` gave: a PR whose red th
   assert.deepEqual(redPrFacts(prs, []), [], "no pr-checks-failing order, no listing: the exclusions are the order's, not a second copy here");
 });
 
-// --- #2956: red is decided ONCE (`red-pr.ts`'s `isBrokenRed`), so a hold's red is never offered to ceo ----------------------------------------
+// --- #2956: red is decided ONCE (`red-pr.ts`'s `isBrokenRed`), so a hold's red is never offered to ceo
 
 const rollupCheck = (name: string, conclusion: string, completedAt: string) => ({ name, status: "COMPLETED", conclusion, startedAt: completedAt, completedAt });
 const HOLD_RED = [rollupCheck("deliberateRefusals", "FAILURE", "2026-10-01T18:27:00Z"), rollupCheck("gate", "FAILURE", "2026-10-01T18:30:00Z")];
@@ -446,7 +446,7 @@ test("#2956: org-health does NOT offer a held PR whose only red is the hold's; i
   assert.match(ownerless.orders[0].prompt, /#2880 \(red 4 h, NO OWNER\)/, "the #2936 control, unchanged");
 });
 
-// --- #2956: one decider, found from the TREE, with its own positive controls -------------------------------------------------------------------
+// --- #2956: one decider, found from the TREE, with its own positive controls
 
 const AGENT_ORG_SRC = fileURLToPath(new URL("../", import.meta.url));
 /** The decider, which defines red and so cannot be asked to import itself -- excluded in CODE, with the reason beside it. */
@@ -519,7 +519,7 @@ test("#2956 ONE DECIDER, both directions: a fixture module with its own FAILURE 
   assert.equal(redOffence("fixture-decided.mjs", decided), null, "the remedy, applied, stops the complaint");
 });
 
-// --- the gate as a process ------------------------------------------------------------------------------------------
+// --- the gate as a process
 
 /**
  * agent-org#1178: THE GATE'S ONE HTTP CALL IS STUBBED, SO THE TEST SAYS THE SAME THING DURING A GITHUB INCIDENT AND OUTSIDE ONE. The gate asks githubstatus.com once a tick, from a child
@@ -533,6 +533,8 @@ const STATUS_SUMMARIES = {
   incident: { components: STATUS_COMPONENTS("degraded_performance"),
     incidents: [{ id: "stubincident01", name: "Incident with Actions, Pull Requests and Issues", status: "investigating", components: STATUS_COMPONENTS("degraded_performance") }] },
 };
+
+const ordersOf = (ran: ReturnType<typeof gateAsAProcess>) => ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Order);
 
 /** The real gate with a stub `gh` that answers the two list reads with `[]` and REFUSES every other call, no journal, and githubstatus.com answering `status`. */
 function gateAsAProcess(status: keyof typeof STATUS_SUMMARIES = "operational") {
@@ -551,8 +553,6 @@ function gateAsAProcess(status: keyof typeof STATUS_SUMMARIES = "operational") {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-const ordersOf = (ran: ReturnType<typeof gateAsAProcess>) => ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Order);
 
 test("THE GATE AS A PROCESS runs the question: a refused merge read is said on stderr as an UNKNOWN, and is not offered as a stall", () => {
   const ran = gateAsAProcess("operational");

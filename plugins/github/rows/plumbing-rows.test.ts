@@ -25,6 +25,12 @@ const STRANDED: Run[] = [
   run(37380000002, "pull_request", "2026-10-05T23:30:00Z", "agent/some-branch-3732"),
 ];
 
+/** A `run` over a fixture of runs, recording the arguments it was given. */
+function runsOver(runs: Run[]) {
+  const seen: string[][] = [];
+  return { seen, run: (args: string[]): string => { seen.push(args); return answer(runs, args[1].replace(/^repos\/[^/]+\/[^/]+\//, "")); } };
+}
+
 /** GitHub's own filtering of `actions/workflows/ci.yml/runs`, newest first: the reader's question is answered by the fixture exactly as the real endpoint would answer it. */
 function answer(runs: Run[], path: string): string {
   const query = new URL(`https://x/${path}`).searchParams;
@@ -32,12 +38,6 @@ function answer(runs: Run[], path: string): string {
     .filter((r) => (query.get("branch") === null || r.head_branch === query.get("branch")) && (query.get("event") === null || r.event === query.get("event")) && (query.get("status") === null || r.status === query.get("status")))
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   return JSON.stringify({ workflow_runs: matching.slice(0, Number(query.get("per_page") ?? "30")) });
-}
-
-/** A `run` over a fixture of runs, recording the arguments it was given. */
-function runsOver(runs: Run[]) {
-  const seen: string[][] = [];
-  return { seen, run: (args: string[]): string => { seen.push(args); return answer(runs, args[1].replace(/^repos\/[^/]+\/[^/]+\//, "")); } };
 }
 
 test("#3746 CONTROL FIRST: the fixture's population has the stranded shape, and the question the old reader asked still answers the 2026-09-18 push run", () => {

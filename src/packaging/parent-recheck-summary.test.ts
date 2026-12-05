@@ -135,10 +135,6 @@ testEach("CLI: a real failing log prints the not-ok lines, the fail count, and R
 // parent "$BEFORE" --detach`) but shares the same underlying repository -- objects and refs, including
 // `refs/remotes/origin/main` -- with the checkout that created it. Pinning a tree does not pin a ref.
 
-function git(cwd: string, args: string[]) {
-  return execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
-}
-
 /**
  * The identical three-commit shape both #744's hypothesis test and #775's fix-proof test need: BEFORE
  * (the commit a re-check will pin at, standing in for the commit immediately preceding a red push whose
@@ -170,6 +166,10 @@ function buildOriginMoveFixture(root: string) {
   const currentOriginMain = git(primary, ["rev-parse", "origin/main"]).trim();
 
   return { origin, primary, before, currentOriginMain };
+}
+
+function git(cwd: string, args: string[]) {
+  return execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
 }
 
 test("#744 HYPOTHESIS, REPRODUCED: a worktree pinned at an OLD commit still sees origin/main AS IT IS NOW, "

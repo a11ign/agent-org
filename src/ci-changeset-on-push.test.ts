@@ -22,22 +22,14 @@ const ci = parse(readFileSync(CI_YML, "utf8"));
 const EVENTS = ["push", "pull_request", "merge_group"];
 const RESULTS = ["success", "failure", "skipped", "cancelled"];
 
+/** Whether the `changeset` job runs on `event`. No `if:` is a job that always runs. */
+const changesetRuns = (event: any) => ci.jobs.changeset.if === undefined || conditionHolds(ci.jobs.changeset.if, event);
+
 /** The one condition form `ci.yml` uses on `changeset`; anything else throws, so an unreadable condition is never read as true. */
 function conditionHolds(condition: any, event: any) {
   const [, operator, literal] = /^github\.event_name (==|!=) '([a-z_]+)'$/.exec(String(condition).trim()) ?? [];
   if (!operator) throw new Error(`cannot evaluate the condition ${JSON.stringify(condition)}: only \`github.event_name ==|!= '<event>'\` is understood`);
   return operator === "==" ? event === literal : event !== literal;
-}
-
-/** Whether the `changeset` job runs on `event`. No `if:` is a job that always runs. */
-const changesetRuns = (event: any) => ci.jobs.changeset.if === undefined || conditionHolds(ci.jobs.changeset.if, event);
-
-/** @param {string} text @param {Record<string, string>} values */
-function fill(text: string, values: Record<string, string>) {
-  return String(text).replace(/\$\{\{\s*([\w.-]+)\s*\}\}/g, (_, name) => {
-    if (!(name in values)) throw new Error(`gate uses \${{ ${name} }}, which this test does not fill`);
-    return values[name];
-  });
 }
 
 /** Run `gate`'s script on `event` with the given results, on a draft pull request when `draft`; `ok` is whether `gate` would be green. */
@@ -48,6 +40,14 @@ function gate(event: any, results: any, draft = false) {
   const env = Object.fromEntries(Object.entries(step.env ?? {}).map(([key, value]) => [key, fill((value as any), values)]));
   const ran = spawnSync("bash", ["-eo", "pipefail", "-c", fill(step.run, values)], { env: { PATH: process.env.PATH, ...env }, encoding: "utf8" });
   return { ok: ran.status === 0, output: ran.stdout + ran.stderr };
+}
+
+/** @param {string} text @param {Record<string, string>} values */
+function fill(text: string, values: Record<string, string>) {
+  return String(text).replace(/\$\{\{\s*([\w.-]+)\s*\}\}/g, (_, name) => {
+    if (!(name in values)) throw new Error(`gate uses \${{ ${name} }}, which this test does not fill`);
+    return values[name];
+  });
 }
 
 const allSuccess = { suite: "success", typecheck: "success", lint: "success", ui: "success", changeset: "success", "release-dry-run": "success" };

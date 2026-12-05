@@ -24,34 +24,6 @@ import { GENERIC_LEAK_PATTERNS } from "./generic-leak-patterns.ts";
 export { GENERIC_LEAK_PATTERNS };
 
 /**
- * EVERY pattern this project's prose is held to: the tool's generic two, then the project's own from its declaration.
- * @returns {Array<{ name: string; pattern: RegExp }>}
- */
-export function leakPatterns(): Array<{ name: string; pattern: RegExp; }> {
-  const own = homeProjectDeclaration().leakPatterns.map(({ name, pattern }) => ({ name, pattern: new RegExp(pattern) }));
-  return [...GENERIC_LEAK_PATTERNS, ...own];
-}
-
-/**
- * Every match of every pattern in COLLAPSED text, unfiltered by any exemption — the caller applies its
- * own (file, value) allowlist. Shared so `tracked-prose-leak-guard.test.ts` (`.md`) and
- * `tracked-source-leak-guard.test.ts` (`.mjs/.ts/.py/.ps1/.sh/.yml`, #83) walk different populations
- * through the identical matching logic, rather than two copies that can drift.
- *
- * @param {string} text already collapsed (`.replace(/\s+/g, " ")`) so a match split across a hard-wrapped
- *   line is not missed.
- * @returns {Array<{ name: string; value: string }>}
- */
-export function allLeaksIn(text: string): Array<{ name: string; value: string; }> {
-  const found = [];
-  for (const { name, pattern } of leakPatterns()) {
-    const global = new RegExp(pattern.source, "g");
-    for (const match of text.matchAll(global)) found.push({ name, value: match[0] });
-  }
-  return found;
-}
-
-/**
  * #891: THE TRACKER'S OWN value-class exemption -- narrower than, and separate from, the tree's
  * `(file, value)` EXEMPT table (`tracked-source-leak-guard.test.ts:120-145`), which a tracker body cannot
  * use at all (it has no file to key on). UTM's local VM host-only bridge, documented TWICE in CLAUDE.md
@@ -68,15 +40,60 @@ export function allLeaksIn(text: string): Array<{ name: string; value: string; }
 const TRACKER_EXEMPT_IPV4_PREFIX = "192.168.64.";
 
 /**
- * Is `value` inside the tracker's one exempt `/24`? String-prefixed rather than full CIDR arithmetic --
- * the ruling is exactly one `/24` on a `192.168.` octet pair the pattern already requires, so the third
- * octet is the only thing left to check, and a literal prefix says so without inventing a general-purpose
- * subnet calculator this repo has no other use for.
- * @param {string} value
- * @returns {boolean}
+ * THROWS if a `gh` argv carries a body with a leak in it — #1053, and it is wired into the SPAWN HELPERS
+ * rather than the call sites.
+ *
+ * Eleven call sites across eight scripts, and five spawn helpers between them: guarding the helper covers
+ * every call in its consumers AND every call somebody adds tomorrow, where a per-call-site edit covers
+ * exactly the eleven that exist today. That is the difference between fixing the instances and fixing the
+ * class, and this repository's most expensive recurring shape is the first one.
+ *
+ * It THROWS rather than returning a reason because a spawn helper has no other channel: its callers expect
+ * output or an exception, and a helper that returned a refusal string would have it written into the
+ * tracker as the body.
+ * @param {string} cmd
+ * @param {string[]} args
+ * @returns {void}
  */
-function isTrackerExemptAddress(value: string): boolean {
-  return value.startsWith(TRACKER_EXEMPT_IPV4_PREFIX);
+export function assertNoLeakInArgv(cmd: string, args: string[]): void {
+  if (cmd !== "gh") return;
+  const body = bodyFromArgv(args);
+  if (body === null) return;
+  const reason = leakRefusalReason(body);
+  if (reason) throw new Error(reason);
+}
+
+/**
+ * The body a `gh` argv carries, or `null` when it carries none — #1053.
+ *
+ * KEYED ON THE BODY FLAG, NEVER ON THE CALL'S SHAPE. worker-judge's first count of the writer population
+ * matched a `gh` argv by shape and **missed two of the three writers #1052 had already guarded**, because
+ * `pr-open` builds `pr create` elsewhere and `tracker-comment` uses `gh api -f body=`. A guard whose
+ * population is defined by how a call is written is routed around by writing the next one differently.
+ *
+ * `--body-file` is deliberately NOT read from disk here: this is a pure function of the argv, and a writer
+ * passing a file passes a path this cannot see. Those writers check the body themselves before building
+ * the argv (that is what `pr-open` does), so the file case is covered where the text exists.
+ * @param {string[]} args
+ * @returns {string | null}
+ */
+export function bodyFromArgv(args: string[]): string | null {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === "--body" && i + 1 < args.length) return args[i + 1];
+    // FUSED FORMS, BOTH OF THEM. `gh` takes a body three ways and this saw two: the `-f body=` branch
+    // below carried the comment "the value is fused to the key, so a flag-name match alone does not find
+    // it", and that sentence is equally true of `--body=<text>` -- which this returned `null` for, so a
+    // leaking body went out unchecked. worker-judge, reviewing #1066. No writer uses the fused long form
+    // today (every `--body=` in the tree is a script parsing its own argv), so it was not a live leak;
+    // it was the row's own thesis one level in, with the next writer two characters away from it.
+    if (arg.startsWith("--body=")) return arg.slice("--body=".length);
+    // `gh api -f body=<text>`. `-F` is excluded for the same reason as `--body-file`: it names a file.
+    if (arg === "-f" && i + 1 < args.length && args[i + 1].startsWith("body=")) {
+      return args[i + 1].slice("body=".length);
+    }
+  }
+  return null;
 }
 
 /**
@@ -118,58 +135,41 @@ export function leakRefusalReason(body: string): string | null {
 }
 
 /**
- * The body a `gh` argv carries, or `null` when it carries none — #1053.
+ * Every match of every pattern in COLLAPSED text, unfiltered by any exemption — the caller applies its
+ * own (file, value) allowlist. Shared so `tracked-prose-leak-guard.test.ts` (`.md`) and
+ * `tracked-source-leak-guard.test.ts` (`.mjs/.ts/.py/.ps1/.sh/.yml`, #83) walk different populations
+ * through the identical matching logic, rather than two copies that can drift.
  *
- * KEYED ON THE BODY FLAG, NEVER ON THE CALL'S SHAPE. worker-judge's first count of the writer population
- * matched a `gh` argv by shape and **missed two of the three writers #1052 had already guarded**, because
- * `pr-open` builds `pr create` elsewhere and `tracker-comment` uses `gh api -f body=`. A guard whose
- * population is defined by how a call is written is routed around by writing the next one differently.
- *
- * `--body-file` is deliberately NOT read from disk here: this is a pure function of the argv, and a writer
- * passing a file passes a path this cannot see. Those writers check the body themselves before building
- * the argv (that is what `pr-open` does), so the file case is covered where the text exists.
- * @param {string[]} args
- * @returns {string | null}
+ * @param {string} text already collapsed (`.replace(/\s+/g, " ")`) so a match split across a hard-wrapped
+ *   line is not missed.
+ * @returns {Array<{ name: string; value: string }>}
  */
-export function bodyFromArgv(args: string[]): string | null {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === "--body" && i + 1 < args.length) return args[i + 1];
-    // FUSED FORMS, BOTH OF THEM. `gh` takes a body three ways and this saw two: the `-f body=` branch
-    // below carried the comment "the value is fused to the key, so a flag-name match alone does not find
-    // it", and that sentence is equally true of `--body=<text>` -- which this returned `null` for, so a
-    // leaking body went out unchecked. worker-judge, reviewing #1066. No writer uses the fused long form
-    // today (every `--body=` in the tree is a script parsing its own argv), so it was not a live leak;
-    // it was the row's own thesis one level in, with the next writer two characters away from it.
-    if (arg.startsWith("--body=")) return arg.slice("--body=".length);
-    // `gh api -f body=<text>`. `-F` is excluded for the same reason as `--body-file`: it names a file.
-    if (arg === "-f" && i + 1 < args.length && args[i + 1].startsWith("body=")) {
-      return args[i + 1].slice("body=".length);
-    }
+export function allLeaksIn(text: string): Array<{ name: string; value: string; }> {
+  const found = [];
+  for (const { name, pattern } of leakPatterns()) {
+    const global = new RegExp(pattern.source, "g");
+    for (const match of text.matchAll(global)) found.push({ name, value: match[0] });
   }
-  return null;
+  return found;
 }
 
 /**
- * THROWS if a `gh` argv carries a body with a leak in it — #1053, and it is wired into the SPAWN HELPERS
- * rather than the call sites.
- *
- * Eleven call sites across eight scripts, and five spawn helpers between them: guarding the helper covers
- * every call in its consumers AND every call somebody adds tomorrow, where a per-call-site edit covers
- * exactly the eleven that exist today. That is the difference between fixing the instances and fixing the
- * class, and this repository's most expensive recurring shape is the first one.
- *
- * It THROWS rather than returning a reason because a spawn helper has no other channel: its callers expect
- * output or an exception, and a helper that returned a refusal string would have it written into the
- * tracker as the body.
- * @param {string} cmd
- * @param {string[]} args
- * @returns {void}
+ * EVERY pattern this project's prose is held to: the tool's generic two, then the project's own from its declaration.
+ * @returns {Array<{ name: string; pattern: RegExp }>}
  */
-export function assertNoLeakInArgv(cmd: string, args: string[]): void {
-  if (cmd !== "gh") return;
-  const body = bodyFromArgv(args);
-  if (body === null) return;
-  const reason = leakRefusalReason(body);
-  if (reason) throw new Error(reason);
+export function leakPatterns(): Array<{ name: string; pattern: RegExp; }> {
+  const own = homeProjectDeclaration().leakPatterns.map(({ name, pattern }) => ({ name, pattern: new RegExp(pattern) }));
+  return [...GENERIC_LEAK_PATTERNS, ...own];
+}
+
+/**
+ * Is `value` inside the tracker's one exempt `/24`? String-prefixed rather than full CIDR arithmetic --
+ * the ruling is exactly one `/24` on a `192.168.` octet pair the pattern already requires, so the third
+ * octet is the only thing left to check, and a literal prefix says so without inventing a general-purpose
+ * subnet calculator this repo has no other use for.
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isTrackerExemptAddress(value: string): boolean {
+  return value.startsWith(TRACKER_EXEMPT_IPV4_PREFIX);
 }

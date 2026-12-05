@@ -75,26 +75,6 @@ const ROW_OUTCOME: readonly RegExp[] = [
   new RegExp(`(?<![\\w/])${ROW_REFERENCE}(?:'s|\\u2019s)\\s+(?:merge|close|landing|outcome|reading|verdict|completion)\\b`, "i"),
 ];
 
-/** The Done-when ITEMS of a body: a numbered or bulleted line with its wrapped continuations, else one item per paragraph. Fenced blocks are not items. */
-export function doneWhenItems(body: string | null | undefined): string[] {
-  const items: string[] = [];
-  let inSection = false;
-  let fenced = false;
-  let wrapping = false;
-  for (const line of String(body ?? "").split(/\r\n|\r|\n/)) {
-    if (FENCE.test(line)) { fenced = !fenced; continue; }
-    if (fenced) continue;
-    if (DONE_WHEN_HEADING.test(line)) { inSection = true; continue; }
-    if (ANY_HEADING.test(line)) { inSection = false; continue; }
-    if (!inSection) continue;
-    if (line.trim() === "") { wrapping = false; continue; } // a blank line ends the item: a following paragraph is its own
-    if (ITEM_START.test(line) || !wrapping) items.push(line.replace(ITEM_START, "").trim());
-    else items[items.length - 1] += ` ${line.trim()}`;
-    wrapping = true;
-  }
-  return items;
-}
-
 // A LIVE CHECK, each pattern a reading nobody can take before the merge. Deliberately NARROW: a false negative is caught by the reopen rule (a build closed without its
 // live quote), a false positive files a row nobody can finish. So a bare `live` or `quoted` is not enough, and `live reading` alone is not a pattern: a build row that
 // DESCRIBES its verify row ("the live reading is its own row") would file one for the sentence.
@@ -138,10 +118,40 @@ const DISOWNED = /\bverify row\b|\b(?:own|separate|follow-up|second)\s+row\b|\bn
 /** A verify row says what it follows (`Verifies: #N`, which `verify-row.ts` writes): the act in it IS the split, and its blocked-by edge is on the issue, not in the body. */
 const VERIFIES_LINE = /^[ \t]*Verifies:[ \t]*(?:[\w.-]+\/[\w.-]+)?#\d+\b/m;
 
-/** The phrase that makes an item an act on the merged result, or `null`. What an item QUOTES in code is a reference, never the ask (as for a live check). */
-function postMergeActEvidence(item: string): string | null {
+/**
+ * The Done-when items that name a LIVE CHECK: a reading that exists only after the merge. An item that is `future-time`, `seat-act` or `row-outcome` is not returned
+ * (the first is a reading already, the others are what a verify row cannot take). `self` is the build's own number.
+ */
+export function liveCheckItems(body: string, { now = new Date(), self }: { now?: Date; self?: number; } = {}): LiveCheckItem[] {
+  return doneWhenItems(body).flatMap((text) => {
+    if (classify(text, now) !== null) return [];
+    const evidence = liveCheckEvidence(text, self);
+    return evidence === null ? [] : [{ text, kind: "live-check" as const, evidence, rows: [] }];
+  });
+}
+
+function liveCheckEvidence(item: string, self: number | undefined): string | null {
   const bare = item.replace(QUOTED_SPAN, " ");
-  return DISOWNED.test(bare) ? null : firstMatch(POST_MERGE_ACT, bare)?.[0] ?? null;
+  for (const pattern of LIVE_CHECK) {
+    const found = pattern.exec(bare);
+    if (!found) continue;
+    if (self !== undefined && found[1] !== undefined && Number(found[1]) === self) continue; // a record quoted on the build's OWN row is the engineer's completion, not a live reading
+    return found[0];
+  }
+  return null;
+}
+
+/** The three kinds a LIVE-CHECK reader leaves alone; `post-merge-act` is deliberately not here (see the header: a row filed before it closes as it did). */
+function classify(item: string, now: Date): Omit<UnfinishableItem, "text"> | null {
+  const instant = laterInstant(item, now);
+  if (instant) return { kind: "future-time", evidence: instant, rows: [] };
+  const relative = firstMatch(RELATIVE_TIME, item);
+  if (relative) return { kind: "future-time", evidence: relative[0], rows: [] };
+  const seat = firstMatch(SEAT_ACT, item);
+  if (seat) return { kind: "seat-act", evidence: seat[0], rows: [] };
+  const row = firstMatch(ROW_OUTCOME, item);
+  if (row) return { kind: "row-outcome", evidence: row[0], rows: [Number(row[1])] };
+  return null;
 }
 
 /** The first instant in an item that is LATER than `now` and is not a deadline (`before`, `by`), as written; `null` when none. A date-only value is midnight UTC. */
@@ -164,63 +174,40 @@ function firstMatch(patterns: readonly RegExp[], item: string): RegExpExecArray 
   return null;
 }
 
-/** The three kinds a LIVE-CHECK reader leaves alone; `post-merge-act` is deliberately not here (see the header: a row filed before it closes as it did). */
-function classify(item: string, now: Date): Omit<UnfinishableItem, "text"> | null {
-  const instant = laterInstant(item, now);
-  if (instant) return { kind: "future-time", evidence: instant, rows: [] };
-  const relative = firstMatch(RELATIVE_TIME, item);
-  if (relative) return { kind: "future-time", evidence: relative[0], rows: [] };
-  const seat = firstMatch(SEAT_ACT, item);
-  if (seat) return { kind: "seat-act", evidence: seat[0], rows: [] };
-  const row = firstMatch(ROW_OUTCOME, item);
-  if (row) return { kind: "row-outcome", evidence: row[0], rows: [Number(row[1])] };
-  return null;
-}
-
-function liveCheckEvidence(item: string, self: number | undefined): string | null {
-  const bare = item.replace(QUOTED_SPAN, " ");
-  for (const pattern of LIVE_CHECK) {
-    const found = pattern.exec(bare);
-    if (!found) continue;
-    if (self !== undefined && found[1] !== undefined && Number(found[1]) === self) continue; // a record quoted on the build's OWN row is the engineer's completion, not a live reading
-    return found[0];
+/** The Done-when ITEMS of a body: a numbered or bulleted line with its wrapped continuations, else one item per paragraph. Fenced blocks are not items. */
+export function doneWhenItems(body: string | null | undefined): string[] {
+  const items: string[] = [];
+  let inSection = false;
+  let fenced = false;
+  let wrapping = false;
+  for (const line of String(body ?? "").split(/\r\n|\r|\n/)) {
+    if (FENCE.test(line)) { fenced = !fenced; continue; }
+    if (fenced) continue;
+    if (DONE_WHEN_HEADING.test(line)) { inSection = true; continue; }
+    if (ANY_HEADING.test(line)) { inSection = false; continue; }
+    if (!inSection) continue;
+    if (line.trim() === "") { wrapping = false; continue; } // a blank line ends the item: a following paragraph is its own
+    if (ITEM_START.test(line) || !wrapping) items.push(line.replace(ITEM_START, "").trim());
+    else items[items.length - 1] += ` ${line.trim()}`;
+    wrapping = true;
   }
-  return null;
+  return items;
 }
 
 /**
- * The Done-when items that name a LIVE CHECK: a reading that exists only after the merge. An item that is `future-time`, `seat-act` or `row-outcome` is not returned
- * (the first is a reading already, the others are what a verify row cannot take). `self` is the build's own number.
+ * THE REFUSAL, with the split offered: for each item, the exact second row's Done-when and the data it carries. `null` means proceed.
+ * @returns {string | null}
  */
-export function liveCheckItems(body: string, { now = new Date(), self }: { now?: Date; self?: number; } = {}): LiveCheckItem[] {
-  return doneWhenItems(body).flatMap((text) => {
-    if (classify(text, now) !== null) return [];
-    const evidence = liveCheckEvidence(text, self);
-    return evidence === null ? [] : [{ text, kind: "live-check" as const, evidence, rows: [] }];
-  });
-}
-
-/** Is the wait this item names ALREADY DATA on the row, so the gate holds it and the engineer never does? */
-function alreadyData(found: Omit<UnfinishableItem, "text">, { body, declared }: { body: string; declared: RowDeclarations; }): boolean {
-  const readable = parseWaits(body).filter((wait) => wait.state !== "unreadable");
-  if (found.kind === "future-time") return notBeforeDate(body) !== null || readable.length > 0;
-  if (found.kind === "seat-act") {
-    const labels = (declared.labels ?? []).map((label) => label.toLowerCase());
-    return readable.length > 0 || labels.some((label) => label.startsWith(ANSWER_PREFIX) || label === NEEDS_CHAIRMAN_LABEL);
-  }
-  if (found.kind === "post-merge-act") return (declared.blockedBy ?? []).length > 0 || namedDoneWhens(body).length > 0 || readable.length > 0 || VERIFIES_LINE.test(body); // the act already FOLLOWS something: this IS the verify row
-  const edges = new Set([...(declared.blockedBy ?? []), ...namedDoneWhens(body).map((named) => named.row)]);
-  const waited = readable.flatMap((wait) => [...wait.text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
-  return found.rows.every((row) => edges.has(row) || waited.includes(row));
-}
-
-/** Every Done-when item the row cannot finish through and does not already carry as data. `[]` is a row that is finishable as written. */
-export function unfinishableItems(body: string, { now = new Date(), declared = {} }: { now?: Date; declared?: RowDeclarations; } = {}): UnfinishableItem[] {
-  return doneWhenItems(body).flatMap((text) => {
-    const act = postMergeActEvidence(text);
-    const found = classify(text, now) ?? (act === null ? null : { kind: "post-merge-act" as const, evidence: act, rows: [] }); // an item already `future-time` keeps that kind: one item, one finding
-    return found && !alreadyData(found, { body, declared }) ? [{ text, ...found }] : [];
-  });
+export function unsplitDoneWhenRefusal(body: string, options: { now?: Date; declared?: RowDeclarations; } = {}): string | null {
+  const items = unfinishableItems(body, options);
+  if (items.length === 0) return null;
+  const lines = items.map((item, i) => `  ${i + 1}. [${item.kind}: \`${item.evidence}\`] "${item.text}"\n`
+    + `     SECOND ROW's Done-when: "${item.text}"\n     it carries: ${carriedData(item)}.`);
+  return `row-file: REFUSING to file -- ${items.length} Done-when item(s) name something no engineer can finish from claim to merge (a future time, a seat's or the chairman's act, `
+    + "another row's outcome, or an act that needs the merged result), so the row would be claimed and then held idle on it (READY MEANS FINISHABLE; worker-3870 sat on #3870, #4438 and #4441 were held 10.5 h):\n"
+    + `${lines.join("\n")}\n`
+    + "File each as its OWN row with that Done-when and the data above, and take the item out of THIS row's Done-when (or put the wait on THIS row as data: a `Not-before:`, a "
+    + `\`Waiting-for:\`, a \`Waits-on-done-when:\`, a \`--blocked-by\` edge, an \`${ANSWER_PREFIX}<session>\` label). A row that only CITES a row, a seat or a date is not refused. Nothing was filed.`;
 }
 
 /** What the SECOND row would carry for this item: the data that makes the wait the gate's. */
@@ -241,18 +228,31 @@ function carriedData(item: UnfinishableItem): string {
   return `\`--blocked-by ${row}\` (and \`Waits-on-done-when: ${row}.<k>\` when #${row} has several done-whens), or a \`Waiting-for: closed|merged #${row}\` line`;
 }
 
-/**
- * THE REFUSAL, with the split offered: for each item, the exact second row's Done-when and the data it carries. `null` means proceed.
- * @returns {string | null}
- */
-export function unsplitDoneWhenRefusal(body: string, options: { now?: Date; declared?: RowDeclarations; } = {}): string | null {
-  const items = unfinishableItems(body, options);
-  if (items.length === 0) return null;
-  const lines = items.map((item, i) => `  ${i + 1}. [${item.kind}: \`${item.evidence}\`] "${item.text}"\n`
-    + `     SECOND ROW's Done-when: "${item.text}"\n     it carries: ${carriedData(item)}.`);
-  return `row-file: REFUSING to file -- ${items.length} Done-when item(s) name something no engineer can finish from claim to merge (a future time, a seat's or the chairman's act, `
-    + "another row's outcome, or an act that needs the merged result), so the row would be claimed and then held idle on it (READY MEANS FINISHABLE; worker-3870 sat on #3870, #4438 and #4441 were held 10.5 h):\n"
-    + `${lines.join("\n")}\n`
-    + "File each as its OWN row with that Done-when and the data above, and take the item out of THIS row's Done-when (or put the wait on THIS row as data: a `Not-before:`, a "
-    + `\`Waiting-for:\`, a \`Waits-on-done-when:\`, a \`--blocked-by\` edge, an \`${ANSWER_PREFIX}<session>\` label). A row that only CITES a row, a seat or a date is not refused. Nothing was filed.`;
+/** Every Done-when item the row cannot finish through and does not already carry as data. `[]` is a row that is finishable as written. */
+export function unfinishableItems(body: string, { now = new Date(), declared = {} }: { now?: Date; declared?: RowDeclarations; } = {}): UnfinishableItem[] {
+  return doneWhenItems(body).flatMap((text) => {
+    const act = postMergeActEvidence(text);
+    const found = classify(text, now) ?? (act === null ? null : { kind: "post-merge-act" as const, evidence: act, rows: [] }); // an item already `future-time` keeps that kind: one item, one finding
+    return found && !alreadyData(found, { body, declared }) ? [{ text, ...found }] : [];
+  });
+}
+
+/** The phrase that makes an item an act on the merged result, or `null`. What an item QUOTES in code is a reference, never the ask (as for a live check). */
+function postMergeActEvidence(item: string): string | null {
+  const bare = item.replace(QUOTED_SPAN, " ");
+  return DISOWNED.test(bare) ? null : firstMatch(POST_MERGE_ACT, bare)?.[0] ?? null;
+}
+
+/** Is the wait this item names ALREADY DATA on the row, so the gate holds it and the engineer never does? */
+function alreadyData(found: Omit<UnfinishableItem, "text">, { body, declared }: { body: string; declared: RowDeclarations; }): boolean {
+  const readable = parseWaits(body).filter((wait) => wait.state !== "unreadable");
+  if (found.kind === "future-time") return notBeforeDate(body) !== null || readable.length > 0;
+  if (found.kind === "seat-act") {
+    const labels = (declared.labels ?? []).map((label) => label.toLowerCase());
+    return readable.length > 0 || labels.some((label) => label.startsWith(ANSWER_PREFIX) || label === NEEDS_CHAIRMAN_LABEL);
+  }
+  if (found.kind === "post-merge-act") return (declared.blockedBy ?? []).length > 0 || namedDoneWhens(body).length > 0 || readable.length > 0 || VERIFIES_LINE.test(body); // the act already FOLLOWS something: this IS the verify row
+  const edges = new Set([...(declared.blockedBy ?? []), ...namedDoneWhens(body).map((named) => named.row)]);
+  const waited = readable.flatMap((wait) => [...wait.text.matchAll(/#(\d+)/g)].map((m) => Number(m[1])));
+  return found.rows.every((row) => edges.has(row) || waited.includes(row));
 }

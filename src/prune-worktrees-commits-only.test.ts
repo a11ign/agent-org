@@ -70,29 +70,6 @@ const REMOVE_BY_REF = { removeByRef: true, claim: NOBODY_CLAIMS, rowsClosed: OPE
 
 type Primary = { root: string, tip: string };
 let counter = 0;
-/** A primary with `origin/main` at its one commit, a tracked file to edit, and the real `.gitignore`'s rules so a stamp does not read dirty. */
-function buildPrimary(): Primary {
-  counter += 1;
-  const root = join(BASE, `primary-${counter}`);
-  mkdirSync(root);
-  git(root, "init", "--quiet", "-b", "main");
-  git(root, "config", "user.email", "t@example.invalid");
-  git(root, "config", "user.name", "Fixture");
-  writeFileSync(join(root, ".gitignore"), "node_modules\n.a11y-owner\n");
-  writeFileSync(join(root, "app.txt"), "one\n");
-  git(root, "add", ".gitignore", "app.txt");
-  git(root, "commit", "-q", "-m", "base");
-  const tip = git(root, "rev-parse", "HEAD").trim();
-  git(root, "update-ref", "refs/remotes/origin/main", tip);
-  return { root, tip };
-}
-
-/** A tree on its own branch `agent/<name>`, cut from main's tip. */
-function tree(primary: Primary, name: string) {
-  const path = join(primary.root, name);
-  git(primary.root, "worktree", "add", "--quiet", "-b", `agent/${name}`, path, primary.tip);
-  return path;
-}
 
 /** The same, with one commit `origin/main` lacks: tracked-clean, unmerged, on a branch that stays. */
 function committedTree(primary: Primary, name: string) {
@@ -103,13 +80,20 @@ function committedTree(primary: Primary, name: string) {
   return path;
 }
 
+/** A tree on its own branch `agent/<name>`, cut from main's tip. */
+function tree(primary: Primary, name: string) {
+  const path = join(primary.root, name);
+  git(primary.root, "worktree", "add", "--quiet", "-b", `agent/${name}`, path, primary.tip);
+  return path;
+}
+
 const salvageRefs = (primary: Primary) =>
   git(primary.root, "for-each-ref", "--format=%(refname) %(objectname)", SALVAGE_REF_PREFIX).split("\n").filter((l) => l !== "").map((l) => l.split(" "));
 const sha = (cwd: string, rev: string) => git(cwd, "rev-parse", "--verify", rev).trim();
 /** `git` as `pruneWorktrees` runs it, so a test can make exactly one command fail. */
 const realRun = (cmd: string, args: string[], opts: { cwd: string }) => execFileSync(cmd, args, { ...opts, env: sandboxGitEnv(), encoding: "utf8" });
 
-// --- 1. commits only ---------------------------------------------------------------------------------------------------------------
+// --- 1. commits only
 
 test("#4620 COMMITS: a tracked-clean tree with commits on a surviving branch is removed, and the branch still resolves to the same sha", () => {
   const primary = buildPrimary();
@@ -186,7 +170,7 @@ test("#4620 COMMITS CONTROL 3/3: a DETACHED tree whose commits no ref holds stay
   assert.match(report.dirty[0].reason ?? "", /detached at .* and no ref holds it/);
 });
 
-// --- 2. tracked edits --------------------------------------------------------------------------------------------------------------
+// --- 2. tracked edits
 
 test("#4620 SALVAGE: a tree with a tracked edit is removed only after refs/salvage/* holds a commit whose diff contains the edit", () => {
   const primary = buildPrimary();
@@ -395,6 +379,23 @@ function editedTree(name: string, content: string) {
   return { primary, path };
 }
 
+/** A primary with `origin/main` at its one commit, a tracked file to edit, and the real `.gitignore`'s rules so a stamp does not read dirty. */
+function buildPrimary(): Primary {
+  counter += 1;
+  const root = join(BASE, `primary-${counter}`);
+  mkdirSync(root);
+  git(root, "init", "--quiet", "-b", "main");
+  git(root, "config", "user.email", "t@example.invalid");
+  git(root, "config", "user.name", "Fixture");
+  writeFileSync(join(root, ".gitignore"), "node_modules\n.a11y-owner\n");
+  writeFileSync(join(root, "app.txt"), "one\n");
+  git(root, "add", ".gitignore", "app.txt");
+  git(root, "commit", "-q", "-m", "base");
+  const tip = git(root, "rev-parse", "HEAD").trim();
+  git(root, "update-ref", "refs/remotes/origin/main", tip);
+  return { root, tip };
+}
+
 test("#4620 A REMOVAL GIT REFUSES leaves the tree DIRTY and its work in the ref -- the run goes on, and the next run finds a clean tree", () => {
   const { primary, path } = editedTree("wt-edit-f", "one\nstill here\n");
   const refuses = () => { throw new Error("fatal: cannot remove a locked working tree (simulated)"); };
@@ -425,7 +426,7 @@ test("#4620 SALVAGE IS IDEMPOTENT: a salvage whose removal could not be logged i
   assert.deepEqual(third.removed[0].salvaged, [written[0][0]]);
 });
 
-// --- 3. the refusals a merged tree meets come first --------------------------------------------------------------------------------
+// --- 3. the refusals a merged tree meets come first
 
 test("#4620 ACTIVE: a tree with a tracked edit and git activity inside the window is neither salvaged nor removed", () => {
   const primary = buildPrimary();
@@ -479,7 +480,7 @@ test("#4620 THE ROW'S CLAIM comes before the salvage: a claimed tree is refused 
   assert.ok(existsSync(path));
 });
 
-// --- 4. the budget, the dry run and the CLI ------------------------------------------------------------------------------------------
+// --- 4. the budget, the dry run and the CLI
 
 test("#4620 BUDGET: these removals share the run's limit and pause rather than adding to them", () => {
   const primary = buildPrimary();

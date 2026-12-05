@@ -29,37 +29,6 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 
 const KEY = "a11y.primaryCheckout";
 
-/** Whether this checkout carries the mark. Absent config is `false`, never an error. */
-export function isMarked() {
-  try {
-    return execFileSync("git", ["config", "--local", "--get", KEY], { encoding: "utf8", env: sandboxGitEnv() }).trim() === "true";
-  } catch {
-    // `git config --get` exits 1 when the key is absent, which is the common case and not a failure.
-    return false;
-  }
-}
-
-/**
- * Whether this is a LINKED WORKTREE — where `.git` is a file (`gitdir: ...`) rather than a directory.
- *
- * A linked worktree SHARES `.git/config` with the repository it was created from, so `isMarked()` is true
- * in every worktree off a marked primary. Reporting "this checkout IS the primary" there would be wrong,
- * and it would disagree with the hooks, which require both conditions.
- *
- * Found by reading this command's own output in a worktree, after the full suite was green — the tests
- * pin the HOOK's decision and nothing compared this script's answer to it. Two spellings of one decision,
- * which is the fact-stated-twice shape in the command written to explain the decision.
- */
-function isLinkedWorktree() {
-  try {
-    const top = execFileSync("git", ["rev-parse", "--show-toplevel"],
-      { encoding: "utf8", env: sandboxGitEnv() }).trim();
-    return !statSync(`${top}/.git`).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function main() {
   refuseUnknownFlags(["--set", "--unset"], { entry: import.meta.url, command: "mark-primary-checkout" });
   const set = process.argv.includes("--set");
@@ -89,6 +58,37 @@ function main() {
       + "  The primary-checkout guards are INERT here. That is correct for a worktree, the lab, a worker\n"
       + "  or a colleague's clone — and wrong for the machine that drives the fleet.\n"
       + "  Mark it with:  pnpm run primary:mark --set\n");
+}
+
+/**
+ * Whether this is a LINKED WORKTREE — where `.git` is a file (`gitdir: ...`) rather than a directory.
+ *
+ * A linked worktree SHARES `.git/config` with the repository it was created from, so `isMarked()` is true
+ * in every worktree off a marked primary. Reporting "this checkout IS the primary" there would be wrong,
+ * and it would disagree with the hooks, which require both conditions.
+ *
+ * Found by reading this command's own output in a worktree, after the full suite was green — the tests
+ * pin the HOOK's decision and nothing compared this script's answer to it. Two spellings of one decision,
+ * which is the fact-stated-twice shape in the command written to explain the decision.
+ */
+function isLinkedWorktree() {
+  try {
+    const top = execFileSync("git", ["rev-parse", "--show-toplevel"],
+      { encoding: "utf8", env: sandboxGitEnv() }).trim();
+    return !statSync(`${top}/.git`).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether this checkout carries the mark. Absent config is `false`, never an error. */
+export function isMarked() {
+  try {
+    return execFileSync("git", ["config", "--local", "--get", KEY], { encoding: "utf8", env: sandboxGitEnv() }).trim() === "true";
+  } catch {
+    // `git config --get` exits 1 when the key is absent, which is the common case and not a failure.
+    return false;
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) main();

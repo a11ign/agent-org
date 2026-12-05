@@ -55,21 +55,6 @@ export type LoopMonitor = Readonly<{
   stop: () => void;
 }>;
 
-/**
- * Adds the samples of `from` into `into`. A histogram of Node's own recordable kind is added whole; the sampling histogram is copied by its quantiles ({@link QUANTILES} slices and its max), since Node adds
- * only a recordable histogram. Values are at least 1 ns: a histogram records none lower.
- */
-export function mergeHistogram(into: RecordableHistogram, from: DelayHistogram): void {
-  if (typeof (from as { record?: unknown }).record === "function") return into.add(from as unknown as RecordableHistogram);
-  if (from.count === 0) return;
-  const perSlice = Math.max(1, Math.round(from.count / QUANTILES));
-  for (let slice = 0; slice < QUANTILES; slice++) {
-    const value = Math.max(1, from.percentile(((slice + 0.5) / QUANTILES) * 100));
-    for (let sample = 0; sample < perSlice; sample++) into.record(value);
-  }
-  into.record(Math.max(1, from.max));
-}
-
 /** A delay in ns as ms past the sampling timer, to one decimal place, and never below 0. PURE. */
 const pastResolution = (ns: number): number => Math.max(0, Math.round((ns / NS_PER_MS - RESOLUTION_MS) * 10) / 10);
 
@@ -143,4 +128,19 @@ export function startLoopMonitor({ histogram = () => monitorEventLoopDelay({ res
       samples.disable();
     },
   };
+}
+
+/**
+ * Adds the samples of `from` into `into`. A histogram of Node's own recordable kind is added whole; the sampling histogram is copied by its quantiles ({@link QUANTILES} slices and its max), since Node adds
+ * only a recordable histogram. Values are at least 1 ns: a histogram records none lower.
+ */
+export function mergeHistogram(into: RecordableHistogram, from: DelayHistogram): void {
+  if (typeof (from as { record?: unknown }).record === "function") return into.add(from as unknown as RecordableHistogram);
+  if (from.count === 0) return;
+  const perSlice = Math.max(1, Math.round(from.count / QUANTILES));
+  for (let slice = 0; slice < QUANTILES; slice++) {
+    const value = Math.max(1, from.percentile(((slice + 0.5) / QUANTILES) * 100));
+    for (let sample = 0; sample < perSlice; sample++) into.record(value);
+  }
+  into.record(Math.max(1, from.max));
 }

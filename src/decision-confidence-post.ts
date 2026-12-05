@@ -63,123 +63,21 @@ const minute = (at: number): string => `${new Date(at).toISOString().slice(0, MI
 const percent = (share: number): string => `${Math.round(share * PERCENT)}%`;
 const figure = (value: number | undefined): string => (value === undefined ? "-" : value.toFixed(2));
 
-/** The rows over #4750's line, as `use/question`: the names the chairman is shown. */
-export function questionsOverTheLine(reading: ConfidenceReading, line = LOW_CONFIDENCE_LINE): string[] {
-  return reading.rows
-    .filter((row) => row.asked >= line.minDecisions && row.underFloorShare > line.share)
-    .map((row) => `${row.use}/${row.question}`);
-}
-
-function rowText(row: ConfidenceReading["rows"][number]): string {
-  const floor = row.floor === undefined ? "the floor not known" : `floor ${row.floor.value}`;
-  const other = row.otherFallback > 0 ? `, ${row.otherFallback} other fallback` : "";
-  return `${row.use}/${row.question}: ${row.asked} asked, ${percent(row.underFloorShare)} under ${floor}, mean ${figure(row.meanConfidence)}, median ${figure(row.medianConfidence)}${other}`;
-}
-
-function lineText(over: readonly string[], line: typeof LOW_CONFIDENCE_LINE): string {
-  const rule = `more than ${percent(line.share)} under the floor on at least ${line.minDecisions} asked`;
-  return over.length === 0 ? `No question is over the line (${rule}).` : `Over the line (${rule}): ${over.join(", ")}.`;
-}
-
-/**
- * THE MESSAGE: one short text per day, the same shape on a quiet day, so a day that changed nothing still says so. Every `?` in it is removed at the end, because a question name or a log-derived string is
- * data and the one property this text must have is that it asks nothing.
- */
-export function renderConfidencePost(reading: ConfidenceReading, line = LOW_CONFIDENCE_LINE): string {
-  const lines = [`Provider confidence, ${minute(reading.since)} to ${minute(reading.until)}`];
-  if (reading.rows.length === 0) lines.push(EMPTY_READING);
-  else lines.push(...reading.rows.map(rowText), `${reading.decisions} decision${reading.decisions === 1 ? "" : "s"} asked in the window.`, lineText(questionsOverTheLine(reading, line), line));
-  const { count } = reading.unreadable;
-  if (count > 0) lines.push(`${count} log line${count === 1 ? "" : "s"} could not be read and ${count === 1 ? "is" : "are"} not in this reading.`);
-  lines.push(NOTHING_ASKED);
-  return lines.join("\n").replaceAll("?", "");
-}
-
-/** The message id the provider returned for this key, from the line the ledger wrote when it was SENT. */
-function sentLine(ledger: ReturnType<typeof createLedger>, key: string): Record<string, any> | undefined {
-  return ledger.read().filter((line) => line.key === key && line.status === "sent").at(-1);
-}
-
-async function postThroughMessenger({ delivery, key, text, now }: { delivery: Extract<Delivery, { via: "messenger" }>; key: string; text: string; now: number }): Promise<PostResult> {
-  const { provider, ledger, config = CONFIDENCE_CONFIG } = delivery;
-  const messenger = createMessenger({ provider, ledger, now: () => now, config });
-  const decisions = await messenger.tick([{ key, kind: POST_KIND, severity: "info", firstSeenAt: now, text }]);
-  // `tick` may also flush a held digest first; the answer this post needs is the decision for ITS key.
-  const action = decisions.find((decision) => decision.key === key)?.action ?? "none";
-  if (action === "duplicate") return { posted: false, why: "already-posted" };
-  const line = sentLine(ledger, key);
-  if (action !== "sent" || line === undefined) return { posted: false, why: "not-sent", detail: action };
-  const toChannel = line.audience === AUDIENCE.announcement && (provider.capabilities.destinations ?? 1) >= 2;
-  return { posted: true, destination: toChannel ? "channel" : "chairman-chat", ref: String(line.providerMessageId), key, text };
-}
-
 const markerFor = (day: string): string => `<!-- decision-confidence-post: ${day} -->`;
-
-/** A failed ask or a failed post THROWS and the caller says so: a post that could not tell whether the day's comment is there must not guess. */
-function postToTracker({ delivery, text, day }: { delivery: Extract<Delivery, { via: "tracker" }>; text: string; day: string }): PostResult {
-  const { repo, run } = delivery;
-  const marker = markerFor(day);
-  const posted = rows().postMarkedIssueComment({ repo, issue: TRACKER_EPIC, marker, day, text, run });
-  return posted.posted ? { posted: true, destination: "tracker-comment", ref: posted.ref, key: marker, text } : { posted: false, why: "already-posted" };
-}
-
-/** THE POST: nothing without a provider; otherwise one announcement for the UTC day of `now`, wherever the delivery sends it. */
-export async function postConfidenceReading({ reading, providerDeclared, delivery, now }: PostInput): Promise<PostResult> {
-  if (!providerDeclared) return { posted: false, why: "no-provider" };
-  const day = utcDay(now);
-  const text = renderConfidencePost(reading);
-  if (delivery.via === "tracker") return postToTracker({ delivery, text, day });
-  return postThroughMessenger({ delivery, key: `${POST_KIND}:provider-confidence:${day}`, text, now });
-}
 
 // THE CLI. Everything the host knows is imported when it is needed, as `provider-confidence.ts` does: the reading and its test refuse on no machine for want of `AGENT_ORG_HOST`.
 const EXIT = { POSTED_OR_NOTHING_TO_DO: 0, NOT_SENT: 1, CANNOT_POST: 2 };
 
-function cannotPost(message: string): never {
-  process.stderr.write(`CANNOT POST: ${message}\n`);
-  process.exit(EXIT.CANNOT_POST);
-}
-
-/** An absent log is the provider never having been asked; any other failure to read it is not that. */
-function readLog(path: string): string[] {
-  try {
-    return readFileSync(path, "utf8").split("\n");
-  } catch (error) {
-    if ((error as { code?: string })?.code === "ENOENT") return [];
-    return cannotPost(`the decision log could not be read (${(error as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
-  }
-}
-
-async function providerIsDeclared(): Promise<boolean> {
-  try {
-    return (await import("./host-config.ts")).homeHostConfig().triage?.provider === "jev";
-  } catch (error) {
-    return cannotPost(`the host declaration could not be read (${(error as Error)?.name ?? "unknown error"}), so whether a provider is declared is not known and nothing was posted.`);
-  }
-}
-
-async function logPath(): Promise<string> {
-  const given = flagValue(process.argv, "log");
-  if (given !== undefined) return given;
-  const { stateEntryPath } = await import("./host-config.ts");
-  const { decisionLogPathFrom } = await import("./decision-provider.ts");
-  return decisionLogPathFrom(stateEntryPath("wake-ledger"));
-}
-
-/** Messaging configured: the same provider `messaging:watch` builds, plus the channel when `announcementsFile` is declared. */
-async function messengerDelivery({ config, now }: { config: MessagingOn; now: number }): Promise<Delivery> {
-  const { SecretFileRefusal } = await import("./messaging/secret.ts");
-  const { defaultLedgerPath } = await import("./messaging/state.ts");
-  const { messagingProvider } = await import("./messaging/plugin.ts");
-  let provider;
-  try {
-    provider = await messagingProvider(config, { log: (line: string) => process.stderr.write(`${line}\n`) });
-  } catch (error) {
-    // A secret file that is refused is a post that cannot be made (exit 2), as a non-integer channel file was before the read moved to `messaging/state.ts`.
-    if (error instanceof SecretFileRefusal) return cannotPost(error.message);
-    throw error;
-  }
-  return { via: "messenger", provider, ledger: createLedger({ path: defaultLedgerPath(homedir()), now: () => now }) };
+async function main(): Promise<void> {
+  refuseUnknownFlags(["--log="], { entry: import.meta.url, command: "node src/decision-confidence-post.ts" });
+  const now = Date.now();
+  // No provider: nothing is read, built or printed. The delivery is not even resolved, so a host with no messaging and no `gh` account is not asked for either.
+  if (!await providerIsDeclared()) process.exit(EXIT.POSTED_OR_NOTHING_TO_DO);
+  const reading = confidenceReading(readLog(await logPath()), { now, windowMs: DEFAULT_WINDOW_MS });
+  const result = await postConfidenceReading({ reading, providerDeclared: true, delivery: await deliveryFromHost(now), now });
+  if (result.posted) process.stdout.write(`posted: ${result.destination} ${result.ref}\n`);
+  else process.stdout.write(`not posted: ${result.why}${result.detail === undefined ? "" : ` (${result.detail})`}\n`);
+  process.exit(result.posted || result.why === "already-posted" ? EXIT.POSTED_OR_NOTHING_TO_DO : EXIT.NOT_SENT);
 }
 
 async function deliveryFromHost(now: number): Promise<Delivery> {
@@ -200,16 +98,118 @@ async function deliveryFromHost(now: number): Promise<Delivery> {
   return messengerDelivery({ config, now });
 }
 
-async function main(): Promise<void> {
-  refuseUnknownFlags(["--log="], { entry: import.meta.url, command: "node src/decision-confidence-post.ts" });
-  const now = Date.now();
-  // No provider: nothing is read, built or printed. The delivery is not even resolved, so a host with no messaging and no `gh` account is not asked for either.
-  if (!await providerIsDeclared()) process.exit(EXIT.POSTED_OR_NOTHING_TO_DO);
-  const reading = confidenceReading(readLog(await logPath()), { now, windowMs: DEFAULT_WINDOW_MS });
-  const result = await postConfidenceReading({ reading, providerDeclared: true, delivery: await deliveryFromHost(now), now });
-  if (result.posted) process.stdout.write(`posted: ${result.destination} ${result.ref}\n`);
-  else process.stdout.write(`not posted: ${result.why}${result.detail === undefined ? "" : ` (${result.detail})`}\n`);
-  process.exit(result.posted || result.why === "already-posted" ? EXIT.POSTED_OR_NOTHING_TO_DO : EXIT.NOT_SENT);
+function cannotPost(message: string): never {
+  process.stderr.write(`CANNOT POST: ${message}\n`);
+  process.exit(EXIT.CANNOT_POST);
+}
+
+/** Messaging configured: the same provider `messaging:watch` builds, plus the channel when `announcementsFile` is declared. */
+async function messengerDelivery({ config, now }: { config: MessagingOn; now: number }): Promise<Delivery> {
+  const { SecretFileRefusal } = await import("./messaging/secret.ts");
+  const { defaultLedgerPath } = await import("./messaging/state.ts");
+  const { messagingProvider } = await import("./messaging/plugin.ts");
+  let provider;
+  try {
+    provider = await messagingProvider(config, { log: (line: string) => process.stderr.write(`${line}\n`) });
+  } catch (error) {
+    // A secret file that is refused is a post that cannot be made (exit 2), as a non-integer channel file was before the read moved to `messaging/state.ts`.
+    if (error instanceof SecretFileRefusal) return cannotPost(error.message);
+    throw error;
+  }
+  return { via: "messenger", provider, ledger: createLedger({ path: defaultLedgerPath(homedir()), now: () => now }) };
+}
+
+async function logPath(): Promise<string> {
+  const given = flagValue(process.argv, "log");
+  if (given !== undefined) return given;
+  const { stateEntryPath } = await import("./host-config.ts");
+  const { decisionLogPathFrom } = await import("./decision-provider.ts");
+  return decisionLogPathFrom(stateEntryPath("wake-ledger"));
+}
+
+async function providerIsDeclared(): Promise<boolean> {
+  try {
+    return (await import("./host-config.ts")).homeHostConfig().triage?.provider === "jev";
+  } catch (error) {
+    return cannotPost(`the host declaration could not be read (${(error as Error)?.name ?? "unknown error"}), so whether a provider is declared is not known and nothing was posted.`);
+  }
+}
+
+/** An absent log is the provider never having been asked; any other failure to read it is not that. */
+function readLog(path: string): string[] {
+  try {
+    return readFileSync(path, "utf8").split("\n");
+  } catch (error) {
+    if ((error as { code?: string })?.code === "ENOENT") return [];
+    return cannotPost(`the decision log could not be read (${(error as { code?: string })?.code ?? "unknown error"}). That is a failed read, NOT a provider asked nothing.`);
+  }
+}
+
+/** THE POST: nothing without a provider; otherwise one announcement for the UTC day of `now`, wherever the delivery sends it. */
+export async function postConfidenceReading({ reading, providerDeclared, delivery, now }: PostInput): Promise<PostResult> {
+  if (!providerDeclared) return { posted: false, why: "no-provider" };
+  const day = utcDay(now);
+  const text = renderConfidencePost(reading);
+  if (delivery.via === "tracker") return postToTracker({ delivery, text, day });
+  return postThroughMessenger({ delivery, key: `${POST_KIND}:provider-confidence:${day}`, text, now });
+}
+
+/**
+ * THE MESSAGE: one short text per day, the same shape on a quiet day, so a day that changed nothing still says so. Every `?` in it is removed at the end, because a question name or a log-derived string is
+ * data and the one property this text must have is that it asks nothing.
+ */
+export function renderConfidencePost(reading: ConfidenceReading, line = LOW_CONFIDENCE_LINE): string {
+  const lines = [`Provider confidence, ${minute(reading.since)} to ${minute(reading.until)}`];
+  if (reading.rows.length === 0) lines.push(EMPTY_READING);
+  else lines.push(...reading.rows.map(rowText), `${reading.decisions} decision${reading.decisions === 1 ? "" : "s"} asked in the window.`, lineText(questionsOverTheLine(reading, line), line));
+  const { count } = reading.unreadable;
+  if (count > 0) lines.push(`${count} log line${count === 1 ? "" : "s"} could not be read and ${count === 1 ? "is" : "are"} not in this reading.`);
+  lines.push(NOTHING_ASKED);
+  return lines.join("\n").replaceAll("?", "");
+}
+
+function lineText(over: readonly string[], line: typeof LOW_CONFIDENCE_LINE): string {
+  const rule = `more than ${percent(line.share)} under the floor on at least ${line.minDecisions} asked`;
+  return over.length === 0 ? `No question is over the line (${rule}).` : `Over the line (${rule}): ${over.join(", ")}.`;
+}
+
+function rowText(row: ConfidenceReading["rows"][number]): string {
+  const floor = row.floor === undefined ? "the floor not known" : `floor ${row.floor.value}`;
+  const other = row.otherFallback > 0 ? `, ${row.otherFallback} other fallback` : "";
+  return `${row.use}/${row.question}: ${row.asked} asked, ${percent(row.underFloorShare)} under ${floor}, mean ${figure(row.meanConfidence)}, median ${figure(row.medianConfidence)}${other}`;
+}
+
+/** The rows over #4750's line, as `use/question`: the names the chairman is shown. */
+export function questionsOverTheLine(reading: ConfidenceReading, line = LOW_CONFIDENCE_LINE): string[] {
+  return reading.rows
+    .filter((row) => row.asked >= line.minDecisions && row.underFloorShare > line.share)
+    .map((row) => `${row.use}/${row.question}`);
+}
+
+async function postThroughMessenger({ delivery, key, text, now }: { delivery: Extract<Delivery, { via: "messenger" }>; key: string; text: string; now: number }): Promise<PostResult> {
+  const { provider, ledger, config = CONFIDENCE_CONFIG } = delivery;
+  const messenger = createMessenger({ provider, ledger, now: () => now, config });
+  const decisions = await messenger.tick([{ key, kind: POST_KIND, severity: "info", firstSeenAt: now, text }]);
+  // `tick` may also flush a held digest first; the answer this post needs is the decision for ITS key.
+  const action = decisions.find((decision) => decision.key === key)?.action ?? "none";
+  if (action === "duplicate") return { posted: false, why: "already-posted" };
+  const line = sentLine(ledger, key);
+  if (action !== "sent" || line === undefined) return { posted: false, why: "not-sent", detail: action };
+  const toChannel = line.audience === AUDIENCE.announcement && (provider.capabilities.destinations ?? 1) >= 2;
+  return { posted: true, destination: toChannel ? "channel" : "chairman-chat", ref: String(line.providerMessageId), key, text };
+}
+
+/** The message id the provider returned for this key, from the line the ledger wrote when it was SENT. */
+function sentLine(ledger: ReturnType<typeof createLedger>, key: string): Record<string, any> | undefined {
+  return ledger.read().filter((line) => line.key === key && line.status === "sent").at(-1);
+}
+
+/** A failed ask or a failed post THROWS and the caller says so: a post that could not tell whether the day's comment is there must not guess. */
+function postToTracker({ delivery, text, day }: { delivery: Extract<Delivery, { via: "tracker" }>; text: string; day: string }): PostResult {
+  const { repo, run } = delivery;
+  const marker = markerFor(day);
+  const posted = rows().postMarkedIssueComment({ repo, issue: TRACKER_EPIC, marker, day, text, run });
+  return posted.posted ? { posted: true, destination: "tracker-comment", ref: posted.ref, key: marker, text } : { posted: false, why: "already-posted" };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main();

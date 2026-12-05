@@ -22,13 +22,6 @@ import { REPO } from "../project-identity.ts";
 
 const ROW = 9;
 
-/** The code host holds row 9 with no claim record on it, which is what `branchOwnerText` reads to say who owns a branch. */
-function codeHostHoldingTheRow() {
-  const host = createFakeCodeHost();
-  host.rowsWorld.repo = REPO;
-  host.rowsWorld.rows.set(ROW, fakeRow(host.rowsWorld, ROW, { title: "A row" }));
-  substituteCodeHost(host);
-}
 afterEach(() => forgetActivation());
 const CELLS = {
   mergedFree: `agent/merged-free-${ROW}`,
@@ -78,6 +71,13 @@ function makeProbe(): Probe {
     return execFileSync("git", args, { cwd: clone, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
   };
   return { clone, dir, run, git: (...args) => sh(clone, ...args), heldTrees };
+}
+/** The code host holds row 9 with no claim record on it, which is what `branchOwnerText` reads to say who owns a branch. */
+function codeHostHoldingTheRow() {
+  const host = createFakeCodeHost();
+  host.rowsWorld.repo = REPO;
+  host.rowsWorld.rows.set(ROW, fakeRow(host.rowsWorld, ROW, { title: "A row" }));
+  substituteCodeHost(host);
 }
 
 const target = (branch: string) => ({ branch, worktree: "../wt-9", issueNumber: ROW });

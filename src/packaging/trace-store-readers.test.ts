@@ -16,6 +16,12 @@ const ROOT = fileURLToPath(new URL("../..", import.meta.url));
 const ENV_HOST = "AGENT_ORG_HOST";
 const MILLION = 1_000_000;
 
+/** `node src/trace/trace.ts <word> ...`, as the host runs it. */
+function trace(dir: string, ...args: string[]) {
+  const run = spawnSync(process.execPath, ["src/trace/trace.ts", ...args], { cwd: ROOT, env: hostEnv(dir), encoding: "utf8" });
+  return { status: run.status, out: run.stdout, err: run.stderr };
+}
+
 /** What `trace.ts` refuses to import without: a declared project, which the caller's own wins over (`trace-store-compact.test.ts` does the same). */
 function hostEnv(dir: string): NodeJS.ProcessEnv {
   if (process.env[ENV_HOST]) return process.env;
@@ -25,12 +31,6 @@ function hostEnv(dir: string): NodeJS.ProcessEnv {
   writeFileSync(hostFile, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "fixture", projects: [{ id: "fixture", checkout: project }],
     gh: { workers: join(dir, "workers"), leads: join(dir, "leads"), leadsHeader: [], leadsWorkspaces: [] } }));
   return { ...process.env, [ENV_HOST]: hostFile };
-}
-
-/** `node src/trace/trace.ts <word> ...`, as the host runs it. */
-function trace(dir: string, ...args: string[]) {
-  const run = spawnSync(process.execPath, ["src/trace/trace.ts", ...args], { cwd: ROOT, env: hostEnv(dir), encoding: "utf8" });
-  return { status: run.status, out: run.stdout, err: run.stderr };
 }
 
 const turn = (id: string, extra: Record<string, unknown> = {}) => ({
@@ -174,31 +174,19 @@ const STORE_NAMES = ["storePath", "storeFile", "STORE_PATH", "store"];
 const LINE_TOOLS = /^["'](cat|jq|grep|awk|sed|head|tail|wc|sort|python3?|bash|sh|zsh|perl|rg|ugrep)["']/;
 const SPAWNERS = new Set(["execFileSync", "execSync", "spawnSync", "execFile", "spawn"]);
 
-/** The text of the call whose `(` is at `open`, to its closing `)`, skipping string literals. */
-function callText(source: string, open: number): string {
-  let depth = 0;
-  for (let index = open; index < source.length; index += 1) {
-    const char = source[index];
-    if (char === '"' || char === "'" || char === "`") {
-      for (index += 1; index < source.length && source[index] !== char; index += 1) if (source[index] === "\\") index += 1;
-    } else if (char === "(") depth += 1;
-    else if (char === ")" && (depth -= 1) === 0) return source.slice(open + 1, index);
+/** The `file:line` of each raw read of a store path in the module sources under `root` (tests and fixtures are not modules that report). */
+function rawStoreReads(root: string, files: string[] = sources(root)): { file: string; line: number; text: string; }[] {
+  const found: { file: string; line: number; text: string; }[] = [];
+  for (const file of files) {
+    const source = readFileSync(join(root, file), "utf8");
+    const names = new RegExp(`\\b(?:${storeNames(source).join("|")})\\b`);
+    for (const call of source.matchAll(RAW_READ)) {
+      const args = callText(source, (call.index ?? 0) + call[0].length - 1);
+      const aimed = SPAWNERS.has(call[1]) ? LINE_TOOLS.test(firstArgument(args).trim()) && (STORE_TOKEN.test(args) || names.test(args)) : STORE_TOKEN.test(firstArgument(args)) || names.test(firstArgument(args));
+      if (aimed) found.push({ file, line: source.slice(0, call.index).split("\n").length, text: `${call[1]}(${args.slice(0, 80)}` });
+    }
   }
-  return source.slice(open + 1);
-}
-
-/** The first argument of a call's text: up to the first comma outside brackets and strings. */
-function firstArgument(args: string): string {
-  let depth = 0;
-  for (let index = 0; index < args.length; index += 1) {
-    const char = args[index];
-    if (char === '"' || char === "'" || char === "`") {
-      for (index += 1; index < args.length && args[index] !== char; index += 1) if (args[index] === "\\") index += 1;
-    } else if ("([{".includes(char)) depth += 1;
-    else if (")]}".includes(char)) depth -= 1;
-    else if (char === "," && depth === 0) return args.slice(0, index);
-  }
-  return args;
+  return found;
 }
 
 /** The names a module gives the store path: the usual ones, and what is assigned on a line that names the default path or the flag. */
@@ -222,19 +210,31 @@ function storeNames(source: string): string[] {
   return [...names];
 }
 
-/** The `file:line` of each raw read of a store path in the module sources under `root` (tests and fixtures are not modules that report). */
-function rawStoreReads(root: string, files: string[] = sources(root)): { file: string; line: number; text: string; }[] {
-  const found: { file: string; line: number; text: string; }[] = [];
-  for (const file of files) {
-    const source = readFileSync(join(root, file), "utf8");
-    const names = new RegExp(`\\b(?:${storeNames(source).join("|")})\\b`);
-    for (const call of source.matchAll(RAW_READ)) {
-      const args = callText(source, (call.index ?? 0) + call[0].length - 1);
-      const aimed = SPAWNERS.has(call[1]) ? LINE_TOOLS.test(firstArgument(args).trim()) && (STORE_TOKEN.test(args) || names.test(args)) : STORE_TOKEN.test(firstArgument(args)) || names.test(firstArgument(args));
-      if (aimed) found.push({ file, line: source.slice(0, call.index).split("\n").length, text: `${call[1]}(${args.slice(0, 80)}` });
-    }
+/** The first argument of a call's text: up to the first comma outside brackets and strings. */
+function firstArgument(args: string): string {
+  let depth = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const char = args[index];
+    if (char === '"' || char === "'" || char === "`") {
+      for (index += 1; index < args.length && args[index] !== char; index += 1) if (args[index] === "\\") index += 1;
+    } else if ("([{".includes(char)) depth += 1;
+    else if (")]}".includes(char)) depth -= 1;
+    else if (char === "," && depth === 0) return args.slice(0, index);
   }
-  return found;
+  return args;
+}
+
+/** The text of the call whose `(` is at `open`, to its closing `)`, skipping string literals. */
+function callText(source: string, open: number): string {
+  let depth = 0;
+  for (let index = open; index < source.length; index += 1) {
+    const char = source[index];
+    if (char === '"' || char === "'" || char === "`") {
+      for (index += 1; index < source.length && source[index] !== char; index += 1) if (source[index] === "\\") index += 1;
+    } else if (char === "(") depth += 1;
+    else if (char === ")" && (depth -= 1) === 0) return source.slice(open + 1, index);
+  }
+  return source.slice(open + 1);
 }
 
 /** The modules under `root`: `.ts` and `.mjs`, not tests, not fixtures. Paths are relative to `root`. */

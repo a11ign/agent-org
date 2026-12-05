@@ -16,18 +16,6 @@ export const DEFERRAL_LOG_FILE = "wake-deferral-log";
 
 export type EndedDeferral = { key: string, startMs: number, endMs: number, how: "delivered" | "gone" };
 
-/**
- * The deferrals that ended between two readings of `wake-deferred`. PURE. `deliveries` is a thunk because the ledger is read only when something ended, which the quiet tick's common case never does.
- * @param {{ previous: Map<string, number>, current: Map<string, number>, deliveries: () => { at: number, key: string }[], now: number }} readings `previous` and `current` are each key's first-deferred ms
- * @returns {EndedDeferral[]}
- */
-export function endedDeferrals({ previous, current, deliveries, now }: { previous: Map<string, number>; current: Map<string, number>; deliveries: () => { at: number; key: string; }[]; now: number; }): EndedDeferral[] {
-  const ended = [...previous].filter(([key]) => !current.has(key));
-  if (ended.length === 0) return [];
-  const delivered = deliveries();
-  return ended.map(([key, startMs]) => ({ key, startMs, endMs: now, how: delivered.some((delivery) => delivery.key === key && delivery.at >= startMs) ? ("delivered" as const) : ("gone" as const) }));
-}
-
 /** @param {EndedDeferral[]} ended @returns {string} */
 export const deferralLogText = (ended: EndedDeferral[]): string => ended.map(({ key, startMs, endMs, how }) => `${key}\t${startMs}\t${endMs}\t${how}\n`).join("");
 
@@ -43,6 +31,18 @@ export function recordEndedDeferrals({ logPath, previous, current, deliveries, n
   mkdirSync(dirname(logPath), { recursive: true });
   append(logPath, deferralLogText(ended));
   return ended;
+}
+
+/**
+ * The deferrals that ended between two readings of `wake-deferred`. PURE. `deliveries` is a thunk because the ledger is read only when something ended, which the quiet tick's common case never does.
+ * @param {{ previous: Map<string, number>, current: Map<string, number>, deliveries: () => { at: number, key: string }[], now: number }} readings `previous` and `current` are each key's first-deferred ms
+ * @returns {EndedDeferral[]}
+ */
+export function endedDeferrals({ previous, current, deliveries, now }: { previous: Map<string, number>; current: Map<string, number>; deliveries: () => { at: number; key: string; }[]; now: number; }): EndedDeferral[] {
+  const ended = [...previous].filter(([key]) => !current.has(key));
+  if (ended.length === 0) return [];
+  const delivered = deliveries();
+  return ended.map(([key, startMs]) => ({ key, startMs, endMs: now, how: delivered.some((delivery) => delivery.key === key && delivery.at >= startMs) ? ("delivered" as const) : ("gone" as const) }));
 }
 
 /**

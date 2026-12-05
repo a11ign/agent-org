@@ -46,13 +46,15 @@ const numbered = (url: string): string => {
 /** When a run last moved, as the queue holds it: the latest of when it finished, started and was queued. */
 const updatedAt = (entry: Entry): number => Math.max(entry.finishedAt ?? 0, entry.startedAt ?? 0, entry.queuedAt ?? 0);
 
-/** The other pull requests on the queue that change a file this one conflicts in, with those files: the pull request's own files stand in where the conflicting ones were not listed. Most recently updated run first. PURE. */
-function collidingWith(queue: Queue, entry: Entry, url: string, at: ConflictAt): { label: string; files: string[]; at: number }[] {
-  const mine = at.files ?? entry.pullFiles?.[url] ?? [];
-  return queue.entries.filter((other) => other.ticket.key !== entry.ticket.key).flatMap((other) => pullsOf(other).flatMap((pull) => {
-    const shared = (other.pullFiles?.[pull.url] ?? []).filter((file) => file !== "" && mine.includes(file));
-    return shared.length === 0 ? [] : [{ label: `${other.ticket.key} ${numbered(pull.url)}`, files: shared, at: updatedAt(other) }];
-  })).sort((a, b) => b.at - a.at);
+/**
+ * The feedback of a conflict round on `on`: a line for each pull request, "Conflict <n> on #<pr>:" where `<n>` is how often it has conflicted counting this round, then `feedback`, and, for each pull request on its 4th conflict or later, a paragraph naming the pull
+ * requests it keeps colliding with. The round's reason in the run's log keeps that first line. PURE.
+ */
+export function conflictRoundFeedback(queue: Queue, entry: Entry, on: ConflictOn, feedback: string): string {
+  const counted = Object.entries(on).map(([url, at]) => ({ url, at, count: (entry.conflictRounds?.[url] ?? 0) + 1 }));
+  const head = `Conflict ${counted.map(({ url, count }) => `${count} on ${numbered(url)}`).join(", ")}:`;
+  const recurring = counted.filter(({ count }) => count > CONFLICT_RECURS_AFTER).map(({ url, at, count }) => keepsCollidingWith(queue, entry, url, at, count));
+  return [head, feedback, ...recurring.map((text) => `\n${text}`)].join("\n");
 }
 
 /** The paragraph a pull request's 4th and later conflict round adds: which pull requests it keeps colliding with, and what to do about it. Empty where none is known. PURE. */
@@ -63,13 +65,11 @@ function keepsCollidingWith(queue: Queue, entry: Entry, url: string, at: Conflic
   return `This pull request keeps colliding with ${names}: it has conflicted ${count} times.${advice}`;
 }
 
-/**
- * The feedback of a conflict round on `on`: a line for each pull request, "Conflict <n> on #<pr>:" where `<n>` is how often it has conflicted counting this round, then `feedback`, and, for each pull request on its 4th conflict or later, a paragraph naming the pull
- * requests it keeps colliding with. The round's reason in the run's log keeps that first line. PURE.
- */
-export function conflictRoundFeedback(queue: Queue, entry: Entry, on: ConflictOn, feedback: string): string {
-  const counted = Object.entries(on).map(([url, at]) => ({ url, at, count: (entry.conflictRounds?.[url] ?? 0) + 1 }));
-  const head = `Conflict ${counted.map(({ url, count }) => `${count} on ${numbered(url)}`).join(", ")}:`;
-  const recurring = counted.filter(({ count }) => count > CONFLICT_RECURS_AFTER).map(({ url, at, count }) => keepsCollidingWith(queue, entry, url, at, count));
-  return [head, feedback, ...recurring.map((text) => `\n${text}`)].join("\n");
+/** The other pull requests on the queue that change a file this one conflicts in, with those files: the pull request's own files stand in where the conflicting ones were not listed. Most recently updated run first. PURE. */
+function collidingWith(queue: Queue, entry: Entry, url: string, at: ConflictAt): { label: string; files: string[]; at: number }[] {
+  const mine = at.files ?? entry.pullFiles?.[url] ?? [];
+  return queue.entries.filter((other) => other.ticket.key !== entry.ticket.key).flatMap((other) => pullsOf(other).flatMap((pull) => {
+    const shared = (other.pullFiles?.[pull.url] ?? []).filter((file) => file !== "" && mine.includes(file));
+    return shared.length === 0 ? [] : [{ label: `${other.ticket.key} ${numbered(pull.url)}`, files: shared, at: updatedAt(other) }];
+  })).sort((a, b) => b.at - a.at);
 }

@@ -28,23 +28,6 @@ const node = (over: Partial<Node> & { number: number }): Node => ({ state: "OPEN
 
 afterEach(() => forgetActivation());
 
-/** The fake code host for one merged PR declaring `nodes`: the rows are the world's, and a `closeFails` row's close is refused. Every close the world is asked for is recorded in its calls. */
-function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFails = [] as number[] } = {}) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  world.repo = "o/r";
-  for (const n of nodes) {
-    world.rows.set(n.number, fakeRow(world, n.number, { title: n.title, body: n.body, state: n.state, labels: ["lane:any", "priority"], milestone: { number: 1, title: "Out of release", description: null, dueOn: null } }));
-    world.tail.closing.parents.set(n.number, 3900);
-  }
-  world.pulls.set(900, { number: 900, body: "", headRefName: "agent/x", labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [],
-    closes: nodes.map((n) => ({ number: n.number, labels: [] })) });
-  world.tail.closing.mergeShas.set(900, "abc1234");
-  for (const n of closeFails) world.tail.closing.closeRefusals.set(n, new Error("HTTP 502"));
-  substituteCodeHost(host);
-  return world;
-}
-
 function recorder(over: Partial<VerifyEffects> = {}) {
   const calls: string[] = [];
   const plans: VerifyPlan[] = [];
@@ -72,6 +55,23 @@ function sweep(nodes: Node[], effects: VerifyEffects, opts: Parameters<typeof fa
   } finally {
     console.log = log;
   }
+}
+
+/** The fake code host for one merged PR declaring `nodes`: the rows are the world's, and a `closeFails` row's close is refused. Every close the world is asked for is recorded in its calls. */
+function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFails = [] as number[] } = {}) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  world.repo = "o/r";
+  for (const n of nodes) {
+    world.rows.set(n.number, fakeRow(world, n.number, { title: n.title, body: n.body, state: n.state, labels: ["lane:any", "priority"], milestone: { number: 1, title: "Out of release", description: null, dueOn: null } }));
+    world.tail.closing.parents.set(n.number, 3900);
+  }
+  world.pulls.set(900, { number: 900, body: "", headRefName: "agent/x", labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [],
+    closes: nodes.map((n) => ({ number: n.number, labels: [] })) });
+  world.tail.closing.mergeShas.set(900, "abc1234");
+  for (const n of closeFails) world.tail.closing.closeRefusals.set(n, new Error("HTTP 502"));
+  substituteCodeHost(host);
+  return world;
 }
 
 test("1. THE FAILING CASE: the sweep closes a row whose Done-when 2 reads \"one record per use is quoted on #4627\" and FILES the verify row, with the marker", () => {

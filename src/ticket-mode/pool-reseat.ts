@@ -18,20 +18,25 @@ import { markRunning } from "./queue/queue-transitions.ts";
 import { replace, type Entry, type Queue, type ResumeNote } from "./queue/queue-entries-and-outcomes.ts";
 import { HERDR_CALL_MS } from "./pool-herdr.ts";
 
-/** The Claude session to resume: the one herdr last reported for the run's workspace (a restored session has a new id), else the run's recorded one, else the newest of its folder. Undefined when there is none. */
-function sessionOf(ctx: PoolContext, entry: Entry): string | undefined {
-  const live = entry.workspace === undefined ? undefined : ctx.claudeSessions.get(entry.workspace);
-  return live ?? talkSession(ctx, entry);
-}
-
-/** The workspace to close: the one the run's record holds, else the one herdr lists under its label. */
-async function workspaceOf(ctx: PoolContext, entry: Entry, place: RunPlace): Promise<string | undefined> {
-  return entry.workspace ?? (await readAgentsAsync((args) => ctx.herdrCall(args, HERDR_CALL_MS), ctx.session))?.find((agent) => agent.label === place.name)?.workspace;
-}
-
 /** Record the board's resume of a run, from the pane it is now in. PURE. */
 const recordRestored = (workspace: string, pane: string, note: ResumeNote) => (queue: Queue, key: string): Queue =>
   replace(queue, key, ({ idleSince: _idle, ...entry }) => ({ ...entry, workspace, pane, resume: note }));
+
+/**
+ * Start again every run the watch queued because its pane lost the environment the board set at start ({@link resumeOrReseat}), one after the other: the starts are slow, and each is a herdr workspace of its own.
+ * A run that has since ended or been stopped is not started. Null when no run is queued, so a pass with nothing to restart gives up no turn of the event loop (a caller awaits only a promise).
+ */
+export function reseatRuns(ctx: PoolContext): Promise<void> | null {
+  return ctx.reseating.size === 0 ? null : startAgainOneByOne(ctx);
+}
+
+async function startAgainOneByOne(ctx: PoolContext): Promise<void> {
+  for (const [name, { key, note }] of [...ctx.reseating]) {
+    ctx.reseating.delete(name);
+    const entry = ctx.store.get().entries.find((e) => e.ticket.key === key);
+    if (entry !== undefined && entry.phase === "running") await reseatRun(ctx, entry, note);
+  }
+}
 
 /**
  * Start a run again with its environment: close its workspace, start Claude in a new one with `--resume` and the resume prompt, and record the new workspace and pane with the note "environment restored". A run with no
@@ -78,18 +83,13 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
   }
 }
 
-/**
- * Start again every run the watch queued because its pane lost the environment the board set at start ({@link resumeOrReseat}), one after the other: the starts are slow, and each is a herdr workspace of its own.
- * A run that has since ended or been stopped is not started. Null when no run is queued, so a pass with nothing to restart gives up no turn of the event loop (a caller awaits only a promise).
- */
-export function reseatRuns(ctx: PoolContext): Promise<void> | null {
-  return ctx.reseating.size === 0 ? null : startAgainOneByOne(ctx);
+/** The Claude session to resume: the one herdr last reported for the run's workspace (a restored session has a new id), else the run's recorded one, else the newest of its folder. Undefined when there is none. */
+function sessionOf(ctx: PoolContext, entry: Entry): string | undefined {
+  const live = entry.workspace === undefined ? undefined : ctx.claudeSessions.get(entry.workspace);
+  return live ?? talkSession(ctx, entry);
 }
 
-async function startAgainOneByOne(ctx: PoolContext): Promise<void> {
-  for (const [name, { key, note }] of [...ctx.reseating]) {
-    ctx.reseating.delete(name);
-    const entry = ctx.store.get().entries.find((e) => e.ticket.key === key);
-    if (entry !== undefined && entry.phase === "running") await reseatRun(ctx, entry, note);
-  }
+/** The workspace to close: the one the run's record holds, else the one herdr lists under its label. */
+async function workspaceOf(ctx: PoolContext, entry: Entry, place: RunPlace): Promise<string | undefined> {
+  return entry.workspace ?? (await readAgentsAsync((args) => ctx.herdrCall(args, HERDR_CALL_MS), ctx.session))?.find((agent) => agent.label === place.name)?.workspace;
 }

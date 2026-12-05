@@ -69,32 +69,6 @@ export function readRowBranches(run: (cmd: string, args: string[]) => string = d
 const BRANCH_PRS_LIMIT = 100;
 
 /**
- * #3892: EVERY PULL REQUEST EVER OPENED FROM THESE BRANCHES, one `gh pr list --head` each, so {@link branchesToReplace} can tell a branch whose pull request was
- * CLOSED ON PURPOSE from one no pull request carries. `ls-remote` cannot (#2031), and `--state all` is what makes a closed one visible at all: the tick's own
- * `pr list` is `--state open`.
- *
- * `null` FOR ONE REFUSED READ, NEVER `[]` (#1286): a branch whose list could not be read is not a branch with no pull request, and the whole answer is `null`
- * so no row is released on a guess -- each stays shelved exactly as before, which is what the absent answer already means.
- *
- * A FULL PAGE IS A REFUSED READ TOO. `gh` cuts the list at its limit, newest first, so a branch with more pull requests than that can lose an OLD MERGED one
- * and read as closed-only: the page is then not the branch's history, and "every pull request is closed" was never established. A page with room left is the
- * whole list (the rule {@link OPEN_PRS_FIRST_PAGE} reads the open list by).
- */
-export function readBranchPrs(branches: readonly { branch: string; }[], run: (args: string[]) => string = defaultRun): { branch: string; number: number; state: string; }[] | null {
-  const found = [];
-  for (const { branch } of branches) {
-    try {
-      const parsed = rows().pullsOfBranch({ branch, limit: BRANCH_PRS_LIMIT, run });
-      if (parsed === null || parsed.length >= BRANCH_PRS_LIMIT) return null;
-      found.push(...parsed.map((pr) => ({ branch, number: pr.number, state: pr.state })));
-    } catch {
-      return null;
-    }
-  }
-  return found;
-}
-
-/**
  * PURE. The ROWS whose every branch on `origin` has at least one pull request and ONLY closed-unmerged ones -- the branches a replacement may be built from
  * (#3892), keyed by row number.
  *
@@ -129,6 +103,32 @@ export function readBranchPrsOfUnclaimed(readyRows: any[], rowBranches: { branch
   const unclaimed = new Set(readyRows.filter((row) => !labelsOf(row).includes(CLAIM_LABEL) && !sessionOf(row)).map((row) => Number(row.number)));
   const asked = (rowBranches ?? []).filter(({ row }) => unclaimed.has(row));
   return asked.length === 0 ? null : readBranchPrs(asked, run);
+}
+
+/**
+ * #3892: EVERY PULL REQUEST EVER OPENED FROM THESE BRANCHES, one `gh pr list --head` each, so {@link branchesToReplace} can tell a branch whose pull request was
+ * CLOSED ON PURPOSE from one no pull request carries. `ls-remote` cannot (#2031), and `--state all` is what makes a closed one visible at all: the tick's own
+ * `pr list` is `--state open`.
+ *
+ * `null` FOR ONE REFUSED READ, NEVER `[]` (#1286): a branch whose list could not be read is not a branch with no pull request, and the whole answer is `null`
+ * so no row is released on a guess -- each stays shelved exactly as before, which is what the absent answer already means.
+ *
+ * A FULL PAGE IS A REFUSED READ TOO. `gh` cuts the list at its limit, newest first, so a branch with more pull requests than that can lose an OLD MERGED one
+ * and read as closed-only: the page is then not the branch's history, and "every pull request is closed" was never established. A page with room left is the
+ * whole list (the rule {@link OPEN_PRS_FIRST_PAGE} reads the open list by).
+ */
+export function readBranchPrs(branches: readonly { branch: string; }[], run: (args: string[]) => string = defaultRun): { branch: string; number: number; state: string; }[] | null {
+  const found = [];
+  for (const { branch } of branches) {
+    try {
+      const parsed = rows().pullsOfBranch({ branch, limit: BRANCH_PRS_LIMIT, run });
+      if (parsed === null || parsed.length >= BRANCH_PRS_LIMIT) return null;
+      found.push(...parsed.map((pr) => ({ branch, number: pr.number, state: pr.state })));
+    } catch {
+      return null;
+    }
+  }
+  return found;
 }
 
 /**
@@ -244,6 +244,15 @@ export function webhookMode(): boolean {
 }
 
 /**
+ * (agent-org#1417) THE OTHER REPOSITORIES AN AMBIENT TICK READS, given the pool it left: NONE below the floor (`belowFloor`), the event gate's list
+ * otherwise. Between the floor and the reserve they ARE read, so a settled-green pull request in another repository still gets its reviewer order.
+ * `readOtherScopes` reads exactly this list, so the rule and the read are one.
+ */
+export function otherScopesForTick(run: object, scopes: readonly Scope[], pacing: Pick<Pacing, "belowFloor">, facts?: GateFacts): Scope[] {
+  return isAmbientRun(run) && pacing.belowFloor ? [] : otherScopesToRead(run, scopes, facts);
+}
+
+/**
  * (agent-org#1240) THE OTHER REPOSITORIES A TICK READS. Flag off, a poll tick, or a run that is not the gate's own: all of them. Flag on and a webhook
  * tick: those the event queue named and those due a sweep (`scopesToRead`). Asked from `readOtherScopes`, so the first-wave rehearsal asks it too; it
  * reads the memory and writes nothing, which is why the memory is stamped from the REAL reads by `rememberOtherScopesRead` in `main`.
@@ -251,15 +260,6 @@ export function webhookMode(): boolean {
 export function otherScopesToRead(run: object, scopes: readonly Scope[], facts?: GateFacts): Scope[] {
   const gate = eventGateOf(run, facts);
   return gate === null ? [...scopes] : scopesToRead({ scopes, ...gate });
-}
-
-/**
- * (agent-org#1417) THE OTHER REPOSITORIES AN AMBIENT TICK READS, given the pool it left: NONE below the floor (`belowFloor`), the event gate's list
- * otherwise. Between the floor and the reserve they ARE read, so a settled-green pull request in another repository still gets its reviewer order.
- * `readOtherScopes` reads exactly this list, so the rule and the read are one.
- */
-export function otherScopesForTick(run: object, scopes: readonly Scope[], pacing: Pick<Pacing, "belowFloor">, facts?: GateFacts): Scope[] {
-  return isAmbientRun(run) && pacing.belowFloor ? [] : otherScopesToRead(run, scopes, facts);
 }
 
 /** The facts an event gate is decided from: the flag, the host's declaration, the event queue's named scopes (`null`: none, so read all), the memory and the clock. */
@@ -286,6 +286,14 @@ function liveGateFacts(): GateFacts {
 }
 
 /**
+ * (agent-org#1417) THE OTHER REPOSITORIES AN EVENT GATE DROPPED, REPORTED unread on an ambient tick. Below the floor they are not read at all, and the
+ * paced skip names them (`pacedUnread`), so they are not reported twice: nothing here. Between the floor and the reserve, the gate's own report.
+ */
+export function eventUnreadForTick(pacing: Pick<Pacing, "belowFloor">, run: object, scopes: readonly Scope[], facts?: GateFacts): string[] {
+  return pacing.belowFloor ? [] : unreadScopes(run, scopes, facts);
+}
+
+/**
  * (agent-org#1240) THE OTHER REPOSITORIES THE EVENT GATE DROPPED, each REPORTED unread with its reason, as a paced skip is (`unreadLanes`). Empty where
  * no gate applies: a dropped repository is never silently clean.
  */
@@ -296,12 +304,9 @@ export function unreadScopes(run: object, scopes: readonly Scope[], facts?: Gate
   return scopes.filter((scope) => !read.has(scope.key)).map((scope) => `the lanes of ${scope.code?.repo ?? scope.tracker?.repo ?? scope.key} (no event named it, and it was read less than ${GRAPHQL_SWEEP_MINUTES} minutes ago)`);
 }
 
-/**
- * (agent-org#1417) THE OTHER REPOSITORIES AN EVENT GATE DROPPED, REPORTED unread on an ambient tick. Below the floor they are not read at all, and the
- * paced skip names them (`pacedUnread`), so they are not reported twice: nothing here. Between the floor and the reserve, the gate's own report.
- */
-export function eventUnreadForTick(pacing: Pick<Pacing, "belowFloor">, run: object, scopes: readonly Scope[], facts?: GateFacts): string[] {
-  return pacing.belowFloor ? [] : unreadScopes(run, scopes, facts);
+/** `read()` when `primaryDue`, else every lane `null`: the same answer a refused read gives, so every reader already says it could not read them. */
+export function primaryLanes<T extends object>(run: object, home: Scope | undefined, read: () => T, skipped: { [K in keyof T]: null }, facts?: GateFacts): T | { [K in keyof T]: null } {
+  return primaryDue(run, home, facts) ? read() : skipped;
 }
 
 /**
@@ -311,11 +316,6 @@ export function eventUnreadForTick(pacing: Pick<Pacing, "belowFloor">, run: obje
 export function primaryDue(run: object, home: Scope | undefined, facts?: GateFacts): boolean {
   const gate = eventGateOf(run, facts);
   return gate === null || home === undefined || scopesToRead({ scopes: [home], ...gate }).length > 0;
-}
-
-/** `read()` when `primaryDue`, else every lane `null`: the same answer a refused read gives, so every reader already says it could not read them. */
-export function primaryLanes<T extends object>(run: object, home: Scope | undefined, read: () => T, skipped: { [K in keyof T]: null }, facts?: GateFacts): T | { [K in keyof T]: null } {
-  return primaryDue(run, home, facts) ? read() : skipped;
 }
 
 /**
@@ -409,20 +409,7 @@ function readNewestComments(numbers: number[], run: (args: string[]) => string, 
   }
 }
 
-// --- #2470: A CLAIM THAT DOES NOT MOVE ---------------------------------------------------------------------------------
-
-/**
- * The newest merged pull requests, in ONE call, for the claimed branches whose work landed while the row stayed open.
- * `null` FOR A REFUSAL, NEVER `[]` (#1286): an unread list is not "nothing merged", and the merged release is simply not
- * evaluated this tick.
- */
-export function readMergedPrs(run: (args: string[]) => string = defaultRun): { number: number; headRefName: string; mergedAt: string; title: string; labels: { name: string; }[]; }[] | null {
-  try {
-    return rows().newestMergedPulls({ run });
-  } catch {
-    return null;
-  }
-}
+// --- #2470: A CLAIM THAT DOES NOT MOVE
 
 /**
  * (#3075) THE OTHER TRACKED CODE REPOSITORIES' OPEN AND MERGED PULL REQUESTS, for `claimFactsFrom`: a claim's work can be in a repository other than the
@@ -447,6 +434,19 @@ export function readElsewherePrs(scopes: readonly Scope[] = scopesOf([homeProjec
   if (lanes.length === 0) return undefined;
   return { open: lanes.some((lane) => lane.open === null) ? null : lanes.flatMap((lane) => lane.open ?? []),
     merged: lanes.every((lane) => lane.merged === null) ? null : lanes.flatMap((lane) => lane.merged ?? []) };
+}
+
+/**
+ * The newest merged pull requests, in ONE call, for the claimed branches whose work landed while the row stayed open.
+ * `null` FOR A REFUSAL, NEVER `[]` (#1286): an unread list is not "nothing merged", and the merged release is simply not
+ * evaluated this tick.
+ */
+export function readMergedPrs(run: (args: string[]) => string = defaultRun): { number: number; headRefName: string; mergedAt: string; title: string; labels: { name: string; }[]; }[] | null {
+  try {
+    return rows().newestMergedPulls({ run });
+  } catch {
+    return null;
+  }
 }
 
 export const systemctlRun = (args: string[]) => execFileSync("systemctl", args, { encoding: "utf8", timeout: 10_000 });

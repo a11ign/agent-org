@@ -37,6 +37,20 @@ const reportedPr = (head = HEAD) => ({ number: VERSION_PR, headRefOid: head, cha
   files: Array.from({ length: LISTED }, (_, i) => ({ path: `packages/p${i}/CHANGELOG.md` })), body: "", labels: [] });
 const allFiles = (last: string) => [...Array.from({ length: REPORTED - 1 }, (_, i) => `packages/p${i}/CHANGELOG.md`), last];
 
+afterEach(() => forgetActivation());
+
+/** The tick's own composition: read the lanes, compare. Cache goes to a directory this test owns, never the host's. */
+function offeredAfterReading(prs: unknown[], pages: string | Error, region: string) {
+  const dir = mkdtempSync(join(tmpdir(), "paged-files-"));
+  const said: string[] = [];
+  try {
+    const gh = fakeGh(prs, pages);
+    const read = withPagedFiles(JSON.parse(gh.run(["fake-open-pull-list"])), { run: gh.run, cachePath: join(dir, "cache.json"), log: (line) => said.push(line) });
+    return { ...partitionUnclaimed([row(3357, region)], comparablePrFiles(read), { rowBranches: null, openRows: [] }), said, gh };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 /**
  * The list `gh pr list` gave (`run` answers it, and nothing else: the executor's own read), and the pages of files the CODE HOST reads past it, from its world: `pages` is the files one per line, or an Error to refuse the read with.
  * `paged()` is the pull requests the code host was asked to page (what the plugin sends for a page is asserted in `plugins/github/rows/gate-pull-reads.test.ts`).
@@ -61,20 +75,6 @@ function fakeGh(prs: unknown[], pages: string | Error) {
     throw new Error(`the fake code host acts on its own state: no gh is run for ${args.join(" ")}`);
   };
   return { run, calls, paged: () => asked };
-}
-afterEach(() => forgetActivation());
-
-/** The tick's own composition: read the lanes, compare. Cache goes to a directory this test owns, never the host's. */
-function offeredAfterReading(prs: unknown[], pages: string | Error, region: string) {
-  const dir = mkdtempSync(join(tmpdir(), "paged-files-"));
-  const said: string[] = [];
-  try {
-    const gh = fakeGh(prs, pages);
-    const read = withPagedFiles(JSON.parse(gh.run(["fake-open-pull-list"])), { run: gh.run, cachePath: join(dir, "cache.json"), log: (line) => said.push(line) });
-    return { ...partitionUnclaimed([row(3357, region)], comparablePrFiles(read), { rowBranches: null, openRows: [] }), said, gh };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 test("a row naming the 146th file of a truncated pull request is BLOCKED by it, not offered", () => {

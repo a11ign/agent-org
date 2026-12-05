@@ -30,42 +30,11 @@ export type LoadResult = Readonly<{
 /** The service whose figure a plugin of each concern calls through the outside client: core names no tracker's address, so the tracker's calls are the `linear` figure whichever plugin it is. */
 const SERVICE_OF: Partial<Readonly<Record<Concern, OutsideService>>> = { tracker: "linear", codeHost: "github" };
 
-/**
- * The deps a plugin of `concern` is given: a tracker and a code host are each given the board's outside client bound to their service (A11-436): their calls are timed, retried, held off by the breaker and
- * counted once there (A11-345, A11-363). Every other plugin gets `deps` as they are.
- */
-export function depsFor(concern: Concern, deps: PluginDeps, client: OutsideClient = outsideClient): PluginDeps {
-  const service = SERVICE_OF[concern];
-  if (service === undefined) return deps;
-  return { ...deps, outside: (attempt, options) => client.call(service, attempt, options) };
-}
-
 /** Imports a module by its file URL: the default is `import()`, and a test passes its own. */
 export type ImportModule = (url: string) => Promise<unknown>;
 
-/** The values of a block's settings: a setting the file does not hold is left out. */
-export function settingsOfBlock(report: BlockReport): PluginSettings {
-  return Object.fromEntries(Object.entries(report.settings).filter(([, setting]) => setting.value !== undefined).map(([name, setting]) => [name, setting.value]));
-}
-
 export const isPluginModule = (value: unknown): value is PluginModule => typeof value === "object" && value !== null
   && typeof (value as PluginModule).create === "function" && typeof (value as PluginModule).doctorChecks === "function" && Array.isArray((value as PluginModule).onboardSteps);
-
-/** The reason a bundled plugin cannot be loaded, or null when it can. */
-export function refusalOf(plugin: CatalogPlugin): string | null {
-  if (!readsConcernContract(plugin.concern, plugin.contract)) return unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract);
-  return null;
-}
-
-/** A bundled plugin's entry module, imported and checked: REFUSES, by name, a contract major this agent-org does not read and a module that is not a plugin's. */
-export async function importPlugin(plugin: CatalogPlugin, importModule: ImportModule = (url) => import(url)): Promise<PluginModule> {
-  const refusal = refusalOf(plugin);
-  if (refusal !== null) throw new Error(refusal);
-  if (plugin.dir === null || plugin.entry === null) throw new Error(`plugin ${plugin.name} is bundled but names no entry module`);
-  const module = await importModule(pathToFileURL(join(plugin.dir, plugin.entry)).href);
-  if (!isPluginModule(module)) throw new Error(`plugin ${plugin.name}: ${plugin.entry} must export create, doctorChecks and onboardSteps`);
-  return module;
-}
 
 /**
  * The entry modules of the bundled plugins the host enables, imported and NOT built: `create` is not called, so nothing is read or asked of the machine. A caller that needs only
@@ -87,6 +56,22 @@ export async function importEnabled(providers: Providers, catalog: Catalog, impo
     }
   }
   return { modules, refusals };
+}
+
+/** A bundled plugin's entry module, imported and checked: REFUSES, by name, a contract major this agent-org does not read and a module that is not a plugin's. */
+export async function importPlugin(plugin: CatalogPlugin, importModule: ImportModule = (url) => import(url)): Promise<PluginModule> {
+  const refusal = refusalOf(plugin);
+  if (refusal !== null) throw new Error(refusal);
+  if (plugin.dir === null || plugin.entry === null) throw new Error(`plugin ${plugin.name} is bundled but names no entry module`);
+  const module = await importModule(pathToFileURL(join(plugin.dir, plugin.entry)).href);
+  if (!isPluginModule(module)) throw new Error(`plugin ${plugin.name}: ${plugin.entry} must export create, doctorChecks and onboardSteps`);
+  return module;
+}
+
+/** The reason a bundled plugin cannot be loaded, or null when it can. */
+export function refusalOf(plugin: CatalogPlugin): string | null {
+  if (!readsConcernContract(plugin.concern, plugin.contract)) return unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract);
+  return null;
 }
 
 /**
@@ -112,6 +97,21 @@ export async function loadEnabled(providers: Providers, catalog: Catalog, deps: 
     }
   }
   return { loaded, unbuilt, refusals };
+}
+
+/** The values of a block's settings: a setting the file does not hold is left out. */
+export function settingsOfBlock(report: BlockReport): PluginSettings {
+  return Object.fromEntries(Object.entries(report.settings).filter(([, setting]) => setting.value !== undefined).map(([name, setting]) => [name, setting.value]));
+}
+
+/**
+ * The deps a plugin of `concern` is given: a tracker and a code host are each given the board's outside client bound to their service (A11-436): their calls are timed, retried, held off by the breaker and
+ * counted once there (A11-345, A11-363). Every other plugin gets `deps` as they are.
+ */
+export function depsFor(concern: Concern, deps: PluginDeps, client: OutsideClient = outsideClient): PluginDeps {
+  const service = SERVICE_OF[concern];
+  if (service === undefined) return deps;
+  return { ...deps, outside: (attempt, options) => client.call(service, attempt, options) };
 }
 
 /**

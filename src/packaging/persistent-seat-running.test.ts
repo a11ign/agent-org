@@ -82,7 +82,7 @@ function fakeHerdr(labels: [string, string][], { refuseStart = false } = {}) {
 const start = (run: (args: string[]) => string, sessionsPath: string | URL = ROSTER) =>
   startAbsentSeats({ run, env: {}, checkout: CHECKOUT, sessionsPath });
 
-// --- done-when 1: absent is named ---------------------------------------------------------------------------------------------------------------
+// --- done-when 1: absent is named
 
 /** #1650: this subtest reads the messaging recipient's seat from the project's own roster. The fixture's recorded sessions.json does not mark the liaison persistent, so the tie is false there by design; a11ign's roster carries the mark. */
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
@@ -108,7 +108,7 @@ test("1: the non-persistent roles are never named, however absent", () => {
   assert.ok(everyRole.filter((r) => r !== "liaison").every((r) => !named.includes(r)));
 });
 
-// --- done-when 2: host:check ----------------------------------------------------------------------------------------------------------------
+// --- done-when 2: host:check
 
 test("2: the finding names the seat, the report carries the line, and a present seat produces neither", () => {
   const absent = persistentSeatDrift({ seats: ["liaison"], agents: [] });
@@ -131,6 +131,11 @@ test("2: an unreadable roster or an unreadable herdr is UNKNOWN by name, never c
 const TOOL_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const FIXTURE_DIR = fileURLToPath(new URL("./fixtures/host-units/", import.meta.url));
 
+function hostCheck(env: ReturnType<typeof seatHost>, ...flags: string[]) {
+  const done = spawnSync(process.execPath, [join(TOOL_ROOT, "src/host-units.ts"), ...flags], { encoding: "utf8", env });
+  assert.notEqual(done.stdout, "", `host-units.ts ${flags.join(" ")} wrote nothing (exit ${done.status}); stderr: ${done.stderr}`);
+  return done;
+}
 /**
  * A project and a machine for `host:check` to read. The project is `host-units.test.ts`'s fixture (its units, scripts and declaration, with the roles directory declared, and the tool linked at
  * `packages/agent-org`) PLUS the roster this file is about, built here and not imported from `host-units-project.ts`, which sets `$AGENT_ORG_HOST` for the whole
@@ -161,11 +166,6 @@ function seatHost(labels: string[], broken = false) {
     .replace('"/home/agent"', JSON.stringify(home)).replace('"/home/agent/.local/bin"', JSON.stringify(join(home, ".local/bin"))));
   return { PATH: `${bin}:${process.env.PATH}`, HOME: home, AGENT_ORG_HOST: hostFile };
 }
-function hostCheck(env: ReturnType<typeof seatHost>, ...flags: string[]) {
-  const done = spawnSync(process.execPath, [join(TOOL_ROOT, "src/host-units.ts"), ...flags], { encoding: "utf8", env });
-  assert.notEqual(done.stdout, "", `host-units.ts ${flags.join(" ")} wrote nothing (exit ${done.status}); stderr: ${done.stderr}`);
-  return done;
-}
 
 test("2: `host:check` ITSELF fails with a line naming the absent seat, and shows none when every seat is present", () => {
   const absent = hostCheck(seatHost(["ceo", "orchestrator"]));
@@ -180,7 +180,7 @@ test("2: `host:check` ITSELF fails with a line naming the absent seat, and shows
   assert.doesNotMatch(unknown.stdout, /seat liaison: PERSISTENT SEAT NOT RUNNING/, "an unreadable herdr is not an absent seat");
 });
 
-// --- done-when 3: the tick starts it, once ------------------------------------------------------------------------------------------------
+// --- done-when 3: the tick starts it, once
 
 test("3: an absent seat gets exactly one workspace create and one agent start, with the label, the checkout and the brief", () => {
   const herdr = fakeHerdr(STANDING);
@@ -251,14 +251,14 @@ test("3: a seat that appears between the two readings is present, and nothing is
   assert.deepEqual(unconfirmed.writes(), [], "the control: with no second reading there is no write");
 });
 
-// --- done-when 4: one named constant, ceo's values ------------------------------------------------------------------------------------------
+// --- done-when 4: one named constant, ceo's values
 
 test("4: the start flags are ceo's hand-start values, in one constant", () => {
   assert.deepEqual([...SEAT_START_FLAGS], ["--model", "sonnet", "--effort", "medium", "--dangerously-skip-permissions",
     "--disallowedTools", "AskUserQuestion"]);
 });
 
-// --- done-when 5: the routing names only seats that are checked --------------------------------------------------------------------------
+// --- done-when 5: the routing names only seats that are checked
 
 /** Does the roster mark `recipient` persistent: the tie between the messaging code and the seats the check covers. */
 const routesToACheckedSeat = (recipient: string, roster: string): boolean => persistentRoles(roster).includes(recipient);

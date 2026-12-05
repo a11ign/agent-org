@@ -26,12 +26,6 @@ const TORN_DOWN = Date.parse("2026-09-30T13:00:00Z");
 type Facts = { open: boolean; sessions: string[] } | null;
 const agents = (...labels: string[]) => labels.map((label) => ({ label, status: "idle" }));
 
-/** The shape of the real entry: `prompt-session`'s attribution line, then the order. */
-function order(session: string, author: string, text: string) {
-  const prompt = `Sent to you by \`${author}\` (reply by messaging that session, or on the row), through \`prompt:session\`:\n\n${text}`;
-  return { id: handoffId(session, prompt), session, prompt, queuedAt: NOW - 18 * HOUR, decision: false };
-}
-
 /** One resolution over a scratch queue; returns the result, every record appended and the lookups made. */
 function resolve(queued: ReturnType<typeof order>, deps: { live: string[]; ended?: [string, number][]; rows: Record<number, Facts> }) {
   const dir = mkdtempSync(join(tmpdir(), "orphaned-handoff-"));
@@ -47,6 +41,12 @@ function resolve(queued: ReturnType<typeof order>, deps: { live: string[]; ended
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The shape of the real entry: `prompt-session`'s attribution line, then the order. */
+function order(session: string, author: string, text: string) {
+  const prompt = `Sent to you by \`${author}\` (reply by messaging that session, or on the row), through \`prompt:session\`:\n\n${text}`;
+  return { id: handoffId(session, prompt), session, prompt, queuedAt: NOW - 18 * HOUR, decision: false };
 }
 
 test("an order re-addressed to its own AUTHOR is dropped with a record naming the author, not queued", () => {

@@ -3,22 +3,6 @@ import { COLUMN_HEADINGS, COLUMNS, figureOf, sameChoice, type Choice, type Colum
 
 type FigureProps = Readonly<{ group: OutcomeGroup; column: Column; pricedAt: string; chosen: boolean; onChoose: () => void }>;
 
-/** One figure: a button that lists the runs behind it below the tables, or a dash with nothing behind it. Its accessible name is the figure in full, with its group. */
-function FigureCell({ group, column, pricedAt, chosen, onChoose }: FigureProps) {
-  const figure = figureOf(group, column, pricedAt);
-  return (
-    <td className={`outcomes-figure outcomes-figure-${column}`}>
-      {figure.runs.length === 0 ? (
-        <span title={figure.full}>{figure.text}</span>
-      ) : (
-        <button type="button" className="outcomes-link" aria-pressed={chosen} aria-label={`${group.key}, ${COLUMN_HEADINGS[column]}: ${figure.full}`} title={figure.full} onClick={onChoose}>
-          {figure.text}
-        </button>
-      )}
-    </td>
-  );
-}
-
 type TableProps = Readonly<{ view: OutcomesView; table: Table; choice: Choice | null; onChoose: (choice: Choice) => void }>;
 
 /** One table of groups: a row per group, a column per figure. A table whose groups overlap says its rows are not to be added up. */
@@ -56,5 +40,21 @@ export function OutcomeTable({ view, table: { field, heading, groupHeading, over
         </table>
       </div>
     </section>
+  );
+}
+
+/** One figure: a button that lists the runs behind it below the tables, or a dash with nothing behind it. Its accessible name is the figure in full, with its group. */
+function FigureCell({ group, column, pricedAt, chosen, onChoose }: FigureProps) {
+  const figure = figureOf(group, column, pricedAt);
+  return (
+    <td className={`outcomes-figure outcomes-figure-${column}`}>
+      {figure.runs.length === 0 ? (
+        <span title={figure.full}>{figure.text}</span>
+      ) : (
+        <button type="button" className="outcomes-link" aria-pressed={chosen} aria-label={`${group.key}, ${COLUMN_HEADINGS[column]}: ${figure.full}`} title={figure.full} onClick={onChoose}>
+          {figure.text}
+        </button>
+      )}
+    </td>
   );
 }

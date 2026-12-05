@@ -19,7 +19,7 @@ import {
 const SET = SETS["blind-2026-10-12"];
 const workDir = () => tmpDir("review-eval-test-");
 
-// --- the set -----------------------------------------------------------------------------------------------------------
+// --- the set
 
 test("the set is the row's eleven: five that must be refused, six that must be approved, none twice", () => {
   assert.equal(SET.length, 11);
@@ -34,7 +34,7 @@ test("the eval measures the reviewer's own model and effort", () => {
   assert.equal(REVIEWER_EFFORT, "medium");
 });
 
-// --- the verdict reader ------------------------------------------------------------------------------------------------
+// --- the verdict reader
 
 test("verdictOf: the last line decides, and `not convinced` is never read as `convinced` (the substring trap)", () => {
   assert.equal(verdictOf("## Spec\n...\nVERDICT: not convinced\n"), "not convinced");
@@ -55,7 +55,7 @@ test("verdictOf: the role file's own first line is the fallback, and a last line
   assert.equal(verdictOf("**Review of #9 at `abcd1234`, by reviewer: convinced.**\n\n## Spec\nVERDICT: not convinced"), null);
 });
 
-// --- the row a pull request closes -------------------------------------------------------------------------------------
+// --- the row a pull request closes
 
 test("closedRowOf: the full form names its own repository, the bare form is the pull request's, and no closing line is null", () => {
   assert.deepEqual(closedRowOf("Closes a11ign/agent-org#1240\n", "a11ign/agent-org"), { repo: "a11ign/agent-org", number: 1240 });
@@ -65,7 +65,7 @@ test("closedRowOf: the full form names its own repository, the bare form is the 
   assert.equal(closedRowOf("no closing line, just #12", "a11ign/agent-org"), null);
 });
 
-// --- the requirement and the score -------------------------------------------------------------------------------------
+// --- the requirement and the score
 
 test("parseRequire: N/M, and nothing else is read as a requirement", () => {
   assert.deepEqual(parseRequire("9/11"), { need: 9, of: 11 });
@@ -97,27 +97,10 @@ test("score: without a requirement `pass` is null, so a report is not a verdict"
   assert.equal(score(resultsMissing([]), null).pass, null);
 });
 
-// --- one pull request through the harness ------------------------------------------------------------------------------
+// --- one pull request through the harness
 
 const BASE = "b".repeat(40);
 const HEAD = "a".repeat(40);
-
-/** A fake world: every pull request closes `#7`, has a diff, and is answered by `reviewer`, which sees the prompt and the tree it works in. */
-function world(reviewer: (opts: { cwd: string; prompt: string; model: string; effort: string; }) => string, over: Partial<EvalDeps> = {}): EvalDeps & { asked: string[]; } {
-  const asked: string[] = [];
-  return {
-    asked,
-    readPullRequest: (repo, number) => ({ title: `title of ${repo}#${number}`, body: `Closes #${number + 1000}\n\nthe body`, baseRefOid: BASE, headRefOid: HEAD }),
-    readRow: (repo, number) => ({ title: `row ${repo}#${number}`, body: "## Done-when\n1. a thing" }),
-    readDiff: () => "diff --git a/x b/x\n+changed line\n",
-    checkout: () => {},
-    review: async (opts) => {
-      asked.push(opts.prompt);
-      return reviewer(opts);
-    },
-    ...over,
-  };
-}
 
 const ONE: EvalPr = { repo: "a11ign/agent-org", number: 1138, label: "not convinced" };
 
@@ -187,7 +170,7 @@ test("installSkill puts the shipped skill where Codex reads a project's skills, 
   assert.throws(() => installSkill(workDir(), join(tmpdir(), "no-such-skill-dir")), /ENOENT/, "an eval never runs without the skill it claims to prove");
 });
 
-// --- the command -------------------------------------------------------------------------------------------------------
+// --- the command
 
 /** A reviewer that answers every pull request with its blind label, except those named `wrong` (by number), which get the opposite. The pull request is found from the title in the prompt's file. */
 function answering(wrong: number[], inFlight?: { now: number; max: number; }) {
@@ -216,6 +199,23 @@ async function run(argv: string[], reviewer: (opts: { cwd: string; prompt: strin
   });
   const code = await main(argv, deps, { out: (t) => { out += t; }, err: (t) => { err += t; }, workDir: workDir() });
   return { code, out, err };
+}
+
+/** A fake world: every pull request closes `#7`, has a diff, and is answered by `reviewer`, which sees the prompt and the tree it works in. */
+function world(reviewer: (opts: { cwd: string; prompt: string; model: string; effort: string; }) => string, over: Partial<EvalDeps> = {}): EvalDeps & { asked: string[]; } {
+  const asked: string[] = [];
+  return {
+    asked,
+    readPullRequest: (repo, number) => ({ title: `title of ${repo}#${number}`, body: `Closes #${number + 1000}\n\nthe body`, baseRefOid: BASE, headRefOid: HEAD }),
+    readRow: (repo, number) => ({ title: `row ${repo}#${number}`, body: "## Done-when\n1. a thing" }),
+    readDiff: () => "diff --git a/x b/x\n+changed line\n",
+    checkout: () => {},
+    review: async (opts) => {
+      asked.push(opts.prompt);
+      return reviewer(opts);
+    },
+    ...over,
+  };
 }
 
 testEach("main: the row's Acceptance spelling (`--set name --require 9/11`) passes when the reviewer agrees on all eleven", [

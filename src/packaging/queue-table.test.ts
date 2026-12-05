@@ -32,16 +32,6 @@ import type { FakeRowPull } from "../plugins/fakes/code-host-rows.ts";
 
 afterEach(() => forgetActivation());
 
-/**
- * THE FAKE CODE HOST, INSTALLED (A11-160, step 9): the table reads GitHub through the code host's named operations, so a test seeds the world (open pull requests, the merge queue, a head's check runs, the
- * budget) and installs it. The argument lists those reads send, and the way the plugin reads GitHub's answers, are `plugins/github/rows/queue-rows.test.ts`'s.
- */
-function tableWorld() {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
-
 /** What `apiBudget` is handed as its `run`: the fake code host acts on its own state, so a read that reached it would be a read that bypassed the code host. */
 const NO_RUN = (): string => {
   throw new Error("the fake code host acts on its own state: no run is made");
@@ -168,9 +158,7 @@ test("fetchRefs asks for every branch, not just main -- a PR head that was never
     "a failed fetch must be reported to the caller, never silently tolerated");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #600: ABSORBED IS A STATE THE STALL PREDICATE STRUCTURALLY CANNOT SEE.
-// ---------------------------------------------------------------------------------------------------
 
 test("#600 a PR that is behind AND red is ABSORBED, even though its owner just pushed", () => {
   // The train carries only GREEN PRs, so a red one cannot be carried at all -- it falls further behind
@@ -204,9 +192,7 @@ test("#600 an absorbed PR is not double-reported as stalled as well", () => {
   assert.match(renderStalled(rows)[0], /ABSORBED/, "and the more specific state wins");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // A COUNT WITHOUT ITS DENOMINATOR AND ITS WINDOW IS NOT A MEASUREMENT -- product-manager's requirement.
-// ---------------------------------------------------------------------------------------------------
 
 test("section 4 states the WINDOW it covers, so a bare count cannot be read as a rate", () => {
   const merged = [
@@ -248,7 +234,6 @@ test("merged PRs whose times could not be read is INCOMPLETE; nothing merged at 
   assert.equal(quiet.incomplete, false, "nothing merged is a legitimate state, not a lookup failure");
 });
 
-// ---------------------------------------------------------------------------------------------------
 // SECTION 5: THE HOST, because on 2026-09-09 it was the bottleneck and the table named people instead.
 //
 // Four PRs read as "not carried by their owners" for twenty minutes while 58 concurrent git processes ran
@@ -259,7 +244,6 @@ test("merged PRs whose times could not be read is INCOMPLETE; nothing merged at 
 // (macOS keeps it small by design), and `Pages occupied by compressor` has FOUR WORDS before its number,
 // so a positional read returns the word "by" -- zero -- which reads as no memory pressure at all on a
 // host holding 12 GB compressed.
-// ---------------------------------------------------------------------------------------------------
 import { renderHost, GIT_PROCESS_CEILING, LOAD_CEILING }
   from "../queue-table.ts";
 
@@ -996,13 +980,6 @@ test("#2245 a queued PR held by a person is the FAILURE state HELD+ARMED, not pl
   assert.match(armedLine([pr({ number: 2239, holders: ["ceo"], ...state })]), /HELD\+ARMED\(ceo\)/);
 });
 
-/** An open pull request in the world, as the listing carries it: #2239 on `agent/x-2239`, not armed, with nothing running. */
-function openPull(world: ReturnType<typeof tableWorld>, over: Partial<FakeRowPull> = {}): FakeRowPull {
-  const pull: FakeRowPull = { number: 2239, body: "", headRefName: "agent/x-2239", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-09-23T21:03:00Z", updatedAt: "2026-09-23T21:03:00Z",
-    comments: [], headRefOid: "b".repeat(40), ...over };
-  world.pulls.set(pull.number, pull);
-  return pull;
-}
 /** The observed shape (#2239 at 2026-09-23T21:03:26Z): the pull request's auto-merge is off, and the queue says position 1. */
 const queuedAtFront = (pull: FakeRowPull) => ({ state: "AWAITING_CHECKS", enqueuedAt: "2026-09-23T21:03:26Z", position: 1, headSha: pull.headRefOid ?? null, pull: pull.number, pullId: `PR_${pull.number}` });
 
@@ -1034,9 +1011,7 @@ test("#2245 a failing REST list is still `null` -- the queue call does not paper
   assert.equal(openPRs(), null);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #2981: THE TABLE'S `red` AND `absorbed` ARE DECIDED BY red-pr.ts, THROUGH THE REAL openPRs READ.
-// ---------------------------------------------------------------------------------------------------
 
 /** The check runs of a head the code host reads: REST check runs, `conclusion` LOWER-CASE. */
 const checkRuns = (...runs: [string, string][]) =>
@@ -1046,6 +1021,23 @@ function tableRow(labels: string[], runs: [string, string][], behind = 5) {
   const world = tableWorld();
   openPull(world, { labels, checkRuns: checkRuns(...runs) });
   return prRow(openPRs()![0], behind, NOW);
+}
+
+/**
+ * THE FAKE CODE HOST, INSTALLED (A11-160, step 9): the table reads GitHub through the code host's named operations, so a test seeds the world (open pull requests, the merge queue, a head's check runs, the
+ * budget) and installs it. The argument lists those reads send, and the way the plugin reads GitHub's answers, are `plugins/github/rows/queue-rows.test.ts`'s.
+ */
+function tableWorld() {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host.rowsWorld;
+}
+/** An open pull request in the world, as the listing carries it: #2239 on `agent/x-2239`, not armed, with nothing running. */
+function openPull(world: ReturnType<typeof tableWorld>, over: Partial<FakeRowPull> = {}): FakeRowPull {
+  const pull: FakeRowPull = { number: 2239, body: "", headRefName: "agent/x-2239", labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-09-23T21:03:00Z", updatedAt: "2026-09-23T21:03:00Z",
+    comments: [], headRefOid: "b".repeat(40), ...over };
+  world.pulls.set(pull.number, pull);
+  return pull;
 }
 const HOLD_ONLY: [string, string][] = [["deliberateRefusals", "failure"], ["gate", "failure"], ["check", "success"]];
 

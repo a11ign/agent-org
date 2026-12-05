@@ -27,27 +27,13 @@ const DEV_BUILD_DIR = join("ui", "dist");
 /** The folder Astro writes content-hashed files into: the only files that never change under their name. */
 const HASHED_DIR = "_astro";
 
-/** The directories the build is looked for in, first to last. `doctor` reads the running version's own build from this list. */
-export function buildCandidates(root: string = TOOL_ROOT): readonly string[] {
-  return [join(root, UI_BUILD_DIR), join(root, DEV_BUILD_DIR)];
-}
+/** Whether `root` is a release version folder (`versions/<tag>`), which a release gives its build, and not a checkout or a `main-<sha>` folder, which no release does. */
+export const isReleaseFolder = (root: string): boolean => releaseFolderOf(root) !== null;
 
 /** The release tag of the version folder `root` is, or null for a checkout, a `main-<sha>` folder and any other folder. */
 function releaseFolderOf(root: string): string | null {
   const name = versionNameOf(root);
   return name !== null && isReleaseTag(name) ? name : null;
-}
-
-/** Whether `root` is a release version folder (`versions/<tag>`), which a release gives its build, and not a checkout or a `main-<sha>` folder, which no release does. */
-export const isReleaseFolder = (root: string): boolean => releaseFolderOf(root) !== null;
-
-/** The release folders beside `root` that are older than `tag`, newest first. A folder that cannot be listed has none. */
-function olderReleases(root: string, tag: string): string[] {
-  try {
-    return readdirSync(dirname(root)).filter((name) => isReleaseTag(name) && compareReleaseTags(name, tag) < 0).toSorted((a, b) => compareReleaseTags(b, a));
-  } catch {
-    return [];
-  }
 }
 
 /**
@@ -61,13 +47,18 @@ export function servedCandidates(root: string = TOOL_ROOT): readonly string[] {
   return [join(root, UI_BUILD_DIR), ...olderReleases(root, tag).map((older) => join(dirname(root), older, UI_BUILD_DIR))];
 }
 
-/** The path of `file`'s real file, or null when it is not a file (or cannot be read: a missing file and a refused one are the same to a visitor). */
-function realFile(file: string): string | null {
+/** The release folders beside `root` that are older than `tag`, newest first. A folder that cannot be listed has none. */
+function olderReleases(root: string, tag: string): string[] {
   try {
-    return statSync(file).isFile() ? realpathSync(file) : null;
+    return readdirSync(dirname(root)).filter((name) => isReleaseTag(name) && compareReleaseTags(name, tag) < 0).toSorted((a, b) => compareReleaseTags(b, a));
   } catch {
-    return null;
+    return [];
   }
+}
+
+/** The directories the build is looked for in, first to last. `doctor` reads the running version's own build from this list. */
+export function buildCandidates(root: string = TOOL_ROOT): readonly string[] {
+  return [join(root, UI_BUILD_DIR), join(root, DEV_BUILD_DIR)];
 }
 
 const within = (root: string, path: string): boolean => path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
@@ -77,32 +68,17 @@ export function findBuild(candidates: readonly string[]): string | null {
   return candidates.find((dir) => realFile(join(dir, "index.html")) !== null) ?? null;
 }
 
-/** What a request path is answered with: the file to send, or nothing. `relative` is the file's path in the build, with `/`, which its headers are chosen by. */
-export type Located = Readonly<{ file: string; relative: string }> | null;
-
-/** `text` percent-decoded, or null when it is not valid or holds a NUL byte, which no file name does. */
-function decoded(text: string): string | null {
+/** The path of `file`'s real file, or null when it is not a file (or cannot be read: a missing file and a refused one are the same to a visitor). */
+function realFile(file: string): string | null {
   try {
-    const value = decodeURIComponent(text);
-    return value.includes("\0") ? null : value;
+    return statSync(file).isFile() ? realpathSync(file) : null;
   } catch {
     return null;
   }
 }
 
-/** The page that answers a client-side route: the `index.html` of the nearest directory above `relative` that has one, up to the build's own. */
-function nearestPage(root: string, relative: string): Located {
-  for (let dir = posix.dirname(relative); ; dir = posix.dirname(dir)) {
-    const file = realFile(join(root, dir, "index.html"));
-    if (file !== null && within(root, file)) return { file, relative: posix.join(dir, "index.html") };
-    if (dir === ".") return null;
-  }
-}
-
-/** Whether a path in the build names an asset and not a route: it has a file extension, or is under `_astro/`. A missing asset is a 404, and an unpaired call for one is a 401. PURE. */
-export function isAssetPath(path: string): boolean {
-  return extname(path) !== "" || path.replace(/^\/+/, "").split("/")[0] === HASHED_DIR;
-}
+/** What a request path is answered with: the file to send, or nothing. `relative` is the file's path in the build, with `/`, which its headers are chosen by. */
+export type Located = Readonly<{ file: string; relative: string }> | null;
 
 /**
  * The file in the build at `root` that answers `path`, the request's path (empty, or starting with `/`; `/` is the root page). In order: the exact file, the directory's
@@ -123,6 +99,30 @@ export function locate(root: string, path: string): Located {
     ?? (asked === "" ? null : served(realFile(`${target}.html`), `${inBuild}.html`));
   if (found !== null) return found;
   return isAssetPath(asked) ? null : nearestPage(realRoot, inBuild);
+}
+
+/** Whether a path in the build names an asset and not a route: it has a file extension, or is under `_astro/`. A missing asset is a 404, and an unpaired call for one is a 401. PURE. */
+export function isAssetPath(path: string): boolean {
+  return extname(path) !== "" || path.replace(/^\/+/, "").split("/")[0] === HASHED_DIR;
+}
+
+/** The page that answers a client-side route: the `index.html` of the nearest directory above `relative` that has one, up to the build's own. */
+function nearestPage(root: string, relative: string): Located {
+  for (let dir = posix.dirname(relative); ; dir = posix.dirname(dir)) {
+    const file = realFile(join(root, dir, "index.html"));
+    if (file !== null && within(root, file)) return { file, relative: posix.join(dir, "index.html") };
+    if (dir === ".") return null;
+  }
+}
+
+/** `text` percent-decoded, or null when it is not valid or holds a NUL byte, which no file name does. */
+function decoded(text: string): string | null {
+  try {
+    const value = decodeURIComponent(text);
+    return value.includes("\0") ? null : value;
+  } catch {
+    return null;
+  }
 }
 
 const CONTENT_TYPES: Readonly<Record<string, string>> = {

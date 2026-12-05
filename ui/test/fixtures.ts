@@ -14,12 +14,6 @@ export const OTHER = { id: "u-other", name: "Someone" };
 
 type TicketFields = Readonly<{ key: string; project?: string | null; assignee?: typeof VIEWER | null; goals?: readonly string[] }> & Partial<Omit<TicketView, "key" | "project" | "labels">> & Readonly<{ labels?: readonly Readonly<{ name: string; group: string | null }>[] }>;
 
-/** A ticket of the Pick list: its project, who has it, and its Goal labels. Any other field of a ticket can be given, and a `labels` list adds to the goals. */
-export function ticket({ key, project = "a11ign", assignee = VIEWER, goals = [], labels: others = [], ...rest }: TicketFields): TicketView {
-  const labels = [...goals.map((name) => ({ name, group: "Goal" })), ...others];
-  return { key, title: `Title of ${key}`, description: "", url: "", branch: "", status: "Backlog", statusOrder: 1, team: "A11", project, priority: 0, parent: null, labels, assignee, ...rest } as TicketView;
-}
-
 /** `/api/config`: who the key is, and the Assignee scope the list starts on. */
 export const config = (fields: Partial<ConfigView> = {}): ConfigView => ({ viewer: VIEWER, pickDefault: "you", ...fields }) as ConfigView;
 
@@ -77,45 +71,31 @@ const isFailure = (value: unknown): value is Failure => typeof value === "object
 /** What the instance leaves out of a run in the queue it lists, and sends in the run's own read (`queue-view.ts`, A11-270). */
 const DETAIL_ONLY = ["plannedSteps", "currentStep", "feedback", "session"] as const;
 
-/** `/api/queue` as the instance lists it: each run without what only its own page draws, and of the logs only the events that opened a pull request. */
-function listOf(queue: QueueView): QueueView {
-  const { runLog, ...rest } = queue as QueueView & { runLog?: unknown };
-  const entries = queue.entries.map((entry) => Object.fromEntries(Object.entries(entry).filter(([field]) => !(DETAIL_ONLY as readonly string[]).includes(field))));
-  // The list keeps of each log the events that opened a pull request, which the Runs page reads.
-  const logs = Object.entries((runLog ?? {}) as Readonly<Record<string, readonly { kind: string }[]>>).flatMap(([key, events]) => (events.some(({ kind }) => kind === "pr-opened") ? [[key, events.filter(({ kind }) => kind === "pr-opened")]] : []));
-  return { ...rest, entries, ...(logs.length === 0 ? {} : { openedPullLog: Object.fromEntries(logs) }) } as unknown as QueueView;
-}
-
-/** `/api/queue/<key>`: the run in full with its log, as the queue holds them, or a 404 for a run it does not hold. */
-function runAnswer(answers: InstanceAnswers, key: string): { status: number; body: string } {
-  if (answers.queueFails !== undefined) return failed(answers.queueFails);
-  const queue = (answers.queue ?? queueOf()) as QueueView & { runLog?: Readonly<Record<string, unknown>> };
-  const entry = queue.entries.find((candidate) => candidate.ticket.key === key);
-  return entry === undefined ? json({ error: `no run ${key} on the queue` }, 404) : json({ entry, runLog: queue.runLog?.[key] ?? [], ...(answers.ticketChecks?.[key] === undefined ? {} : { afterMergeChecks: answers.ticketChecks[key] }), ...(answers.ticketChecksUnreadable === undefined ? {} : { afterMergeUnreadable: answers.ticketChecksUnreadable }) });
-}
-
-/** The answer to a request that changes something, or to a read the instance has no answer for. */
-function postAnswer(answers: InstanceAnswers, route: string, request: Readonly<{ method: string; body?: unknown }>): { status: number; body: string } | null {
-  if (request.method !== "POST" || answers.post === undefined) return null;
-  const answer = answers.post(route, request.body);
-  return isFailure(answer) ? json({ error: answer.error }, answer.status) : json(answer);
-}
-
-/** The pages of the scope an `/api/tickets?assignee=` names, or of the project a `?project=` names (under `project:<name>`), from the cursor `after` names. */
-function pageAnswer(answers: InstanceAnswers, query: URLSearchParams): { status: number; body: string } | null {
-  const listed = query.has("project") ? `project:${query.get("project") ?? ""}` : query.get("assignee");
-  if (listed !== null && answers.pagesFail !== undefined) return json({ error: answers.pagesFail.error }, answers.pagesFail.status);
-  const pages = answers.pages?.[listed ?? ""];
-  if (pages === undefined) return null;
-  const index = Number(query.get("after") ?? 0);
-  return json({ ...pages[index], next: index + 1 < pages.length ? String(index + 1) : null });
-}
-
 /** What the search answers: its matches, or the tracker's refusal (A11-387). */
 const searchAnswer = (found: readonly TicketView[] | Failure): { status: number; body: string } => (isFailure(found) ? failed(found) : json(found));
 
 /** What the suggestion route answers: the suggestion, or its refusal (A11-435). */
 const suggestionAnswer = (answer: SuggestionView | Failure): { status: number; body: string } => (isFailure(answer) ? failed(answer) : json(answer));
+
+/** The body of a request as JSON, or undefined when it has none. */
+const bodyOf = (init: RequestInit | undefined): unknown => (typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+
+/** A `fetch` that answers from the stand, and records the path of every request it was given and, in `requests`, each with its method and body. */
+export function standFetch(stand: Stand): Fetch & Readonly<{ paths: string[]; requests: Request[] }> {
+  const paths: string[] = [];
+  const requests: Request[] = [];
+  const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const path = String(input);
+    const request = { method: init?.method ?? "GET", body: bodyOf(init) };
+    paths.push(path);
+    requests.push({ ...request, path });
+    if (stand.holdInstance === true && path !== "/api/connections") return new Promise<Response>(() => undefined);
+    if (stand.holdQueue === true && path.endsWith("/api/queue") && request.method === "GET") return new Promise<Response>(() => undefined);
+    const answer = answerFor(stand, path, request);
+    return answer === null ? new Response(JSON.stringify({ error: `no route ${path}` }), { status: 404 }) : new Response(answer.body, { status: answer.status, headers: { "Content-Type": "application/json" } });
+  };
+  return Object.assign(serve as Fetch, { paths, requests });
+}
 
 /** The answer to one request (a path `/api/...` or `/c/<name>/api/...`, and its method and body), as a status and a JSON body, or null for a path no instance has. */
 export function answerFor(stand: Stand, path: string, request: Readonly<{ method: string; body?: unknown }> = { method: "GET" }): { status: number; body: string } | null {
@@ -156,24 +136,38 @@ export function answerFor(stand: Stand, path: string, request: Readonly<{ method
   }
 }
 
-/** The body of a request as JSON, or undefined when it has none. */
-const bodyOf = (init: RequestInit | undefined): unknown => (typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+/** `/api/queue` as the instance lists it: each run without what only its own page draws, and of the logs only the events that opened a pull request. */
+function listOf(queue: QueueView): QueueView {
+  const { runLog, ...rest } = queue as QueueView & { runLog?: unknown };
+  const entries = queue.entries.map((entry) => Object.fromEntries(Object.entries(entry).filter(([field]) => !(DETAIL_ONLY as readonly string[]).includes(field))));
+  // The list keeps of each log the events that opened a pull request, which the Runs page reads.
+  const logs = Object.entries((runLog ?? {}) as Readonly<Record<string, readonly { kind: string }[]>>).flatMap(([key, events]) => (events.some(({ kind }) => kind === "pr-opened") ? [[key, events.filter(({ kind }) => kind === "pr-opened")]] : []));
+  return { ...rest, entries, ...(logs.length === 0 ? {} : { openedPullLog: Object.fromEntries(logs) }) } as unknown as QueueView;
+}
 
-/** A `fetch` that answers from the stand, and records the path of every request it was given and, in `requests`, each with its method and body. */
-export function standFetch(stand: Stand): Fetch & Readonly<{ paths: string[]; requests: Request[] }> {
-  const paths: string[] = [];
-  const requests: Request[] = [];
-  const serve = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-    const path = String(input);
-    const request = { method: init?.method ?? "GET", body: bodyOf(init) };
-    paths.push(path);
-    requests.push({ ...request, path });
-    if (stand.holdInstance === true && path !== "/api/connections") return new Promise<Response>(() => undefined);
-    if (stand.holdQueue === true && path.endsWith("/api/queue") && request.method === "GET") return new Promise<Response>(() => undefined);
-    const answer = answerFor(stand, path, request);
-    return answer === null ? new Response(JSON.stringify({ error: `no route ${path}` }), { status: 404 }) : new Response(answer.body, { status: answer.status, headers: { "Content-Type": "application/json" } });
-  };
-  return Object.assign(serve as Fetch, { paths, requests });
+/** `/api/queue/<key>`: the run in full with its log, as the queue holds them, or a 404 for a run it does not hold. */
+function runAnswer(answers: InstanceAnswers, key: string): { status: number; body: string } {
+  if (answers.queueFails !== undefined) return failed(answers.queueFails);
+  const queue = (answers.queue ?? queueOf()) as QueueView & { runLog?: Readonly<Record<string, unknown>> };
+  const entry = queue.entries.find((candidate) => candidate.ticket.key === key);
+  return entry === undefined ? json({ error: `no run ${key} on the queue` }, 404) : json({ entry, runLog: queue.runLog?.[key] ?? [], ...(answers.ticketChecks?.[key] === undefined ? {} : { afterMergeChecks: answers.ticketChecks[key] }), ...(answers.ticketChecksUnreadable === undefined ? {} : { afterMergeUnreadable: answers.ticketChecksUnreadable }) });
+}
+
+/** The answer to a request that changes something, or to a read the instance has no answer for. */
+function postAnswer(answers: InstanceAnswers, route: string, request: Readonly<{ method: string; body?: unknown }>): { status: number; body: string } | null {
+  if (request.method !== "POST" || answers.post === undefined) return null;
+  const answer = answers.post(route, request.body);
+  return isFailure(answer) ? json({ error: answer.error }, answer.status) : json(answer);
+}
+
+/** The pages of the scope an `/api/tickets?assignee=` names, or of the project a `?project=` names (under `project:<name>`), from the cursor `after` names. */
+function pageAnswer(answers: InstanceAnswers, query: URLSearchParams): { status: number; body: string } | null {
+  const listed = query.has("project") ? `project:${query.get("project") ?? ""}` : query.get("assignee");
+  if (listed !== null && answers.pagesFail !== undefined) return json({ error: answers.pagesFail.error }, answers.pagesFail.status);
+  const pages = answers.pages?.[listed ?? ""];
+  if (pages === undefined) return null;
+  const index = Number(query.get("after") ?? 0);
+  return json({ ...pages[index], next: index + 1 < pages.length ? String(index + 1) : null });
 }
 
 /**
@@ -188,6 +182,12 @@ export function boardSizedStand(connection: ViewConnection = PERSONAL): Stand {
   tickets.push(ticket({ key: next() }));
   for (const [project, count] of [["agent-org", 8], ["announcement-emulator", 1], ["auth-capture-check", 1]] as const) for (let made = 0; made < count; made += 1) tickets.push(ticket({ key: next(), project }));
   return { connections: [connection], instances: { [connection.name]: { config: config(), tickets, queue: queueOf("running", "running", "running", "queued") } } };
+}
+
+/** A ticket of the Pick list: its project, who has it, and its Goal labels. Any other field of a ticket can be given, and a `labels` list adds to the goals. */
+export function ticket({ key, project = "a11ign", assignee = VIEWER, goals = [], labels: others = [], ...rest }: TicketFields): TicketView {
+  const labels = [...goals.map((name) => ({ name, group: "Goal" })), ...others];
+  return { key, title: `Title of ${key}`, description: "", url: "", branch: "", status: "Backlog", statusOrder: 1, team: "A11", project, priority: 0, parent: null, labels, assignee, ...rest } as TicketView;
 }
 
 /** The rows the Tickets board draws, by key, title and goal: the first of the 25 in its Backlog section. `A11-24` has ten open sub-issues, `A11-180` is on the queue and `A11-53` has an open decision. */

@@ -12,17 +12,6 @@ const JOB = `https://github.com/a11ign/agent-org/actions/runs/${RUN}/job/1211668
 const SEQUENCES = 400;
 const EVENTS_PER_SEQUENCE = 40;
 
-/** A seeded generator (mulberry32), as `pr-state-machine.test.ts` uses: a failing sequence is found again from its seed. */
-function generator(seed: number): () => number {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
-    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
-    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
-  };
-}
-
 /** What can happen to a pull request between two watches of the board: the queue ejects it (for the code, for the infrastructure, for a conflict, or a person dequeues it), it is armed, the merge group's rerun ends, a push, an approval, a conflict with the base, a refusal by the code host, time passing, the round handed back, merged or closed. */
 const EVENTS = ["ejected", "ejected-infra", "conflict", "dequeued", "armed", "rerun-done", "push", "approval", "conflicting", "refuse", "later", "handed-back", "merged", "closed"] as const;
 type Event = (typeof EVENTS)[number];
@@ -42,53 +31,6 @@ const headOf = (pushes: number): string => `q${pushes}`.padEnd(40, "0");
 /** A failed_checks removal, with the merge group it was in. */
 const failedRemoval = (n: number, at: number): QueueRemoval => ({ at, reason: "failed_checks", actor: "github-merge-queue", groupCommit: `g${n}`.padEnd(40, "0") });
 
-function start(random: () => number, record?: QueueHead): World {
-  const removals = Array.from({ length: record?.removals ?? 0 }, (_, n) => failedRemoval(n, n));
-  return {
-    head: record?.head ?? headOf(0), pushes: 0, state: "open", queued: record === undefined, removals, causes: new Map(removals.map(({ groupCommit }) => [groupCommit!, "code" as const])), approved: true, conflicting: false,
-    label: record?.held === true, groupRun: record?.step === "retrying" ? "running" : "none", refuseNext: false, roundOver: true, canRearm: random() < 0.85, canReadRuns: random() < 0.85, now: Date.parse("2026-11-15T00:00:00Z"),
-    record, reruns: new Map(), asks: new Map(), rounds: new Map(), ends: new Set(),
-  };
-}
-
-/** The queue removes the pull request, when it is in it. */
-function remove(world: World, reason: string, actor: string, cause?: Cause): void {
-  if (!world.queued) return;
-  const removal = cause === undefined ? { at: world.now, reason, actor, groupCommit: null } : failedRemoval(world.removals.length, world.now);
-  if (cause !== undefined) world.causes.set(removal.groupCommit!, cause);
-  Object.assign(world, { queued: false, removals: [...world.removals, removal] });
-}
-
-/** The arm bot, or a person, arms the pull request: it goes in the queue only when it is approved, held by nobody and clean. */
-function arm(world: World): void {
-  if (world.approved && !world.label && !world.conflicting) world.queued = true;
-}
-
-/** One event, as the code host, the queue and the people around the pull request make it happen. */
-function happen(world: World, event: Event, random: () => number): void {
-  if (world.state !== "open") return;
-  if (event === "ejected" || event === "ejected-infra") remove(world, "failed_checks", "github-merge-queue", event === "ejected" ? "code" : "infrastructure");
-  else if (event === "conflict") remove(world, "merge_conflict", "github-merge-queue");
-  else if (event === "dequeued") remove(world, "dequeued", "a-person");
-  else if (event === "armed") arm(world);
-  else if (event === "rerun-done" && world.groupRun === "running") world.groupRun = random() < 0.5 ? "success" : "failure";
-  else if (event === "push") Object.assign(world, { pushes: world.pushes + 1, head: headOf(world.pushes + 1), queued: false, removals: [], approved: false, conflicting: false, groupRun: "none" });
-  else if (event === "approval") world.approved = true;
-  else if (event === "conflicting") world.conflicting = !world.conflicting;
-  else if (event === "refuse") world.refuseNext = true;
-  else if (event === "later") world.now += 20 * MINUTE;
-  else if (event === "handed-back") world.roundOver = !world.roundOver;
-  else if (event === "merged" && world.queued) world.state = "merged";
-  else if (event === "closed") world.state = "closed";
-}
-
-/** Whether the code host refuses the next call, once. */
-function refuses(world: World): boolean {
-  const refused = world.refuseNext;
-  world.refuseNext = false;
-  return refused;
-}
-
 const count = (counts: Map<string, number>, head: string): void => void counts.set(head, (counts.get(head) ?? 0) + 1);
 
 /** The log of the merge group's failed job, as the board reads it. */
@@ -98,6 +40,52 @@ const jobCheck = (cause: Cause | undefined): ReadCheck =>
 /** The merge group's runs a rerun waits on, as the code host shows them. */
 const runsOf = (world: World, ids: readonly number[]): CiRun[] =>
   ids.map(() => ({ status: world.groupRun === "running" ? "in_progress" : "completed", conclusion: world.groupRun === "success" ? "success" : "failure", url: JOB, name: "suite", jobs: null }));
+
+/** Whether the pull request waits on the queue at its head: open, out of the queue, and removed from it since its head last moved. */
+const waits = (world: World): boolean => world.state === "open" && !world.queued && world.removals.length > 0;
+
+/** Runs one random sequence from `record`, checking the bounds and the reasons after every watch, and returns the ends it came to. */
+function runSequence(seed: number, record?: QueueHead): Set<string> {
+  const random = generator(seed);
+  const world = start(random, record);
+  for (let index = 0; index < EVENTS_PER_SEQUENCE; index += 1) {
+    const event = EVENTS[Math.floor(random() * EVENTS.length)];
+    happen(world, event, random);
+    watch(world);
+    const where = `seed ${seed}, event ${index} (${event})`;
+    assert.ok((world.reruns.get(world.head) ?? 0) <= QUEUE_RERUNS_PER_HEAD, `${where}: the merge group's jobs were rerun more than ${QUEUE_RERUNS_PER_HEAD} time at one head`);
+    assert.ok((world.asks.get(world.head) ?? 0) <= MAX_REARMS, `${where}: the arm bot was asked more than ${MAX_REARMS} times at one head`);
+    assert.ok((world.rounds.get(world.head) ?? 0) <= 1, `${where}: more than one round was started at one head`);
+    if (waits(world)) assert.ok((shownReason(world) ?? "") !== "", `${where}: the pull request is out of the queue at ${world.head.slice(0, 8)} with no reason shown (record ${JSON.stringify(world.record)})`);
+  }
+  return world.ends;
+}
+
+/** Why it waits, as the card shows it: the record's note at the head, or a round, which is the reason itself. */
+function shownReason({ record, head }: World): string | null {
+  if (record?.head !== head) return null;
+  return record.step === "round" ? record.note ?? "a worker's round answers the removal" : record.note ?? null;
+}
+
+/** One watch of the pull request, as `answerQueue` makes it: the machine's steps made one after the other until it answers. A pull request no longer open has no record. */
+function watch(world: World): void {
+  if (world.state !== "open") {
+    world.ends.add(world.state);
+    world.record = undefined;
+    return;
+  }
+  const pull: QueuePull = {
+    url: URL, read: { head: world.head, queue: { queued: world.queued, removals: world.removals }, approvedAtHead: world.approved, conflicting: world.conflicting }, canRearm: world.canRearm, canReadRuns: world.canReadRuns, roundOver: world.roundOver,
+  };
+  let step = queueStep(pull, { on: "watch", known: world.record });
+  for (let made = 0; step.do !== "answer"; made += 1) {
+    assert.ok(made < 10, `the machine made ${made} steps in one watch and did not answer`);
+    step = queueStep(pull, perform(world, step));
+  }
+  if (step.round !== undefined) count(world.rounds, world.head);
+  world.record = step.record;
+  if (step.record?.step === "named" || step.record?.step === "held") world.ends.add("needs-a-person");
+}
 
 /** Makes what a step names, as `pool-merge-queue.ts` does, against the world, and returns the code host's answer. */
 function perform(world: World, step: Exclude<QueueStep, { do: "answer" }>): QueueEvent {
@@ -135,50 +123,62 @@ function perform(world: World, step: Exclude<QueueStep, { do: "answer" }>): Queu
   }
 }
 
-/** One watch of the pull request, as `answerQueue` makes it: the machine's steps made one after the other until it answers. A pull request no longer open has no record. */
-function watch(world: World): void {
-  if (world.state !== "open") {
-    world.ends.add(world.state);
-    world.record = undefined;
-    return;
-  }
-  const pull: QueuePull = {
-    url: URL, read: { head: world.head, queue: { queued: world.queued, removals: world.removals }, approvedAtHead: world.approved, conflicting: world.conflicting }, canRearm: world.canRearm, canReadRuns: world.canReadRuns, roundOver: world.roundOver,
+/** Whether the code host refuses the next call, once. */
+function refuses(world: World): boolean {
+  const refused = world.refuseNext;
+  world.refuseNext = false;
+  return refused;
+}
+
+/** The arm bot, or a person, arms the pull request: it goes in the queue only when it is approved, held by nobody and clean. */
+function arm(world: World): void {
+  if (world.approved && !world.label && !world.conflicting) world.queued = true;
+}
+
+/** One event, as the code host, the queue and the people around the pull request make it happen. */
+function happen(world: World, event: Event, random: () => number): void {
+  if (world.state !== "open") return;
+  if (event === "ejected" || event === "ejected-infra") remove(world, "failed_checks", "github-merge-queue", event === "ejected" ? "code" : "infrastructure");
+  else if (event === "conflict") remove(world, "merge_conflict", "github-merge-queue");
+  else if (event === "dequeued") remove(world, "dequeued", "a-person");
+  else if (event === "armed") arm(world);
+  else if (event === "rerun-done" && world.groupRun === "running") world.groupRun = random() < 0.5 ? "success" : "failure";
+  else if (event === "push") Object.assign(world, { pushes: world.pushes + 1, head: headOf(world.pushes + 1), queued: false, removals: [], approved: false, conflicting: false, groupRun: "none" });
+  else if (event === "approval") world.approved = true;
+  else if (event === "conflicting") world.conflicting = !world.conflicting;
+  else if (event === "refuse") world.refuseNext = true;
+  else if (event === "later") world.now += 20 * MINUTE;
+  else if (event === "handed-back") world.roundOver = !world.roundOver;
+  else if (event === "merged" && world.queued) world.state = "merged";
+  else if (event === "closed") world.state = "closed";
+}
+
+/** The queue removes the pull request, when it is in it. */
+function remove(world: World, reason: string, actor: string, cause?: Cause): void {
+  if (!world.queued) return;
+  const removal = cause === undefined ? { at: world.now, reason, actor, groupCommit: null } : failedRemoval(world.removals.length, world.now);
+  if (cause !== undefined) world.causes.set(removal.groupCommit!, cause);
+  Object.assign(world, { queued: false, removals: [...world.removals, removal] });
+}
+
+function start(random: () => number, record?: QueueHead): World {
+  const removals = Array.from({ length: record?.removals ?? 0 }, (_, n) => failedRemoval(n, n));
+  return {
+    head: record?.head ?? headOf(0), pushes: 0, state: "open", queued: record === undefined, removals, causes: new Map(removals.map(({ groupCommit }) => [groupCommit!, "code" as const])), approved: true, conflicting: false,
+    label: record?.held === true, groupRun: record?.step === "retrying" ? "running" : "none", refuseNext: false, roundOver: true, canRearm: random() < 0.85, canReadRuns: random() < 0.85, now: Date.parse("2026-11-15T00:00:00Z"),
+    record, reruns: new Map(), asks: new Map(), rounds: new Map(), ends: new Set(),
   };
-  let step = queueStep(pull, { on: "watch", known: world.record });
-  for (let made = 0; step.do !== "answer"; made += 1) {
-    assert.ok(made < 10, `the machine made ${made} steps in one watch and did not answer`);
-    step = queueStep(pull, perform(world, step));
-  }
-  if (step.round !== undefined) count(world.rounds, world.head);
-  world.record = step.record;
-  if (step.record?.step === "named" || step.record?.step === "held") world.ends.add("needs-a-person");
 }
 
-/** Whether the pull request waits on the queue at its head: open, out of the queue, and removed from it since its head last moved. */
-const waits = (world: World): boolean => world.state === "open" && !world.queued && world.removals.length > 0;
-
-/** Why it waits, as the card shows it: the record's note at the head, or a round, which is the reason itself. */
-function shownReason({ record, head }: World): string | null {
-  if (record?.head !== head) return null;
-  return record.step === "round" ? record.note ?? "a worker's round answers the removal" : record.note ?? null;
-}
-
-/** Runs one random sequence from `record`, checking the bounds and the reasons after every watch, and returns the ends it came to. */
-function runSequence(seed: number, record?: QueueHead): Set<string> {
-  const random = generator(seed);
-  const world = start(random, record);
-  for (let index = 0; index < EVENTS_PER_SEQUENCE; index += 1) {
-    const event = EVENTS[Math.floor(random() * EVENTS.length)];
-    happen(world, event, random);
-    watch(world);
-    const where = `seed ${seed}, event ${index} (${event})`;
-    assert.ok((world.reruns.get(world.head) ?? 0) <= QUEUE_RERUNS_PER_HEAD, `${where}: the merge group's jobs were rerun more than ${QUEUE_RERUNS_PER_HEAD} time at one head`);
-    assert.ok((world.asks.get(world.head) ?? 0) <= MAX_REARMS, `${where}: the arm bot was asked more than ${MAX_REARMS} times at one head`);
-    assert.ok((world.rounds.get(world.head) ?? 0) <= 1, `${where}: more than one round was started at one head`);
-    if (waits(world)) assert.ok((shownReason(world) ?? "") !== "", `${where}: the pull request is out of the queue at ${world.head.slice(0, 8)} with no reason shown (record ${JSON.stringify(world.record)})`);
-  }
-  return world.ends;
+/** A seeded generator (mulberry32), as `pr-state-machine.test.ts` uses: a failing sequence is found again from its seed. */
+function generator(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
 }
 
 test("A11-437: in any random sequence of ejections, pushes, approvals, reruns and refusals, the merge group is rerun and the arm bot asked within their bounds at one head, one round at most starts, and every removal shows why it waits", () => {

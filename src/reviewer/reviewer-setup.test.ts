@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// ---- The verdict door's repository (#2952) ----------------------------------------------------------------
+// ---- The verdict door's repository (#2952)
 
 const DOOR = fileURLToPath(new URL("../../plugins/github/reviewer/pr-review-verdict.sh", import.meta.url));
 const DEFAULT_REPO = "a11ign/a11ign";

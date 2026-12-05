@@ -41,7 +41,7 @@ const APP = { mode: "github-apps", appId: "123456", keyPath: "/home/h/.config/ag
 /** The wrapper as the GitHub plugin renders it for a host (A11-160: the renderer is the plugin's). */
 const renderedFor = (host: ReturnType<typeof parse>) => renderWrapper(wrapperInputsOf(host)) as string;
 
-// ---- 3. the declaration -----------------------------------------------------------------------------------------------------------
+// ---- 3. the declaration
 
 test("#791: `slug` is read when the role declares one and is simply absent when it does not", () => {
   const host = parse({ github: { identity: { workers: { ...APP, slug: "a11ign-workers" }, scheduler: APP } } });
@@ -68,7 +68,7 @@ test("#791: the rendered wrapper carries each role's slug beside its app, and an
   assert.match(arms.find((l) => l.startsWith("    managers) app_id=")) ?? "", /app_slug='' ;;$/);
 });
 
-// ---- 1 and 2. the wrapper, run ------------------------------------------------------------------------------------------------------
+// ---- 1 and 2. the wrapper, run
 
 /** The wrapper RENDERED by the plugin, as the installed one is, from a host declaring an app (and a slug, unless `slug` is null) per role. */
 function wrapperFor(slugs: Record<string, string | null>) {

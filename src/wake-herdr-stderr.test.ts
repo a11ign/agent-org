@@ -40,6 +40,11 @@ import { defaultRun } from ${JSON.stringify(PROMPT_SESSION)};
 defaultRun(["--session", "org", "agent", "get", "worker-1"]);
 `;
 
+/** A refused probe whose stderr answers the herdr refusal `code` with `message`. */
+function refusedProbe(mode: string, code: string, message: string) {
+  return probe(mode, JSON.stringify({ error: { code, message } }));
+}
+
 /** Runs the driver in `mode` with a stub `herdr` that answers `body` on stderr and exits 1, as a refused probe does. */
 function probe(mode: string, body: string, driver: string = DRIVER) {
   const dir = mkdtempSync(join(tmpdir(), "herdr-stderr-"));
@@ -55,11 +60,6 @@ function probe(mode: string, body: string, driver: string = DRIVER) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-}
-
-/** A refused probe whose stderr answers the herdr refusal `code` with `message`. */
-function refusedProbe(mode: string, code: string, message: string) {
-  return probe(mode, JSON.stringify({ error: { code, message } }));
 }
 
 for (const code of ["agent_not_found", "pane_not_found"]) {

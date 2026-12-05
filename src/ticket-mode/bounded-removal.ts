@@ -12,22 +12,6 @@ export type Budget = { left: number };
 /** Answers the path when removing it is allowed, and throws when it is not: every removal passes through one (`requirePrivate` for a run's directory, a root's own check for another). */
 export type Guard = (path: string) => string;
 
-/** At most `limit` entries of `dir`, read from a directory stream that is closed again, so a directory of any size costs a batch. */
-function takeEntries(dir: string, limit: number): Dirent[] {
-  const stream = opendirSync(dir);
-  try {
-    const taken: Dirent[] = [];
-    while (taken.length < limit) {
-      const entry = stream.readSync();
-      if (entry === null) break;
-      taken.push(entry);
-    }
-    return taken;
-  } finally {
-    stream.closeSync();
-  }
-}
-
 /** Remove `dir` one entry per call until `budget` is spent. True when `dir` itself is gone. Every path passes `guard`. */
 export function removeWithin(dir: string, guard: Guard, budget: Budget): boolean {
   for (;;) {
@@ -48,4 +32,20 @@ export function removeWithin(dir: string, guard: Guard, budget: Budget): boolean
   rmdirSync(guard(dir));
   budget.left -= 1;
   return true;
+}
+
+/** At most `limit` entries of `dir`, read from a directory stream that is closed again, so a directory of any size costs a batch. */
+function takeEntries(dir: string, limit: number): Dirent[] {
+  const stream = opendirSync(dir);
+  try {
+    const taken: Dirent[] = [];
+    while (taken.length < limit) {
+      const entry = stream.readSync();
+      if (entry === null) break;
+      taken.push(entry);
+    }
+    return taken;
+  } finally {
+    stream.closeSync();
+  }
 }

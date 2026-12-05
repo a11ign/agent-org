@@ -78,6 +78,18 @@ interface Run { status: number | null; calls: string[]; stderr: string }
 const posted = (calls: string[]): string[] => calls.filter((c) => c.startsWith("pr review"));
 const compares = (calls: string[]): string[] => calls.filter((c) => c.includes("/compare/"));
 
+type Case = (door: string) => void;
+
+/** (a) CONTROL, FIRST: the verdict names the head, so it posts, and nothing needed comparing. */
+const namedIsHead: Case = (door) => {
+  for (const named of [MOVED_ON, short(MOVED_ON)]) {
+    const { status, calls, stderr } = runDoor(door, { head: MOVED_ON, opener: openerNaming(named) });
+    assert.equal(status, 0, `${named}: ${stderr}`);
+    assert.equal(posted(calls).length, 1, `${named}: the review posted`);
+    assert.deepEqual(compares(calls), [], `${named}: the same commit is not compared with itself`);
+  }
+};
+
 function runDoor(door: string, scenario: Scenario): Run {
   const dir = mkdtempSync(join(tmpdir(), "door-stale-"));
   try {
@@ -113,18 +125,6 @@ esac
     rmSync(dir, { recursive: true, force: true });
   }
 }
-
-type Case = (door: string) => void;
-
-/** (a) CONTROL, FIRST: the verdict names the head, so it posts, and nothing needed comparing. */
-const namedIsHead: Case = (door) => {
-  for (const named of [MOVED_ON, short(MOVED_ON)]) {
-    const { status, calls, stderr } = runDoor(door, { head: MOVED_ON, opener: openerNaming(named) });
-    assert.equal(status, 0, `${named}: ${stderr}`);
-    assert.equal(posted(calls).length, 1, `${named}: the review posted`);
-    assert.deepEqual(compares(calls), [], `${named}: the same commit is not compared with itself`);
-  }
-};
 
 /** (b) the verdict names an earlier head with a DIFFERENT patch: nothing posts, and the exit says the head moved. */
 const namedIsAnEarlierDifferentPatch: Case = (door) => {
@@ -194,16 +194,6 @@ const namingNothingIsMalformed: Case = (door) => {
  * literal the door used to carry (`a11ign/a11ign`), so a door that falls back to that literal posts to the wrong repository and fails here. */
 const DECLARED_FIXTURE = "fixture-owner/declared-repo";
 
-/** Copies the door under `<tmp>/reviewer/`, beside a `project-config.ts` that names `declared` (and no such file when `declared` is undefined). */
-function doorBeside(door: string, declared: string | undefined): { copy: string; dir: string } {
-  const dir = mkdtempSync(join(tmpdir(), "door-repo-"));
-  mkdirSync(join(dir, "reviewer"));
-  const copy = join(dir, "reviewer", "pr-review-verdict.sh");
-  writeFileSync(copy, readFileSync(door, "utf8"));
-  if (declared !== undefined) writeFileSync(join(dir, "project-config.ts"), `export function homeProjectDeclaration() { return { tracker: [{ repo: "${declared}" }] }; }\n`);
-  return { copy, dir };
-}
-
 const postsToTheDeclaredRepository: Case = (door) => {
   const { copy, dir } = doorBeside(door, DECLARED_FIXTURE);
   try {
@@ -215,6 +205,16 @@ const postsToTheDeclaredRepository: Case = (door) => {
     rmSync(dir, { recursive: true, force: true });
   }
 };
+
+/** Copies the door under `<tmp>/reviewer/`, beside a `project-config.ts` that names `declared` (and no such file when `declared` is undefined). */
+function doorBeside(door: string, declared: string | undefined): { copy: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), "door-repo-"));
+  mkdirSync(join(dir, "reviewer"));
+  const copy = join(dir, "reviewer", "pr-review-verdict.sh");
+  writeFileSync(copy, readFileSync(door, "utf8"));
+  if (declared !== undefined) writeFileSync(join(dir, "project-config.ts"), `export function homeProjectDeclaration() { return { tracker: [{ repo: "${declared}" }] }; }\n`);
+  return { copy, dir };
+}
 
 const refusesWithoutADeclaration: Case = (door) => {
   const { copy, dir } = doorBeside(door, undefined);
@@ -250,7 +250,7 @@ test("the new code is its own: not 0, and none of the codes the door already had
   assert.match(readFileSync(DOOR, "utf8"), /^#\s+5\s+REFUSED: the head moved since you reviewed it/m, "and documents it in its header");
 });
 
-// --- the mutants: each breaks the door in ONE place and must break exactly the cases that guard that place ---------------------------
+// --- the mutants: each breaks the door in ONE place and must break exactly the cases that guard that place
 const AT_DOOR = (name: string): string => Object.keys(CASES).find((k) => k.includes(name)) as string;
 
 interface Mutant { name: string; from: string; to: string; breaks: string[] }

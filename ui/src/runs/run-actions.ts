@@ -23,12 +23,12 @@ const TITLES: Partial<Record<RunAction, string>> = {
 /** One button of a row. */
 export type RowAction = Readonly<{ verb: RunAction; name: string; title: string }>;
 
+/** The buttons of a run: the verbs `runActions` returns for it, in its order. PURE. */
+export const actionsOf = (entry: RunEntry, queue: QueueView): RowAction[] =>
+  runActions(entry, queue.publish, queue.entries).map((verb) => ({ verb, name: ACTION_NAME[verb], title: titleOf(verb, entry) }));
+
 /** The tooltip of a verb: its title, Dismiss's saying the proposal goes with the run when there is one, else its name. */
 function titleOf(verb: RunAction, entry: RunEntry): string {
   if (verb === "dismiss" && hasEdit(entry)) return DISMISS_EDIT_TITLE;
   return TITLES[verb] ?? ACTION_NAME[verb];
 }
-
-/** The buttons of a run: the verbs `runActions` returns for it, in its order. PURE. */
-export const actionsOf = (entry: RunEntry, queue: QueueView): RowAction[] =>
-  runActions(entry, queue.publish, queue.entries).map((verb) => ({ verb, name: ACTION_NAME[verb], title: titleOf(verb, entry) }));

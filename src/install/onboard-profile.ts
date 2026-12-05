@@ -70,95 +70,6 @@ export const profileText = (profile: Profile): string => `${JSON.stringify(profi
 /** The plugins a profile's block may name: the catalog's for the block's concern (`providers.ts` names the same), and `none` where a concern may have no plugin. */
 const providersOf = (name: ProviderBlock, catalog: Catalog): readonly string[] => choosable(name, catalog);
 
-function block(value: unknown, field: string, providers: readonly string[]): ProfileBlock {
-  if (!isObject(value)) throw new ProfileRefusal(`${field} must be an object with a provider, such as { "provider": "${providers[0]}" }`);
-  if (typeof value.provider !== "string" || !providers.includes(value.provider)) {
-    throw new ProfileRefusal(`${field}.provider must be one of ${providers.map((name) => `"${name}"`).join(", ")}, not ${JSON.stringify(value.provider)}`);
-  }
-  return value as ProfileBlock;
-}
-
-function repoOf(value: unknown, index: number): ProfileRepo {
-  const field = `repos[${index}]`;
-  if (!isObject(value) || typeof value.name !== "string" || !REPO_NAME.test(value.name)) {
-    throw new ProfileRefusal(`${field}.name is a clone's name: letters, digits, \`.\`, \`_\` and \`-\``);
-  }
-  if (typeof value.path !== "string" || value.path === "") throw new ProfileRefusal(`${field}.path is the checkout's path, such as "~/repos/<dir>"`);
-  if (value.remote !== undefined && (typeof value.remote !== "string" || !REPOSITORY.test(value.remote))) {
-    throw new ProfileRefusal(`${field}.remote is the repository as owner/repo, such as "<owner>/<repo>"`);
-  }
-  return { name: value.name, path: value.path, ...(value.remote === undefined ? {} : { remote: value.remote }) };
-}
-
-function reviewerAppOf(value: unknown): ReviewerApp | undefined {
-  if (value === undefined) return undefined;
-  const at = "codeHost.reviewerApp";
-  if (!isObject(value) || typeof value.slug !== "string" || value.slug === "") throw new ProfileRefusal(`${at}.slug is the App's slug, as its page on GitHub names it`);
-  for (const key of ["appId", "installationId"] as const) {
-    if (!Number.isInteger(value[key]) || (value[key] as number) <= 0) throw new ProfileRefusal(`${at}.${key} is the id GitHub issued: a positive whole number`);
-  }
-  return { slug: value.slug, appId: value.appId as number, installationId: value.installationId as number };
-}
-
-/** The code host's block, with its reviewer App checked when it names one. */
-function codeHostOf(value: unknown, catalog: Catalog): ProfileBlock {
-  const checked = block(value, "codeHost", providersOf("codeHost", catalog));
-  reviewerAppOf(checked.reviewerApp);
-  return checked;
-}
-
-function conventionsOf(value: unknown): Profile["conventions"] {
-  if (value === undefined) return undefined;
-  if (!isObject(value) || typeof value.plugin !== "string" || !PLUGIN.test(value.plugin)) {
-    throw new ProfileRefusal("conventions.plugin is the plugin as name@marketplace, such as \"<name>@<marketplace>\"");
-  }
-  if (typeof value.marketplace !== "string" || !REPOSITORY.test(value.marketplace)) {
-    throw new ProfileRefusal("conventions.marketplace is the GitHub repository the plugin's marketplace is in, as owner/repo");
-  }
-  if (value.prReview !== undefined && typeof value.prReview !== "boolean") throw new ProfileRefusal("conventions.prReview must be true or false");
-  return { plugin: value.plugin, marketplace: value.marketplace, ...(value.prReview === undefined ? {} : { prReview: value.prReview }) };
-}
-
-function notesOf(value: unknown): Profile["notes"] {
-  if (value === undefined) return undefined;
-  if (!isObject(value)) throw new ProfileRefusal("notes must be an object of the markdown files it copies, such as { \"worker\": \"<path>\" }");
-  for (const key of Object.keys(value)) {
-    if (key !== "worker" && key !== "review") throw new ProfileRefusal(`notes.${key} is not a note: the notes are worker and review`);
-    if (typeof value[key] !== "string" || !isAbsolute(value[key] as string)) throw new ProfileRefusal(`notes.${key} must be an absolute path`);
-  }
-  return value as Profile["notes"];
-}
-
-/**
- * The profile, from its text. Refused by the field it names: an unknown key, a provider that is not one of its concern's, and a repository with no
- * name or path. PURE: the caller reads the file, and names it in the refusal it prints.
- */
-export function parseProfile(text: string, catalog: Catalog = defaultCatalog()): Profile {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    throw new ProfileRefusal(`is not valid JSON: ${(err as Error).message}`);
-  }
-  if (!isObject(parsed)) throw new ProfileRefusal("must be a JSON object");
-  for (const key of Object.keys(parsed)) {
-    if (!(TOP_KEYS as readonly string[]).includes(key)) throw new ProfileRefusal(`${key} is not a profile key: the keys are ${TOP_KEYS.join(", ")}`);
-  }
-  if (parsed.schema !== PROFILE_SCHEMA) throw new ProfileRefusal(`schema must be ${PROFILE_SCHEMA}, the one this release reads`);
-  if (!Array.isArray(parsed.repos) || parsed.repos.length === 0) throw new ProfileRefusal("repos must list at least one repository, as { \"name\", \"remote\", \"path\" }");
-  return {
-    schema: PROFILE_SCHEMA,
-    tracker: block(parsed.tracker, "tracker", providersOf("tracker", catalog)),
-    codeHost: codeHostOf(parsed.codeHost, catalog),
-    publish: block(parsed.publish, "publish", providersOf("publish", catalog)),
-    reviewer: block(parsed.reviewer, "reviewer", providersOf("reviewer", catalog)),
-    exposure: block(parsed.exposure, "exposure", providersOf("exposure", catalog)),
-    ...(parsed.conventions === undefined ? {} : { conventions: conventionsOf(parsed.conventions) }),
-    repos: parsed.repos.map(repoOf),
-    ...(parsed.notes === undefined ? {} : { notes: notesOf(parsed.notes) }),
-  };
-}
-
 /** The plugins a question offers for a block, as the question words them: the catalog's, in its order, `none` last. */
 const choicesOf = (name: ProviderBlock, catalog: Catalog): string => providersOf(name, catalog).join(" or ");
 
@@ -202,6 +113,95 @@ export async function askProfile({ ask }: ProfileAnswers, repos: readonly Profil
     ...(conventions === undefined ? {} : { conventions }),
     repos,
   }), catalog);
+}
+
+/**
+ * The profile, from its text. Refused by the field it names: an unknown key, a provider that is not one of its concern's, and a repository with no
+ * name or path. PURE: the caller reads the file, and names it in the refusal it prints.
+ */
+export function parseProfile(text: string, catalog: Catalog = defaultCatalog()): Profile {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    throw new ProfileRefusal(`is not valid JSON: ${(err as Error).message}`);
+  }
+  if (!isObject(parsed)) throw new ProfileRefusal("must be a JSON object");
+  for (const key of Object.keys(parsed)) {
+    if (!(TOP_KEYS as readonly string[]).includes(key)) throw new ProfileRefusal(`${key} is not a profile key: the keys are ${TOP_KEYS.join(", ")}`);
+  }
+  if (parsed.schema !== PROFILE_SCHEMA) throw new ProfileRefusal(`schema must be ${PROFILE_SCHEMA}, the one this release reads`);
+  if (!Array.isArray(parsed.repos) || parsed.repos.length === 0) throw new ProfileRefusal("repos must list at least one repository, as { \"name\", \"remote\", \"path\" }");
+  return {
+    schema: PROFILE_SCHEMA,
+    tracker: block(parsed.tracker, "tracker", providersOf("tracker", catalog)),
+    codeHost: codeHostOf(parsed.codeHost, catalog),
+    publish: block(parsed.publish, "publish", providersOf("publish", catalog)),
+    reviewer: block(parsed.reviewer, "reviewer", providersOf("reviewer", catalog)),
+    exposure: block(parsed.exposure, "exposure", providersOf("exposure", catalog)),
+    ...(parsed.conventions === undefined ? {} : { conventions: conventionsOf(parsed.conventions) }),
+    repos: parsed.repos.map(repoOf),
+    ...(parsed.notes === undefined ? {} : { notes: notesOf(parsed.notes) }),
+  };
+}
+
+function repoOf(value: unknown, index: number): ProfileRepo {
+  const field = `repos[${index}]`;
+  if (!isObject(value) || typeof value.name !== "string" || !REPO_NAME.test(value.name)) {
+    throw new ProfileRefusal(`${field}.name is a clone's name: letters, digits, \`.\`, \`_\` and \`-\``);
+  }
+  if (typeof value.path !== "string" || value.path === "") throw new ProfileRefusal(`${field}.path is the checkout's path, such as "~/repos/<dir>"`);
+  if (value.remote !== undefined && (typeof value.remote !== "string" || !REPOSITORY.test(value.remote))) {
+    throw new ProfileRefusal(`${field}.remote is the repository as owner/repo, such as "<owner>/<repo>"`);
+  }
+  return { name: value.name, path: value.path, ...(value.remote === undefined ? {} : { remote: value.remote }) };
+}
+
+function block(value: unknown, field: string, providers: readonly string[]): ProfileBlock {
+  if (!isObject(value)) throw new ProfileRefusal(`${field} must be an object with a provider, such as { "provider": "${providers[0]}" }`);
+  if (typeof value.provider !== "string" || !providers.includes(value.provider)) {
+    throw new ProfileRefusal(`${field}.provider must be one of ${providers.map((name) => `"${name}"`).join(", ")}, not ${JSON.stringify(value.provider)}`);
+  }
+  return value as ProfileBlock;
+}
+
+/** The code host's block, with its reviewer App checked when it names one. */
+function codeHostOf(value: unknown, catalog: Catalog): ProfileBlock {
+  const checked = block(value, "codeHost", providersOf("codeHost", catalog));
+  reviewerAppOf(checked.reviewerApp);
+  return checked;
+}
+
+function reviewerAppOf(value: unknown): ReviewerApp | undefined {
+  if (value === undefined) return undefined;
+  const at = "codeHost.reviewerApp";
+  if (!isObject(value) || typeof value.slug !== "string" || value.slug === "") throw new ProfileRefusal(`${at}.slug is the App's slug, as its page on GitHub names it`);
+  for (const key of ["appId", "installationId"] as const) {
+    if (!Number.isInteger(value[key]) || (value[key] as number) <= 0) throw new ProfileRefusal(`${at}.${key} is the id GitHub issued: a positive whole number`);
+  }
+  return { slug: value.slug, appId: value.appId as number, installationId: value.installationId as number };
+}
+
+function conventionsOf(value: unknown): Profile["conventions"] {
+  if (value === undefined) return undefined;
+  if (!isObject(value) || typeof value.plugin !== "string" || !PLUGIN.test(value.plugin)) {
+    throw new ProfileRefusal("conventions.plugin is the plugin as name@marketplace, such as \"<name>@<marketplace>\"");
+  }
+  if (typeof value.marketplace !== "string" || !REPOSITORY.test(value.marketplace)) {
+    throw new ProfileRefusal("conventions.marketplace is the GitHub repository the plugin's marketplace is in, as owner/repo");
+  }
+  if (value.prReview !== undefined && typeof value.prReview !== "boolean") throw new ProfileRefusal("conventions.prReview must be true or false");
+  return { plugin: value.plugin, marketplace: value.marketplace, ...(value.prReview === undefined ? {} : { prReview: value.prReview }) };
+}
+
+function notesOf(value: unknown): Profile["notes"] {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw new ProfileRefusal("notes must be an object of the markdown files it copies, such as { \"worker\": \"<path>\" }");
+  for (const key of Object.keys(value)) {
+    if (key !== "worker" && key !== "review") throw new ProfileRefusal(`notes.${key} is not a note: the notes are worker and review`);
+    if (typeof value[key] !== "string" || !isAbsolute(value[key] as string)) throw new ProfileRefusal(`notes.${key} must be an absolute path`);
+  }
+  return value as Profile["notes"];
 }
 
 /**

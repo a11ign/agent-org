@@ -25,68 +25,6 @@ const NOT_BY_RESTART = "restart_board alone does not put it in force";
 
 const bytesOf = (text: string): number => Buffer.byteLength(text, "utf8");
 
-/** The sentence that says what puts a key of `applies` in force, from its schema's `inForce`, or null for one in force now or not changed here. PURE. */
-function inForceLine(applies: Applies | null, inForce: string | null): string | null {
-  if (applies === "board") return BOARD_START;
-  if (applies === "unit") return `${inForce ?? "in force after the units are reinstalled and restarted."} ${NOT_BY_RESTART}`;
-  if (applies === "none") return inForce;
-  return null;
-}
-
-/** What puts the rows in force: each distinct sentence once, prefixed with how many rows it is for when it is not all of them. PURE. */
-function inForceLines(rows: readonly KeyRow[]): string[] {
-  const counts = new Map<string, number>();
-  for (const { applies, inForce } of rows) {
-    const line = inForceLine(applies, inForce);
-    if (line !== null) counts.set(line, (counts.get(line) ?? 0) + 1);
-  }
-  return [...counts].map(([line, count]) => (count === rows.length ? line : `${count} of these: ${line}`));
-}
-
-/** The concise read: one line per row, then what puts them in force, within the cap; or that no setting is at the path, with the keys near it. PURE. */
-function conciseKeys(read: KeysRead): string {
-  if (read.rows.length === 0) return `no setting at ${read.path ?? "the host"}${read.near.length === 0 ? "" : `; keys that start alike: ${read.near.join(", ")}`}`;
-  const head = `${read.rows.length} setting${read.rows.length === 1 ? "" : "s"}${read.path === null ? "" : ` at ${read.path}`}:`;
-  const footer = inForceLines(read.rows).join("\n");
-  const lines = read.rows.map(({ key, value, source }) => `${key} = ${value} (${source})`);
-  const body = fitLines(head, lines, CONCISE_BYTES - (footer === "" ? 0 : bytesOf(footer) + 1));
-  return footer === "" ? body : `${body}\n${footer}`;
-}
-
-/** `config(path?, detail?)`: the settings at or under `path`, or every one. */
-async function readKeys(deps: ConfigDeps, args: Args): Promise<ToolAnswer> {
-  const path = optionalText(args, "path");
-  const read = (await deps.board.read(`/api/settings/keys${path === undefined || path.trim() === "" ? "" : `?path=${encodeURIComponent(path.trim())}`}`)) as KeysRead;
-  if (wantsDetail(args)) return { text: detailText(read, [{ path: ["rows"], drop: "back", get: () => "config with a narrower path" }]) };
-  return { text: conciseKeys(read) };
-}
-
-/** What a written key needs to be in force, after the set: `restart_board` for a key read when the board starts. PURE. */
-function afterSet(set: KeySet): string {
-  if (set.applies === "board") return "read only when the board starts: run restart_board to put it in force";
-  return inForceLine(set.applies, set.inForce) ?? set.inForce;
-}
-
-/** The concise answer of a set: what was written and where it was recorded, the preview and how to confirm it, or that the key already holds the value. PURE. */
-function conciseSet(set: KeySet): string {
-  const change = `${set.key} in host.json from ${set.old} to ${set.new}`;
-  if (!set.changed) return `${set.key} is already ${set.new}: nothing was written, and no decision was recorded`;
-  if (set.written) return [`set ${change}`, `recorded the decision in ${set.ticket}'s Decisions under "${set.heading ?? ""}"; the old file is kept at ${set.backup ?? "host.json.bak"}`, afterSet(set)].join("\n");
-  return [`would set ${change}`, ...(set.dangerous === null ? [] : [`dangerous: ${set.dangerous}`]), set.inForce,
-    `nothing written: call again with confirm: true, which records the change in ${set.ticket}'s Decisions first`].join("\n");
-}
-
-/** `config(path, set, ticket, reason?, who?, confirm?)`: one key of `host.json` previewed, or, with `confirm: true`, recorded in the ticket's Decisions and written. */
-async function setKey(deps: ConfigDeps, args: Args): Promise<ToolAnswer> {
-  const key = textArg(args, "path");
-  const ticket = keyArg(args, "ticket");
-  const reason = optionalText(args, "reason");
-  const who = optionalText(args, "who");
-  const confirm = optionalFlag(args, "confirm") === true;
-  const set = (await deps.board.send("/api/settings/set", { key: key.trim(), value: args.set, ticket, ...(reason === undefined ? {} : { reason }), ...(who === undefined ? {} : { who }), confirm })) as KeySet;
-  return { text: wantsDetail(args) ? detailText(set) : conciseSet(set) };
-}
-
 /** The config tool, over `deps`. */
 export function configTools(deps: ConfigDeps): Tool[] {
   return [
@@ -105,4 +43,66 @@ export function configTools(deps: ConfigDeps): Tool[] {
         + "refuse writes nothing. Without confirm: true, a set is a preview. A key read only when the board starts names restart_board." },
     (args) => (args.set === undefined ? readKeys(deps, args) : setKey(deps, args))),
   ];
+}
+
+/** `config(path, set, ticket, reason?, who?, confirm?)`: one key of `host.json` previewed, or, with `confirm: true`, recorded in the ticket's Decisions and written. */
+async function setKey(deps: ConfigDeps, args: Args): Promise<ToolAnswer> {
+  const key = textArg(args, "path");
+  const ticket = keyArg(args, "ticket");
+  const reason = optionalText(args, "reason");
+  const who = optionalText(args, "who");
+  const confirm = optionalFlag(args, "confirm") === true;
+  const set = (await deps.board.send("/api/settings/set", { key: key.trim(), value: args.set, ticket, ...(reason === undefined ? {} : { reason }), ...(who === undefined ? {} : { who }), confirm })) as KeySet;
+  return { text: wantsDetail(args) ? detailText(set) : conciseSet(set) };
+}
+
+/** The concise answer of a set: what was written and where it was recorded, the preview and how to confirm it, or that the key already holds the value. PURE. */
+function conciseSet(set: KeySet): string {
+  const change = `${set.key} in host.json from ${set.old} to ${set.new}`;
+  if (!set.changed) return `${set.key} is already ${set.new}: nothing was written, and no decision was recorded`;
+  if (set.written) return [`set ${change}`, `recorded the decision in ${set.ticket}'s Decisions under "${set.heading ?? ""}"; the old file is kept at ${set.backup ?? "host.json.bak"}`, afterSet(set)].join("\n");
+  return [`would set ${change}`, ...(set.dangerous === null ? [] : [`dangerous: ${set.dangerous}`]), set.inForce,
+    `nothing written: call again with confirm: true, which records the change in ${set.ticket}'s Decisions first`].join("\n");
+}
+
+/** What a written key needs to be in force, after the set: `restart_board` for a key read when the board starts. PURE. */
+function afterSet(set: KeySet): string {
+  if (set.applies === "board") return "read only when the board starts: run restart_board to put it in force";
+  return inForceLine(set.applies, set.inForce) ?? set.inForce;
+}
+
+/** The sentence that says what puts a key of `applies` in force, from its schema's `inForce`, or null for one in force now or not changed here. PURE. */
+function inForceLine(applies: Applies | null, inForce: string | null): string | null {
+  if (applies === "board") return BOARD_START;
+  if (applies === "unit") return `${inForce ?? "in force after the units are reinstalled and restarted."} ${NOT_BY_RESTART}`;
+  if (applies === "none") return inForce;
+  return null;
+}
+
+/** `config(path?, detail?)`: the settings at or under `path`, or every one. */
+async function readKeys(deps: ConfigDeps, args: Args): Promise<ToolAnswer> {
+  const path = optionalText(args, "path");
+  const read = (await deps.board.read(`/api/settings/keys${path === undefined || path.trim() === "" ? "" : `?path=${encodeURIComponent(path.trim())}`}`)) as KeysRead;
+  if (wantsDetail(args)) return { text: detailText(read, [{ path: ["rows"], drop: "back", get: () => "config with a narrower path" }]) };
+  return { text: conciseKeys(read) };
+}
+
+/** The concise read: one line per row, then what puts them in force, within the cap; or that no setting is at the path, with the keys near it. PURE. */
+function conciseKeys(read: KeysRead): string {
+  if (read.rows.length === 0) return `no setting at ${read.path ?? "the host"}${read.near.length === 0 ? "" : `; keys that start alike: ${read.near.join(", ")}`}`;
+  const head = `${read.rows.length} setting${read.rows.length === 1 ? "" : "s"}${read.path === null ? "" : ` at ${read.path}`}:`;
+  const footer = inForceLines(read.rows).join("\n");
+  const lines = read.rows.map(({ key, value, source }) => `${key} = ${value} (${source})`);
+  const body = fitLines(head, lines, CONCISE_BYTES - (footer === "" ? 0 : bytesOf(footer) + 1));
+  return footer === "" ? body : `${body}\n${footer}`;
+}
+
+/** What puts the rows in force: each distinct sentence once, prefixed with how many rows it is for when it is not all of them. PURE. */
+function inForceLines(rows: readonly KeyRow[]): string[] {
+  const counts = new Map<string, number>();
+  for (const { applies, inForce } of rows) {
+    const line = inForceLine(applies, inForce);
+    if (line !== null) counts.set(line, (counts.get(line) ?? 0) + 1);
+  }
+  return [...counts].map(([line, count]) => (count === rows.length ? line : `${count} of these: ${line}`));
 }

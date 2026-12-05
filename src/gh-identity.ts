@@ -37,65 +37,6 @@ import { homeHostConfig } from "./host-config.ts";
 export type DeclaredAccount = { login: string | null, source: string };
 
 /**
- * The `user:` `gh auth login` writes into a config directory's `hosts.yml` for `github.com`, or `null`
- * when the file is absent, unreadable, or names no such line FOR `github.com` SPECIFICALLY.
- *
- * READ BY LINE, NOT A YAML LIBRARY, for the reason `lab-job.mjs` and `gh-token-jobs.test.ts`'s own CI
- * parser give theirs: a shared read this cheap does not owe itself a dependency. `hosts.yml`'s shape is
- * `gh`'s own and stable: EACH HOST gets its own top-level block, at column 0, with its scalar properties
- * -- `git_protocol`, `oauth_token`, `user` -- at one indent, and a `users:` map of every logged-in login
- * at two indents beneath THAT.
- *
- * SCOPED TO THE `github.com:` BLOCK, NOT THE FIRST `user:` LINE IN THE FILE (`reviewer-2692`'s finding on
- * the first version of this function, 2026-09-27). `gh auth login --hostname <other>` appends a SECOND
- * top-level block to the SAME `hosts.yml`, and a `user:` pattern with no notion of which block it is
- * inside reads whichever host happens to come first on disk -- reporting a GitHub Enterprise host, or any
- * other `gh`-managed remote, as though it were the `github.com` account this whole module exists to name.
- * `loginForHost` finds `github.com:`'s own block first (its start line, ended by the next line that
- * begins at column 0 or by the file's end) and only then looks for `user:` inside it.
- *
- * THE PATTERN STILL ANCHORS ON `user:` WITH THE COLON IMMEDIATELY AFTER, which a `users:` map key can
- * never satisfy (its own colon sits after the extra `s`), so the two can never be confused within the
- * block either.
- *
- * THE OAUTH TOKEN IS NEVER READ. `oauth_token:` sits one line above `user:` in every `hosts.yml` this repo
- * has seen, and reading it would mean a credential could reach a diagnostic line by accident; this
- * function has no path that can return one.
- * @param {string} configDir @param {typeof readFileSync} read
- * @returns {string | null}
- */
-function loginInConfigDir(configDir: string, read: typeof readFileSync): string | null {
-  let text: string;
-  try {
-    text = String(read(join(configDir, "hosts.yml"), "utf8"));
-  } catch {
-    // NOT AN EMPTY CATCH: the caller reports this as UNKNOWN with the directory it tried, which is the
-    // diagnostic -- there is nothing further to log here that the caller does not already say.
-    return null;
-  }
-  return loginForHost(text, "github.com");
-}
-
-/**
- * The `user:` a `hosts.yml`'s OWN block for `host` names, or `null` when that host has no block or the
- * block names no login. A block runs from its own `<host>:` line (column 0) up to, but not including,
- * the next line that starts at column 0 -- another host's block, or nothing, at the file's end.
- * @param {string} text @param {string} host @returns {string | null}
- */
-function loginForHost(text: string, host: string): string | null {
-  const lines = String(text).split(/\r?\n/);
-  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const start = lines.findIndex((line) => new RegExp(`^${escaped}:\\s*$`).test(line));
-  if (start === -1) return null;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^\S/.test(lines[i])) break; // the next top-level key -- this host's block has ended
-    const match = /^[ \t]+user:[ \t]*(\S+)[ \t]*$/.exec(lines[i]);
-    if (match) return match[1];
-  }
-  return null;
-}
-
-/**
  * WHICH ACCOUNT THIS PROCESS WILL ACT AS, derived the way `packages/agent-org/plugins/github/wrapper/gh` decides it rather
  * than restated from memory. See this file's header for the three branches and why each is read off disk
  * instead of assumed.
@@ -162,4 +103,63 @@ export function declaredGhAccount({ env = process.env, host, read = readFileSync
     source: "UNKNOWN: no GH_CONFIG_DIR and no HERDR_WORKSPACE_ID -- the wrapper REFUSES this call (#3642) "
       + "rather than acting as the human account. Where `gh` is not wrapped at all (a fresh checkout, or a "
       + "runner where GH_TOKEN decides instead) this question does not apply" };
+}
+
+/**
+ * The `user:` `gh auth login` writes into a config directory's `hosts.yml` for `github.com`, or `null`
+ * when the file is absent, unreadable, or names no such line FOR `github.com` SPECIFICALLY.
+ *
+ * READ BY LINE, NOT A YAML LIBRARY, for the reason `lab-job.mjs` and `gh-token-jobs.test.ts`'s own CI
+ * parser give theirs: a shared read this cheap does not owe itself a dependency. `hosts.yml`'s shape is
+ * `gh`'s own and stable: EACH HOST gets its own top-level block, at column 0, with its scalar properties
+ * -- `git_protocol`, `oauth_token`, `user` -- at one indent, and a `users:` map of every logged-in login
+ * at two indents beneath THAT.
+ *
+ * SCOPED TO THE `github.com:` BLOCK, NOT THE FIRST `user:` LINE IN THE FILE (`reviewer-2692`'s finding on
+ * the first version of this function, 2026-09-27). `gh auth login --hostname <other>` appends a SECOND
+ * top-level block to the SAME `hosts.yml`, and a `user:` pattern with no notion of which block it is
+ * inside reads whichever host happens to come first on disk -- reporting a GitHub Enterprise host, or any
+ * other `gh`-managed remote, as though it were the `github.com` account this whole module exists to name.
+ * `loginForHost` finds `github.com:`'s own block first (its start line, ended by the next line that
+ * begins at column 0 or by the file's end) and only then looks for `user:` inside it.
+ *
+ * THE PATTERN STILL ANCHORS ON `user:` WITH THE COLON IMMEDIATELY AFTER, which a `users:` map key can
+ * never satisfy (its own colon sits after the extra `s`), so the two can never be confused within the
+ * block either.
+ *
+ * THE OAUTH TOKEN IS NEVER READ. `oauth_token:` sits one line above `user:` in every `hosts.yml` this repo
+ * has seen, and reading it would mean a credential could reach a diagnostic line by accident; this
+ * function has no path that can return one.
+ * @param {string} configDir @param {typeof readFileSync} read
+ * @returns {string | null}
+ */
+function loginInConfigDir(configDir: string, read: typeof readFileSync): string | null {
+  let text: string;
+  try {
+    text = String(read(join(configDir, "hosts.yml"), "utf8"));
+  } catch {
+    // NOT AN EMPTY CATCH: the caller reports this as UNKNOWN with the directory it tried, which is the
+    // diagnostic -- there is nothing further to log here that the caller does not already say.
+    return null;
+  }
+  return loginForHost(text, "github.com");
+}
+
+/**
+ * The `user:` a `hosts.yml`'s OWN block for `host` names, or `null` when that host has no block or the
+ * block names no login. A block runs from its own `<host>:` line (column 0) up to, but not including,
+ * the next line that starts at column 0 -- another host's block, or nothing, at the file's end.
+ * @param {string} text @param {string} host @returns {string | null}
+ */
+function loginForHost(text: string, host: string): string | null {
+  const lines = String(text).split(/\r?\n/);
+  const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const start = lines.findIndex((line) => new RegExp(`^${escaped}:\\s*$`).test(line));
+  if (start === -1) return null;
+  for (let i = start + 1; i < lines.length; i++) {
+    if (/^\S/.test(lines[i])) break; // the next top-level key -- this host's block has ended
+    const match = /^[ \t]+user:[ \t]*(\S+)[ \t]*$/.exec(lines[i]);
+    if (match) return match[1];
+  }
+  return null;
 }

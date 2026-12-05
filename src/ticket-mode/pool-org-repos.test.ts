@@ -28,40 +28,6 @@ const settled = async () => { for (let i = 0; i < 40; i += 1) await new Promise(
 const START_BUDGET_MS = 5000;
 const POLL_MS = 5;
 
-/** A checkout of `fullName` at `path`: a folder whose `.git/config` names its origin, which is all the board reads of a clone. */
-function checkout(path: string, fullName: string): string {
-  mkdirSync(join(path, ".git"), { recursive: true });
-  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/${fullName}.git\n`);
-  return path;
-}
-
-/**
- * A machine whose clones are acme/web (held as `main-app`) and acme/tools, in an organisation that also holds acme/corpus and acme/.github. `git` is a recorder whose `clone` makes the checkout the board then reads,
- * and fails for a repository named in `refuses`. The host file is a real file in the scratch folder, so what the board records in it is read back.
- */
-function machine() {
-  const root = tmpDir("pool-org-repos-");
-  const clones = { "main-app": checkout(join(root, "repos", "web"), "acme/web"), tools: checkout(join(root, "repos", "tools"), "acme/tools") };
-  const codeHost = createFakeCodeHost("worker");
-  codeHost.seedRepositories("acme", ["acme/web", "acme/tools", "acme/corpus", "acme/.github"]);
-  const hostFile = join(root, "host.json");
-  writeFileSync(hostFile, `${JSON.stringify({ clones }, null, 2)}\n`);
-  const calls: string[][] = [];
-  const refuses = new Set<string>();
-  const cloneState = { delayMs: 0, inFlight: 0 };
-  const git: Git = async (cwd, args) => {
-    if (args[0] !== "clone") return "";
-    cloneState.inFlight += 1;
-    try { if (cloneState.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, cloneState.delayMs)); } finally { cloneState.inFlight -= 1; }
-    const fullName = /github\.com\/(.+?)\.git$/.exec(args[args.length - 2])![1];
-    calls.push([cwd, ...args]);
-    if (refuses.has(fullName)) throw new Error(`fatal: repository 'https://github.com/${fullName}.git/' not found`);
-    checkout(args[args.length - 1], fullName);
-    return "";
-  };
-  return { root, clones, codeHost, hostFile, git, calls, refuses, cloneState, recorded: () => (JSON.parse(readFileSync(hostFile, "utf8")) as { clones: Record<string, string> }).clones };
-}
-
 /** A pool over the machine, with NBF-1 queued and started, and `write(outcome)` to have its worker end on `outcome`. */
 /** How many times the test waits for the reads and passes a move woke: each wait is several turns of the event loop. */
 const SETTLE_TURNS = 20;
@@ -103,6 +69,40 @@ async function working(max = 1) {
   const closes = () => made.herdr.calls.filter((args) => args.includes("workspace") && args.includes("close")).length;
   const log = () => logOf(made.store.get(), KEY);
   return { ...made, ...m, pool, dir, ends, starts, closes, log };
+}
+
+/**
+ * A machine whose clones are acme/web (held as `main-app`) and acme/tools, in an organisation that also holds acme/corpus and acme/.github. `git` is a recorder whose `clone` makes the checkout the board then reads,
+ * and fails for a repository named in `refuses`. The host file is a real file in the scratch folder, so what the board records in it is read back.
+ */
+function machine() {
+  const root = tmpDir("pool-org-repos-");
+  const clones = { "main-app": checkout(join(root, "repos", "web"), "acme/web"), tools: checkout(join(root, "repos", "tools"), "acme/tools") };
+  const codeHost = createFakeCodeHost("worker");
+  codeHost.seedRepositories("acme", ["acme/web", "acme/tools", "acme/corpus", "acme/.github"]);
+  const hostFile = join(root, "host.json");
+  writeFileSync(hostFile, `${JSON.stringify({ clones }, null, 2)}\n`);
+  const calls: string[][] = [];
+  const refuses = new Set<string>();
+  const cloneState = { delayMs: 0, inFlight: 0 };
+  const git: Git = async (cwd, args) => {
+    if (args[0] !== "clone") return "";
+    cloneState.inFlight += 1;
+    try { if (cloneState.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, cloneState.delayMs)); } finally { cloneState.inFlight -= 1; }
+    const fullName = /github\.com\/(.+?)\.git$/.exec(args[args.length - 2])![1];
+    calls.push([cwd, ...args]);
+    if (refuses.has(fullName)) throw new Error(`fatal: repository 'https://github.com/${fullName}.git/' not found`);
+    checkout(args[args.length - 1], fullName);
+    return "";
+  };
+  return { root, clones, codeHost, hostFile, git, calls, refuses, cloneState, recorded: () => (JSON.parse(readFileSync(hostFile, "utf8")) as { clones: Record<string, string> }).clones };
+}
+
+/** A checkout of `fullName` at `path`: a folder whose `.git/config` names its origin, which is all the board reads of a clone. */
+function checkout(path: string, fullName: string): string {
+  mkdirSync(join(path, ".git"), { recursive: true });
+  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/${fullName}.git\n`);
+  return path;
 }
 
 const wrongRepo = (where: string): Outcome => ({ kind: "wrong-repo", where });

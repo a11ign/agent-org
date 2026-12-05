@@ -172,7 +172,7 @@ test("releaseItem by a run that does not hold the lease removes nothing; by the 
   assert.equal(releaseItem(dir, REF, "run-1"), false);
 });
 
-// --- source check --------------------------------------------------------------------------------------------------------------------
+// --- source check
 
 /** What makes a module reach a tracker by itself: an import of the adapter, or of a process-spawning module. */
 function reachesOutside(source: string): string[] {

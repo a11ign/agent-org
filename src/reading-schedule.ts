@@ -17,14 +17,24 @@ const READING_FIELD = /^[ \t]*#{0,6}[ \t]*Reading:[ \t]*(\d+)[ \t]+at[ \t]+(\d{4
 const READING_POSTED = /^[ \t]*Reading[ \t]+(\d+)[ \t]+posted\b/gim;
 
 /**
- * Whether a digit-shaped UTC timestamp is a date the calendar actually has. `Date.parse` silently rolls
- * `2026-02-31T04:00:00Z` over to 2026-03-03, three days later than typed, so the text is round-tripped and compared back
- * against itself (#1841). Lives here, and `waiting-condition.ts` imports it, because the dependency can only point one way.
+ * The instant of the first declared reading with no `Reading <n> posted` on the row, or `null` when the body declares
+ * none or every one is posted -- so when the last receipt lands the wait is gone and the row can close.
+ *
+ * PURE AND CLOCKLESS: it names the next reading whether or not it is already due. Whether that instant is still in
+ * the future is `waitingOn`'s question, asked of every date wait the same way.
  */
-export function roundTripsUtc(iso: string): boolean {
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return false;
-  return parsed.toISOString().slice(0, 19) === iso.slice(0, 19);
+export function nextNotBefore({ body, comments }: { body: string | null | undefined; comments: readonly { body?: string | null }[] | null | undefined }): string | null {
+  const posted = readingsPosted(comments);
+  return readingsDeclared(body).find((r) => !posted.has(r.n))?.at ?? null;
+}
+
+/** The reading numbers any comment records as posted. */
+export function readingsPosted(comments: readonly { body?: string | null }[] | null | undefined): Set<number> {
+  const posted = new Set<number>();
+  for (const comment of comments ?? []) {
+    for (const m of String(comment?.body ?? "").matchAll(READING_POSTED)) posted.add(Number(m[1]));
+  }
+  return posted;
 }
 
 /** The body's declared readings in reading order. A repeated number keeps its FIRST line, so a later edit cannot quietly move a reading. */
@@ -37,23 +47,13 @@ export function readingsDeclared(body: string | null | undefined): Reading[] {
   return [...byNumber.values()].sort((a, b) => a.n - b.n);
 }
 
-/** The reading numbers any comment records as posted. */
-export function readingsPosted(comments: readonly { body?: string | null }[] | null | undefined): Set<number> {
-  const posted = new Set<number>();
-  for (const comment of comments ?? []) {
-    for (const m of String(comment?.body ?? "").matchAll(READING_POSTED)) posted.add(Number(m[1]));
-  }
-  return posted;
-}
-
 /**
- * The instant of the first declared reading with no `Reading <n> posted` on the row, or `null` when the body declares
- * none or every one is posted -- so when the last receipt lands the wait is gone and the row can close.
- *
- * PURE AND CLOCKLESS: it names the next reading whether or not it is already due. Whether that instant is still in
- * the future is `waitingOn`'s question, asked of every date wait the same way.
+ * Whether a digit-shaped UTC timestamp is a date the calendar actually has. `Date.parse` silently rolls
+ * `2026-02-31T04:00:00Z` over to 2026-03-03, three days later than typed, so the text is round-tripped and compared back
+ * against itself (#1841). Lives here, and `waiting-condition.ts` imports it, because the dependency can only point one way.
  */
-export function nextNotBefore({ body, comments }: { body: string | null | undefined; comments: readonly { body?: string | null }[] | null | undefined }): string | null {
-  const posted = readingsPosted(comments);
-  return readingsDeclared(body).find((r) => !posted.has(r.n))?.at ?? null;
+export function roundTripsUtc(iso: string): boolean {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return false;
+  return parsed.toISOString().slice(0, 19) === iso.slice(0, 19);
 }

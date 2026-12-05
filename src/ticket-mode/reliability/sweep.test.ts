@@ -22,6 +22,15 @@ const figures = (holds: number, linear = { calls: 100, failures: 0, failuresPer1
   runs: { sinceLastStartMs: null, startable: 0, freeSlots: 3, starting: 0, oldestStartingMs: null, holding: null }, fill: { sinceLastCompletedMs: null, lastEarlyReturn: null, held: [] },
 });
 
+/** Enrol A11-900, finish its run and close it, read once under the figure, then serve a breach and sweep. */
+async function breachAfterClose(w: ReturnType<typeof world>): Promise<void> {
+  await w.sweep();
+  await closeAndRead(w);
+  w.served.figures = figures(23);
+  w.clock.at += 60_000;
+  await w.sweep();
+}
+
 /** A sweep over a temporary state directory, the fake tracker and a queue holding `keys`' tickets; `served` is the figures `/api/health` serves now, and the clock moves with `clock.at`. */
 function world(keys: readonly string[] = ["A11-900"], over: Parameters<typeof fakeTicket>[1] = LABELLED) {
   const stateDir = tmpDir("reliability-sweep-");
@@ -42,15 +51,6 @@ function world(keys: readonly string[] = ["A11-900"], over: Parameters<typeof fa
 async function closeAndRead(w: ReturnType<typeof world>, key = "A11-900"): Promise<void> {
   w.finishRun(key);
   w.tracker.completeAs(key, "person");
-  w.clock.at += 60_000;
-  await w.sweep();
-}
-
-/** Enrol A11-900, finish its run and close it, read once under the figure, then serve a breach and sweep. */
-async function breachAfterClose(w: ReturnType<typeof world>): Promise<void> {
-  await w.sweep();
-  await closeAndRead(w);
-  w.served.figures = figures(23);
   w.clock.at += 60_000;
   await w.sweep();
 }
@@ -93,16 +93,6 @@ test("a tracker that cannot comment leaves the readings owed: the ticket is reop
   assert.equal(w.tracker.comments.length, 0);
   assert.equal(find(w.queue(), "A11-900")?.phase, "queued");
 });
-
-/** A tool folder installed from agent-org at `version`, holding the acceptance file of `key`'s branch, as a release that carries its first fix does. */
-function toolFolder(version: string, key = "A11-900"): { root: string; release: (next: string) => void } {
-  const root = tmpDir("reliability-tool-");
-  const release = (next: string) => writeFileSync(join(root, "package.json"), JSON.stringify({ version: next, repository: "https://github.com/a11ign/agent-org" }));
-  release(version);
-  mkdirSync(join(root, ".acceptance"));
-  writeFileSync(join(root, ".acceptance", `${key.toLowerCase()}-the-fix.md`), "");
-  return { root, release };
-}
 
 /** Records, in `key`'s run log, a pull request of the repository merged at `at`: what `merge(at)` does for each fix. */
 const mergeRecorder = (w: ReturnType<typeof world>, key: string) => (at: number): void =>
@@ -182,6 +172,18 @@ test("a reopened ticket closed with no fix merged on its run log is watched from
   assert.deepEqual([watch().state, watch().releaseAtFix, watch().began], ["watching", "1.0.0", w.clock.at], "the close is taken for the fix, and the window begins once a release after it is installed");
 });
 
+async function takenForFix() {
+  const closed = await closedAgainWithNoMerge();
+  await sweepAfter(closed.w, HAND_FIX_AFTER_MS);
+  return closed;
+}
+
+/** Move the clock on by `ms` and sweep. */
+async function sweepAfter(w: ReturnType<typeof world>, ms: number): Promise<void> {
+  w.clock.at += ms;
+  await w.sweep();
+}
+
 /** A backfilled A11-345 the board reopened, closed again with no merge on its run log, and swept {@link HAND_FIX_AFTER_MS} after the close: its close is taken for the fix at release 1.0.0. */
 async function closedAgainWithNoMerge() {
   const w = world(["A11-345"], {});
@@ -195,16 +197,14 @@ async function closedAgainWithNoMerge() {
   return { w, tool, watch: () => w.watch("A11-345") };
 }
 
-/** Move the clock on by `ms` and sweep. */
-async function sweepAfter(w: ReturnType<typeof world>, ms: number): Promise<void> {
-  w.clock.at += ms;
-  await w.sweep();
-}
-
-async function takenForFix() {
-  const closed = await closedAgainWithNoMerge();
-  await sweepAfter(closed.w, HAND_FIX_AFTER_MS);
-  return closed;
+/** A tool folder installed from agent-org at `version`, holding the acceptance file of `key`'s branch, as a release that carries its first fix does. */
+function toolFolder(version: string, key = "A11-900"): { root: string; release: (next: string) => void } {
+  const root = tmpDir("reliability-tool-");
+  const release = (next: string) => writeFileSync(join(root, "package.json"), JSON.stringify({ version: next, repository: "https://github.com/a11ign/agent-org" }));
+  release(version);
+  mkdirSync(join(root, ".acceptance"));
+  writeFileSync(join(root, ".acceptance", `${key.toLowerCase()}-the-fix.md`), "");
+  return { root, release };
 }
 
 test("a merge recorded after the close was taken for the fix is the fix: a release installed between the two does not begin the window (A11-345)", async () => {

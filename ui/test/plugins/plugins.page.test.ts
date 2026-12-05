@@ -27,13 +27,6 @@ const CAPTURES = join(UI_ROOT, "captures", "plugins");
 
 const PATH = "/settings/plugins";
 
-/** An instance sized as the boards' (37 tickets, three runs running) on a connection. */
-function standOn(connection: ViewConnection): Stand {
-  const sized = boardSizedStand(connection);
-  const instance = { ...sized.instances?.[connection.name], config: { ...modelsConfig(), viewer: { id: "u-me", name: "Me" }, pickDefault: "you" } as never };
-  return { connections: [connection], instances: { [connection.name]: instance } };
-}
-
 /** The host the boards' instance has: the three providers of a fresh machine, Slack as the publisher, the reviewer on, Tailscale exposed, and Telegram as the project's messaging. */
 const BOARD_PLUGINS_HOST = { tickets: { ...BOARD_HOST.tickets, providers: { ...BOARD_HOST.tickets.providers, publish: { provider: "slack", enabled: true }, reviewer: { provider: "atomic", enabled: true } } } };
 const TELEGRAM: MessagingState = { provider: "telegram", enabled: true, settings: {} };
@@ -154,6 +147,19 @@ const BOARDS: readonly Board[] = [
   },
 ];
 
+/** One board's state at one screen: opened, driven, measured for horizontal overflow, and written as `plugins-<state>-<W>x<H>.png` in this page's captures. */
+async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  const { page, context } = await opened(board, screen);
+  try {
+    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+    expect(overflowProblem({ route: `${PATH} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+    mkdirSync(CAPTURES, { recursive: true });
+    writeFileSync(join(CAPTURES, captureName(`plugins-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
+  } finally {
+    await context.close();
+  }
+}
+
 /** The page in `board`'s state at `screen`, opened and driven there; the caller closes the context, which is closed here when the state is not reached. */
 async function opened(board: Board, screen: (typeof SCREENS)[number]): Promise<{ page: Page; context: BrowserContext }> {
   const plugins = board.plugins?.() ?? withAttention();
@@ -175,17 +181,11 @@ async function opened(board: Board, screen: (typeof SCREENS)[number]): Promise<{
   }
 }
 
-/** One board's state at one screen: opened, driven, measured for horizontal overflow, and written as `plugins-<state>-<W>x<H>.png` in this page's captures. */
-async function captured(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
-  const { page, context } = await opened(board, screen);
-  try {
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    expect(overflowProblem({ route: `${PATH} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-    mkdirSync(CAPTURES, { recursive: true });
-    writeFileSync(join(CAPTURES, captureName(`plugins-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
-  } finally {
-    await context.close();
-  }
+/** An instance sized as the boards' (37 tickets, three runs running) on a connection. */
+function standOn(connection: ViewConnection): Stand {
+  const sized = boardSizedStand(connection);
+  const instance = { ...sized.instances?.[connection.name], config: { ...modelsConfig(), viewer: { id: "u-me", name: "Me" }, pickDefault: "you" } as never };
+  return { connections: [connection], instances: { [connection.name]: instance } };
 }
 
 describe("each of the eight boards' states, and the Claude plugins tab, at 1440px and at 390px, with no horizontal overflow", () => {

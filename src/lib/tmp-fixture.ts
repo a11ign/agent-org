@@ -29,6 +29,10 @@ const RETRIES = { maxRetries: 5, retryDelay: 100 };
 /** What removes one directory; a test passes its own to make a removal fail. */
 type Remove = (dir: string) => void;
 
+function removeAllQuietly(made: Set<string>): void {
+  try { removeAll(made); } catch { /* the exit fallback has nowhere to report to; the teardown names what is left */ }
+}
+
 /**
  * (#987) EVERY DIRECTORY IS TRIED, AND A FAILURE IS THE FILE'S OWN RED. Measured in the merge-queue run 38150393779: a file passed all its cases and its
  * directory was left holding 4 of the 5 entries it was made with, so the removal had begun (one entry gone) and stopped, and nothing said so. A removal
@@ -48,10 +52,6 @@ export function removeAll(made: Set<string>, remove?: Remove): void {
     }
   }
   if (failures.length > 0) throw new Error(`tmp-fixture: could not remove ${failures.length} test director${failures.length === 1 ? "y" : "ies"}: ${failures.join("; ")}`);
-}
-
-function removeAllQuietly(made: Set<string>): void {
-  try { removeAll(made); } catch { /* the exit fallback has nowhere to report to; the teardown names what is left */ }
 }
 
 afterEach(() => removeAll(perTest));

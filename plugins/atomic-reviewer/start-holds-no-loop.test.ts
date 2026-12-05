@@ -86,11 +86,26 @@ try {
 process.stdout.write(JSON.stringify({ answers, worst: ledger.worst(100), heads: [...heads] }) + "\\n");
 `;
 
-/** A shell stub for `name`: it appends its program name and arguments to the log, then runs `body`. */
-function stub(bin: string, name: string, body: string): void {
-  const file = join(bin, name);
-  writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "$STUB_LOG"\n${body}\n`);
-  chmodSync(file, 0o755);
+/** What the scenario printed: the answers, what the ledger counted, and the heads the port recorded. */
+type Scenario = { answers: Record<string, unknown>; worst: { site: string; program: string; count: number }[]; heads: [string, string][] };
+
+/** Runs the scenario of `mode` in a process of its own, with the stub programs first on PATH, and answers what it printed and the stubs' log. */
+async function runScenario(mode: "start" | "calls" | "control"): Promise<{ scenario: Scenario; calls: string[]; treesRoot: string }> {
+  const root = tmpDir(`start-holds-no-loop-${mode}-`);
+  const { bin, log, mint } = stubPrograms(root);
+  const script = join(root, "scenario.mjs");
+  writeFileSync(script, SCENARIO);
+  const dir = join(root, "stub-state");
+  const clone = join(root, "clone");
+  for (const path of [dir, join(clone, ".git"), join(clone, "node_modules")]) mkdirSync(path, { recursive: true });
+  const treesRoot = join(root, "reviews");
+  const config = { mode, root, mint, treesRoot, clone, dir, pr: PR, head: HEAD, label: LABEL, owner: OWNER, cloneName: CLONE_NAME };
+  // `npm_execpath` is the real pnpm when the suite runs under `pnpm exec`, and the install would run it: emptied, the install is `pnpm` on PATH, which is the stub.
+  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME ?? "", AGENT_ORG_HOST: process.env.AGENT_ORG_HOST ?? "", STUB_LOG: log, STUB_DIR: dir, STUB_CLONE: clone, npm_execpath: "" };
+  const ran = await realExecAsync(process.execPath, [script, JSON.stringify(config)], { env, withoutEnv: Object.keys(process.env).filter((name) => !(name in env)), timeoutMs: 60_000 });
+  assert.equal(ran.status, 0, `the scenario ran: ${ran.stderr}`);
+  const printed = ran.stdout.trim().split("\n").at(-1) ?? "";
+  return { scenario: JSON.parse(printed) as Scenario, calls: readFileSync(log, "utf8").split("\n").filter(Boolean), treesRoot };
 }
 
 /** The stub programs a reviewer start runs, and the mint script, in a directory of their own. */
@@ -127,26 +142,11 @@ esac`);
   return { bin, log, mint };
 }
 
-/** What the scenario printed: the answers, what the ledger counted, and the heads the port recorded. */
-type Scenario = { answers: Record<string, unknown>; worst: { site: string; program: string; count: number }[]; heads: [string, string][] };
-
-/** Runs the scenario of `mode` in a process of its own, with the stub programs first on PATH, and answers what it printed and the stubs' log. */
-async function runScenario(mode: "start" | "calls" | "control"): Promise<{ scenario: Scenario; calls: string[]; treesRoot: string }> {
-  const root = tmpDir(`start-holds-no-loop-${mode}-`);
-  const { bin, log, mint } = stubPrograms(root);
-  const script = join(root, "scenario.mjs");
-  writeFileSync(script, SCENARIO);
-  const dir = join(root, "stub-state");
-  const clone = join(root, "clone");
-  for (const path of [dir, join(clone, ".git"), join(clone, "node_modules")]) mkdirSync(path, { recursive: true });
-  const treesRoot = join(root, "reviews");
-  const config = { mode, root, mint, treesRoot, clone, dir, pr: PR, head: HEAD, label: LABEL, owner: OWNER, cloneName: CLONE_NAME };
-  // `npm_execpath` is the real pnpm when the suite runs under `pnpm exec`, and the install would run it: emptied, the install is `pnpm` on PATH, which is the stub.
-  const env = { PATH: `${bin}:${process.env.PATH}`, HOME: process.env.HOME ?? "", AGENT_ORG_HOST: process.env.AGENT_ORG_HOST ?? "", STUB_LOG: log, STUB_DIR: dir, STUB_CLONE: clone, npm_execpath: "" };
-  const ran = await realExecAsync(process.execPath, [script, JSON.stringify(config)], { env, withoutEnv: Object.keys(process.env).filter((name) => !(name in env)), timeoutMs: 60_000 });
-  assert.equal(ran.status, 0, `the scenario ran: ${ran.stderr}`);
-  const printed = ran.stdout.trim().split("\n").at(-1) ?? "";
-  return { scenario: JSON.parse(printed) as Scenario, calls: readFileSync(log, "utf8").split("\n").filter(Boolean), treesRoot };
+/** A shell stub for `name`: it appends its program name and arguments to the log, then runs `body`. */
+function stub(bin: string, name: string, body: string): void {
+  const file = join(bin, name);
+  writeFileSync(file, `#!/bin/sh\necho "${name} $*" >> "$STUB_LOG"\n${body}\n`);
+  chmodSync(file, 0o755);
 }
 
 const reached = (calls: readonly string[], program: string, text: string): boolean => calls.some((call) => call.startsWith(`${program} `) && call.includes(text));

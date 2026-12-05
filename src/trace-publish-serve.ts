@@ -26,19 +26,25 @@ export const TRACE_PAGES_PORT = 8788;
 const CONTENT_TYPES: Readonly<Record<string, string>> = { ".html": "text/html; charset=utf-8", ".json": "application/json; charset=utf-8" };
 const OCTET_STREAM = "application/octet-stream";
 
-/** The real path of the file a request names under `root`, or `null` when the server does not answer it. Any failure to resolve is `null`, never a thrown error. */
-export function fileFor(root: string, url: string | undefined): string | null {
+async function main(): Promise<void> {
+  const root = defaultOut();
   try {
-    const { pathname } = new URL(url ?? "/", "http://localhost");
-    const decoded = decodeURIComponent(pathname);
-    if (decoded.includes("\0") || (decoded !== "/" && decoded.endsWith("/"))) return null;
-    const realRoot = realpathSync(root);
-    const real = realpathSync(join(realRoot, decoded === "/" ? "index.html" : decoded));
-    if (!real.startsWith(realRoot + sep) || !statSync(real).isFile()) return null;
-    return real;
-  } catch {
-    return null;
+    const server = await serveTracePages({ root, port: TRACE_PAGES_PORT });
+    const address = server.address();
+    process.stdout.write(`trace-publish-serve: serving ${root} on http://${LOOPBACK}:${typeof address === "object" && address !== null ? address.port : TRACE_PAGES_PORT}\n`);
+  } catch (error) {
+    process.stderr.write(`trace-publish-serve: ${error instanceof Error ? error.message : String(error)}\n`);
+    process.exitCode = 1;
   }
+}
+
+/** Listens on loopback at `port` (0 for an ephemeral one, which the tests use) and resolves once the port is taken. */
+export function serveTracePages({ root, port }: { root: string, port: number }): Promise<Server> {
+  const server = createServer(tracePagesHandler(root));
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, LOOPBACK, () => resolve(server));
+  });
 }
 
 /** The request handler for `root`: GET and HEAD of one file, and nothing else. */
@@ -61,24 +67,18 @@ export function tracePagesHandler(root: string): (request: IncomingMessage, resp
   };
 }
 
-/** Listens on loopback at `port` (0 for an ephemeral one, which the tests use) and resolves once the port is taken. */
-export function serveTracePages({ root, port }: { root: string, port: number }): Promise<Server> {
-  const server = createServer(tracePagesHandler(root));
-  return new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(port, LOOPBACK, () => resolve(server));
-  });
-}
-
-async function main(): Promise<void> {
-  const root = defaultOut();
+/** The real path of the file a request names under `root`, or `null` when the server does not answer it. Any failure to resolve is `null`, never a thrown error. */
+export function fileFor(root: string, url: string | undefined): string | null {
   try {
-    const server = await serveTracePages({ root, port: TRACE_PAGES_PORT });
-    const address = server.address();
-    process.stdout.write(`trace-publish-serve: serving ${root} on http://${LOOPBACK}:${typeof address === "object" && address !== null ? address.port : TRACE_PAGES_PORT}\n`);
-  } catch (error) {
-    process.stderr.write(`trace-publish-serve: ${error instanceof Error ? error.message : String(error)}\n`);
-    process.exitCode = 1;
+    const { pathname } = new URL(url ?? "/", "http://localhost");
+    const decoded = decodeURIComponent(pathname);
+    if (decoded.includes("\0") || (decoded !== "/" && decoded.endsWith("/"))) return null;
+    const realRoot = realpathSync(root);
+    const real = realpathSync(join(realRoot, decoded === "/" ? "index.html" : decoded));
+    if (!real.startsWith(realRoot + sep) || !statSync(real).isFile()) return null;
+    return real;
+  } catch {
+    return null;
   }
 }
 

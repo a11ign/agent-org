@@ -19,16 +19,6 @@ export const PR_WAITS_FILE = "pr-waits.json";
 export const PR_WAITS_KEPT = 200;
 
 /**
- * THE OPEN EDGES OF THE ROWS A PULL REQUEST NAMES, once each. A row not among `openRows` contributes nothing: absent is not "no edge", but it
- * is not an open one either, and the failure it can have is one more order, never a hidden red. An unreadable edge list (`null`) is the same.
- */
-function openEdgesOf(pr: any, openRows: any[], rowsRepo?: string): number[] {
-  const byNumber = new Map(openRows.map((row) => [Number(row?.number), row]));
-  const edges = rowsNamedBy(pr, rowsRepo).flatMap(({ row }) => openBlockersOf(byNumber.get(row) ?? null) ?? []);
-  return [...new Set(edges)].sort((a, b) => a - b);
-}
-
-/**
  * Stamp `waitingOn: { edges, head }` on each pull request whose owning row has an open native `blockedBy` edge, `head` being the head sha the wait was
  * FIRST SEEN at: remembered across ticks, kept while the edge stays open (a push does not move it, which is what makes the push end the exemption), and
  * forgotten the tick the edge is gone, so a later wait starts afresh at the head it meets. A pull request with no open edge is returned untouched.
@@ -57,6 +47,16 @@ export function withWaitingEdges(prs: any[], openRows: any[], { dir, rowsRepo }:
   });
   remember(path, before, after);
   return stamped;
+}
+
+/**
+ * THE OPEN EDGES OF THE ROWS A PULL REQUEST NAMES, once each. A row not among `openRows` contributes nothing: absent is not "no edge", but it
+ * is not an open one either, and the failure it can have is one more order, never a hidden red. An unreadable edge list (`null`) is the same.
+ */
+function openEdgesOf(pr: any, openRows: any[], rowsRepo?: string): number[] {
+  const byNumber = new Map(openRows.map((row) => [Number(row?.number), row]));
+  const edges = rowsNamedBy(pr, rowsRepo).flatMap(({ row }) => openBlockersOf(byNumber.get(row) ?? null) ?? []);
+  return [...new Set(edges)].sort((a, b) => a - b);
 }
 
 function remember(path: string, before: Record<string, any>, after: Record<string, string>) {

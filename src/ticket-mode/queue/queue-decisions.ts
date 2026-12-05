@@ -10,14 +10,6 @@ import { find, replace, reviewRound, type Entry, type Queue } from "./queue-entr
 import { respondRefusal } from "./queue-respond-refusal.ts";
 import { logEvent, shortReason } from "./run-log.ts";
 
-/** Why the board starts no round for `entry` on a change of the Decisions, or null when it may: Respond could not act on it, its workspace is open, or it waits for a person to approve its drafts. PURE. */
-function roundRefusal(entry: Entry | undefined, key: string): string | null {
-  const refusal = respondRefusal(key, entry, []);
-  if (refusal !== null || entry === undefined) return refusal ?? `${key} is not on the board`;
-  if (isParked(entry)) return `${key}'s workspace is open`;
-  return entry.outcome?.kind === "draft-pr" ? `${key}'s pull requests are drafts a person approves` : null;
-}
-
 /** Whether two lists hold the same lines. PURE. */
 const sameLines = (a: readonly string[] | undefined, b: readonly string[]): boolean => a !== undefined && a.length === b.length && a.every((line, at) => line === b[at]);
 
@@ -32,6 +24,14 @@ export function decisionsRound(queue: Queue, key: string, added: readonly string
   const round: Entry = { ...reviewRound(entry, openPulls(entry), now), decisions: true, ...(entry.rounds === undefined ? {} : { rounds: entry.rounds }) };
   const queued = { ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), round] };
   return logEvent(queued, key, now, { kind: "round", cause: "decisions", reason: shortReason(added[0] ?? "") });
+}
+
+/** Why the board starts no round for `entry` on a change of the Decisions, or null when it may: Respond could not act on it, its workspace is open, or it waits for a person to approve its drafts. PURE. */
+function roundRefusal(entry: Entry | undefined, key: string): string | null {
+  const refusal = respondRefusal(key, entry, []);
+  if (refusal !== null || entry === undefined) return refusal ?? `${key} is not on the board`;
+  if (isParked(entry)) return `${key}'s workspace is open`;
+  return entry.outcome?.kind === "draft-pr" ? `${key}'s pull requests are drafts a person approves` : null;
 }
 
 /** The mark of a change of the Decisions no round has answered goes: the ticket reads as the run was briefed with again, or the run is no longer finished (A11-305). */

@@ -29,16 +29,6 @@ export type Drain = Readonly<{ kind: "none" }> | Readonly<{ kind: "draining"; re
 
 const isText = (value: unknown): value is string => typeof value === "string" && !Number.isNaN(Date.parse(value));
 
-/** The record a parsed value holds, or null when it is not one. */
-function recordOf(value: unknown): DrainRecord | null {
-  if (typeof value !== "object" || value === null) return null;
-  const { target, since, deadline, forcedAt, stopped } = value as Record<string, unknown>;
-  const keys = Array.isArray(stopped) && stopped.every((key) => typeof key === "string") ? stopped as string[] : null;
-  const readable = typeof target === "string" && isText(since) && isText(deadline) && keys !== null;
-  if (!readable || (forcedAt !== undefined && !isText(forcedAt))) return null;
-  return { target, since, deadline, stopped: keys, ...(forcedAt === undefined ? {} : { forcedAt }) };
-}
-
 export function readDrain(path: string): Drain {
   if (!existsSync(path)) return { kind: "none" };
   let parsed: unknown;
@@ -49,6 +39,16 @@ export function readDrain(path: string): Drain {
   }
   const record = recordOf(parsed);
   return record === null ? { kind: "unreadable", why: `${path} does not hold a target, a start, a deadline and the runs stopped` } : { kind: "draining", record };
+}
+
+/** The record a parsed value holds, or null when it is not one. */
+function recordOf(value: unknown): DrainRecord | null {
+  if (typeof value !== "object" || value === null) return null;
+  const { target, since, deadline, forcedAt, stopped } = value as Record<string, unknown>;
+  const keys = Array.isArray(stopped) && stopped.every((key) => typeof key === "string") ? stopped as string[] : null;
+  const readable = typeof target === "string" && isText(since) && isText(deadline) && keys !== null;
+  if (!readable || (forcedAt !== undefined && !isText(forcedAt))) return null;
+  return { target, since, deadline, stopped: keys, ...(forcedAt === undefined ? {} : { forcedAt }) };
 }
 
 export const writeDrain = (path: string, record: DrainRecord): void => writeAtomic(path, `${JSON.stringify(record, null, 2)}\n`, 0o644);

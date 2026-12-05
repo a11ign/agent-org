@@ -97,11 +97,6 @@ test("A11-241: `agent read` of a pane (paneReader, and the outside reviewer's ou
 
 const madeDirs: string[] = [];
 after(() => { for (const dir of madeDirs) rmSync(dir, { recursive: true, force: true }); });
-function madeDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  madeDirs.push(dir);
-  return dir;
-}
 
 const MENU = "What do you want to do?\n  1. Stop and wait for limit to reset\n  2. Wait here\n  3. Switch to usage credits";
 const SESSION = "11111111-2222-3333-4444-555555555555";
@@ -141,6 +136,12 @@ function fakeHerdrOnPath() {
   process.env.PATH = `${dir}:${before}`;
   const calls = (): string[] => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } };
   return { calls, restore: () => { process.env.PATH = before; } };
+}
+
+function madeDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  madeDirs.push(dir);
+  return dir;
 }
 
 test("A11-241: a blocked seat is told the declare-or-decide instruction, and its pane read, by the short name (work-tick's tidyRoster, worker-state's paneOf)", () => {

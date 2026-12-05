@@ -30,7 +30,7 @@ import { fakeRow } from "./plugins/fakes/code-host-rows.ts";
 
 afterEach(() => forgetActivation());
 
-// --- fixtures -----------------------------------------------------------------------------------------------------------------
+// --- fixtures
 
 const GOOD = [
   "files:",
@@ -75,7 +75,7 @@ test("the good spec is clean, and nothing in it was left unchecked (positive con
   assert.deepEqual(lintSpec(parsed(GOOD), deps()), { findings: [], unchecked: [] });
 });
 
-// --- THE READER: the subset of YAML the block is written in --------------------------------------------------------------------
+// --- THE READER: the subset of YAML the block is written in
 
 test("the reader reads mappings, lists, `- key:` items, quoted values, booleans, flow lists and comments", () => {
   const value = parsed([
@@ -129,7 +129,7 @@ test("`spec` blocks are found by their fence, and only a fence named exactly `sp
   assert.deepEqual(specBlocksOf(body), ["files:\n  - a\n", "run: x\n"]);
 });
 
-// --- THE SIX REFUSALS, each naming its field -----------------------------------------------------------------------------------
+// --- THE SIX REFUSALS, each naming its field
 
 test("a listed file that does not exist and is not `new: true` is refused, naming its entry", () => {
   const result = lintWith("agent-org:src/spec-lint.ts", "agent-org:src/ghost.ts");
@@ -243,7 +243,7 @@ test("a missing required field names the field: `files`, `tests`, `run`", () => 
   assert.ok(rulesOf(result).every((rule) => rule === "missing"));
 });
 
-// --- THE ROW BODY, THE REFUSAL TEXT, AND THE FLAG --------------------------------------------------------------------------------
+// --- THE ROW BODY, THE REFUSAL TEXT, AND THE FLAG
 
 const rowBody = (block: string) => `## What it is\n\nprose\n\n\`\`\`spec\n${block}\n\`\`\`\n\n## Region\nsrc/a.ts\n`;
 
@@ -278,7 +278,7 @@ test("`rows.specLint` is on only when exactly `true`: absent, false, a string, a
   for (const text of ['{}', '{"rows":{}}', '{"rows":{"specLint":false}}', '{"rows":{"specLint":"true"}}', "not json", ""]) assert.equal(specLintFlagOf(text), false, text);
 });
 
-// --- THE DEFAULT ANSWERS: bash, PATH and the checkout ---------------------------------------------------------------------------------
+// --- THE DEFAULT ANSWERS: bash, PATH and the checkout
 
 const MACHINE_ANSWERS = [
   { name: "bash -n parses a valid line", answer: () => bashParses("echo ok && true"), expected: true },
@@ -306,7 +306,7 @@ test("the checkout's answers: a file under a declared root exists, a missing one
   }
 });
 
-// --- JEV: A WARNING, NEVER A BLOCK ------------------------------------------------------------------------------------------------------
+// --- JEV: A WARNING, NEVER A BLOCK
 
 test("below the threshold the verdict warns: it labels `spec:review` and wakes product-manager", () => {
   assert.equal(SPEC_REVIEW_THRESHOLD, 3);
@@ -348,7 +348,7 @@ test("`reviewSpec` asks once with the question and the spec, returns the verdict
   assert.match(down.reason, /could not be asked \(503 from the provider\)/);
 });
 
-// --- THE FEEDBACK LOOP --------------------------------------------------------------------------------------------------------------
+// --- THE FEEDBACK LOOP
 
 const NOW = Date.parse("2026-10-11T18:00:00Z");
 const WINDOW = { since: NOW - 24 * 60 * 60 * 1000, until: NOW };
@@ -399,7 +399,7 @@ test("the lines say `unknown` for a refused read, `none` for none, and the count
   assert.equal(lines.length, 2);
 });
 
-// --- THE RETRO PRINTS IT ------------------------------------------------------------------------------------------------------------
+// --- THE RETRO PRINTS IT
 
 const emptyReads = { merged: null, openPrs: null, journal: null, ledger: null, turns: null, handFixes: null };
 

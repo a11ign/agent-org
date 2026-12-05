@@ -62,15 +62,6 @@ const CAPTURED_OFF_BOARD = "{\"data\":{\"organization\":{\"projectV2\":{\"id\":\
 /** Captured: the same query naming project 999. `gh` exited 1 and printed this on stdout. */
 const CAPTURED_NO_PROJECT = "{\"data\":{\"organization\":{\"projectV2\":null},\"repository\":{\"issue\":{\"number\":1275,\"title\":\"GraphQL budget exhausted 2026-09-13 11:2xZ, consumer unknown — and gh api rate_limit reported 5000 remaining while every call was refused\",\"state\":\"CLOSED\",\"projectItems\":{\"totalCount\":0,\"nodes\":[]}}}},\"errors\":[{\"type\":\"NOT_FOUND\",\"path\":[\"organization\",\"projectV2\"],\"locations\":[{\"line\":3,\"column\":27}],\"message\":\"Could not resolve to a ProjectV2 with the number 999.\"}]}";
 
-/** A response of the captured shape for any issue, for a case that hands the snapshot a text at the seam. The plugin's test pins the fake's rendering to the captures. */
-function touched(issue: number, { onBoard = true, status = "In progress", totalCount }:
-  { onBoard?: boolean; status?: string; totalCount?: number } = {}) {
-  const nodes = onBoard ? [{ id: `PVTI_${issue}`, project: { number: 1 }, fieldValueByName: { name: status } }] : [];
-  return JSON.stringify({ data: { organization: { projectV2: { id: "PVT_kwHOAsR0u84BinDJ" } }, repository: { issue: {
-    number: issue, title: `row ${issue}`, state: "OPEN", projectItems: { totalCount: totalCount ?? nodes.length, nodes },
-  } } } });
-}
-
 /** A `request` at the seam recording every argv, answering each touched read with `answer`. */
 function requestOf(answer: (issue: number) => string = (issue) => touched(issue)) {
   const argv: string[][] = [];
@@ -82,45 +73,23 @@ function requestOf(answer: (issue: number) => string = (issue) => touched(issue)
   return { request, argv };
 }
 
+/** A response of the captured shape for any issue, for a case that hands the snapshot a text at the seam. The plugin's test pins the fake's rendering to the captures. */
+function touched(issue: number, { onBoard = true, status = "In progress", totalCount }:
+  { onBoard?: boolean; status?: string; totalCount?: number } = {}) {
+  const nodes = onBoard ? [{ id: `PVTI_${issue}`, project: { number: 1 }, fieldValueByName: { name: status } }] : [];
+  return JSON.stringify({ data: { organization: { projectV2: { id: "PVT_kwHOAsR0u84BinDJ" } }, repository: { issue: {
+    number: issue, title: `row ${issue}`, state: "OPEN", projectItems: { totalCount: totalCount ?? nodes.length, nodes },
+  } } } });
+}
+
 /** The `request` a case on the fake hands: the code host's fake ignores the run it is given, so one that is reached is a mistake. */
 const NO_REQUEST = (): string => { throw new Error("the fake code host answers from its world, never through the request it is handed"); };
 
 /** A process that failed as `gh` does: its message, its exit status, and the response body it printed before exiting on `.stdout`. */
 const failedProcess = (message: string, stdout?: string) => Object.assign(new Error(message), { status: 1, ...(stdout === undefined ? {} : { stdout }) });
 
-/**
- * The fake code host in place with its operations WATCHED, and its world. `reads()` is how many times the snapshot asked the code host for an issue's item, `asked()` which issues.
- * `facts` seeds each of `issues` (an item on the board at `status`, or off it) or makes the read fail as the world says.
- */
-function board(issues: number[] = [], facts: { status?: string; onBoard?: boolean; failure?: Error } = {}) {
-  const host = createFakeCodeHost();
-  const watched = watchedRows(host);
-  substituteHost(watched.host);
-  const world = host.rowsWorld;
-  for (const issue of issues) world.rows.set(issue, fakeRow(world, issue, { title: `Row ${issue}`, onBoard: facts.onBoard ?? true, boardStatus: facts.onBoard === false ? null : facts.status ?? "In progress" }));
-  if (facts.failure !== undefined) world.failures.set("touchedItemTextOf", facts.failure);
-  const asked = () => watched.calls.filter((call) => call.op === "touchedItemTextOf").map((call) => call.request.issue as number);
-  return { world, calls: watched.calls, asked, reads: () => asked().length };
-}
-
 const BOUND_MS = 5 * 60 * 1000;
 const AT = new Date("2026-09-13T19:00:00.000Z");
-
-/**
- * The context `withBoardSnapshot` passes. `stillValid` stands in for that file's own predicate, which its #852 tests
- * hold: valid while the file is on this in-memory disk and inside the bound.
- */
-function contextOf(request: (args: string[]) => string, overrides: { at?: Date; disk?: Set<string>;
-  log?: (line: string) => void; writeFile?: (path: string, data: string) => void } = {}) {
-  const at = overrides.at ?? AT;
-  const disk = overrides.disk ?? new Set<string>();
-  return {
-    request, at, now: () => at, maxAgeMs: BOUND_MS, mkdir: () => {}, log: overrides.log ?? (() => {}),
-    writeFile: overrides.writeFile ?? ((path: string) => { disk.add(path); }),
-    stillValid: (snapshot?: { path: string; takenAt: Date }) => snapshot !== undefined && disk.has(snapshot.path)
-      && at.getTime() - snapshot.takenAt.getTime() < BOUND_MS,
-  };
-}
 
 test("#1275: this file imports NOTHING from board-snapshot.ts -- the import that refused the row's acceptance", () => {
   // ceo's condition: not even a constant. Read from this file's own import statements, not from a list typed here.
@@ -346,6 +315,51 @@ test("#1275: one scoped snapshot of several issues names them all, in the file a
 // move built the way the entry points build them -- scopedStatusOf for the Status, and withScopedSnapshot around the
 // mutation as moveProjectStatus does (#1275) -- and counts every request and every mutation. Counts, not floors.
 
+function settleCounted(n: number, facts: Parameters<typeof board>[1], { lookup = true } = {}) {
+  const { fake, context, counter } = scopedRun([n], facts);
+  const outcome = settleClosedStatus(n, { moveStatus: moveThroughScope(context, counter), log: () => {},
+    ...(lookup ? { currentStatus: (issue: number) => scopedStatusOf(issue, context) } : {}) });
+  return { requests: fake.reads(), mutations: counter.mutations, outcome };
+}
+
+/**
+ * The fake code host in place with its operations WATCHED, and its world. `reads()` is how many times the snapshot asked the code host for an issue's item, `asked()` which issues.
+ * `facts` seeds each of `issues` (an item on the board at `status`, or off it) or makes the read fail as the world says.
+ */
+function board(issues: number[] = [], facts: { status?: string; onBoard?: boolean; failure?: Error } = {}) {
+  const host = createFakeCodeHost();
+  const watched = watchedRows(host);
+  substituteHost(watched.host);
+  const world = host.rowsWorld;
+  for (const issue of issues) world.rows.set(issue, fakeRow(world, issue, { title: `Row ${issue}`, onBoard: facts.onBoard ?? true, boardStatus: facts.onBoard === false ? null : facts.status ?? "In progress" }));
+  if (facts.failure !== undefined) world.failures.set("touchedItemTextOf", facts.failure);
+  const asked = () => watched.calls.filter((call) => call.op === "touchedItemTextOf").map((call) => call.request.issue as number);
+  return { world, calls: watched.calls, asked, reads: () => asked().length };
+}
+
+/** A fresh scoped record, the fake board seeded with `issues` as `facts` say, the context built on it, and a mutation counter. */
+function scopedRun(issues: number[], facts: Parameters<typeof board>[1]) {
+  forgetScopedSnapshots();
+  const fake = board(issues, facts);
+  return { fake, context: contextOf(NO_REQUEST), counter: { mutations: 0 } };
+}
+
+/**
+ * The context `withBoardSnapshot` passes. `stillValid` stands in for that file's own predicate, which its #852 tests
+ * hold: valid while the file is on this in-memory disk and inside the bound.
+ */
+function contextOf(request: (args: string[]) => string, overrides: { at?: Date; disk?: Set<string>;
+  log?: (line: string) => void; writeFile?: (path: string, data: string) => void } = {}) {
+  const at = overrides.at ?? AT;
+  const disk = overrides.disk ?? new Set<string>();
+  return {
+    request, at, now: () => at, maxAgeMs: BOUND_MS, mkdir: () => {}, log: overrides.log ?? (() => {}),
+    writeFile: overrides.writeFile ?? ((path: string) => { disk.add(path); }),
+    stillValid: (snapshot?: { path: string; takenAt: Date }) => snapshot !== undefined && disk.has(snapshot.path)
+      && at.getTime() - snapshot.takenAt.getTime() < BOUND_MS,
+  };
+}
+
 /** A move shaped like moveProjectStatus: the mutation inside withScopedSnapshot, a throw reported as a refusal. */
 function moveThroughScope(context: ReturnType<typeof contextOf>, counter: { mutations: number }) {
   return (n: number, status: string) => {
@@ -356,20 +370,6 @@ function moveThroughScope(context: ReturnType<typeof contextOf>, counter: { muta
       return { moved: false as const, notOnBoard: false, reason: `could not move #${n}'s Status to "${status}" -- ${(error as Error).message}` };
     }
   };
-}
-
-/** A fresh scoped record, the fake board seeded with `issues` as `facts` say, the context built on it, and a mutation counter. */
-function scopedRun(issues: number[], facts: Parameters<typeof board>[1]) {
-  forgetScopedSnapshots();
-  const fake = board(issues, facts);
-  return { fake, context: contextOf(NO_REQUEST), counter: { mutations: 0 } };
-}
-
-function settleCounted(n: number, facts: Parameters<typeof board>[1], { lookup = true } = {}) {
-  const { fake, context, counter } = scopedRun([n], facts);
-  const outcome = settleClosedStatus(n, { moveStatus: moveThroughScope(context, counter), log: () => {},
-    ...(lookup ? { currentStatus: (issue: number) => scopedStatusOf(issue, context) } : {}) });
-  return { requests: fake.reads(), mutations: counter.mutations, outcome };
 }
 
 test("#1360 DONE-WHEN 1, measured: a row already at Done costs exactly 1 request and 0 mutations", () => {
@@ -407,7 +407,7 @@ test("#1360 a row NOT on the board reads as null and is moved as before, still o
   assert.equal(mutations, 1, "null is not Done: the move runs, and gh's own 'is not an item' answer settles it");
 });
 
-// --- #1425: a Project the token cannot read is refused ONCE per process, not once per row ---------------------------
+// --- #1425: a Project the token cannot read is refused ONCE per process, not once per row
 //
 // closeRows job 103788334114 (trunk run 34781170721): 7 rows settled against a Project CI's token cannot read (#546),
 // each with its own failed read. #1360 cut each row to one read, and nothing recorded the refusal, so the next row read

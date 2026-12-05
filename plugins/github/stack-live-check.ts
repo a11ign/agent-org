@@ -9,39 +9,59 @@ import { sweepRetargetsAsync } from "./stack-retarget.ts";
 
 export type LiveCheckNames = Readonly<{ scratch: string; base: string; stacked: string }>;
 
-/** The three branches a run makes, under one prefix, so nothing else is left behind by a run that stops halfway. PURE. */
-export function liveCheckNames(runId: string): LiveCheckNames {
-  const root = `agent-org-live-check/${runId}`;
-  return { scratch: `${root}/scratch`, base: `${root}/base`, stacked: `${root}/stacked` };
+const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
+
+/**
+ * Runs the live check in `repo` as `runId`'s branches. Returns true only when the chain held and every branch and pull request was removed. Says each step, and
+ * says the first thing that failed.
+ */
+export async function runLiveCheck({ repo, runId, gh, log }: { repo: string; runId: string; gh: AsyncGh; log: (line: string) => void }): Promise<boolean> {
+  const names = liveCheckNames(runId);
+  const branches: string[] = [];
+  const pulls: string[] = [];
+  let held = false;
+  try {
+    held = await chain({ repo, names, gh, log, branches, pulls });
+    log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
+  } catch (err) {
+    log(`FAIL: ${firstLine(err)}`);
+  }
+  const clean = await cleanUp({ repo, branches, pulls, gh, log });
+  log(clean ? `cleaned up ${branches.length} branches and ${pulls.length} pull requests` : "FAIL: cleanup was incomplete; see the lines above");
+  return held && clean;
 }
 
-const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0];
+/**
+ * Removes what the run opened: closes any pull request still open, and deletes each branch (a branch GitHub already deleted is not an error). Returns whether
+ * every removal worked; one that did not is said, and makes the check fail, so nothing is left behind unseen.
+ */
+async function cleanUp({ repo, branches, pulls, gh, log }: { repo: string; branches: string[]; pulls: string[]; gh: AsyncGh; log: (line: string) => void }): Promise<boolean> {
+  let clean = true;
+  for (const url of pulls) {
+    try {
+      if ((await viewOf(url, gh)).state === "OPEN") await gh(["pr", "close", url]);
+    } catch (err) {
+      clean = false;
+      log(`cleanup: could not close ${url}: ${firstLine(err)}`);
+    }
+  }
+  for (const branch of branches) {
+    try {
+      await gh(["api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
+    } catch (err) {
+      if (!/HTTP 404|Reference does not exist|Not Found/.test(String((err as Error)?.message ?? err))) {
+        clean = false;
+        log(`cleanup: could not delete ${branch}: ${firstLine(err)}`);
+      }
+    }
+  }
+  return clean;
+}
 
 /** A pull request's state and branches as GitHub gives them. */
 async function viewOf(url: string, gh: AsyncGh): Promise<{ state: string; base: string; head: string; headOid: string }> {
   const answer = JSON.parse(await gh(["pr", "view", url, "--json", "state,baseRefName,headRefName,headRefOid"]));
   return { state: String(answer.state), base: String(answer.baseRefName), head: String(answer.headRefName), headOid: String(answer.headRefOid) };
-}
-
-/** The commit a branch of `repo` points at. Throws when GitHub has no such branch, which is how a deleted branch shows. */
-async function shaOf(repo: string, branch: string, gh: AsyncGh): Promise<string> {
-  return (await gh(["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"])).trim();
-}
-
-/** Opens a branch of `repo` at `sha`. The name is recorded by the caller first, so a create that half-succeeds is still cleaned up. */
-async function createBranch(repo: string, branch: string, sha: string, gh: AsyncGh): Promise<void> {
-  await gh(["api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/heads/${branch}`, "-f", `sha=${sha}`]);
-}
-
-/** Adds one file to `branch`, as one commit on it. */
-async function commitTo(repo: string, branch: string, gh: AsyncGh): Promise<void> {
-  const content = Buffer.from(`live check of the stacked retarget: ${branch}\n`).toString("base64");
-  await gh(["api", "-X", "PUT", `repos/${repo}/contents/${branch}.txt`, "-f", `message=live check commit on ${branch}`, "-f", `content=${content}`, "-f", `branch=${branch}`]);
-}
-
-/** Opens a pull request of `head` into `base` in `repo`, and returns its address. */
-async function openPull(repo: string, base: string, head: string, gh: AsyncGh): Promise<string> {
-  return (await gh(["pr", "create", "--repo", repo, "--base", base, "--head", head, "--title", `live check: ${head}`, "--body", "Live check of the stacked retarget. Closed by the check; not for merge."])).trim().split("\n").pop() ?? "";
 }
 
 /**
@@ -85,49 +105,29 @@ async function chain({ repo, names, gh, log, branches, pulls }: { repo: string; 
   return after.base === names.scratch && !noteSaid && after.headOid === before.headOid;
 }
 
-/**
- * Removes what the run opened: closes any pull request still open, and deletes each branch (a branch GitHub already deleted is not an error). Returns whether
- * every removal worked; one that did not is said, and makes the check fail, so nothing is left behind unseen.
- */
-async function cleanUp({ repo, branches, pulls, gh, log }: { repo: string; branches: string[]; pulls: string[]; gh: AsyncGh; log: (line: string) => void }): Promise<boolean> {
-  let clean = true;
-  for (const url of pulls) {
-    try {
-      if ((await viewOf(url, gh)).state === "OPEN") await gh(["pr", "close", url]);
-    } catch (err) {
-      clean = false;
-      log(`cleanup: could not close ${url}: ${firstLine(err)}`);
-    }
-  }
-  for (const branch of branches) {
-    try {
-      await gh(["api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`]);
-    } catch (err) {
-      if (!/HTTP 404|Reference does not exist|Not Found/.test(String((err as Error)?.message ?? err))) {
-        clean = false;
-        log(`cleanup: could not delete ${branch}: ${firstLine(err)}`);
-      }
-    }
-  }
-  return clean;
+/** The commit a branch of `repo` points at. Throws when GitHub has no such branch, which is how a deleted branch shows. */
+async function shaOf(repo: string, branch: string, gh: AsyncGh): Promise<string> {
+  return (await gh(["api", `repos/${repo}/git/ref/heads/${branch}`, "--jq", ".object.sha"])).trim();
 }
 
-/**
- * Runs the live check in `repo` as `runId`'s branches. Returns true only when the chain held and every branch and pull request was removed. Says each step, and
- * says the first thing that failed.
- */
-export async function runLiveCheck({ repo, runId, gh, log }: { repo: string; runId: string; gh: AsyncGh; log: (line: string) => void }): Promise<boolean> {
-  const names = liveCheckNames(runId);
-  const branches: string[] = [];
-  const pulls: string[] = [];
-  let held = false;
-  try {
-    held = await chain({ repo, names, gh, log, branches, pulls });
-    log(held ? "PASS: the stacked pull request's base is the scratch branch after its base merged, and its head did not move" : "FAIL: the retarget did not leave the stacked pull request on the scratch branch with its head unmoved");
-  } catch (err) {
-    log(`FAIL: ${firstLine(err)}`);
-  }
-  const clean = await cleanUp({ repo, branches, pulls, gh, log });
-  log(clean ? `cleaned up ${branches.length} branches and ${pulls.length} pull requests` : "FAIL: cleanup was incomplete; see the lines above");
-  return held && clean;
+/** Opens a branch of `repo` at `sha`. The name is recorded by the caller first, so a create that half-succeeds is still cleaned up. */
+async function createBranch(repo: string, branch: string, sha: string, gh: AsyncGh): Promise<void> {
+  await gh(["api", "-X", "POST", `repos/${repo}/git/refs`, "-f", `ref=refs/heads/${branch}`, "-f", `sha=${sha}`]);
+}
+
+/** Adds one file to `branch`, as one commit on it. */
+async function commitTo(repo: string, branch: string, gh: AsyncGh): Promise<void> {
+  const content = Buffer.from(`live check of the stacked retarget: ${branch}\n`).toString("base64");
+  await gh(["api", "-X", "PUT", `repos/${repo}/contents/${branch}.txt`, "-f", `message=live check commit on ${branch}`, "-f", `content=${content}`, "-f", `branch=${branch}`]);
+}
+
+/** Opens a pull request of `head` into `base` in `repo`, and returns its address. */
+async function openPull(repo: string, base: string, head: string, gh: AsyncGh): Promise<string> {
+  return (await gh(["pr", "create", "--repo", repo, "--base", base, "--head", head, "--title", `live check: ${head}`, "--body", "Live check of the stacked retarget. Closed by the check; not for merge."])).trim().split("\n").pop() ?? "";
+}
+
+/** The three branches a run makes, under one prefix, so nothing else is left behind by a run that stops halfway. PURE. */
+export function liveCheckNames(runId: string): LiveCheckNames {
+  const root = `agent-org-live-check/${runId}`;
+  return { scratch: `${root}/scratch`, base: `${root}/base`, stacked: `${root}/stacked` };
 }

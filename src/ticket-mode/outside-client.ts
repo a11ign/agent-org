@@ -41,29 +41,31 @@ const PROGRAM_SAYS: readonly (readonly [FailureKind, RegExp])[] = [
 /** What a program that never answered says when no try can get past it: it is not installed or not runnable, its arguments are too long, or it printed more than it may. */
 const CANNOT_RUN = /\b(?:ENOENT|EACCES|E2BIG|ENOBUFS)\b/;
 
-/**
- * The kind of a program's answer, or null when it succeeded. One with no status did not answer: it was cut or stopped (`network`), unless it could never run or printed more than it may (`refused`, {@link CANNOT_RUN}:
- * trying again re-runs the same failure). One that exited non-zero is classed by what it printed. PURE.
- */
-export function programKindOf({ status, stderr }: ProgramExit): FailureKind | null {
-  if (status === 0) return null;
-  if (status === null) return CANNOT_RUN.test(stderr) ? "refused" : "network";
-  const said = new Set(PROGRAM_SAYS.filter(([, says]) => says.test(stderr)).map(([kind]) => kind));
-  return KIND_ORDER.find((kind) => said.has(kind)) ?? "refused";
-}
-
-/** Whether `exit` is a program's answer: an error a program runner throws carries it as `exit` (the GitHub plugin's `GhFailure`). PURE. */
-function isProgramExit(exit: unknown): exit is ProgramExit {
-  if (typeof exit !== "object" || exit === null) return false;
-  const { status, stderr } = exit as { status?: unknown; stderr?: unknown };
-  return typeof stderr === "string" && (status === null || typeof status === "number");
-}
-
 /** `err` and the error it names as its `cause`, one level down: Node's `fetch` throws `TypeError("fetch failed")` and puts the reason in the cause. PURE. */
 export const withCause = (err: unknown): unknown[] => [err, (err as { cause?: unknown } | null | undefined)?.cause];
 
 /** Which kind wins when an error and its cause are of different kinds: a transient one first, then a 429, then a refusal. */
 const KIND_ORDER: readonly FailureKind[] = ["unavailable", "network", "server", "rate-limit", "refused"];
+
+/** The kinds the client tries again within a call: a later attempt can get past each. A breaker's refusal is not tried again within the call: the breaker is what stops the next try. */
+const RETRIED: ReadonlySet<FailureKind> = new Set(["network", "server", "rate-limit"]);
+
+/**
+ * Whether a failure is transient: the network, the service failing, or a service the breaker holds off for now. A run that crashed on one is started again by itself (`crash-retry.ts`), and a tracker write that
+ * failed on one is tried again later (`attach-retry.ts`). A 429 is the service answering, and a caller that waits for it says so itself (`result-write-retry.ts`). PURE.
+ */
+export const isTransient = (err: unknown): boolean => ["network", "server", "unavailable"].includes(failureKindOf(err));
+
+/**
+ * THE ONE RULE for what a failure of an outside call is ({@link FailureKind}). It reads the error and its cause: their type, their `code`, the numeric `status` a service's answer carries (an error a client
+ * throws with the status on it, or `{ status }` for an answer that was not thrown), and the `exit` of a program that calls a service ({@link programKindOf}, the one place a program's stderr is read), never an
+ * error's message text. Where the error and its cause differ, the kind earliest in {@link KIND_ORDER} wins, so an error
+ * that is transient on either level is transient, as the plan attach's rule always read it (A11-216). PURE.
+ */
+export function failureKindOf(err: unknown): FailureKind {
+  const kinds = new Set(withCause(err).map(kindOfOne));
+  return KIND_ORDER.find((kind) => kinds.has(kind)) ?? "refused";
+}
 
 /** The kind of one error, not its cause. PURE. */
 function kindOfOne(err: unknown): FailureKind {
@@ -78,25 +80,23 @@ function kindOfOne(err: unknown): FailureKind {
   return "refused";
 }
 
-/**
- * THE ONE RULE for what a failure of an outside call is ({@link FailureKind}). It reads the error and its cause: their type, their `code`, the numeric `status` a service's answer carries (an error a client
- * throws with the status on it, or `{ status }` for an answer that was not thrown), and the `exit` of a program that calls a service ({@link programKindOf}, the one place a program's stderr is read), never an
- * error's message text. Where the error and its cause differ, the kind earliest in {@link KIND_ORDER} wins, so an error
- * that is transient on either level is transient, as the plan attach's rule always read it (A11-216). PURE.
- */
-export function failureKindOf(err: unknown): FailureKind {
-  const kinds = new Set(withCause(err).map(kindOfOne));
-  return KIND_ORDER.find((kind) => kinds.has(kind)) ?? "refused";
+/** Whether `exit` is a program's answer: an error a program runner throws carries it as `exit` (the GitHub plugin's `GhFailure`). PURE. */
+function isProgramExit(exit: unknown): exit is ProgramExit {
+  if (typeof exit !== "object" || exit === null) return false;
+  const { status, stderr } = exit as { status?: unknown; stderr?: unknown };
+  return typeof stderr === "string" && (status === null || typeof status === "number");
 }
 
-/** The kinds the client tries again within a call: a later attempt can get past each. A breaker's refusal is not tried again within the call: the breaker is what stops the next try. */
-const RETRIED: ReadonlySet<FailureKind> = new Set(["network", "server", "rate-limit"]);
-
 /**
- * Whether a failure is transient: the network, the service failing, or a service the breaker holds off for now. A run that crashed on one is started again by itself (`crash-retry.ts`), and a tracker write that
- * failed on one is tried again later (`attach-retry.ts`). A 429 is the service answering, and a caller that waits for it says so itself (`result-write-retry.ts`). PURE.
+ * The kind of a program's answer, or null when it succeeded. One with no status did not answer: it was cut or stopped (`network`), unless it could never run or printed more than it may (`refused`, {@link CANNOT_RUN}:
+ * trying again re-runs the same failure). One that exited non-zero is classed by what it printed. PURE.
  */
-export const isTransient = (err: unknown): boolean => ["network", "server", "unavailable"].includes(failureKindOf(err));
+export function programKindOf({ status, stderr }: ProgramExit): FailureKind | null {
+  if (status === 0) return null;
+  if (status === null) return CANNOT_RUN.test(stderr) ? "refused" : "network";
+  const said = new Set(PROGRAM_SAYS.filter(([, says]) => says.test(stderr)).map(([kind]) => kind));
+  return KIND_ORDER.find((kind) => said.has(kind)) ?? "refused";
+}
 
 /** The services the client calls. */
 export type OutsideService = CallService;
@@ -190,19 +190,6 @@ type Breaker = Readonly<{
   note: (kind: FailureKind | null) => void;
 }>;
 
-/** A breaker that opens after `limit` failed attempts in a row and refuses calls for `openMs`; the first call after that goes through, and opens it again at once if it fails too. */
-function breakerFor(service: OutsideService, limit: number, openMs: number, now: () => number): Breaker {
-  let failures = 0;
-  let openUntil = 0;
-  return {
-    refusal: () => (failures >= limit && now() < openUntil ? new ServiceUnavailable(service, failures, openUntil) : null),
-    note: (kind) => {
-      failures = kind !== null && RETRIED.has(kind) ? failures + 1 : 0;
-      if (failures >= limit) openUntil = now() + openMs;
-    },
-  };
-}
-
 /**
  * A service's outage, as the call figure counts it: it begins when a call that is counted fails for good on a failure a retry could have got past, and ends at the service's next answer.
  */
@@ -215,54 +202,11 @@ type Outage = Readonly<{
   end: () => void;
 }>;
 
-function outageFor(countedOnceMs: number, now: () => number): Outage {
-  let began: number | null = null;
-  return {
-    brief: () => began !== null && now() - began < countedOnceMs,
-    begin: (firstFailedAt) => { began ??= firstFailedAt; },
-    end: () => { began = null; },
-  };
-}
-
-/** Runs `attempt` once, cut at `ms`: it fails even where `attempt` ignores the abort, so a connection that went silent never holds the caller. */
-async function cut<T>(service: OutsideService, ms: number, attempt: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => { controller.abort(); reject(attemptTimedOut(service, ms)); }, ms);
-  });
-  try {
-    return await Promise.race([attempt(controller.signal), late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 /** What an attempt came to: its answer, or what failed it (a throw, or an answer whose status the rule classes as failed), and that failure's kind. */
 type Tried<T> = Readonly<{ value?: T; failure: unknown; kind: FailureKind | null; threw: boolean }>;
 
 /** Whether a failure of `kind` is the service failing (the network, a 5xx, a 429, an open breaker), not the service answering (an answer, or a refusal such as a 401). PURE. */
 const isServiceFailing = (kind: FailureKind | null): boolean => kind !== null && kind !== "refused";
-
-/** The failure an answer that was not thrown carries, as an error the rule classes: its HTTP status, or its program's exit when that did not succeed. Null for an answer that names neither. PURE. */
-function answerFailure<T>(service: OutsideService, value: T, options: CallOptions<T>): Error | null {
-  const status = options.statusOf?.(value);
-  if (status !== undefined) return Object.assign(new Error(`${SERVICE_NAMES[service]} answered ${status}`), { status });
-  const exit = options.exitOf?.(value);
-  if (exit === undefined || exit.status === 0) return null;
-  return Object.assign(new Error(`${SERVICE_NAMES[service]}: ${exit.stderr.trim().split("\n")[0] || `exit ${exit.status}`}`), { exit });
-}
-
-async function tryOnce<T>(service: OutsideService, ms: number, attempt: (signal: AbortSignal) => Promise<T>, options: CallOptions<T>): Promise<Tried<T>> {
-  try {
-    const value = await cut(service, ms, attempt);
-    const failure = answerFailure(service, value, options);
-    const kind = failure === null ? null : failureKindOf(failure);
-    return kind === null || kind === "refused" ? { value, failure: null, kind: null, threw: false } : { value, failure, kind, threw: false };
-  } catch (err) {
-    return { failure: err, kind: failureKindOf(err), threw: true };
-  }
-}
 
 /**
  * The client. A call whose breaker is open fails at once with {@link ServiceUnavailable}, and is neither made nor counted. Otherwise each attempt is cut at the service's {@link ATTEMPT_MS}; a failure of a kind
@@ -331,6 +275,62 @@ export function createOutsideClient(deps: OutsideClientDeps = {}): OutsideClient
     }
   }
   return { call };
+}
+
+async function tryOnce<T>(service: OutsideService, ms: number, attempt: (signal: AbortSignal) => Promise<T>, options: CallOptions<T>): Promise<Tried<T>> {
+  try {
+    const value = await cut(service, ms, attempt);
+    const failure = answerFailure(service, value, options);
+    const kind = failure === null ? null : failureKindOf(failure);
+    return kind === null || kind === "refused" ? { value, failure: null, kind: null, threw: false } : { value, failure, kind, threw: false };
+  } catch (err) {
+    return { failure: err, kind: failureKindOf(err), threw: true };
+  }
+}
+
+/** Runs `attempt` once, cut at `ms`: it fails even where `attempt` ignores the abort, so a connection that went silent never holds the caller. */
+async function cut<T>(service: OutsideService, ms: number, attempt: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => { controller.abort(); reject(attemptTimedOut(service, ms)); }, ms);
+  });
+  try {
+    return await Promise.race([attempt(controller.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The failure an answer that was not thrown carries, as an error the rule classes: its HTTP status, or its program's exit when that did not succeed. Null for an answer that names neither. PURE. */
+function answerFailure<T>(service: OutsideService, value: T, options: CallOptions<T>): Error | null {
+  const status = options.statusOf?.(value);
+  if (status !== undefined) return Object.assign(new Error(`${SERVICE_NAMES[service]} answered ${status}`), { status });
+  const exit = options.exitOf?.(value);
+  if (exit === undefined || exit.status === 0) return null;
+  return Object.assign(new Error(`${SERVICE_NAMES[service]}: ${exit.stderr.trim().split("\n")[0] || `exit ${exit.status}`}`), { exit });
+}
+
+function outageFor(countedOnceMs: number, now: () => number): Outage {
+  let began: number | null = null;
+  return {
+    brief: () => began !== null && now() - began < countedOnceMs,
+    begin: (firstFailedAt) => { began ??= firstFailedAt; },
+    end: () => { began = null; },
+  };
+}
+
+/** A breaker that opens after `limit` failed attempts in a row and refuses calls for `openMs`; the first call after that goes through, and opens it again at once if it fails too. */
+function breakerFor(service: OutsideService, limit: number, openMs: number, now: () => number): Breaker {
+  let failures = 0;
+  let openUntil = 0;
+  return {
+    refusal: () => (failures >= limit && now() < openUntil ? new ServiceUnavailable(service, failures, openUntil) : null),
+    note: (kind) => {
+      failures = kind !== null && RETRIED.has(kind) ? failures + 1 : 0;
+      if (failures >= limit) openUntil = now() + openMs;
+    },
+  };
 }
 
 /** The programs that are calls to a service, by name: `gh` calls GitHub, and `herdr` calls this host's herdr server. */

@@ -37,38 +37,18 @@ afterEach(() => forgetActivation());
 
 const unreached = (): string => { throw new Error("a run was made: the code host's rows answer from the world, not from a `gh`"); };
 
-/** The fake code host in place, and its world. */
-function fakeWorld() {
-  const host = createFakeCodeHost();
-  substituteCodeHost(host);
-  return host.rowsWorld;
-}
 type World = ReturnType<typeof fakeWorld>;
 
 /** What every lookup is given: a `run` that must not be reached, the world's own repository, and where a lookup says what it could not read. */
 const depsOf = (world: World, log?: (line: string) => void) => ({ run: unreached, repo: world.repo, ...(log === undefined ? {} : { log }) });
 
-/** #5039: a claimed row, carrying the claim label and `session:<name>` -- the session's own rows are told apart client-side. */
-function heldRow(world: World, session: string, number: number, over: Partial<FakeRow> = {}): FakeRow {
-  const row = fakeRow(world, number, { labels: ["in-progress", `session:${session}`], ...over });
-  world.rows.set(number, row);
-  return row;
-}
-
 /** The Region a held row declares one file under. */
 const HELD_BODY = "## Region\n\n```\nscripts/held.mjs\n```\n";
-
-/** A pull request of the world: its state is what GitHub would say of it (`MERGED` is merged, `CLOSED` was closed without merging), and it closes the rows named. */
-function pullOf(world: World, number: number, over: { state?: "OPEN" | "MERGED" | "CLOSED"; closes?: number[]; files?: string[]; reviewDecision?: string | null; headRefOid?: string } = {}): void {
-  const { state = "OPEN", closes = [], ...rest } = over;
-  world.pulls.set(number, { number, body: "", headRefName: `branch-${number}`, labels: [], isDraft: false, armed: false, merged: state === "MERGED", mergedAt: state === "MERGED" ? "2026-09-23T00:00:00Z" : null, createdAt: "2026-09-01T00:00:00Z", comments: [],
-    ...(state === "CLOSED" ? { closedAt: "2026-09-23T00:00:00Z" } : {}), closes: closes.map((row) => ({ number: row, labels: [] })), ...rest });
-}
 
 /** A row owed a commit: held, declaring files, no sub-rows, no PR. Each test changes ONE fact from this. */
 const inBuild = { number: 989, declaresPaths: true, subIssues: 0, closingPr: undefined };
 
-// --- THE VERDICT, PURE -------------------------------------------------------------------------------
+// --- THE VERDICT, PURE
 
 test("#989: no rows at all raises nothing -- the common, first-claim case", () => {
   assert.equal(inBuildReason([]), null);
@@ -160,7 +140,7 @@ test("#989: isInBuild is the whole predicate, and each clause is load-bearing", 
   assert.equal(isInBuild({ ...inBuild, subIssues: 1 }), false);
 });
 
-// --- THE LOOKUPS: what each clause is READ from ------------------------------------------------------
+// --- THE LOOKUPS: what each clause is READ from
 
 test("#989: the held population is this session's own rows -- another session's do not count", () => {
   // #5039: `lookupOtherHeldIssues` reads ALL the `in-progress` rows once (the one list the claim already reads, so
@@ -303,7 +283,7 @@ test("#1161: both TYPED spellings pass and both UNTYPED spellings fail, which is
   }
 });
 
-// --- #2026: A DELIVERABLE THAT IS A COMMIT **PLUS** A NON-COMMIT STEP ----------------------------------
+// --- #2026: A DELIVERABLE THAT IS A COMMIT **PLUS** A NON-COMMIT STEP
 
 /**
  * THE INCIDENT, MEASURED RATHER THAN IMAGINED. 2026-09-22 21:47Z: `worker-judge` held #2000, whose pull
@@ -360,7 +340,7 @@ test("#2026: isInBuild's delivery clause is load-bearing in both halves", () => 
     "and a row nobody declared a delivery for reads exactly as it did before this clause existed");
 });
 
-// --- #2026: the declaration's grammar ------------------------------------------------------------------
+// --- #2026: the declaration's grammar
 
 test("#2026: `Delivers:` is a LINE OF ITS OWN, so a row cited in prose declares nothing", () => {
   // The whole reason the field exists rather than reading GitHub's cross-references directly: three of the
@@ -382,7 +362,7 @@ test("#2026: one pull request may declare more than one row, and `none` declares
   assert.deepEqual(deliveredRowsDeclaredBy("Delivers: #2000\nDelivers: #2000"), [2000], "no repeats");
 });
 
-// --- #2026: what the declaration is READ from ----------------------------------------------------------
+// --- #2026: what the declaration is READ from
 //
 // THE TWO CONNECTIONS (the cross-reference timeline and one pull request's changed files) ARE READ TO THEIR END by the code host (`crossReferencingPullsOf` and `changedPathsOfPull`): the pages, the cursors, the full
 // page size, the bound and the missing `pageInfo` are asserted where they are written, `plugins/github/rows/rules-rows.test.ts`. What is asserted HERE is what this rule makes of what they answer.
@@ -396,6 +376,19 @@ function oneDelivery(nodes: object[], paths: Record<number, string[]> = {}) {
   world.rules.crossReferences.set(`${world.repo}#2000`, nodes);
   for (const [number, files] of Object.entries(paths)) pullOf(world, Number(number), { files });
   return world;
+}
+
+/** A pull request of the world: its state is what GitHub would say of it (`MERGED` is merged, `CLOSED` was closed without merging), and it closes the rows named. */
+function pullOf(world: World, number: number, over: { state?: "OPEN" | "MERGED" | "CLOSED"; closes?: number[]; files?: string[]; reviewDecision?: string | null; headRefOid?: string } = {}): void {
+  const { state = "OPEN", closes = [], ...rest } = over;
+  world.pulls.set(number, { number, body: "", headRefName: `branch-${number}`, labels: [], isDraft: false, armed: false, merged: state === "MERGED", mergedAt: state === "MERGED" ? "2026-09-23T00:00:00Z" : null, createdAt: "2026-09-01T00:00:00Z", comments: [],
+    ...(state === "CLOSED" ? { closedAt: "2026-09-23T00:00:00Z" } : {}), closes: closes.map((row) => ({ number: row, labels: [] })), ...rest });
+}
+/** The fake code host in place, and its world. */
+function fakeWorld() {
+  const host = createFakeCodeHost();
+  substituteCodeHost(host);
+  return host.rowsWorld;
 }
 
 test("#2026: the timeline is the CANDIDATE set and the declaration is the filter", () => {
@@ -438,7 +431,7 @@ test("#2026: the timeline asks for no file lists; the files are read off the ONE
     "one read of the candidate set, then the changed files of the declaring pull request and no other");
 });
 
-// --- #2026: the composition, and the call it does NOT make ---------------------------------------------
+// --- #2026: the composition, and the call it does NOT make
 
 /** The world `lookupHeldRows` drives: `worker-capture` holds row 2000 with `region`, a pull request that closes it in `closingPr` (if any), and the timeline and files the delivery lookup reads. */
 const fleet = (opts: { closingPr?: "OPEN" | "MERGED" | "CLOSED"; region: string; timelineNodes?: object[]; filePaths?: Record<number, string[]> }) => {
@@ -450,6 +443,13 @@ const fleet = (opts: { closingPr?: "OPEN" | "MERGED" | "CLOSED"; region: string;
   const seen = () => world.calls.map((call) => call.split(" ")[0]);
   return { world, seen, rows: lookupHeldRows("worker-capture", 2026, depsOf(world)) };
 };
+
+/** #5039: a claimed row, carrying the claim label and `session:<name>` -- the session's own rows are told apart client-side. */
+function heldRow(world: World, session: string, number: number, over: Partial<FakeRow> = {}): FakeRow {
+  const row = fakeRow(world, number, { labels: ["in-progress", `session:${session}`], ...over });
+  world.rows.set(number, row);
+  return row;
+}
 
 const REGION = "```\npackages/agent-org/host/units.mjs\n```";
 
@@ -489,7 +489,7 @@ test("#2026: a DIRECTORY Region entry covers the file beneath it, because `regio
   assert.equal(rows?.[0].deliveringPr?.proposesRegionPath, true);
 });
 
-// --- #2026: the refusal names the third way out --------------------------------------------------------
+// --- #2026: the refusal names the third way out
 
 /**
  * FOLLOW THE REFUSAL EXACTLY AND YOU MUST PASS — the rule #1161 paid for one clause above. The other two
@@ -542,7 +542,7 @@ test("#2026: a FAILED delivery lookup leaves the row IN BUILD — the clause fai
   assert.ok(inBuildReason(rows ?? []), "a new clause must not change the rule's behaviour under failure");
 });
 
-// --- #2126: AN UNANSWERED REFUSAL IS WORK NEEDING THIS SESSION'S ACTION --------------------------------
+// --- #2126: AN UNANSWERED REFUSAL IS WORK NEEDING THIS SESSION'S ACTION
 
 /**
  * #989 IS NOT REVERSED HERE AND MUST NOT BE. One pull request AWAITING REVIEW plus one new row stays
@@ -733,7 +733,7 @@ test("#2126 (4): a row with no dispute escalates nothing", () => {
   assert.deepEqual(world.rows.get(2099)!.comments, []);
 });
 
-// --- #2126: reading the dispute off GitHub, where the reviewer's name is NOT `author.login` -------------
+// --- #2126: reading the dispute off GitHub, where the reviewer's name is NOT `author.login`
 
 /**
  * THE PART THAT SURPRISED ME, and it is why this read goes through `reviews` and `reviewVerdict` rather
@@ -1065,7 +1065,7 @@ test("#2254 (7): the PR author's OWN login counts -- a human author, or a sessio
   assert.equal(noPrAuthor.authorCommitsSinceReview, 0, "no PR author to match: `undefined` must not equal `undefined`");
 });
 
-// --- #2241: a row the GATE has shelved is not a row its holder can build ------------------------------
+// --- #2241: a row the GATE has shelved is not a row its holder can build
 //
 // THE ONE ROW, both deciders reading it: #1926 held `Not-before: 2026-09-24T01:30:00Z` for a fourteen-hour
 // machine run, `waitingOn` said "nothing owed until then" and B2 said "you owe a commit" -- two claims lost,

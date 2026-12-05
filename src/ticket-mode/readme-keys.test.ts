@@ -11,17 +11,15 @@ const SCHEMA_LINK = /^\[`([^`]+)`\]\(\.\.\/\.\.\/src\/ticket-mode\/config-schema
 
 type Row = Readonly<{ line: number; cells: readonly string[] }>;
 
-/** The rows under the key table's `| key |` header, each with its line number in the page. */
-function keyTableRows(markdown: string): Row[] {
-  const lines = markdown.split("\n");
-  const header = lines.findIndex((line) => line.startsWith("| key |"));
-  assert.notEqual(header, -1, "docs/guide/configuration.md has a key table");
-  const rows: Row[] = [];
-  const firstRow = header + 2; // past the header and the `| --- |` separator
-  for (let at = firstRow; at < lines.length && lines[at].startsWith("|"); at += 1) {
-    rows.push({ line: at + 1, cells: lines[at].split("|").slice(1, -1).map((cell) => cell.trim()) });
-  }
-  return rows;
+/** Every way the key table breaks its rule: a link to the schema per row, a key the schema describes, and no key in two rows. */
+function keyTableProblems(markdown: string): string[] {
+  const keys = new Set(SCHEMA.map((entry) => entry.key));
+  const rows = keyTableRows(markdown);
+  return rows.flatMap((row, at) => {
+    const repeated = rows.slice(0, at).some((earlier) => earlier.cells[0] === row.cells[0]);
+    const key = SCHEMA_LINK.exec(row.cells[0] ?? "")?.[1] ?? "";
+    return [...rowProblems(row, keys), ...(repeated ? [`docs/guide/configuration.md:${row.line}: ${key} is already in a row`] : [])];
+  });
 }
 
 /** What is wrong with one row on its own. Each problem names the row's line, so a drift shows where it is. */
@@ -37,15 +35,17 @@ function rowProblems({ line, cells }: Row, keys: ReadonlySet<string>): string[] 
   return problems;
 }
 
-/** Every way the key table breaks its rule: a link to the schema per row, a key the schema describes, and no key in two rows. */
-function keyTableProblems(markdown: string): string[] {
-  const keys = new Set(SCHEMA.map((entry) => entry.key));
-  const rows = keyTableRows(markdown);
-  return rows.flatMap((row, at) => {
-    const repeated = rows.slice(0, at).some((earlier) => earlier.cells[0] === row.cells[0]);
-    const key = SCHEMA_LINK.exec(row.cells[0] ?? "")?.[1] ?? "";
-    return [...rowProblems(row, keys), ...(repeated ? [`docs/guide/configuration.md:${row.line}: ${key} is already in a row`] : [])];
-  });
+/** The rows under the key table's `| key |` header, each with its line number in the page. */
+function keyTableRows(markdown: string): Row[] {
+  const lines = markdown.split("\n");
+  const header = lines.findIndex((line) => line.startsWith("| key |"));
+  assert.notEqual(header, -1, "docs/guide/configuration.md has a key table");
+  const rows: Row[] = [];
+  const firstRow = header + 2; // past the header and the `| --- |` separator
+  for (let at = firstRow; at < lines.length && lines[at].startsWith("|"); at += 1) {
+    rows.push({ line: at + 1, cells: lines[at].split("|").slice(1, -1).map((cell) => cell.trim()) });
+  }
+  return rows;
 }
 
 /**

@@ -95,111 +95,41 @@ export class SuiteSlotRefusal extends Error {}
 /** @param {Record<string, string | undefined>} env @returns {boolean} true on a GitHub runner (or anything else that sets `CI`): not this host, so no slot */
 const onRunner = (env: Record<string, string | undefined>): boolean => Boolean(env.CI);
 
-/**
- * The directory holding the slots: the SAME path for every caller on the host, whatever its `HOME`, `XDG_CACHE_HOME` or `TMPDIR`, because a path that varies with them is a limit per caller and
- * not per host (#3536). Per user (the uid in the name) so one user's directory, made 0700, cannot refuse another's; the agent host runs everything as one.
- * @param {Record<string, string | undefined>} env @returns {string}
- */
-export function slotDirectory(env: Record<string, string | undefined> = process.env): string {
-  if (env[SLOT_DIR_ENV]) return env[SLOT_DIR_ENV];
-  return join(SHARED_TMP, `agent-org-suite-slots-${process.getuid?.() ?? "shared"}`);
-}
-
-/** @param {string} name @param {string | undefined} pathVar @returns {string | null} the first executable called `name` on `pathVar`, or null */
-export function findOnPath(name: string, pathVar: string | undefined): string | null {
-  for (const dir of (pathVar ?? "").split(delimiter).filter(Boolean)) {
-    const candidate = join(dir, name);
-    try {
-      accessSync(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Not in this directory: the next one is the answer, and none is reported by the refusal below.
-    }
-  }
-  return null;
-}
-
-/** @param {Record<string, string | undefined>} env @returns {{ flock: string, nice: string, ionice: string }} @throws {SuiteSlotRefusal} naming every tool that is missing */
-export function requiredTools(env: Record<string, string | undefined>): { flock: string; nice: string; ionice: string; } {
-  const found = { flock: findOnPath("flock", env.PATH), nice: findOnPath("nice", env.PATH), ionice: findOnPath("ionice", env.PATH) };
-  const missing = Object.entries(found).filter(([, path]) => path === null).map(([name]) => `\`${name}\``);
-  if (missing.length > 0) {
-    throw new SuiteSlotRefusal(`suite-slots: ${missing.join(" and ")} not found on PATH, so this suite is NOT being run: the host-wide limit on concurrent suites cannot be taken without `
-      + "it, and running without the limit is the one outcome this refuses. Install util-linux (flock, ionice) and coreutils (nice), or run on a runner (`CI` set).");
-  }
-  return (found as { flock: string, nice: string, ionice: string });
-}
-
 /** @param {number | null} code @param {NodeJS.Signals | null} signal @returns {number} the shell's convention: the exit code, or 128 + the signal's number for a command a signal ended */
 const exitStatus = (code: number | null, signal: NodeJS.Signals | null): number => (signal ? SIGNAL_EXIT_BASE + (osConstants.signals[signal] ?? 0) : (code ?? 1));
-
-/** @param {number} ms @returns {string} `4m12s` */
-function span(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / MS_PER_SECOND));
-  return `${Math.floor(seconds / SECONDS_PER_MINUTE)}m${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}s`;
-}
 
 /** @param {string} text @returns {string} one line, cut short: what a slot's record and a waiter's message say a command is */
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim().slice(0, LABEL_LIMIT);
 
-/** @param {number} pid @returns {boolean} whether a process with this id exists */
-function alive(pid: number): boolean {
+/** @param {Record<string, string | undefined>} env @returns {boolean} whether this process is already running in a slot, so a script that re-runs itself under one does not do it twice */
+export const insideSlot = (env: Record<string, string | undefined> = process.env): boolean => env[SLOT_ENV] !== undefined;
+
+/** The root of this repository's checkout: where the full suite's globs are relative to. */
+const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+/** The full agent-org suite, as CI's `gate` runs it: every test file, one `node --test`. */
+export const SUITE_COMMAND = Object.freeze({ command: process.execPath, args: ["--test", "src/**/*.test.ts"], cwd: TOOL_ROOT });
+
+const USAGE = "usage: node src/suite-slots.ts suite                     (the full agent-org suite, in a slot)\n"
+  + "       node src/suite-slots.ts run [--label=<text>] -- <command> [args...]   (any full run, in a slot)\n";
+
+/** @param {string[]} argv @returns {Promise<number>} the exit code */
+export async function main(argv: string[]): Promise<number> {
+  const [sub, ...rest] = argv;
   try {
-    process.kill(pid, 0);
-    return true;
+    if (sub === "suite" && rest.length === 0) return await runUnderSlot({ ...SUITE_COMMAND, label: "agent-org suite" });
+    const split = rest.indexOf("--");
+    if (sub === "run" && split >= 0 && rest[split + 1] !== undefined) {
+      const label = rest.slice(0, split).find((flag) => flag.startsWith("--label="))?.slice("--label=".length);
+      const unknown = rest.slice(0, split).filter((flag) => !flag.startsWith("--label="));
+      if (unknown.length === 0) return await runUnderSlot({ command: rest[split + 1], args: rest.slice(split + 2), label });
+    }
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    if (!(error instanceof SuiteSlotRefusal)) throw error;
+    process.stderr.write(`${error.message}\n`);
+    return 1;
   }
-}
-
-/**
- * Who holds slot `index`, as the holder recorded it. The record is informational: the LOCK is the truth, and a record left by a holder that died is shown as unreadable
- * rather than as a holder, because its pid is gone.
- * @param {string} dir @param {number} index @param {number} now @returns {string}
- */
-export function describeSlot(dir: string, index: number, now: number): string {
-  let record = "";
-  try {
-    record = readFileSync(join(dir, `slot-${index}.lock`), "utf8");
-  } catch {
-    // No record is a held slot whose holder has not written one yet (or one held by a plain `flock`): said as such.
-  }
-  const [pid, since, label] = record.trim().split("\t");
-  if (!pid || !alive(Number(pid))) return `slot ${index}: held (no live record of by whom)`;
-  return `slot ${index}: pid ${pid}, \`${label}\`, running ${span(now - Number(since))}`;
-}
-
-/**
- * One try at slot `index`: start the command under `flock` and, if the slot was free, run it to its end.
- * @param {{ index: number, tools: { flock: string, nice: string, ionice: string }, dir: string, command: string, args: string[], label: string, since: number,
- *   env: Record<string, string | undefined>, cwd?: string, output: "inherit" | "ignore", onStart: () => void }} attempt `onStart` is called once, when the command has started in the slot
- * @returns {Promise<{ held: false } | { held: true, status: number }>}
- */
-function tryOnce({ index, tools, dir, command, args, label, since, env, cwd, output, onStart }: {
-        index: number; tools: { flock: string; nice: string; ionice: string; }; dir: string; command: string; args: string[]; label: string; since: number;
-        env: Record<string, string | undefined>; cwd?: string; output: "inherit" | "ignore"; onStart: () => void;
-    }): Promise<{ held: false; } | { held: true; status: number; }> {
-  const lockFile = join(dir, `slot-${index}.lock`);
-  return new Promise((settle, fail) => {
-    let started = false;
-    const child = spawn("/bin/sh", ["-c", HOLDER_SCRIPT, "suite-slot",
-      lockFile, String(since), label, tools.flock, tools.nice, String(NICE_LEVEL), tools.ionice, String(IONICE_CLASS), command, ...args],
-    { cwd, env: { ...env, [SLOT_ENV]: String(index) }, stdio: [output, output, output, "pipe"] });
-    child.stdio[3]?.on("data", () => {
-      if (!started) onStart();
-      started = true;
-    });
-    const forward = (signal: NodeJS.Signals) => child.kill(signal);
-    for (const signal of SIGNALS) process.on(signal, forward);
-    const stopForwarding = () => { for (const signal of SIGNALS) process.off(signal, forward); };
-    child.on("error", (cause) => { stopForwarding(); fail(new SuiteSlotRefusal(`suite-slots: could not start /bin/sh: ${cause.message}`)); });
-    child.on("close", (code, signal) => {
-      stopForwarding();
-      if (started) return settle({ held: true, status: exitStatus(code, signal) });
-      if (code === CONFLICT_EXIT) return settle({ held: false });
-      return fail(new SuiteSlotRefusal(`suite-slots: taking the slot ended with ${signal ?? code} before the command started (lock ${lockFile}), so nothing ran and no slot was taken`));
-    });
-  });
+  process.stderr.write(USAGE);
+  return 2;
 }
 
 /**
@@ -241,6 +171,54 @@ export async function runUnderSlot({ command, args = [], env = process.env, cwd,
   }
 }
 
+/** @param {{ command: string, args: string[], env: Record<string, string | undefined>, cwd?: string, output: "inherit" | "ignore" }} run @returns {Promise<number>} */
+function runAsIs({ command, args, env, cwd, output }: { command: string; args: string[]; env: Record<string, string | undefined>; cwd?: string; output: "inherit" | "ignore"; }): Promise<number> {
+  return new Promise((settle, fail) => {
+    const child = spawn(command, args, { cwd, env, stdio: output });
+    child.on("error", fail);
+    child.on("close", (code, signal) => settle(exitStatus(code, signal)));
+  });
+}
+
+/** @param {{ slotDir: string, slots: number, waited: number, now: number }} wait @returns {string} what a queued run prints: which slots are held, by what, and how long it has waited */
+function waitingMessage({ slotDir, slots, waited, now }: { slotDir: string; slots: number; waited: number; now: number; }): string {
+  const held = Array.from({ length: slots }, (_, index) => `  ${describeSlot(slotDir, index, now)}`).join("\n");
+  return `suite-slots: all ${slots} slots for a full test suite on this host are held; waiting for one (waited ${span(waited)}). It is not hung.\n${held}\n`;
+}
+
+/** @param {number} ms @returns {string} `4m12s` */
+function span(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / MS_PER_SECOND));
+  return `${Math.floor(seconds / SECONDS_PER_MINUTE)}m${String(seconds % SECONDS_PER_MINUTE).padStart(2, "0")}s`;
+}
+
+/**
+ * Who holds slot `index`, as the holder recorded it. The record is informational: the LOCK is the truth, and a record left by a holder that died is shown as unreadable
+ * rather than as a holder, because its pid is gone.
+ * @param {string} dir @param {number} index @param {number} now @returns {string}
+ */
+export function describeSlot(dir: string, index: number, now: number): string {
+  let record = "";
+  try {
+    record = readFileSync(join(dir, `slot-${index}.lock`), "utf8");
+  } catch {
+    // No record is a held slot whose holder has not written one yet (or one held by a plain `flock`): said as such.
+  }
+  const [pid, since, label] = record.trim().split("\t");
+  if (!pid || !alive(Number(pid))) return `slot ${index}: held (no live record of by whom)`;
+  return `slot ${index}: pid ${pid}, \`${label}\`, running ${span(now - Number(since))}`;
+}
+
+/** @param {number} pid @returns {boolean} whether a process with this id exists */
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 /**
  * Append the line that says a run waited: ISO time, pid, cwd, milliseconds waited, slot, label. A record that cannot be written is said on `write` and the suite still runs: the limit
  * is the point, and the record is how it is read afterwards.
@@ -256,50 +234,72 @@ function recordWait({ slotDir, index, waited, label, cwd, at, write }: { slotDir
   }
 }
 
-/** @param {{ slotDir: string, slots: number, waited: number, now: number }} wait @returns {string} what a queued run prints: which slots are held, by what, and how long it has waited */
-function waitingMessage({ slotDir, slots, waited, now }: { slotDir: string; slots: number; waited: number; now: number; }): string {
-  const held = Array.from({ length: slots }, (_, index) => `  ${describeSlot(slotDir, index, now)}`).join("\n");
-  return `suite-slots: all ${slots} slots for a full test suite on this host are held; waiting for one (waited ${span(waited)}). It is not hung.\n${held}\n`;
+/**
+ * The directory holding the slots: the SAME path for every caller on the host, whatever its `HOME`, `XDG_CACHE_HOME` or `TMPDIR`, because a path that varies with them is a limit per caller and
+ * not per host (#3536). Per user (the uid in the name) so one user's directory, made 0700, cannot refuse another's; the agent host runs everything as one.
+ * @param {Record<string, string | undefined>} env @returns {string}
+ */
+export function slotDirectory(env: Record<string, string | undefined> = process.env): string {
+  if (env[SLOT_DIR_ENV]) return env[SLOT_DIR_ENV];
+  return join(SHARED_TMP, `agent-org-suite-slots-${process.getuid?.() ?? "shared"}`);
 }
 
-/** @param {{ command: string, args: string[], env: Record<string, string | undefined>, cwd?: string, output: "inherit" | "ignore" }} run @returns {Promise<number>} */
-function runAsIs({ command, args, env, cwd, output }: { command: string; args: string[]; env: Record<string, string | undefined>; cwd?: string; output: "inherit" | "ignore"; }): Promise<number> {
-  return new Promise((settle, fail) => {
-    const child = spawn(command, args, { cwd, env, stdio: output });
-    child.on("error", fail);
-    child.on("close", (code, signal) => settle(exitStatus(code, signal)));
-  });
-}
-
-/** @param {Record<string, string | undefined>} env @returns {boolean} whether this process is already running in a slot, so a script that re-runs itself under one does not do it twice */
-export const insideSlot = (env: Record<string, string | undefined> = process.env): boolean => env[SLOT_ENV] !== undefined;
-
-/** The root of this repository's checkout: where the full suite's globs are relative to. */
-const TOOL_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-/** The full agent-org suite, as CI's `gate` runs it: every test file, one `node --test`. */
-export const SUITE_COMMAND = Object.freeze({ command: process.execPath, args: ["--test", "src/**/*.test.ts"], cwd: TOOL_ROOT });
-
-const USAGE = "usage: node src/suite-slots.ts suite                     (the full agent-org suite, in a slot)\n"
-  + "       node src/suite-slots.ts run [--label=<text>] -- <command> [args...]   (any full run, in a slot)\n";
-
-/** @param {string[]} argv @returns {Promise<number>} the exit code */
-export async function main(argv: string[]): Promise<number> {
-  const [sub, ...rest] = argv;
-  try {
-    if (sub === "suite" && rest.length === 0) return await runUnderSlot({ ...SUITE_COMMAND, label: "agent-org suite" });
-    const split = rest.indexOf("--");
-    if (sub === "run" && split >= 0 && rest[split + 1] !== undefined) {
-      const label = rest.slice(0, split).find((flag) => flag.startsWith("--label="))?.slice("--label=".length);
-      const unknown = rest.slice(0, split).filter((flag) => !flag.startsWith("--label="));
-      if (unknown.length === 0) return await runUnderSlot({ command: rest[split + 1], args: rest.slice(split + 2), label });
-    }
-  } catch (error) {
-    if (!(error instanceof SuiteSlotRefusal)) throw error;
-    process.stderr.write(`${error.message}\n`);
-    return 1;
+/** @param {Record<string, string | undefined>} env @returns {{ flock: string, nice: string, ionice: string }} @throws {SuiteSlotRefusal} naming every tool that is missing */
+export function requiredTools(env: Record<string, string | undefined>): { flock: string; nice: string; ionice: string; } {
+  const found = { flock: findOnPath("flock", env.PATH), nice: findOnPath("nice", env.PATH), ionice: findOnPath("ionice", env.PATH) };
+  const missing = Object.entries(found).filter(([, path]) => path === null).map(([name]) => `\`${name}\``);
+  if (missing.length > 0) {
+    throw new SuiteSlotRefusal(`suite-slots: ${missing.join(" and ")} not found on PATH, so this suite is NOT being run: the host-wide limit on concurrent suites cannot be taken without `
+      + "it, and running without the limit is the one outcome this refuses. Install util-linux (flock, ionice) and coreutils (nice), or run on a runner (`CI` set).");
   }
-  process.stderr.write(USAGE);
-  return 2;
+  return (found as { flock: string, nice: string, ionice: string });
+}
+
+/** @param {string} name @param {string | undefined} pathVar @returns {string | null} the first executable called `name` on `pathVar`, or null */
+export function findOnPath(name: string, pathVar: string | undefined): string | null {
+  for (const dir of (pathVar ?? "").split(delimiter).filter(Boolean)) {
+    const candidate = join(dir, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Not in this directory: the next one is the answer, and none is reported by the refusal below.
+    }
+  }
+  return null;
+}
+
+/**
+ * One try at slot `index`: start the command under `flock` and, if the slot was free, run it to its end.
+ * @param {{ index: number, tools: { flock: string, nice: string, ionice: string }, dir: string, command: string, args: string[], label: string, since: number,
+ *   env: Record<string, string | undefined>, cwd?: string, output: "inherit" | "ignore", onStart: () => void }} attempt `onStart` is called once, when the command has started in the slot
+ * @returns {Promise<{ held: false } | { held: true, status: number }>}
+ */
+function tryOnce({ index, tools, dir, command, args, label, since, env, cwd, output, onStart }: {
+        index: number; tools: { flock: string; nice: string; ionice: string; }; dir: string; command: string; args: string[]; label: string; since: number;
+        env: Record<string, string | undefined>; cwd?: string; output: "inherit" | "ignore"; onStart: () => void;
+    }): Promise<{ held: false; } | { held: true; status: number; }> {
+  const lockFile = join(dir, `slot-${index}.lock`);
+  return new Promise((settle, fail) => {
+    let started = false;
+    const child = spawn("/bin/sh", ["-c", HOLDER_SCRIPT, "suite-slot",
+      lockFile, String(since), label, tools.flock, tools.nice, String(NICE_LEVEL), tools.ionice, String(IONICE_CLASS), command, ...args],
+    { cwd, env: { ...env, [SLOT_ENV]: String(index) }, stdio: [output, output, output, "pipe"] });
+    child.stdio[3]?.on("data", () => {
+      if (!started) onStart();
+      started = true;
+    });
+    const forward = (signal: NodeJS.Signals) => child.kill(signal);
+    for (const signal of SIGNALS) process.on(signal, forward);
+    const stopForwarding = () => { for (const signal of SIGNALS) process.off(signal, forward); };
+    child.on("error", (cause) => { stopForwarding(); fail(new SuiteSlotRefusal(`suite-slots: could not start /bin/sh: ${cause.message}`)); });
+    child.on("close", (code, signal) => {
+      stopForwarding();
+      if (started) return settle({ held: true, status: exitStatus(code, signal) });
+      if (code === CONFLICT_EXIT) return settle({ held: false });
+      return fail(new SuiteSlotRefusal(`suite-slots: taking the slot ended with ${signal ?? code} before the command started (lock ${lockFile}), so nothing ran and no slot was taken`));
+    });
+  });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exit(await main(process.argv.slice(2)));

@@ -21,18 +21,6 @@ const PAGE: LoopReading = { p50Ms: 0, p99Ms: 1.2, maxMs: 3, windowMs: 60_000, si
 const BOARD_LOOP: LoopReading = { ...PAGE, p99Ms: 2_013 };
 const BOARD: HealthView = { loop: { board: BOARD_LOOP }, blocking: [{ site: "plugins/github/pull-feedback.ts:74", program: "gh", count: 4, totalMs: 8_040, maxMs: 2_016 }], measured: measuredOver(BOARD_LOOP), githubCalls: null };
 
-/** A server for `handle` on a free port on 127.0.0.1: its base address, and what closes it. */
-async function listen(handle: (port: number) => (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  const handler = handle(port);
-  const server = createServer((req, res) => { void handler(req, res); });
-  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
-  return { base: `http://127.0.0.1:${port}`, close: () => new Promise<void>((done) => server.close(() => done())) };
-}
-
 /** This machine's instance, answering `BOARD` on its `/api/health`, and the page's service in front of it, with `loop` as its own reading when one is given. */
 async function services(loop?: () => LoopReading) {
   const stateDir = tmpDir("ticket-ui-health-");
@@ -54,6 +42,18 @@ async function services(loop?: () => LoopReading) {
     return [response.status, await response.json()] as const;
   };
   return { get, key, close: async () => { await page.close(); await instance.close(); connections.close(); } };
+}
+
+/** A server for `handle` on a free port on 127.0.0.1: its base address, and what closes it. */
+async function listen(handle: (port: number) => (req: IncomingMessage, res: ServerResponse) => Promise<void>) {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  const handler = handle(port);
+  const server = createServer((req, res) => { void handler(req, res); });
+  await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
+  return { base: `http://127.0.0.1:${port}`, close: () => new Promise<void>((done) => server.close(() => done())) };
 }
 
 test("the page's service answers its own loop at its root /api/health, to a paired browser and to the key, as /api/connections", async () => {

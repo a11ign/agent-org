@@ -30,23 +30,6 @@ const nothingReleased = async (): Promise<{ ui: UiSource; stop: () => void }> =>
   return { ui: { releases: () => server.url, exec: execFileSync }, stop: server.stop };
 };
 
-/** A tool directory whose `versions/` holds `names`, each declaring a UI build, those in `built` holding one, with `current` naming `current`. */
-function tool(names: readonly string[], built: readonly string[], current: string): string {
-  const dir = tmpDir("ui-fallback-");
-  for (const name of names) {
-    const folder = join(dir, "versions", name);
-    mkdirSync(join(folder, "src"), { recursive: true });
-    writeFileSync(join(folder, "src", "bin.ts"), "");
-    writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", agentOrg: { shipsUiBuild: true } })}\n`);
-    if (built.includes(name)) {
-      mkdirSync(join(folder, "ui-build"));
-      writeFileSync(join(folder, "ui-build", "index.html"), `<title>${name}</title>\n`);
-    }
-  }
-  symlinkSync(join("versions", current), join(dir, "current"), "dir");
-  return dir;
-}
-
 test("the prune keeps the newest older release that holds a UI build, which the board serves while current has none", () => {
   const dir = tool(["v0.1.0", "v0.2.0", "v0.3.0"], ["v0.1.0", "v0.2.0"], "v0.3.0");
   const removed = pruneVersions({ tool: dir, inUse: [], self: join(dir, "elsewhere") });
@@ -96,6 +79,23 @@ async function withMissingBuild(source: () => Promise<{ ui: UiSource; stop: () =
   } finally {
     stop();
   }
+}
+
+/** A tool directory whose `versions/` holds `names`, each declaring a UI build, those in `built` holding one, with `current` naming `current`. */
+function tool(names: readonly string[], built: readonly string[], current: string): string {
+  const dir = tmpDir("ui-fallback-");
+  for (const name of names) {
+    const folder = join(dir, "versions", name);
+    mkdirSync(join(folder, "src"), { recursive: true });
+    writeFileSync(join(folder, "src", "bin.ts"), "");
+    writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", agentOrg: { shipsUiBuild: true } })}\n`);
+    if (built.includes(name)) {
+      mkdirSync(join(folder, "ui-build"));
+      writeFileSync(join(folder, "ui-build", "index.html"), `<title>${name}</title>\n`);
+    }
+  }
+  symlinkSync(join("versions", current), join(dir, "current"), "dir");
+  return dir;
 }
 
 const fetchedPage = (folder: string): string => readFileSync(join(folder, "ui-build", "index.html"), "utf8");

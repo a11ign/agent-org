@@ -34,6 +34,43 @@ const SIGNAL_EXIT_BASE = 128;
 const SRC = dirname(fileURLToPath(import.meta.url));
 const FORWARDED_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
+async function main(argv: readonly string[]) {
+  const plan = isGuarded(argv[0] ?? "") ? planGuardedInvocation(argv, realGuard()) : planInvocation(argv);
+  if ("refusal" in plan) {
+    console.error(plan.refusal);
+    process.exitCode = REFUSED;
+    return;
+  }
+  process.exitCode = await runProgram(plan.run.program, plan.run.args, programEnv(argv[0] ?? "", process.env, () => hostFilePath(process.env, homedir()), (host) => hostGhConfigDir(readOrNull(host))));
+}
+
+/** @returns the program's exit code, 128 + n for a signal n */
+function runProgram(program: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [program, ...args], { stdio: "inherit", env });
+    for (const signal of FORWARDED_SIGNALS) process.on(signal, () => child.kill(signal));
+    child.on("error", fail);
+    child.on("close", (code, signal) => done(code ?? SIGNAL_EXIT_BASE + (signal ? constants.signals[signal as NodeJS.Signals] : 0)));
+  });
+}
+
+/**
+ * The environment `name`'s program runs with: the caller's, and for a `ticket:*` command with no `AGENT_ORG_HOST`, that variable set to the host
+ * file `hostFile` resolves, and with no `GH_CONFIG_DIR`, the `gh` account `ghConfigDir` reads from that host file. PURE over its arguments.
+ */
+export function programEnv(name: string, env: NodeJS.ProcessEnv, hostFile: () => string, ghConfigDir: (hostFile: string) => string | null = () => null): NodeJS.ProcessEnv {
+  if (!name.startsWith("ticket:")) return env;
+  const host = (env.AGENT_ORG_HOST ?? "") !== "" ? env.AGENT_ORG_HOST as string : hostFile();
+  const gh = (env.GH_CONFIG_DIR ?? "") !== "" ? null : ghConfigDir(host);
+  return { ...env, AGENT_ORG_HOST: host, ...(gh === null ? {} : { GH_CONFIG_DIR: gh }) };
+}
+
+/** This copy, the installed tool's folder and the `agent-org` shim's folder, as the guard compares them; read only for a command the guard covers. */
+function realGuard(): Omit<Guarded, "command" | "argv"> {
+  const context = shellContext(process.env, homedir(), readOrNull(hostFilePath(process.env, homedir(), readOrNull)));
+  return { copyRoot: dirname(SRC), tool: context.tool, binDir: context.binDir, compare: (copyRoot) => compareWithInstalled(copyRoot, { tool: context.tool }) };
+}
+
 /**
  * What `agent-org <argv>` should do: run a program, or refuse. PURE, so a test drives every refusal with an array.
  * @param argv what follows `agent-org`
@@ -48,24 +85,6 @@ export function planInvocation(argv: readonly string[], { commands = COMMANDS, f
 }
 
 /**
- * `planInvocation`, then the guard of the three commands that change the install (A11-285): a refusal when this copy is older than the installed tool, else the plan with the override flag removed.
- * PURE over `guard.compare`, so a test drives it with a comparison and spawns nothing.
- * @param argv what follows `agent-org`
- */
-export function planGuardedInvocation(argv: readonly string[], guard: Omit<Guarded, "command" | "argv">): ReturnType<typeof planInvocation> {
-  const plan = planInvocation(argv);
-  if ("refusal" in plan) return plan;
-  const guarded = guardCopy({ ...guard, command: argv[0] as string, argv });
-  return "refusal" in guarded ? guarded : planInvocation(guarded.run);
-}
-
-/** This copy, the installed tool's folder and the `agent-org` shim's folder, as the guard compares them; read only for a command the guard covers. */
-function realGuard(): Omit<Guarded, "command" | "argv"> {
-  const context = shellContext(process.env, homedir(), readOrNull(hostFilePath(process.env, homedir(), readOrNull)));
-  return { copyRoot: dirname(SRC), tool: context.tool, binDir: context.binDir, compare: (copyRoot) => compareWithInstalled(copyRoot, { tool: context.tool }) };
-}
-
-/**
  * #3357: `pr:open create --title ...` reached `gh` as `gh pr create create`, because the table already supplies `create` and the program's own
  * usage text spells it too. A caller who repeats the fixed arguments exactly, leading, gets one copy, so both spellings of the command mean the same.
  * @param rest the caller's arguments
@@ -77,34 +96,15 @@ function withoutRepeatedFixed(rest: readonly string[], fixed: readonly string[])
 }
 
 /**
- * The environment `name`'s program runs with: the caller's, and for a `ticket:*` command with no `AGENT_ORG_HOST`, that variable set to the host
- * file `hostFile` resolves, and with no `GH_CONFIG_DIR`, the `gh` account `ghConfigDir` reads from that host file. PURE over its arguments.
+ * `planInvocation`, then the guard of the three commands that change the install (A11-285): a refusal when this copy is older than the installed tool, else the plan with the override flag removed.
+ * PURE over `guard.compare`, so a test drives it with a comparison and spawns nothing.
+ * @param argv what follows `agent-org`
  */
-export function programEnv(name: string, env: NodeJS.ProcessEnv, hostFile: () => string, ghConfigDir: (hostFile: string) => string | null = () => null): NodeJS.ProcessEnv {
-  if (!name.startsWith("ticket:")) return env;
-  const host = (env.AGENT_ORG_HOST ?? "") !== "" ? env.AGENT_ORG_HOST as string : hostFile();
-  const gh = (env.GH_CONFIG_DIR ?? "") !== "" ? null : ghConfigDir(host);
-  return { ...env, AGENT_ORG_HOST: host, ...(gh === null ? {} : { GH_CONFIG_DIR: gh }) };
-}
-
-/** @returns the program's exit code, 128 + n for a signal n */
-function runProgram(program: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
-  return new Promise((done, fail) => {
-    const child = spawn(process.execPath, [program, ...args], { stdio: "inherit", env });
-    for (const signal of FORWARDED_SIGNALS) process.on(signal, () => child.kill(signal));
-    child.on("error", fail);
-    child.on("close", (code, signal) => done(code ?? SIGNAL_EXIT_BASE + (signal ? constants.signals[signal as NodeJS.Signals] : 0)));
-  });
-}
-
-async function main(argv: readonly string[]) {
-  const plan = isGuarded(argv[0] ?? "") ? planGuardedInvocation(argv, realGuard()) : planInvocation(argv);
-  if ("refusal" in plan) {
-    console.error(plan.refusal);
-    process.exitCode = REFUSED;
-    return;
-  }
-  process.exitCode = await runProgram(plan.run.program, plan.run.args, programEnv(argv[0] ?? "", process.env, () => hostFilePath(process.env, homedir()), (host) => hostGhConfigDir(readOrNull(host))));
+export function planGuardedInvocation(argv: readonly string[], guard: Omit<Guarded, "command" | "argv">): ReturnType<typeof planInvocation> {
+  const plan = planInvocation(argv);
+  if ("refusal" in plan) return plan;
+  const guarded = guardCopy({ ...guard, command: argv[0] as string, argv });
+  return "refusal" in guarded ? guarded : planInvocation(guarded.run);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await main(process.argv.slice(2));

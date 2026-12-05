@@ -2,24 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { SaveStateText } from "./SaveStateText.tsx";
 import type { Pool } from "./use-pool.ts";
 
-/** The number of workers. It commits on the browser's own `change` (leaving the field, Enter, or a step of its spinner), not on every keystroke, as today's page does. */
-function MaxInput({ pool }: Readonly<{ pool: Pool }>) {
-  const field = useRef<HTMLInputElement>(null);
-  const [text, setText] = useState(pool.max === null ? "" : String(pool.max));
-  // What the instance holds is what the field shows: after an answer, and after a refusal puts it back.
-  useEffect(() => {
-    if (pool.maxState.kind !== "saving") setText(pool.max === null ? "" : String(pool.max));
-  }, [pool.max, pool.maxState]);
-  const { setMax } = pool;
-  useEffect(() => {
-    const input = field.current;
-    const commit = () => setMax(input?.value ?? "");
-    input?.addEventListener("change", commit);
-    return () => input?.removeEventListener("change", commit);
-  }, [setMax]);
-  return <input ref={field} id="workers-at-once" className="settings-input settings-input-number" type="number" min={1} step={1} value={text} disabled={pool.max === null || pool.waiting} onChange={(event) => setText(event.target.value)} />;
-}
-
 /** "Worker pool": how many runs work at once, and whether workers are started. Both save as they change. */
 export function WorkerPool({ pool }: Readonly<{ pool: Pool }>) {
   const paused = pool.paused === true;
@@ -50,4 +32,22 @@ export function WorkerPool({ pool }: Readonly<{ pool: Pool }>) {
       </div>
     </section>
   );
+}
+
+/** The number of workers. It commits on the browser's own `change` (leaving the field, Enter, or a step of its spinner), not on every keystroke, as today's page does. */
+function MaxInput({ pool }: Readonly<{ pool: Pool }>) {
+  const field = useRef<HTMLInputElement>(null);
+  const [text, setText] = useState(pool.max === null ? "" : String(pool.max));
+  // What the instance holds is what the field shows: after an answer, and after a refusal puts it back.
+  useEffect(() => {
+    if (pool.maxState.kind !== "saving") setText(pool.max === null ? "" : String(pool.max));
+  }, [pool.max, pool.maxState]);
+  const { setMax } = pool;
+  useEffect(() => {
+    const input = field.current;
+    const commit = () => setMax(input?.value ?? "");
+    input?.addEventListener("change", commit);
+    return () => input?.removeEventListener("change", commit);
+  }, [setMax]);
+  return <input ref={field} id="workers-at-once" className="settings-input settings-input-number" type="number" min={1} step={1} value={text} disabled={pool.max === null || pool.waiting} onChange={(event) => setText(event.target.value)} />;
 }

@@ -15,15 +15,6 @@ const isCrashRetryable = (err: unknown): boolean => crashRetryAfter(err, undefin
 /** A connection reset as Node's `fetch` throws it. */
 const reset = () => new TypeError("fetch failed", { cause: Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" }) });
 
-/** A client over its own ledger and clock, whose waits are recorded and take no time. */
-function world() {
-  let clock = 1_000;
-  const ledger = createCallLedger(() => clock);
-  const waits: number[] = [];
-  const client = createOutsideClient({ ledger, now: () => clock, sleep: async (ms) => { waits.push(ms); } });
-  return { ledger, waits, client, advance: (ms: number) => { clock += ms; }, at: () => clock };
-}
-
 /** An attempt that answers each status of `statuses` in turn, as a `fetch` answer, and counts how often it was made. */
 function answering(...statuses: number[]) {
   let made = 0;
@@ -201,6 +192,15 @@ const answered = async (): Promise<string> => "answered";
 /** `count` answered calls to Linear. */
 async function answer(client: ReturnType<typeof world>["client"], count: number): Promise<void> {
   for (let n = 0; n < count; n += 1) await client.call("linear", answered);
+}
+
+/** A client over its own ledger and clock, whose waits are recorded and take no time. */
+function world() {
+  let clock = 1_000;
+  const ledger = createCallLedger(() => clock);
+  const waits: number[] = [];
+  const client = createOutsideClient({ ledger, now: () => clock, sleep: async (ms) => { waits.push(ms); } });
+  return { ledger, waits, client, advance: (ms: number) => { clock += ms; }, at: () => clock };
 }
 
 test("A11-345, fourth reopen: three Linear calls made one after another into one network drop count as one failed call", async () => {

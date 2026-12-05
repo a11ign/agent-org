@@ -49,28 +49,6 @@ const MAX_ROWS_READ = 5;
  */
 type RowReading = { kind: "issue" | "pr"; number: string; state: string } | { error: string };
 
-/** `number` is the digits as written. */
-async function readRow(number: string, readers: Readers): Promise<RowReading> {
-  const [issue, pr] = await Promise.allSettled([readers.issue(Number(number)), readers.pr(Number(number))]);
-  if (issue.status === "fulfilled" && typeof issue.value?.state === "string" && issue.value.state !== "") return { kind: "issue", number, state: issue.value.state };
-  if (pr.status === "fulfilled" && typeof pr.value?.state === "string" && pr.value.state !== "") return { kind: "pr", number, state: pr.value.state };
-  const why = [issue, pr].map((read) => (read.status === "rejected" ? describeError(read.reason) : "it answered with no state")).join("; ");
-  return { error: `neither a row nor a pull request #${number} could be read (${why})` };
-}
-
-/** Each `#N` in the free text `masked`, by its digits. */
-async function readReferencedRows(masked: string, readers: Readers): Promise<Map<string, RowReading>> {
-  const numbers = [...new Set([...masked.matchAll(ROW_REFERENCE)].map((found) => found[1]))].slice(0, MAX_ROWS_READ);
-  const readings = await Promise.all(numbers.map((number) => readRow(number, readers)));
-  return new Map(numbers.map((number, at) => [number, readings[at]]));
-}
-
-/** The one row the text is about, when it is about exactly one that was read. */
-function soleRow(rows: Map<string, RowReading>): Extract<RowReading, { kind: string; }> | undefined {
-  const [only] = rows.size === 1 ? rows.values() : [];
-  return only !== undefined && "kind" in only ? only : undefined;
-}
-
 /** `{{issue:3542.state}}` */
 const placeholderFor = ({ kind, number }: { kind: string; number: string; }, field: "number" | "state"): string => `{{${kind}:${number}.${field}}}`;
 
@@ -92,6 +70,12 @@ function stateFix(word: string, rows: Map<string, RowReading>): string {
     : `the reader returned "${row.state}" for #${row.number}, not "${word}", so "${word}" cannot be stated; ${state} says what it is`;
 }
 
+/** The one row the text is about, when it is about exactly one that was read. */
+function soleRow(rows: Map<string, RowReading>): Extract<RowReading, { kind: string; }> | undefined {
+  const [only] = rows.size === 1 ? rows.values() : [];
+  return only !== undefined && "kind" in only ? only : undefined;
+}
+
 /**
  * Checked IN THIS ORDER: a number reference is masked before the digit rule runs, so `#2881` is one problem and not two. A digit run preceded by a letter
  * is part of a name (`a11ign`, `W3C`) and is not a count. `rows` is what the readers returned for each `#N`, so a reason can name the placeholder with its value.
@@ -106,90 +90,11 @@ const FREE_TEXT_RULES: { pattern: RegExp; reason: (match: string, rows: Map<stri
 /** `placeholder` is the one as written; null for a problem in the free text. */
 type Problem = { placeholder: string | null; reason: string };
 
-/** Each claim-shaped word, once; `masked` is the free text, each placeholder already replaced by `MASK`. */
-function freeTextProblems(masked: string, rows: Map<string, RowReading>): Problem[] {
-  const problems: Problem[] = [];
-  let rest = masked;
-  for (const { pattern, reason } of FREE_TEXT_RULES) {
-    rest = rest.replace(pattern, (match) => {
-      const problem = { placeholder: null, reason: reason(match, rows) };
-      if (!problems.some((seen) => seen.reason === problem.reason)) problems.push(problem);
-      return MASK;
-    });
-  }
-  return problems;
-}
-
-/**
- * The writer's own words with each `#N` the readers confirmed written as its placeholder, and each state word that equals what the sole row reads (a state
- * the reader did NOT return is left as written, so it is still refused). Text inside a placeholder is copied as it was.
- */
-function correctedFacts(segments: ReturnType<typeof parsePlaceholders>["segments"], rows: Map<string, RowReading>): string {
-  const only = soleRow(rows);
-  const fixWords = (words: string) => words
-    .replace(ROW_REFERENCE, (match, number) => {
-      const row = rows.get(number);
-      return row !== undefined && "kind" in row ? `#${placeholderFor(row, "number")}` : match;
-    })
-    .replace(STATE_WORDS, (word) => (only !== undefined && only.state.toLowerCase() === word.toLowerCase() ? placeholderFor(only, "state") : word));
-  return segments.map((segment) => (typeof segment === "string" ? fixWords(segment) : segment.raw)).join("");
-}
-
-/** The text with the readers' values in, only when THAT text passes the same check; undefined when the writer has more to mend than this. */
-function correctionOf({ facts, opinion }: { facts: string; opinion: string; }, spoken: ReturnType<typeof parsePlaceholders>, rows: Map<string, RowReading>): string | undefined {
-  const corrected = correctedFacts(spoken.segments, rows);
-  if (rows.size === 0 || corrected === facts) return undefined;
-  const again = parsePlaceholders(corrected);
-  const stands = again.problems.length === 0 && freeTextProblems(again.masked, rows).length === 0;
-  return stands ? `${corrected}${opinion}` : undefined;
-}
-
-/** The text before the first `My read:` line, and from it to the end. */
-function splitOpinion(text: string): { facts: string; opinion: string; } {
-  const at = text.search(OPINION_MARKER);
-  return at === -1 ? { facts: text, opinion: "" } : { facts: text.slice(0, at), opinion: text.slice(at) };
-}
-
-/** "14:05Z" */
-function clockOf(at: number): string {
-  return `${new Date(at).toISOString().slice(STAMP_FROM, STAMP_TO)}Z`;
-}
-
-/**
- * The refusal for a failed read, in words the chairman can be sent: it names what could not be checked and states nothing about it.
- * `placeholders` are as written, `{{pr:2881.state}}`.
- */
-function couldNotCheck(placeholders: string[]): string {
-  return `Could not check, so not stated: ${placeholders.map((raw) => `{{unchecked:${raw.slice(2, -2)}}}`).join(", ")}.`;
-}
-
 export type Prepared = { outcome: "refused"; problems: Problem[]; sendable?: string; corrected?: string }
   | { outcome: "checked"; text: string; values: Record<string, string>; at: number };
 
 /** The field only when there is one, so a refusal without it is the shape it always had. */
 const withCorrection = (corrected: string | undefined): { corrected?: string; } => (corrected === undefined ? {} : { corrected });
-
-/**
- * Checks `text` and reads its placeholders; sends nothing. A refusal is a value, never a throw: it is an ordinary result of an agent writing a reply.
- */
-export async function prepareReply(text: string, { readers, now, maxText = DEFAULT_MAX_TEXT }: { readers: Readers; now: () => number; maxText?: number; }): Promise<Prepared> {
-  if (typeof text !== "string" || text.trim() === "") return { outcome: "refused", problems: [{ placeholder: null, reason: "the reply is empty" }] };
-  const { facts, opinion } = splitOpinion(text);
-  const [spoken, opined] = [parsePlaceholders(facts), parsePlaceholders(opinion)];
-  const rows = await readReferencedRows(spoken.masked, readers);
-  const problems = [...spoken.problems, ...opined.problems, ...freeTextProblems(spoken.masked, rows)];
-  if (problems.length > 0) return { outcome: "refused", problems, ...withCorrection(correctionOf({ facts, opinion }, spoken, rows)) };
-
-  const { values, failures, at } = await readPlaceholders([...spoken.placeholders, ...opined.placeholders], { readers, now });
-  if (failures.length > 0) return { outcome: "refused", problems: failures, sendable: couldNotCheck(failures.map((failure) => failure.placeholder)) };
-
-  const body = `${renderSegments(spoken.segments, values)}${renderSegments(opined.segments, values)}`.trimEnd();
-  const stamped = `${body}\n\nas of ${clockOf(at)}`;
-  if (stamped.length > maxText) {
-    return { outcome: "refused", problems: [{ placeholder: null, reason: `the reply is ${stamped.length} characters once the facts are in, over the ${maxText} the provider carries` }] };
-  }
-  return { outcome: "checked", text: stamped, values: Object.fromEntries(values), at };
-}
 
 /** `send` is the provider's, the ONE way out; `readers` re-read every fact (`createGhReaders` is the real set). */
 export function createReply({ send, ledger, readers, now = Date.now, maxText = DEFAULT_MAX_TEXT }: {
@@ -221,4 +126,99 @@ export function createReply({ send, ledger, readers, now = Date.now, maxText = D
       return { outcome: "sent", messageRef: delivery.messageRef, text: prepared.text, values: prepared.values };
     },
   };
+}
+
+/**
+ * Checks `text` and reads its placeholders; sends nothing. A refusal is a value, never a throw: it is an ordinary result of an agent writing a reply.
+ */
+export async function prepareReply(text: string, { readers, now, maxText = DEFAULT_MAX_TEXT }: { readers: Readers; now: () => number; maxText?: number; }): Promise<Prepared> {
+  if (typeof text !== "string" || text.trim() === "") return { outcome: "refused", problems: [{ placeholder: null, reason: "the reply is empty" }] };
+  const { facts, opinion } = splitOpinion(text);
+  const [spoken, opined] = [parsePlaceholders(facts), parsePlaceholders(opinion)];
+  const rows = await readReferencedRows(spoken.masked, readers);
+  const problems = [...spoken.problems, ...opined.problems, ...freeTextProblems(spoken.masked, rows)];
+  if (problems.length > 0) return { outcome: "refused", problems, ...withCorrection(correctionOf({ facts, opinion }, spoken, rows)) };
+
+  const { values, failures, at } = await readPlaceholders([...spoken.placeholders, ...opined.placeholders], { readers, now });
+  if (failures.length > 0) return { outcome: "refused", problems: failures, sendable: couldNotCheck(failures.map((failure) => failure.placeholder)) };
+
+  const body = `${renderSegments(spoken.segments, values)}${renderSegments(opined.segments, values)}`.trimEnd();
+  const stamped = `${body}\n\nas of ${clockOf(at)}`;
+  if (stamped.length > maxText) {
+    return { outcome: "refused", problems: [{ placeholder: null, reason: `the reply is ${stamped.length} characters once the facts are in, over the ${maxText} the provider carries` }] };
+  }
+  return { outcome: "checked", text: stamped, values: Object.fromEntries(values), at };
+}
+
+/** Each `#N` in the free text `masked`, by its digits. */
+async function readReferencedRows(masked: string, readers: Readers): Promise<Map<string, RowReading>> {
+  const numbers = [...new Set([...masked.matchAll(ROW_REFERENCE)].map((found) => found[1]))].slice(0, MAX_ROWS_READ);
+  const readings = await Promise.all(numbers.map((number) => readRow(number, readers)));
+  return new Map(numbers.map((number, at) => [number, readings[at]]));
+}
+
+/** `number` is the digits as written. */
+async function readRow(number: string, readers: Readers): Promise<RowReading> {
+  const [issue, pr] = await Promise.allSettled([readers.issue(Number(number)), readers.pr(Number(number))]);
+  if (issue.status === "fulfilled" && typeof issue.value?.state === "string" && issue.value.state !== "") return { kind: "issue", number, state: issue.value.state };
+  if (pr.status === "fulfilled" && typeof pr.value?.state === "string" && pr.value.state !== "") return { kind: "pr", number, state: pr.value.state };
+  const why = [issue, pr].map((read) => (read.status === "rejected" ? describeError(read.reason) : "it answered with no state")).join("; ");
+  return { error: `neither a row nor a pull request #${number} could be read (${why})` };
+}
+
+/** Each claim-shaped word, once; `masked` is the free text, each placeholder already replaced by `MASK`. */
+function freeTextProblems(masked: string, rows: Map<string, RowReading>): Problem[] {
+  const problems: Problem[] = [];
+  let rest = masked;
+  for (const { pattern, reason } of FREE_TEXT_RULES) {
+    rest = rest.replace(pattern, (match) => {
+      const problem = { placeholder: null, reason: reason(match, rows) };
+      if (!problems.some((seen) => seen.reason === problem.reason)) problems.push(problem);
+      return MASK;
+    });
+  }
+  return problems;
+}
+
+/** The text with the readers' values in, only when THAT text passes the same check; undefined when the writer has more to mend than this. */
+function correctionOf({ facts, opinion }: { facts: string; opinion: string; }, spoken: ReturnType<typeof parsePlaceholders>, rows: Map<string, RowReading>): string | undefined {
+  const corrected = correctedFacts(spoken.segments, rows);
+  if (rows.size === 0 || corrected === facts) return undefined;
+  const again = parsePlaceholders(corrected);
+  const stands = again.problems.length === 0 && freeTextProblems(again.masked, rows).length === 0;
+  return stands ? `${corrected}${opinion}` : undefined;
+}
+
+/**
+ * The writer's own words with each `#N` the readers confirmed written as its placeholder, and each state word that equals what the sole row reads (a state
+ * the reader did NOT return is left as written, so it is still refused). Text inside a placeholder is copied as it was.
+ */
+function correctedFacts(segments: ReturnType<typeof parsePlaceholders>["segments"], rows: Map<string, RowReading>): string {
+  const only = soleRow(rows);
+  const fixWords = (words: string) => words
+    .replace(ROW_REFERENCE, (match, number) => {
+      const row = rows.get(number);
+      return row !== undefined && "kind" in row ? `#${placeholderFor(row, "number")}` : match;
+    })
+    .replace(STATE_WORDS, (word) => (only !== undefined && only.state.toLowerCase() === word.toLowerCase() ? placeholderFor(only, "state") : word));
+  return segments.map((segment) => (typeof segment === "string" ? fixWords(segment) : segment.raw)).join("");
+}
+
+/** The text before the first `My read:` line, and from it to the end. */
+function splitOpinion(text: string): { facts: string; opinion: string; } {
+  const at = text.search(OPINION_MARKER);
+  return at === -1 ? { facts: text, opinion: "" } : { facts: text.slice(0, at), opinion: text.slice(at) };
+}
+
+/** "14:05Z" */
+function clockOf(at: number): string {
+  return `${new Date(at).toISOString().slice(STAMP_FROM, STAMP_TO)}Z`;
+}
+
+/**
+ * The refusal for a failed read, in words the chairman can be sent: it names what could not be checked and states nothing about it.
+ * `placeholders` are as written, `{{pr:2881.state}}`.
+ */
+function couldNotCheck(placeholders: string[]): string {
+  return `Could not check, so not stated: ${placeholders.map((raw) => `{{unchecked:${raw.slice(2, -2)}}}`).join(", ")}.`;
 }

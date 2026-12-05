@@ -71,117 +71,58 @@ export type PluginCliDeps = Readonly<{
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-function readHost(path: string): Record<string, unknown> {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    throw new PluginCommandRefusal(`the host file ${path} cannot be read`);
-  }
-  try {
-    const host: unknown = JSON.parse(text);
-    if (isObject(host)) return host;
-  } catch {
-    // reported below with the same words: not a JSON object
-  }
-  throw new PluginCommandRefusal(`the host file ${path} is not a JSON object`);
-}
-
-/** The providers the reader makes of the host file, refused by its own words when it refuses the file. */
-function providersOf(host: Record<string, unknown>, catalog: Catalog): Providers {
-  try {
-    return resolveProviders(host, catalog);
-  } catch (error) {
-    if (error instanceof TicketSettingsRefusal) throw new PluginCommandRefusal(`the host file is refused, so no plugin can be changed: ${error.message}`);
-    throw error;
-  }
-}
-
-/** What the plan functions read: the providers the host file resolves to, the catalog, and what the project says of messaging. A host file the reader refuses is a command refusal. */
-export async function planContextOf(deps: Pick<PluginCliDeps, "hostPath" | "catalog" | "projectPath">): Promise<PlanContext> {
-  const host = readHost(deps.hostPath);
-  return { providers: providersOf(host, deps.catalog), catalog: deps.catalog, messaging: await messagingStateOf(host, deps.projectPath) };
-}
-
-/** The plugin's module and implementation, loaded for this machine to release what it put there. A plugin whose code is not a bundled module has nothing to release. */
-export async function loadOutgoing(plugin: CatalogPlugin, settings: PluginSettings, importModule: ImportModule = (url) => import(url)): Promise<Outgoing> {
-  if (plugin.where !== "bundled" || plugin.dir === null || plugin.entry === null) return { machineName: null, release: () => ({ ok: true, detail: "" }) };
-  if (!readsConcernContract(plugin.concern, plugin.contract)) throw new PluginCommandRefusal(unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract));
-  const module = (await importModule(pathToFileURL(join(plugin.dir, plugin.entry)).href)) as PluginModule;
-  const deps = realPluginDeps({ env: process.env, stateDir: join(homedir(), ".local", "state", "agent-org"), pick: "assigned" });
-  // A plugin with nothing to release holds nothing on the machine, so it is not built (a messaging plugin would read its secret files for it) and has no name to give.
-  let machineName: string | null = null;
-  if (module.release !== undefined) {
-    try {
-      const implementation = module.create(settings, deps) as { machineName?: () => Promise<string | null> };
-      machineName = typeof implementation.machineName === "function" ? await implementation.machineName() : null;
-    } catch {
-      // A plugin that cannot be built has no name to give, and its release says why it cannot run.
-    }
-  }
-  return { machineName, restore: (released) => module.restore?.(settings, deps, released) ?? { ok: true, detail: "" }, release: () => {
-    try {
-      return module.release?.(settings, deps) ?? { ok: true, detail: "" };
-    } catch (error) {
-      // A plugin whose settings it cannot be built from cannot say what it holds, so the change is refused with its words, not crashed.
-      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
-    }
-  } };
-}
-
-/** Whether a `terminal` template names `machineName`, the machine the plugin it was written for answered to: the plugin's own address, which the next plugin cannot serve. */
-function namesMachine(address: string, machineName: string | null): boolean {
-  if (machineName === null) return false;
-  try {
-    return new URL(address.replace(/\{[a-z]+\}/g, "x")).hostname === machineName;
-  } catch {
-    return false;
-  }
-}
-
-/** The changes of a plan, with the `terminal` a switch drops when it names the machine of the plugin the switch leaves. */
-function withoutOwnTerminal(plan: Plan, outgoing: Outgoing | null): readonly Change[] {
-  const own = plan.ownTerminal;
-  if (own === undefined || outgoing === null || !namesMachine(own.address, outgoing.machineName)) return plan.changes;
-  return plan.changes.filter((change) => change.key !== own.key);
-}
-
-/** Refuses a change to a dangerous key that `--confirm` does not name, as `saveEdit` would, BEFORE anything is released: a write that is going to be refused must not take the board off the tailnet first. */
-function refuseUnconfirmed(shown: readonly ChangeShown[], confirmed: readonly string[]): void {
-  const unconfirmed = shown.find(({ dangerous, changed, key }) => dangerous !== null && changed && !confirmed.includes(key));
-  if (unconfirmed !== undefined) throw new SettingsEditRefusal(`${unconfirmed.key} is dangerous and needs a second confirmation that names it. It can break this: ${unconfirmed.dangerous}`);
-}
-
-/** Releases the plugin a change leaves, now that the readers have accepted the change. REFUSES, with the plugin's words, when it cannot. */
-function releasePlugin(plan: Plan, outgoing: Outgoing | null): StepResult | null {
-  if (outgoing === null) return null;
-  const released = outgoing.release();
-  if (!released.ok) throw new PluginCommandRefusal(`${plan.leaves?.plugin.name} could not be released, so nothing was changed: ${released.detail}`);
-  return released;
-}
-
 /** Whether a release took anything off the machine: one that said nothing took nothing, so there is nothing to put back. */
 const removedSomething = (released: StepResult | null): released is StepResult => released !== null && released.detail !== "";
 
-/** Puts the released plugin back, and says whether it could: a plugin without a `restore` has nothing to put back, and one that throws is a plugin that could not. */
-function putBack(outgoing: Outgoing | null, released: StepResult): StepResult {
+const OPTIONS = { set: { type: "string", multiple: true }, unset: { type: "string", multiple: true }, replace: { type: "boolean" }, confirm: { type: "boolean" } } as const;
+const COMMANDS = ["list", "install", "enable", "disable", "uninstall", "config"];
+
+/** What one command was given: the plugin it names, the words after it and the options. */
+type Invocation = Readonly<{ name: string; rest: readonly string[]; sets: readonly string[]; unsets: readonly string[]; replace: boolean; confirm: boolean }>;
+
+/** The keys a `--confirm` names: every key the plan changes, so a dangerous one is confirmed by name. Without it, none. */
+const confirmedBy = (plan: Plan, call: Invocation): readonly string[] => (call.confirm ? plan.changes.map(({ key }: Change) => key) : []);
+
+/** One command: `argv` is what follows `agent-org plugin`. Answers the exit status: 0, 1 for a refusal, 2 for a command that is not one. */
+export async function runPlugin(argv: readonly string[], deps: PluginCliDeps): Promise<number> {
+  let parsed;
   try {
-    return outgoing?.restore?.(released) ?? { ok: true, detail: "" };
+    parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
   } catch (error) {
-    return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+    deps.error(`agent-org plugin: ${error instanceof Error ? error.message : String(error)}\n${USAGE_TEXT}`);
+    return USAGE;
+  }
+  const [command, name = "", ...rest] = parsed.positionals;
+  const { values } = parsed;
+  const problem = usageProblem(command, name === "" ? undefined : name);
+  if (problem !== null) {
+    deps.error(`agent-org plugin: ${problem}\n${USAGE_TEXT}`);
+    return USAGE;
+  }
+  const call: Invocation = { name, rest, sets: values.set ?? [], unsets: values.unset ?? [], replace: values.replace === true, confirm: values.confirm === true };
+  try {
+    const context = await planContextOf(deps);
+    if (command === "list") deps.log(formatList(viewConcerns(context.providers, deps.catalog, context.messaging), deps.catalog));
+    else if (command === "config") await configure(call, context, deps);
+    else await change(command, call, context, deps);
+    return OK;
+  } catch (error) {
+    if (!(error instanceof PluginCommandRefusal)) throw error;
+    deps.error(`agent-org plugin: ${error.message}`);
+    return REFUSED;
   }
 }
 
-/** Saves the change; when the save fails AFTER a release (the file changed since the readers looked, or could not be written), the plugin is put back and the refusal says so, so the file and the machine agree. */
-async function saveOrRestore(save: () => ReturnType<typeof saveEdit>, plan: Plan, outgoing: Outgoing | null, released: StepResult | null): ReturnType<typeof saveEdit> {
-  try {
-    return await save();
-  } catch (error) {
-    if (!removedSomething(released)) throw error;
-    const back = putBack(outgoing, released);
-    const why = error instanceof Error ? error.message : String(error);
-    throw new SettingsEditRefusal(`${why}. ${plan.leaves?.plugin.name} had been released, so ${back.ok ? "it was put back" : "it could NOT be put back"}${back.detail === "" ? "" : `: ${back.detail}`}`);
-  }
+/** Plans a command that changes the host file, and writes it. */
+async function change(command: string, call: Invocation, context: PlanContext, deps: PluginCliDeps): Promise<void> {
+  const plans: Readonly<Record<string, () => Plan>> = {
+    install: () => planInstall(call.name, { sets: call.sets, replace: call.replace }, context),
+    enable: () => planEnable(call.name, context),
+    disable: () => planDisable(call.name, context),
+    uninstall: () => planUninstall(call.name, context),
+  };
+  const plan = plans[command]();
+  await writePlan(plan, deps, confirmedBy(plan, call));
 }
 
 /**
@@ -218,21 +159,83 @@ export async function writePlan(plan: Plan, deps: PluginCliDeps, confirmed: read
   }
 }
 
-const OPTIONS = { set: { type: "string", multiple: true }, unset: { type: "string", multiple: true }, replace: { type: "boolean" }, confirm: { type: "boolean" } } as const;
-const COMMANDS = ["list", "install", "enable", "disable", "uninstall", "config"];
-
-/** What is wrong with the words of the command, or null: no command, a command that is not one, or one that needs a plugin's name and has none. */
-function usageProblem(command: string | undefined, name: string | undefined): string | null {
-  if (command === undefined) return "no command given";
-  if (!COMMANDS.includes(command)) return `\`${command}\` is not a command`;
-  return command !== "list" && name === undefined ? `\`${command}\` needs a plugin name` : null;
+/** The plugin's module and implementation, loaded for this machine to release what it put there. A plugin whose code is not a bundled module has nothing to release. */
+export async function loadOutgoing(plugin: CatalogPlugin, settings: PluginSettings, importModule: ImportModule = (url) => import(url)): Promise<Outgoing> {
+  if (plugin.where !== "bundled" || plugin.dir === null || plugin.entry === null) return { machineName: null, release: () => ({ ok: true, detail: "" }) };
+  if (!readsConcernContract(plugin.concern, plugin.contract)) throw new PluginCommandRefusal(unreadMajorRefusal(plugin.name, plugin.concern, plugin.contract));
+  const module = (await importModule(pathToFileURL(join(plugin.dir, plugin.entry)).href)) as PluginModule;
+  const deps = realPluginDeps({ env: process.env, stateDir: join(homedir(), ".local", "state", "agent-org"), pick: "assigned" });
+  // A plugin with nothing to release holds nothing on the machine, so it is not built (a messaging plugin would read its secret files for it) and has no name to give.
+  let machineName: string | null = null;
+  if (module.release !== undefined) {
+    try {
+      const implementation = module.create(settings, deps) as { machineName?: () => Promise<string | null> };
+      machineName = typeof implementation.machineName === "function" ? await implementation.machineName() : null;
+    } catch {
+      // A plugin that cannot be built has no name to give, and its release says why it cannot run.
+    }
+  }
+  return { machineName, restore: (released) => module.restore?.(settings, deps, released) ?? { ok: true, detail: "" }, release: () => {
+    try {
+      return module.release?.(settings, deps) ?? { ok: true, detail: "" };
+    } catch (error) {
+      // A plugin whose settings it cannot be built from cannot say what it holds, so the change is refused with its words, not crashed.
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+    }
+  } };
 }
 
-/** What one command was given: the plugin it names, the words after it and the options. */
-type Invocation = Readonly<{ name: string; rest: readonly string[]; sets: readonly string[]; unsets: readonly string[]; replace: boolean; confirm: boolean }>;
+/** The changes of a plan, with the `terminal` a switch drops when it names the machine of the plugin the switch leaves. */
+function withoutOwnTerminal(plan: Plan, outgoing: Outgoing | null): readonly Change[] {
+  const own = plan.ownTerminal;
+  if (own === undefined || outgoing === null || !namesMachine(own.address, outgoing.machineName)) return plan.changes;
+  return plan.changes.filter((change) => change.key !== own.key);
+}
 
-/** The keys a `--confirm` names: every key the plan changes, so a dangerous one is confirmed by name. Without it, none. */
-const confirmedBy = (plan: Plan, call: Invocation): readonly string[] => (call.confirm ? plan.changes.map(({ key }: Change) => key) : []);
+/** Whether a `terminal` template names `machineName`, the machine the plugin it was written for answered to: the plugin's own address, which the next plugin cannot serve. */
+function namesMachine(address: string, machineName: string | null): boolean {
+  if (machineName === null) return false;
+  try {
+    return new URL(address.replace(/\{[a-z]+\}/g, "x")).hostname === machineName;
+  } catch {
+    return false;
+  }
+}
+
+/** Refuses a change to a dangerous key that `--confirm` does not name, as `saveEdit` would, BEFORE anything is released: a write that is going to be refused must not take the board off the tailnet first. */
+function refuseUnconfirmed(shown: readonly ChangeShown[], confirmed: readonly string[]): void {
+  const unconfirmed = shown.find(({ dangerous, changed, key }) => dangerous !== null && changed && !confirmed.includes(key));
+  if (unconfirmed !== undefined) throw new SettingsEditRefusal(`${unconfirmed.key} is dangerous and needs a second confirmation that names it. It can break this: ${unconfirmed.dangerous}`);
+}
+
+/** Releases the plugin a change leaves, now that the readers have accepted the change. REFUSES, with the plugin's words, when it cannot. */
+function releasePlugin(plan: Plan, outgoing: Outgoing | null): StepResult | null {
+  if (outgoing === null) return null;
+  const released = outgoing.release();
+  if (!released.ok) throw new PluginCommandRefusal(`${plan.leaves?.plugin.name} could not be released, so nothing was changed: ${released.detail}`);
+  return released;
+}
+
+/** Saves the change; when the save fails AFTER a release (the file changed since the readers looked, or could not be written), the plugin is put back and the refusal says so, so the file and the machine agree. */
+async function saveOrRestore(save: () => ReturnType<typeof saveEdit>, plan: Plan, outgoing: Outgoing | null, released: StepResult | null): ReturnType<typeof saveEdit> {
+  try {
+    return await save();
+  } catch (error) {
+    if (!removedSomething(released)) throw error;
+    const back = putBack(outgoing, released);
+    const why = error instanceof Error ? error.message : String(error);
+    throw new SettingsEditRefusal(`${why}. ${plan.leaves?.plugin.name} had been released, so ${back.ok ? "it was put back" : "it could NOT be put back"}${back.detail === "" ? "" : `: ${back.detail}`}`);
+  }
+}
+
+/** Puts the released plugin back, and says whether it could: a plugin without a `restore` has nothing to put back, and one that throws is a plugin that could not. */
+function putBack(outgoing: Outgoing | null, released: StepResult): StepResult {
+  try {
+    return outgoing?.restore?.(released) ?? { ok: true, detail: "" };
+  } catch (error) {
+    return { ok: false, detail: error instanceof Error ? error.message : String(error) };
+  }
+}
 
 /** `config <name>` with only keys shows them; with `key=value` or `--unset` it changes them. */
 async function configure(call: Invocation, context: PlanContext, deps: PluginCliDeps): Promise<void> {
@@ -245,45 +248,42 @@ async function configure(call: Invocation, context: PlanContext, deps: PluginCli
   await writePlan(plan, deps, confirmedBy(plan, call));
 }
 
-/** Plans a command that changes the host file, and writes it. */
-async function change(command: string, call: Invocation, context: PlanContext, deps: PluginCliDeps): Promise<void> {
-  const plans: Readonly<Record<string, () => Plan>> = {
-    install: () => planInstall(call.name, { sets: call.sets, replace: call.replace }, context),
-    enable: () => planEnable(call.name, context),
-    disable: () => planDisable(call.name, context),
-    uninstall: () => planUninstall(call.name, context),
-  };
-  const plan = plans[command]();
-  await writePlan(plan, deps, confirmedBy(plan, call));
+/** What is wrong with the words of the command, or null: no command, a command that is not one, or one that needs a plugin's name and has none. */
+function usageProblem(command: string | undefined, name: string | undefined): string | null {
+  if (command === undefined) return "no command given";
+  if (!COMMANDS.includes(command)) return `\`${command}\` is not a command`;
+  return command !== "list" && name === undefined ? `\`${command}\` needs a plugin name` : null;
 }
 
-/** One command: `argv` is what follows `agent-org plugin`. Answers the exit status: 0, 1 for a refusal, 2 for a command that is not one. */
-export async function runPlugin(argv: readonly string[], deps: PluginCliDeps): Promise<number> {
-  let parsed;
+/** What the plan functions read: the providers the host file resolves to, the catalog, and what the project says of messaging. A host file the reader refuses is a command refusal. */
+export async function planContextOf(deps: Pick<PluginCliDeps, "hostPath" | "catalog" | "projectPath">): Promise<PlanContext> {
+  const host = readHost(deps.hostPath);
+  return { providers: providersOf(host, deps.catalog), catalog: deps.catalog, messaging: await messagingStateOf(host, deps.projectPath) };
+}
+
+function readHost(path: string): Record<string, unknown> {
+  let text: string;
   try {
-    parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
-  } catch (error) {
-    deps.error(`agent-org plugin: ${error instanceof Error ? error.message : String(error)}\n${USAGE_TEXT}`);
-    return USAGE;
+    text = readFileSync(path, "utf8");
+  } catch {
+    throw new PluginCommandRefusal(`the host file ${path} cannot be read`);
   }
-  const [command, name = "", ...rest] = parsed.positionals;
-  const { values } = parsed;
-  const problem = usageProblem(command, name === "" ? undefined : name);
-  if (problem !== null) {
-    deps.error(`agent-org plugin: ${problem}\n${USAGE_TEXT}`);
-    return USAGE;
-  }
-  const call: Invocation = { name, rest, sets: values.set ?? [], unsets: values.unset ?? [], replace: values.replace === true, confirm: values.confirm === true };
   try {
-    const context = await planContextOf(deps);
-    if (command === "list") deps.log(formatList(viewConcerns(context.providers, deps.catalog, context.messaging), deps.catalog));
-    else if (command === "config") await configure(call, context, deps);
-    else await change(command, call, context, deps);
-    return OK;
+    const host: unknown = JSON.parse(text);
+    if (isObject(host)) return host;
+  } catch {
+    // reported below with the same words: not a JSON object
+  }
+  throw new PluginCommandRefusal(`the host file ${path} is not a JSON object`);
+}
+
+/** The providers the reader makes of the host file, refused by its own words when it refuses the file. */
+function providersOf(host: Record<string, unknown>, catalog: Catalog): Providers {
+  try {
+    return resolveProviders(host, catalog);
   } catch (error) {
-    if (!(error instanceof PluginCommandRefusal)) throw error;
-    deps.error(`agent-org plugin: ${error.message}`);
-    return REFUSED;
+    if (error instanceof TicketSettingsRefusal) throw new PluginCommandRefusal(`the host file is refused, so no plugin can be changed: ${error.message}`);
+    throw error;
   }
 }
 

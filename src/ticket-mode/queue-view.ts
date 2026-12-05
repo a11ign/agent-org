@@ -55,19 +55,44 @@ const PATH_PHASES: ReadonlySet<string> = new Set(["queued", "starting", "running
  */
 const claimsNothing = (entry: Entry): boolean => !PATH_PHASES.has(entry.phase) && ENDED_TICKETS.has(entry.trackerState ?? "");
 
-/**
- * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
- * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
- */
-function unreadFields(entry: Entry): readonly (keyof Entry)[] {
-  const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
-  const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
-  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
-  return [...filesUnread, ...learnedUnread, ...declaredUnread];
-}
-
 /** A step-by-step plan's `stepPaths` keeps its keys, since which step a run is on is told by them (`currentStepOf`), and loses the files. */
 const withoutFiles = (stepPaths: NonNullable<Entry["stepPaths"]>): NonNullable<Entry["stepPaths"]> => Object.fromEntries(Object.keys(stepPaths).map((step) => [step, []]));
+
+type ViewBoard = Pick<ReadBoard, "store" | "pool" | "update" | "settings" | "now">;
+
+/** The CI of a run for the page, from the runs the board holds (A11-261). */
+const ciOf = (board: ViewBoard, queue: Queue, entry: Entry): CiView | undefined => ciViewOf(queue, entry, board.settings.ciBudgetMinutes);
+
+/** What `/api/queue` answers, and every route that changes the queue. The UI's client names this type, so a field renamed here fails its `tsc`. */
+export type QueueView = ReturnType<typeof queueView>;
+
+/** The queue as the pages read it: the stored queue with each run as the list sends it, and why runs are held (`tickets.preflight`), or null while none is. The page's one picture of what the board is doing. */
+export function queueView(board: ViewBoard) {
+  // `pulls`: the review state of each open pull request the pool has read, by url, as the board words it (A11-119). `claimWarning`: the one line for review claims GitHub refuses, or null (A11-172). `hostAlerts`: what is wrong with the host itself, each with when it began (A11-279). `writers`: each run as the page
+  // is sent it, without a Grill run's ticket text (A11-134). `ci`: what each run's and its ticket's pushes cost in CI, read from the workflow runs the board holds, which are not sent (A11-261). The tally of interventions is not sent either: `/api/interventions` answers it (A11-257). The runs' logs are not sent but for the events that
+  // opened a pull request (`openedPullLog`); a run's page reads its own (`queueEntryView`).
+  const { ciSpend: _ciSpend, interventions: _interventions, runLog, ...queue } = board.store.get();
+  const entries = queue.entries.map((entry) => listEntry(entry, ciOf(board, board.store.get(), entry)));
+  // `update`: the version this instance runs and the breaking update that drains, if one does (A11-169), so the page words the banner and each run's line from one reading. `afterMergeChecks`: the open checks, oldest first (A11-277).
+  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts. `live`: every live run by the rule `update` counts them by, writer runs of
+  // every mode and the publish run among them, which `agent-org mcp`'s `restart_board` refuses to restart under (A11-504).
+  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
+    ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
+}
+
+/** The events of each run's log that say the board opened a pull request for it, by ticket key: the whole of the log the Runs page reads (`unlistedPulls`, A11-286), which is the run's own page's to read in full. */
+function openedPullLog(runLog: Queue["runLog"]): Readonly<Record<string, readonly RunEvent[]>> {
+  return Object.fromEntries(Object.entries(runLog ?? {}).flatMap(([key, events]) => {
+    const opened = events.filter(({ kind }) => kind === "pr-opened");
+    return opened.length === 0 ? [] : [[key, opened]];
+  }));
+}
+
+/** A new-ticket run without its Grill's ticket text: the board keeps that text to compare, and the page is not sent it (A11-134). */
+export function shownWriter<Run extends WriterRun>(run: Run): Omit<Run, "startedFrom"> {
+  const { startedFrom: _startedFrom, ...shown } = run;
+  return shown;
+}
 
 /** A run as the list is sent it: its list fields without those it is not read for (see {@link unreadFields}), its ticket's key, title and address, its last ticket change, and its CI. PURE. */
 export function listEntry(entry: Entry, ci?: CiView): QueueListEntry {
@@ -85,49 +110,14 @@ export function listEntry(entry: Entry, ci?: CiView): QueueListEntry {
 }
 
 /**
- * A run as its own page is sent it, without the copies of its ticket's text the board keeps to tell a change by (`briefedAgainst`, `plannedAgainst`; A11-167): the page draws a change from `ticketChange` and
- * `ticketChanges`, which hold the two texts of a change, and each run already carries its ticket. The step a conflict round holds back (`afterRound`, A11-286) is a whole entry of its own, and is not sent.
+ * The fields the page's code reads of a run only in a case this run is not in, so the list leaves them out: the pull requests a queued run's planner learns from are shown for a queued run alone (`learnsFrom`), and
+ * what a blocker's merged pull requests declared is looked at only for a blocker the tracker has not completed, canceled or marked a duplicate (`isDoneFor`, `waitEndsIn`). PURE.
  */
-export function shownEntry(entry: Entry): Entry {
-  const { briefedAgainst: _briefed, plannedAgainst: _planned, afterRound: _held, ticketChanges, talkFrom, ...shown } = entry;
-  // Only the latest change is drawn; and a talk session's copy of the run it replaced is shown as that run is.
-  return { ...shown, ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}), ...(talkFrom ? { talkFrom: shownEntry(talkFrom as Entry) } : {}) };
-}
-
-/** A new-ticket run without its Grill's ticket text: the board keeps that text to compare, and the page is not sent it (A11-134). */
-export function shownWriter<Run extends WriterRun>(run: Run): Omit<Run, "startedFrom"> {
-  const { startedFrom: _startedFrom, ...shown } = run;
-  return shown;
-}
-
-type ViewBoard = Pick<ReadBoard, "store" | "pool" | "update" | "settings" | "now">;
-
-/** The CI of a run for the page, from the runs the board holds (A11-261). */
-const ciOf = (board: ViewBoard, queue: Queue, entry: Entry): CiView | undefined => ciViewOf(queue, entry, board.settings.ciBudgetMinutes);
-
-/** What `/api/queue` answers, and every route that changes the queue. The UI's client names this type, so a field renamed here fails its `tsc`. */
-export type QueueView = ReturnType<typeof queueView>;
-
-/** The events of each run's log that say the board opened a pull request for it, by ticket key: the whole of the log the Runs page reads (`unlistedPulls`, A11-286), which is the run's own page's to read in full. */
-function openedPullLog(runLog: Queue["runLog"]): Readonly<Record<string, readonly RunEvent[]>> {
-  return Object.fromEntries(Object.entries(runLog ?? {}).flatMap(([key, events]) => {
-    const opened = events.filter(({ kind }) => kind === "pr-opened");
-    return opened.length === 0 ? [] : [[key, opened]];
-  }));
-}
-
-/** The queue as the pages read it: the stored queue with each run as the list sends it, and why runs are held (`tickets.preflight`), or null while none is. The page's one picture of what the board is doing. */
-export function queueView(board: ViewBoard) {
-  // `pulls`: the review state of each open pull request the pool has read, by url, as the board words it (A11-119). `claimWarning`: the one line for review claims GitHub refuses, or null (A11-172). `hostAlerts`: what is wrong with the host itself, each with when it began (A11-279). `writers`: each run as the page
-  // is sent it, without a Grill run's ticket text (A11-134). `ci`: what each run's and its ticket's pushes cost in CI, read from the workflow runs the board holds, which are not sent (A11-261). The tally of interventions is not sent either: `/api/interventions` answers it (A11-257). The runs' logs are not sent but for the events that
-  // opened a pull request (`openedPullLog`); a run's page reads its own (`queueEntryView`).
-  const { ciSpend: _ciSpend, interventions: _interventions, runLog, ...queue } = board.store.get();
-  const entries = queue.entries.map((entry) => listEntry(entry, ciOf(board, board.store.get(), entry)));
-  // `update`: the version this instance runs and the breaking update that drains, if one does (A11-169), so the page words the banner and each run's line from one reading. `afterMergeChecks`: the open checks, oldest first (A11-277).
-  // `publishWhen`: when a run can be published here (`tickets.providers.publish.when`), so the page ticks the runs `queuePublish` accepts. `live`: every live run by the rule `update` counts them by, writer runs of
-  // every mode and the publish run among them, which `agent-org mcp`'s `restart_board` refuses to restart under (A11-504).
-  return { ...queue, entries, live: liveRunsOf(board.store.get()), publishWhen: board.settings.publishWhen, openedPullLog: openedPullLog(runLog), writers: (queue.writers ?? []).filter(isTicketWriter).map(shownWriter), held: board.pool.held?.() ?? null, pulls: board.pool.pullReviews?.() ?? {}, claimWarning: board.pool.claimWarning?.() ?? null, hostAlerts: board.pool.hostAlerts?.() ?? [], update: board.update(),
-    ...afterMergeQueueView(board.settings.stateDir, (board.now ?? Date.now)()) };
+function unreadFields(entry: Entry): readonly (keyof Entry)[] {
+  const filesUnread: readonly (keyof Entry)[] = claimsNothing(entry) ? ["paths", "pullFiles"] : [];
+  const learnedUnread: readonly (keyof Entry)[] = entry.phase === "queued" ? [] : ["learned"];
+  const declaredUnread: readonly (keyof Entry)[] = (entry.blockers ?? []).every(({ state }) => waitEndsIn(state)) ? ["blockersDeclared"] : [];
+  return [...filesUnread, ...learnedUnread, ...declaredUnread];
 }
 
 /** One run in full, with its log, as `GET /api/queue/<key>` answers it; null for a ticket the queue holds no run of. */
@@ -137,4 +127,14 @@ export function queueEntryView(board: ViewBoard, key: string): QueueEntryView | 
   if (entry === undefined) return null;
   const ci = ciOf(board, queue, entry);
   return { entry: { ...shownEntry(entry), ...(ci === undefined ? {} : { ci }) }, runLog: queue.runLog?.[key] ?? [], ...afterMergeTicketView(board.settings.stateDir, key) };
+}
+
+/**
+ * A run as its own page is sent it, without the copies of its ticket's text the board keeps to tell a change by (`briefedAgainst`, `plannedAgainst`; A11-167): the page draws a change from `ticketChange` and
+ * `ticketChanges`, which hold the two texts of a change, and each run already carries its ticket. The step a conflict round holds back (`afterRound`, A11-286) is a whole entry of its own, and is not sent.
+ */
+export function shownEntry(entry: Entry): Entry {
+  const { briefedAgainst: _briefed, plannedAgainst: _planned, afterRound: _held, ticketChanges, talkFrom, ...shown } = entry;
+  // Only the latest change is drawn; and a talk session's copy of the run it replaced is shown as that run is.
+  return { ...shown, ...(ticketChanges ? { ticketChanges: ticketChanges.slice(-1) } : {}), ...(talkFrom ? { talkFrom: shownEntry(talkFrom as Entry) } : {}) };
 }

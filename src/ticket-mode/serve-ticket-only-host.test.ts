@@ -27,27 +27,11 @@ const PROJECT = join(HERE, "..", "packaging", "fixtures", "row-claim-file-overla
 const STARTED = "ticket mode instance: 127.0.0.1:";
 const WAIT_MS = 30_000;
 
-/** A port nothing listens on now, and not `except`: listen on 0, read it, close. A closed port is free to be handed out again, so two calls in a row can answer one port. */
-async function freePort(except?: number): Promise<number> {
-  const probe = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  return port === except ? freePort(except) : port;
-}
-
-/**
- * The programs the instance runs, as stand-ins, so nothing real is touched: a herdr that answers every call with an empty session (the real one is at ~/.local/bin/herdr), and a gh
- * that runs `ghScript` (the real wrapper writes its state under the HOME it is given). The Plugins checks the request thread starts run `gh extension list`.
- */
-function fakeBin(root: string, ghScript = "exit 0"): string {
-  const bin = join(root, "bin");
-  mkdirSync(bin, { recursive: true });
-  writeFileSync(join(bin, "herdr"), "#!/bin/sh\necho '{\"result\":{\"workspaces\":[],\"agents\":[]}}'\n");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\n${ghScript}\n`);
-  chmodSync(join(bin, "herdr"), 0o755);
-  chmodSync(join(bin, "gh"), 0o755);
-  return bin;
+/** `ticket:serve` on a fresh host file in its own folder, with `tickets` added to the block, and its outcome. */
+async function serveFreshHost(prefix: string, tickets?: Record<string, unknown>): Promise<Outcome> {
+  const root = tmpDir(prefix);
+  const host = await hostFile(root, {}, tickets);
+  return runServe(host, root);
 }
 
 /** A host file in `root` holding `host` plus what `ticket:serve` must have: a key file, a state dir and free ports. */
@@ -65,18 +49,13 @@ async function hostFile(root: string, host: Record<string, unknown>, tickets: Re
   return path;
 }
 
-/** A host file with `primary` and a project, the positive control: the same entry must start on it too. */
-function primaryHost(root: string): Record<string, unknown> {
-  const checkout = join(root, "project");
-  cpSync(PROJECT, checkout, { recursive: true });
-  return { schema: 1, home: root, binDir: join(root, "bin"), primary: "fixture", projects: [{ id: "fixture", checkout }], gh: { workers: join(root, "workers"), leads: join(root, "leads"), leadsHeader: [], leadsWorkspaces: [] } };
-}
-
-/** `ticket:serve` on a fresh host file in its own folder, with `tickets` added to the block, and its outcome. */
-async function serveFreshHost(prefix: string, tickets?: Record<string, unknown>): Promise<Outcome> {
-  const root = tmpDir(prefix);
-  const host = await hostFile(root, {}, tickets);
-  return runServe(host, root);
+/** A port nothing listens on now, and not `except`: listen on 0, read it, close. A closed port is free to be handed out again, so two calls in a row can answer one port. */
+async function freePort(except?: number): Promise<number> {
+  const probe = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  return port === except ? freePort(except) : port;
 }
 
 /** A host file with a primary, and a module run under it with a recorder of the gate's loads: the run's outcome and the recorder. */
@@ -86,6 +65,13 @@ async function runWithPrimaryHost(prefix: string, code: string): Promise<{ outco
   const recorder = loadRecorder(root);
   const outcome = await runModule(code, root, host, recorder.preload);
   return { outcome, recorder };
+}
+
+/** A host file with `primary` and a project, the positive control: the same entry must start on it too. */
+function primaryHost(root: string): Record<string, unknown> {
+  const checkout = join(root, "project");
+  cpSync(PROJECT, checkout, { recursive: true });
+  return { schema: 1, home: root, binDir: join(root, "bin"), primary: "fixture", projects: [{ id: "fixture", checkout }], gh: { workers: join(root, "workers"), leads: join(root, "leads"), leadsHeader: [], leadsWorkspaces: [] } };
 }
 
 /** The gate's modules, by their place under `src/`: the ones `reviewer-port.ts` loads, and nothing else loads them. */
@@ -146,6 +132,20 @@ function runServe(host: string | null, root: string, options: { home?: string; p
     }, 50);
     child.on("exit", () => clearInterval(poll));
   });
+}
+
+/**
+ * The programs the instance runs, as stand-ins, so nothing real is touched: a herdr that answers every call with an empty session (the real one is at ~/.local/bin/herdr), and a gh
+ * that runs `ghScript` (the real wrapper writes its state under the HOME it is given). The Plugins checks the request thread starts run `gh extension list`.
+ */
+function fakeBin(root: string, ghScript = "exit 0"): string {
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "herdr"), "#!/bin/sh\necho '{\"result\":{\"workspaces\":[],\"agents\":[]}}'\n");
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\n${ghScript}\n`);
+  chmodSync(join(bin, "herdr"), 0o755);
+  chmodSync(join(bin, "gh"), 0o755);
+  return bin;
 }
 
 /** A stack trace: a frame line `    at ...` in the output. */

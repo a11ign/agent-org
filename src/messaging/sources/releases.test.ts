@@ -48,6 +48,16 @@ const releasesPath = (/** @type {string} */ repo: string) => `repos/${repo}/rele
 /** The REST documents the fake code host holds for these answers: each repository answers with its list, or is refused (an `Error` answer) for that repository alone. */
 const documentsOf = (/** @type {Record<string, unknown>} */ answers: Record<string, unknown>) => Object.fromEntries(Object.entries(answers).map(([repo, answer]) => [releasesPath(repo), answer]));
 
+const baselined = (/** @type {string} */ repo: string = REPO) => new Set([baselineKey(repo)]);
+
+/** Each answer becomes what GitHub lists next, and one pass reads it. */
+async function passOver(run: ReturnType<typeof watcher>, answers: Record<string, unknown>[]) {
+  for (const answer of answers) {
+    run.set(answer);
+    await run.pass();
+  }
+}
+
 /** A watcher run on a clock the test owns, over a ledger file that persists between its passes, reading through the real reader of the watch over the fake code host's world (which holds the answers). */
 function watcher(/** @type {Record<string, unknown>} */ answers: Record<string, unknown>, repos = [REPO]) {
   let at = NOW;
@@ -64,16 +74,6 @@ function watcher(/** @type {Record<string, unknown>} */ answers: Record<string, 
     },
     ledgerKeys: () => ledger.read().map((line) => `${line.key}|${line.status}`),
   };
-}
-
-const baselined = (/** @type {string} */ repo: string = REPO) => new Set([baselineKey(repo)]);
-
-/** Each answer becomes what GitHub lists next, and one pass reads it. */
-async function passOver(run: ReturnType<typeof watcher>, answers: Record<string, unknown>[]) {
-  for (const answer of answers) {
-    run.set(answer);
-    await run.pass();
-  }
 }
 
 describe("firstSentence", () => {

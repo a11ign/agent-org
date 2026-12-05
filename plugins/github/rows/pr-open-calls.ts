@@ -6,18 +6,25 @@
 import type { RowsRun } from "../../../src/plugins/contracts/code-host-rows.ts";
 import type { AuthoringLogin, PullHead } from "../../../src/plugins/contracts/code-host-rows-pullwork.ts";
 
-/** The value after a `--flag` (or `--flag=value`) of the arguments the author gave `gh pr create`, or `null`. */
-function flagAfter(args: readonly string[], flag: string): string | null {
-  const eq = args.find((a) => a.startsWith(`${flag}=`));
-  if (eq) return eq.slice(flag.length + 1);
-  const i = args.indexOf(flag);
-  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+export const pullWriteArgs = (mode: string, rest: readonly string[]): string[] => ["pr", mode, ...rest];
+
+export function armArgsAfterCreate({ rest, branch }: { rest: readonly string[]; branch: string | null }): string[][] {
+  const selector = selectorOf(rest, branch);
+  return selector === null ? [] : [["pr", "merge", "--auto", "--merge", ...selector, ...repoFlagOf(rest)]];
 }
 
 /** `--repo <repo>` when the call was made for one, else nothing: the arm and the label of a pull request opened in another repository are aimed there too (agent-org#753). */
 function repoFlagOf(rest: readonly string[]): string[] {
   const repo = flagAfter(rest, "--repo");
   return repo === null ? [] : ["--repo", repo];
+}
+
+/** The value after a `--flag` (or `--flag=value`) of the arguments the author gave `gh pr create`, or `null`. */
+function flagAfter(args: readonly string[], flag: string): string | null {
+  const eq = args.find((a) => a.startsWith(`${flag}=`));
+  if (eq) return eq.slice(flag.length + 1);
+  const i = args.indexOf(flag);
+  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
 }
 
 /**
@@ -29,13 +36,6 @@ function selectorOf(rest: readonly string[], branch: string | null): string[] | 
   if (head) return [head];
   if (repoFlagOf(rest).length === 0) return [];
   return branch === null ? null : [branch];
-}
-
-export const pullWriteArgs = (mode: string, rest: readonly string[]): string[] => ["pr", mode, ...rest];
-
-export function armArgsAfterCreate({ rest, branch }: { rest: readonly string[]; branch: string | null }): string[][] {
-  const selector = selectorOf(rest, branch);
-  return selector === null ? [] : [["pr", "merge", "--auto", "--merge", ...selector, ...repoFlagOf(rest)]];
 }
 
 export function labelArgsAfterCreate({ rest, branch, label }: { rest: readonly string[]; branch: string | null; label: string }): string[][] {

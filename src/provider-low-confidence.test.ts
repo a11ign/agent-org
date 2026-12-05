@@ -90,6 +90,20 @@ const TWO_LOW = [...LOW, ...decisions("model-routing", "subsystems", { total: 22
 
 type Tracked = { number: number; title: string; state: string; closedAt: string | null };
 
+const ON = new Set(["model-routing"]);
+const io = (tracked: ReturnType<typeof tracker>, fileRow: ReturnType<typeof filer>, uses: ReadonlySet<string> = ON, extra: Partial<FilingIo> = {}): FilingIo =>
+  ({ uses, run: tracked.run, repo: REPO, fileRow: fileRow.fileRow, ...extra });
+
+function filer({ refuse = "", from = 5000 }: { refuse?: string; from?: number } = {}) {
+  const argvs: string[][] = [];
+  const fileRow = (argv: string[]) => {
+    argvs.push(argv);
+    if (refuse) throw Object.assign(new Error("Command failed: row-file\nsecond line"), { stderr: `\n${refuse}\nsecond line\n` });
+    return `warning: a line before the url\nhttps://github.com/${REPO}/issues/${from + argvs.length - 1}\n`;
+  };
+  return { fileRow, argvs };
+}
+
 /**
  * A tracker: the fake code host in place with `rows` as the rows of its world that carry the class label (the OPEN and the CLOSED ones, as the code host lists them: #5076, `gh issue list --label` was a GitHub
  * SEARCH). `world.calls` is what the code host was asked to read, and `world.labelsCreated` the label the filing made sure of. `listFails` makes the listing refuse. The `run` it hands the filing is the
@@ -104,20 +118,6 @@ function tracker(rows: Tracked[], { listFails = "" }: { listFails?: string } = {
   const run = (): string => { throw new Error("the fake code host runs nothing"); };
   return { run, world };
 }
-
-function filer({ refuse = "", from = 5000 }: { refuse?: string; from?: number } = {}) {
-  const argvs: string[][] = [];
-  const fileRow = (argv: string[]) => {
-    argvs.push(argv);
-    if (refuse) throw Object.assign(new Error("Command failed: row-file\nsecond line"), { stderr: `\n${refuse}\nsecond line\n` });
-    return `warning: a line before the url\nhttps://github.com/${REPO}/issues/${from + argvs.length - 1}\n`;
-  };
-  return { fileRow, argvs };
-}
-
-const ON = new Set(["model-routing"]);
-const io = (tracked: ReturnType<typeof tracker>, fileRow: ReturnType<typeof filer>, uses: ReadonlySet<string> = ON, extra: Partial<FilingIo> = {}): FilingIo =>
-  ({ uses, run: tracked.run, repo: REPO, fileRow: fileRow.fileRow, ...extra });
 const openRow = (question: string, number = 4800): Tracked =>
   ({ number, title: improvementTitle({ use: "model-routing", question }), state: "OPEN", closedAt: null });
 const closedRow = (question: string, closedAt: number, number = 4700): Tracked =>

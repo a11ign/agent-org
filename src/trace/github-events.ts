@@ -45,12 +45,6 @@ export type Gh = (args: string[]) => any;
 export const GITHUB_KINDS: GithubKind[] = ["filed", "opened", "claimed", "released", "labeled", "unlabeled", "ready_for_review", "reviewed", "head_moved", "ci_run",
   "added_to_merge_queue", "removed_from_merge_queue", "merged", "closed"];
 
-function timeOf(iso: string | undefined, what: string): number {
-  const at = Date.parse(iso ?? "");
-  if (Number.isNaN(at)) throw new Error(`GitHub gave ${what} no readable time (${iso}): refusing to place it in a trace by a guess`);
-  return at;
-}
-
 /**
  * `gh` counted: `.calls` is how many `gh api` calls were MADE, failed ones included, so a trace can say what it spent.
  */
@@ -60,6 +54,33 @@ export function countingGh(gh: Gh): Gh & { calls: number; } {
     return gh(args);
   }, { calls: 0 });
   return counted;
+}
+
+/** The timeline events that need nothing read from them but their time and actor. */
+const PLAIN = ["ready_for_review", "added_to_merge_queue", "closed"];
+
+/**
+ * What GitHub saw of these rows and pull requests, as trace events.
+ */
+export function readGithubEvents({ rows, prs, repo, gh }: { rows: number[]; prs: number[]; repo: string; gh: Gh; }): TraceEvent[] {
+  const subjects = [...rows.map((number) => ({ number, isPull: false })), ...prs.map((number) => ({ number, isPull: true }))];
+  return subjects.flatMap((subject) => eventsOfSubject({ subject, repo, gh }));
+}
+
+/**
+ * Everything GitHub holds for one row or pull request.
+ */
+function eventsOfSubject({ subject, repo, gh }: { subject: Subject; repo: string; gh: Gh; }) {
+  const issue = gh([`repos/${repo}/${subject.isPull ? "pulls" : "issues"}/${subject.number}`]);
+  const timeline = readPages(gh, `repos/${repo}/issues/${subject.number}/timeline`, (reply) => reply);
+  const born = record(subject, repo, subject.isPull ? "opened" : "filed", "once", { at: timeOf(issue?.created_at, `#${subject.number}`), actor: issue?.user?.login ?? null,
+    ...(subject.isPull ? { draft: openedAsDraft({ pull: issue, timeline }) } : {}) });
+  const events = [born, ...eventsOfTimeline({ subject, repo, timeline })];
+  if (!subject.isPull) return events;
+  for (const sha of headsOf(timeline)) {
+    events.push(...eventsOfCheckRuns({ subject, repo, checkRuns: readPages(gh, `repos/${repo}/commits/${sha}/check-runs`, (reply) => reply.check_runs) }));
+  }
+  return events;
 }
 
 /**
@@ -76,6 +97,12 @@ function readPages(gh: Gh, path: string, items: (reply: any) => any): any[] {
   throw new Error(`gh api ${path}: more than ${MAX_PAGES} pages; refusing to print a trace that stops part way`);
 }
 
+function timeOf(iso: string | undefined, what: string): number {
+  const at = Date.parse(iso ?? "");
+  if (Number.isNaN(at)) throw new Error(`GitHub gave ${what} no readable time (${iso}): refusing to place it in a trace by a guess`);
+  return at;
+}
+
 /**
  * The fields every GitHub record shares. `session` is the SOURCE, because no session of ours performed the act as far as the store knows (the claimant, where there is
  * one, is in `claimant`). `key` is what makes the record this one and no other.
@@ -85,8 +112,17 @@ function record(subject: Subject, repo: string, kind: GithubKind, key: string, f
     pr: subject.isPull ? subject.number : null, repo: null, cause: null, causeKey: null, wakeId: null, actor: null, ...fields };
 }
 
-/** The timeline events that need nothing read from them but their time and actor. */
-const PLAIN = ["ready_for_review", "added_to_merge_queue", "closed"];
+/**
+ * The records of one issue or pull request's timeline.
+ */
+export function eventsOfTimeline({ subject, repo, timeline }: { subject: Subject; repo: string; timeline: any[]; }) {
+  const merged = timeline.find((raw) => raw.event === "merged");
+  const mergedAt = merged ? timeOf(merged.created_at, "a merge") : null;
+  return timeline.flatMap((raw) => {
+    const made = fromTimeline(raw, { mergedAt });
+    return made ? [record(subject, repo, made.kind, made.key, { ...made.fields, ...(Number.isSafeInteger(raw.id) ? { seq: raw.id } : {}) })] : [];
+  });
+}
 
 /**
  * The record one timeline event makes, or `null` when it is not one this store holds (a cross-reference, a milestone, a label that is not a wait).
@@ -131,18 +167,6 @@ function fromComment(raw: any) {
 }
 
 /**
- * The records of one issue or pull request's timeline.
- */
-export function eventsOfTimeline({ subject, repo, timeline }: { subject: Subject; repo: string; timeline: any[]; }) {
-  const merged = timeline.find((raw) => raw.event === "merged");
-  const mergedAt = merged ? timeOf(merged.created_at, "a merge") : null;
-  return timeline.flatMap((raw) => {
-    const made = fromTimeline(raw, { mergedAt });
-    return made ? [record(subject, repo, made.kind, made.key, { ...made.fields, ...(Number.isSafeInteger(raw.id) ? { seq: raw.id } : {}) })] : [];
-  });
-}
-
-/**
  * The CI runs one head's check-runs reply holds. A run still going is its own record (id by status), so a later read adds its completion and rewrites nothing.
  */
 export function eventsOfCheckRuns({ subject, repo, checkRuns }: { subject: Subject; repo: string; checkRuns: any[]; }) {
@@ -169,28 +193,4 @@ export function openedAsDraft({ pull, timeline }: { pull: any; timeline: any[]; 
   const firstSwitch = timeline.find((raw) => raw.event === "ready_for_review" || raw.event === "convert_to_draft")?.event;
   if (firstSwitch) return firstSwitch === "ready_for_review";
   return typeof pull?.draft === "boolean" ? pull.draft : null;
-}
-
-/**
- * Everything GitHub holds for one row or pull request.
- */
-function eventsOfSubject({ subject, repo, gh }: { subject: Subject; repo: string; gh: Gh; }) {
-  const issue = gh([`repos/${repo}/${subject.isPull ? "pulls" : "issues"}/${subject.number}`]);
-  const timeline = readPages(gh, `repos/${repo}/issues/${subject.number}/timeline`, (reply) => reply);
-  const born = record(subject, repo, subject.isPull ? "opened" : "filed", "once", { at: timeOf(issue?.created_at, `#${subject.number}`), actor: issue?.user?.login ?? null,
-    ...(subject.isPull ? { draft: openedAsDraft({ pull: issue, timeline }) } : {}) });
-  const events = [born, ...eventsOfTimeline({ subject, repo, timeline })];
-  if (!subject.isPull) return events;
-  for (const sha of headsOf(timeline)) {
-    events.push(...eventsOfCheckRuns({ subject, repo, checkRuns: readPages(gh, `repos/${repo}/commits/${sha}/check-runs`, (reply) => reply.check_runs) }));
-  }
-  return events;
-}
-
-/**
- * What GitHub saw of these rows and pull requests, as trace events.
- */
-export function readGithubEvents({ rows, prs, repo, gh }: { rows: number[]; prs: number[]; repo: string; gh: Gh; }): TraceEvent[] {
-  const subjects = [...rows.map((number) => ({ number, isPull: false })), ...prs.map((number) => ({ number, isPull: true }))];
-  return subjects.flatMap((subject) => eventsOfSubject({ subject, repo, gh }));
 }

@@ -44,7 +44,7 @@ const change = ({ number = 1, author = "a11ign-ai-workers", actors = [], body = 
   key: key ?? `pr:${number}`, number, title, at, author, actors: [author, ...actors], body,
 });
 
-// --- the baseline: what 14 days of `main` contain ------------------------------------------------------------------
+// --- the baseline: what 14 days of `main` contain
 
 const BASELINE = [
   { n: 2321, author: "DanBeckDev", at: "2026-09-24T16:02:35Z", title: "test(#2280): pin the composed wake path; record the re-hand re-measurement" },
@@ -67,7 +67,7 @@ test("#2939 POSITIVE CONTROL: the baseline's PRs the chairman's account authored
   assert.equal(ledger.latest, "2026-09-24T16:02:35Z");
 });
 
-// --- a commit by a non-org identity is counted and an org one is not ------------------------------------------------
+// --- a commit by a non-org identity is counted and an org one is not
 
 test("#2939 a commit by a non-org identity is counted; an org one is not -- including every account the row names", () => {
   const human = judgeChange(change({ actors: ["DanBeckDev"] }));
@@ -80,7 +80,7 @@ test("#2939 a commit by a non-org identity is counted; an org one is not -- incl
   assert.deepEqual([...ORG_APP_SLUGS], ["a11ign-scheduler", "a11ign-workers", "a11ign-managers"], "the three Apps, pinned");
 });
 
-// --- the three GitHub Apps are the org's in every spelling, and the two readers of the org's logins read ONE list (agent-org#797) -------
+// --- the three GitHub Apps are the org's in every spelling, and the two readers of the org's logins read ONE list (agent-org#797)
 
 test("agent-org#797 an App is the org in all three spellings -- `<slug>[bot]` (REST), `<slug>` (GraphQL Bot), `app/<slug>` (gh pr list)", () => {
   for (const slug of ["a11ign-scheduler", "a11ign-workers", "a11ign-managers"]) {
@@ -111,7 +111,7 @@ test("#2939 a bot is the org's: `a11ign-bot` is not a hand fix, and neither is t
   assert.equal(buildLedger([change({ author: "a11ign-bot", actors: ["a11ign-ci", "claude"] })]).count, 0);
 });
 
-// --- a dependency bot is automation, in both spellings, and nothing that merely looks like one is (a11ign/agent-org#560) -----
+// --- a dependency bot is automation, in both spellings, and nothing that merely looks like one is (a11ign/agent-org#560)
 
 const BUMP = "chore(deps): bump left-pad from 1.3.0 to 1.3.1";
 
@@ -154,7 +154,7 @@ test("#2939 an author GitHub could not resolve is UNREAD, which is neither count
   assert.deepEqual(ledger.unread.map((u) => u.key), ["pr:7", "pr:8"]);
 });
 
-// --- counted once ---------------------------------------------------------------------------------------------------
+// --- counted once
 
 test("#2939 a PR is counted ONCE however many commits it carries: three human commits are one hand fix", () => {
   const three = change({ number: 40, actors: ["DanBeckDev", "DanBeckDev", "DanBeckDev"] });
@@ -177,7 +177,7 @@ test("#2939 a `Hand-fix:` line is counted ONCE even when the author field counts
     { did: "the gate should have filed the stale row", gate: "work-gate.ts's stale-row question" }]);
 });
 
-// --- the format -----------------------------------------------------------------------------------------------------
+// --- the format
 
 test("#2939 the Hand-fix line's shape: an em dash and both halves, in any of the body's usual dressings", () => {
   const ok = [`Hand-fix: a ${EM} b`, `- Hand-fix: a ${EM} b`, `**Hand-fix:** a ${EM} b`, `> hand-fix: a ${EM} b`];
@@ -225,7 +225,7 @@ test("#2939 pr-open ACCEPTS a well-formed Hand-fix line, and a body with none is
   assert.ok(sent.some((a) => a[0] === "fake-pull-write" && a[1] === "create"), "the PR was created");
 });
 
-// --- what is not a hand fix -----------------------------------------------------------------------------------------
+// --- what is not a hand fix
 
 test("#2939 a decision, a credential or a publish is not a hand fix: the line excludes it, and the report says how many", () => {
   const body = `Not-a-hand-fix: publish ${EM} the ceo's publish order, which only a person can give\n`;
@@ -241,7 +241,7 @@ test("#2939 a decision, a credential or a publish is not a hand fix: the line ex
   assert.equal(wins.count, 1, "a declared hand fix is never excluded by a second line of the same body");
 });
 
-// --- unknown is not zero --------------------------------------------------------------------------------------------
+// --- unknown is not zero
 
 test("#2939 a refused read is UNKNOWN, never zero; an empty read is a real zero, and the two read differently", () => {
   const refused = readLedger({ read: () => { throw new Error("gh: HTTP 403 rate limit exceeded\nsecond line"); }, now: NOW });
@@ -268,7 +268,7 @@ test("#2939 the gatherer lets a refused `gh` reach the reading as unknown, not a
   assert.match(reading.why ?? "", /authentication required/);
 });
 
-// --- the window and the trend ---------------------------------------------------------------------------------------
+// --- the window and the trend
 
 test("#2939 the count is the last 14 days and the trend compares it with the 14 before", () => {
   const day = (n: number) => new Date(NOW.getTime() - n * 86_400_000).toISOString();
@@ -285,7 +285,7 @@ test("#2939 the count is the last 14 days and the trend compares it with the 14 
     ["falling", "flat", "rising", "unknown", "unknown"]);
 });
 
-// --- the gatherer: merges are not authors ---------------------------------------------------------------------------
+// --- the gatherer: merges are not authors
 
 test("#2939 the MERGER is never read: a merge commit by the chairman's account over org commits is not a hand fix", () => {
   const MERGE = "m".repeat(40);

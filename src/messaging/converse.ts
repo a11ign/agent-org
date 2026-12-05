@@ -68,77 +68,10 @@ export type QueuePort = {
   EXIT: { OK: number; REFUSED: number; QUEUED: number }; STANCE: typeof import("../prompt-session.ts").STANCE; defaultQueuePath?: () => string;
 };
 
-/** The real queue: `prompt:session`'s and the gate's own, imported only when a message arrives */
-export async function realQueue(): Promise<QueuePort> {
-  const [session, wake] = await Promise.all([import("../prompt-session.ts"), import("../wake/seat-reset.ts")]);
-  const { promptOrQueue, defaultRun, attributed, EXIT, STANCE, NOT_QUEUED_PREFIX } = session;
-  // The queue file `prompt:session` and the gate resolve from no `--ledger`: asked of `wake.ts`, so the file's name is defined once, there.
-  return { promptOrQueue, run: defaultRun, NOT_QUEUED_PREFIX, attributed, EXIT, STANCE, handoffId: wake.handoffId, readHandoffs: wake.readHandoffs, defaultQueuePath: () => wake.handoffQueuePath(wake.ledgerPathFrom([])) };
-}
-
-/**
- * The order the liaison reads for a button: the same provenance as a message, but the words are the organisation's own (what the press asked for).
- *
- * `note` is why it came to the fallback and not to the liaison, when it did.
- */
-export function buttonOrderText({ text, messageRef }: { text: string; messageRef: string; }, receivedAt: number, note: string | null = null): string {
-  return [
-    "This is the chairman pressing a button, not a session: do not answer it with `prompt:session`.",
-    SOURCE_LINE,
-    `Telegram message: ${messageRef} (a button press)`,
-    `Received: ${new Date(receivedAt).toISOString()}`,
-    ...(note === null ? [] : [note]),
-    "",
-    text,
-  ].join("\n");
-}
-
-/**
- * What the queue printed while `run` ran. `queueOrLose` reports by writing to stderr and returning an exit code, and its refusal text
- * is the thing the chairman is owed, so it is read there rather than rebuilt here. Synchronous on purpose: nothing else writes during it.
- */
-function capturingStderr<T>(run: () => T): { value: T; stderr: string; } {
-  const original = process.stderr.write;
-  const chunks: string[] = [];
-  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
-    chunks.push(String(chunk));
-    (rest.find((part) => typeof part === "function") as (() => void) | undefined)?.();
-    return true;
-  }) as typeof process.stderr.write;
-  try {
-    return { value: run(), stderr: chunks.join("") };
-  } finally {
-    process.stderr.write = original;
-  }
-}
-
-/**
- * The order the liaison reads: who it is from, how it is known to be, which message, when, and then the chairman's words. The message ref and
- * the time are what make two identical messages two orders (the queue's id is a hash of the text, and one hash is one order).
- *
- * `note` is why it came to the fallback and not to the liaison, when it did.
- */
-export function provenanceText(accepted: Readonly<Record<string, any>>, receivedAt: number, note: string | null = null): string {
-  return [
-    "This is the chairman speaking, not a session.",
-    SOURCE_LINE,
-    `Telegram message: ${accepted.messageId} (update ${accepted.updateId})`,
-    `Received: ${new Date(receivedAt).toISOString()}`,
-    ...(note === null ? [] : [note]),
-    "",
-    accepted.text,
-  ].join("\n");
-}
-
 /** What the chairman is told when the liaison's queue refused but `ceo`'s took the message, and the seat is not on herdr's roster. Plain words: no queue text. */
 export const PASSED_SEAT_ABSENT = `The ${RECIPIENT} isn't running; I've passed this to ${FALLBACK_RECIPIENT}.`;
 /** The same, for every other refusal (a full inbox, a queue file that would not take it). */
 export const PASSED_REFUSED = `The ${RECIPIENT} couldn't take this just now; I've passed it to ${FALLBACK_RECIPIENT}.`;
-
-/** The chairman's message when NEITHER queue took it: the one case where it is lost, said so in plain words, with the queue's text left in the ledger */
-export function notReached(): string {
-  return `I couldn't pass your message to the ${RECIPIENT} or to ${FALLBACK_RECIPIENT}, so nothing was delivered. Please send it again.`;
-}
 
 /** The line the fallback's reader gets saying why this came to them and not to the liaison */
 const reroutedNote = (reason: string): string => `It came to you, ${FALLBACK_RECIPIENT}, and not to the ${RECIPIENT}, because the ${RECIPIENT}'s queue refused it: ${reason}`;
@@ -146,63 +79,8 @@ const reroutedNote = (reason: string): string => `It came to you, ${FALLBACK_REC
 /** The first line of the queue's refusal, cut short: the rest of it can repeat the message, which the ledger never holds */
 const firstLine = (reason: string): string => reason.split("\n")[0].slice(0, REFUSAL_LINE_LIMIT);
 
-/** `text`, cut to what the provider will carry and SAYING so when it had to be */
-function withinLimit(text: string, limit: number): string {
-  if (text.length <= limit) return text;
-  const note = " [cut to fit]";
-  return `${text.slice(0, limit - note.length)}${note}`;
-}
-
 /** Where the queue file is, and herdr's roster: what every attempt at a recipient reads. */
 type Route = { queuePath: string | undefined; agents: () => { label: string; status: string; }[] | null; };
-
-function pathOf(q: QueuePort, { queuePath }: Route): string {
-  const path = queuePath ?? q.defaultQueuePath?.();
-  if (path === undefined) throw new Error("converse: no queue path was given and the queue port names none");
-  return path;
-}
-
-/** What `promptOrQueue` decided, and what it said: it delivers to an idle seat and queues for a busy one */
-function dispatch(q: QueuePort, recipient: string, text: string, route: Route): { code: number; stderr: string; } {
-  // The path and the roster are read OUTSIDE the try, as they always were: a queue path that cannot be had and a roster that cannot be read are the listener's to report, and only the call that touches herdr is a refusal.
-  const path = pathOf(q, route);
-  const roster = route.agents();
-  const { value, stderr } = capturingStderr(() => {
-    try {
-      // A REAL ORDER, NOT THE CLI DEFAULT (#3562): an undeclared order to a lead seat reads as an FYI and is HELD for the seat's next real order, and the chairman's message is the one order that must wake it. `ORDER` and not `DECISION`, because a decision is exempt from the deep-queue refusal this module's reroute depends on.
-      return q.promptOrQueue({ run: q.run, label: recipient, text, agents: roster, path, stance: q.STANCE.ORDER, sender: CHAIRMAN_SENDER, ...q.delivery });
-    } catch (error) {
-      // herdr missing or hung is a refusal like any other, and the next recipient is tried: this must not end the listener's turn with the message unrecorded.
-      process.stderr.write(`${q.NOT_QUEUED_PREFIX}${describeError(error)}\n`);
-      return q.EXIT.REFUSED;
-    }
-  });
-  return { code: value, stderr };
-}
-
-/** The id of the entry, read back from the queue file; null when it is not there */
-function verifiedEntry(q: QueuePort, recipient: string, text: string, route: Route): string | null {
-  const id = q.handoffId(recipient, q.attributed(text, CHAIRMAN_SENDER));
-  return q.readHandoffs(pathOf(q, route)).some((entry) => entry.id === id && entry.session === recipient) ? id : null;
-}
-
-/**
- * One recipient, asked once. `reason` is null when the message was taken, and otherwise the queue's own words for why it was not: they go to the ledger and to the
- * fallback's reader, and never to the chairman. `delivered` is an order typed into an idle seat (nothing to read back: `promptOrQueue` returned having sent it, and a second send
- * to `ceo` on a doubt would be the duplicate its own rule forbids), `queued` is an entry read back from the queue file.
- *
- * A REFUSED code with no queue prefix on its words is the order that WENT and came back with a caution (`prompt:session`: the text landed, a `/clear` was refused), so it is delivered.
- */
-function attempt(q: QueuePort, recipient: string, text: string, route: Route): { verdict: "delivered" | "queued" | "refused" | "unverified"; reason: string | null; handoff: string | null; } {
-  const { code, stderr } = dispatch(q, recipient, text, route);
-  const wentAnyway = code === q.EXIT.REFUSED && !stderr.includes(q.NOT_QUEUED_PREFIX);
-  if (code === q.EXIT.OK || wentAnyway) return { verdict: "delivered", reason: null, handoff: null };
-  if (code !== q.EXIT.QUEUED) return { verdict: "refused", reason: stderr.trim() || "the queue refused the message and said nothing", handoff: null };
-  const handoff = verifiedEntry(q, recipient, text, route);
-  return handoff === null
-    ? { verdict: "unverified", reason: "the queue said it held the message, but its entry is not in the queue file", handoff }
-    : { verdict: "queued", reason: null, handoff };
-}
 
 /**
  * `queuePath` is left out by the listener, so the port names it (the real queue's own file); a test gives one. `send` is the provider's; `agents` is herdr's roster (the queue refuses a session herdr does not know); `queue` is the port, real by default.
@@ -283,4 +161,126 @@ export function createConverse({ chairman, queuePath, ledger, send, maxText = 40
       return { outcome: verdict.verdict, handoff: verdict.handoff };
     },
   };
+}
+
+/**
+ * One recipient, asked once. `reason` is null when the message was taken, and otherwise the queue's own words for why it was not: they go to the ledger and to the
+ * fallback's reader, and never to the chairman. `delivered` is an order typed into an idle seat (nothing to read back: `promptOrQueue` returned having sent it, and a second send
+ * to `ceo` on a doubt would be the duplicate its own rule forbids), `queued` is an entry read back from the queue file.
+ *
+ * A REFUSED code with no queue prefix on its words is the order that WENT and came back with a caution (`prompt:session`: the text landed, a `/clear` was refused), so it is delivered.
+ */
+function attempt(q: QueuePort, recipient: string, text: string, route: Route): { verdict: "delivered" | "queued" | "refused" | "unverified"; reason: string | null; handoff: string | null; } {
+  const { code, stderr } = dispatch(q, recipient, text, route);
+  const wentAnyway = code === q.EXIT.REFUSED && !stderr.includes(q.NOT_QUEUED_PREFIX);
+  if (code === q.EXIT.OK || wentAnyway) return { verdict: "delivered", reason: null, handoff: null };
+  if (code !== q.EXIT.QUEUED) return { verdict: "refused", reason: stderr.trim() || "the queue refused the message and said nothing", handoff: null };
+  const handoff = verifiedEntry(q, recipient, text, route);
+  return handoff === null
+    ? { verdict: "unverified", reason: "the queue said it held the message, but its entry is not in the queue file", handoff }
+    : { verdict: "queued", reason: null, handoff };
+}
+
+/** What `promptOrQueue` decided, and what it said: it delivers to an idle seat and queues for a busy one */
+function dispatch(q: QueuePort, recipient: string, text: string, route: Route): { code: number; stderr: string; } {
+  // The path and the roster are read OUTSIDE the try, as they always were: a queue path that cannot be had and a roster that cannot be read are the listener's to report, and only the call that touches herdr is a refusal.
+  const path = pathOf(q, route);
+  const roster = route.agents();
+  const { value, stderr } = capturingStderr(() => {
+    try {
+      // A REAL ORDER, NOT THE CLI DEFAULT (#3562): an undeclared order to a lead seat reads as an FYI and is HELD for the seat's next real order, and the chairman's message is the one order that must wake it. `ORDER` and not `DECISION`, because a decision is exempt from the deep-queue refusal this module's reroute depends on.
+      return q.promptOrQueue({ run: q.run, label: recipient, text, agents: roster, path, stance: q.STANCE.ORDER, sender: CHAIRMAN_SENDER, ...q.delivery });
+    } catch (error) {
+      // herdr missing or hung is a refusal like any other, and the next recipient is tried: this must not end the listener's turn with the message unrecorded.
+      process.stderr.write(`${q.NOT_QUEUED_PREFIX}${describeError(error)}\n`);
+      return q.EXIT.REFUSED;
+    }
+  });
+  return { code: value, stderr };
+}
+
+/**
+ * What the queue printed while `run` ran. `queueOrLose` reports by writing to stderr and returning an exit code, and its refusal text
+ * is the thing the chairman is owed, so it is read there rather than rebuilt here. Synchronous on purpose: nothing else writes during it.
+ */
+function capturingStderr<T>(run: () => T): { value: T; stderr: string; } {
+  const original = process.stderr.write;
+  const chunks: string[] = [];
+  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+    chunks.push(String(chunk));
+    (rest.find((part) => typeof part === "function") as (() => void) | undefined)?.();
+    return true;
+  }) as typeof process.stderr.write;
+  try {
+    return { value: run(), stderr: chunks.join("") };
+  } finally {
+    process.stderr.write = original;
+  }
+}
+
+function pathOf(q: QueuePort, { queuePath }: Route): string {
+  const path = queuePath ?? q.defaultQueuePath?.();
+  if (path === undefined) throw new Error("converse: no queue path was given and the queue port names none");
+  return path;
+}
+
+/** The id of the entry, read back from the queue file; null when it is not there */
+function verifiedEntry(q: QueuePort, recipient: string, text: string, route: Route): string | null {
+  const id = q.handoffId(recipient, q.attributed(text, CHAIRMAN_SENDER));
+  return q.readHandoffs(pathOf(q, route)).some((entry) => entry.id === id && entry.session === recipient) ? id : null;
+}
+
+/** `text`, cut to what the provider will carry and SAYING so when it had to be */
+function withinLimit(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const note = " [cut to fit]";
+  return `${text.slice(0, limit - note.length)}${note}`;
+}
+
+/** The chairman's message when NEITHER queue took it: the one case where it is lost, said so in plain words, with the queue's text left in the ledger */
+export function notReached(): string {
+  return `I couldn't pass your message to the ${RECIPIENT} or to ${FALLBACK_RECIPIENT}, so nothing was delivered. Please send it again.`;
+}
+
+/**
+ * The order the liaison reads: who it is from, how it is known to be, which message, when, and then the chairman's words. The message ref and
+ * the time are what make two identical messages two orders (the queue's id is a hash of the text, and one hash is one order).
+ *
+ * `note` is why it came to the fallback and not to the liaison, when it did.
+ */
+export function provenanceText(accepted: Readonly<Record<string, any>>, receivedAt: number, note: string | null = null): string {
+  return [
+    "This is the chairman speaking, not a session.",
+    SOURCE_LINE,
+    `Telegram message: ${accepted.messageId} (update ${accepted.updateId})`,
+    `Received: ${new Date(receivedAt).toISOString()}`,
+    ...(note === null ? [] : [note]),
+    "",
+    accepted.text,
+  ].join("\n");
+}
+
+/**
+ * The order the liaison reads for a button: the same provenance as a message, but the words are the organisation's own (what the press asked for).
+ *
+ * `note` is why it came to the fallback and not to the liaison, when it did.
+ */
+export function buttonOrderText({ text, messageRef }: { text: string; messageRef: string; }, receivedAt: number, note: string | null = null): string {
+  return [
+    "This is the chairman pressing a button, not a session: do not answer it with `prompt:session`.",
+    SOURCE_LINE,
+    `Telegram message: ${messageRef} (a button press)`,
+    `Received: ${new Date(receivedAt).toISOString()}`,
+    ...(note === null ? [] : [note]),
+    "",
+    text,
+  ].join("\n");
+}
+
+/** The real queue: `prompt:session`'s and the gate's own, imported only when a message arrives */
+export async function realQueue(): Promise<QueuePort> {
+  const [session, wake] = await Promise.all([import("../prompt-session.ts"), import("../wake/seat-reset.ts")]);
+  const { promptOrQueue, defaultRun, attributed, EXIT, STANCE, NOT_QUEUED_PREFIX } = session;
+  // The queue file `prompt:session` and the gate resolve from no `--ledger`: asked of `wake.ts`, so the file's name is defined once, there.
+  return { promptOrQueue, run: defaultRun, NOT_QUEUED_PREFIX, attributed, EXIT, STANCE, handoffId: wake.handoffId, readHandoffs: wake.readHandoffs, defaultQueuePath: () => wake.handoffQueuePath(wake.ledgerPathFrom([])) };
 }

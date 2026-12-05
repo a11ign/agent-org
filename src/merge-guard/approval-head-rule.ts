@@ -27,8 +27,14 @@ import type { ApprovalFacts } from "../ticket-port/approval-reads.ts";
 export type { ApprovalFacts };
 export { latestApprovals } from "../ticket-port/approval-reads.ts";
 
-function isMergeFromMain(commit: { parents: string[]; }, own: Set<string>): boolean {
-  return commit.parents.length >= 2 && commit.parents.slice(1).every((parent) => !own.has(parent));
+export function approvalHeadReasons(head: string, facts: ApprovalFacts): string[] {
+  if (facts.approvals.length === 0) return [];
+  if (facts.approvals.some((a) => approvalCovers(a, head, facts.ownShas))) return [];
+  const who = facts.approvals.map((a) => `${a.reviewer} at ${a.commitId.slice(0, 10)}`).join(", ");
+  return [`APPROVAL DOES NOT COVER THE HEAD: approved by ${who}; the head is ${head.slice(0, 10)}.\n`
+    + "  A commit after the approval is not a merge from main, so a reviewer has not read it.\n"
+    + "  Merges from main do not count against an approval; any other commit does. "
+    + "Ask the reviewer to re-review the new commits."];
 }
 
 /** Does one approval cover `head`? True when every PR commit after the approved one is a merge from main. */
@@ -41,12 +47,6 @@ export function approvalCovers(
   return approval.sinceApproval.filter((c) => own.has(c.sha)).every((c) => isMergeFromMain(c, own));
 }
 
-export function approvalHeadReasons(head: string, facts: ApprovalFacts): string[] {
-  if (facts.approvals.length === 0) return [];
-  if (facts.approvals.some((a) => approvalCovers(a, head, facts.ownShas))) return [];
-  const who = facts.approvals.map((a) => `${a.reviewer} at ${a.commitId.slice(0, 10)}`).join(", ");
-  return [`APPROVAL DOES NOT COVER THE HEAD: approved by ${who}; the head is ${head.slice(0, 10)}.\n`
-    + "  A commit after the approval is not a merge from main, so a reviewer has not read it.\n"
-    + "  Merges from main do not count against an approval; any other commit does. "
-    + "Ask the reviewer to re-review the new commits."];
+function isMergeFromMain(commit: { parents: string[]; }, own: Set<string>): boolean {
+  return commit.parents.length >= 2 && commit.parents.slice(1).every((parent) => !own.has(parent));
 }

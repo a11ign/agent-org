@@ -39,9 +39,55 @@ const MAX_GH_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 const defaultRun: (cmd: string, args: string[], opts: import("node:child_process").ExecFileSyncOptions) => string = (cmd, args, opts): string => (execFileSync(cmd, args, opts) as string);
 
-/** The first line of whatever a caught spawn or read failure says. @param {unknown} cause @returns {string} */
-function firstLine(cause: unknown): string {
-  return String((cause as { message?: unknown })?.message ?? cause).split("\n")[0];
+function main() {
+  refuseUnknownFlags(["--tasks", "--repo"], { entry: import.meta.url, command: "pnpm run survey" });
+  const cwd = flagValue(process.argv, "repo") ?? process.cwd();
+  process.stdout.write(`${render(survey(tasksFromArgv(), { cwd }))}\n`);
+}
+
+/** The task list from `--tasks=<file>`, or piped on stdin when that flag is absent. @returns {Task[]} */
+function tasksFromArgv(): Task[] {
+  const file = flagValue(process.argv, "tasks");
+  const text = file !== undefined ? readFileSync(file, "utf8") : readFileSync(0, "utf8");
+  const parsed = JSON.parse(text);
+  if (!Array.isArray(parsed)) {
+    throw new Error("survey: the task list must be a JSON array of { kind: \"grep\" | \"read\" | \"gh\", ... } "
+      + "(--tasks=<file>, or piped on stdin when --tasks is absent)");
+  }
+  return (parsed as Task[]);
+}
+
+/**
+ * The rendered batch: one heading and body per task, in the order given -- so a batch of five reads as
+ * five answers, not one blob a reader has to re-split themselves.
+ * @param {Result[]} results @returns {string}
+ */
+export function render(results: Result[]): string {
+  return results.map((r) => `### ${labelOf(r.task)}\n${r.ok ? (r.output || "(no output)") : `ERROR: ${r.error}`}`).join("\n\n");
+}
+
+/** One task's own label, so a heading names what ran without reprinting the task JSON beside it.
+ * @param {Task} task @returns {string} */
+function labelOf(task: Task): string {
+  if (task.kind === "grep") return `grep -e ${task.pattern} -- ${task.paths.join(" ")}`;
+  if (task.kind === "read") return `read ${task.path}:${task.offset ?? 1}+${task.limit ?? DEFAULT_READ_LIMIT}`;
+  return `gh ${task.args.join(" ")}`;
+}
+
+/**
+ * Every task, run and returned TOGETHER -- one call answering what would otherwise be N. An unrecognised
+ * kind is refused as its OWN task, never thrown: one bad entry in a batch must not discard the rest.
+ * `run` starts `git`; a `gh` task goes to the code host's runner, which a test substitutes with the code host.
+ * @param {Task[]} tasks @param {{ cwd: string, run?: typeof defaultRun, readFile?: typeof readFileSync }} ctx
+ * @returns {Result[]}
+ */
+export function survey(tasks: Task[], { cwd, run = defaultRun, readFile = readFileSync }: { cwd: string; run?: typeof defaultRun; readFile?: typeof readFileSync; }): Result[] {
+  return tasks.map((task) => {
+    if (task.kind === "grep") return runGrep(task, { cwd, run });
+    if (task.kind === "read") return runRead(task, { cwd, readFile });
+    if (task.kind === "gh") return runGh(task, { cwd });
+    return { task, ok: false, error: `unknown task kind ${JSON.stringify((task as any).kind)}` };
+  });
 }
 
 /**
@@ -58,6 +104,11 @@ export function runGrep(task: GrepTask, { cwd, run }: { cwd: string; run: typeof
     if ((cause as { status?: number }).status === 1) return { task, ok: true, output: "" };
     return { task, ok: false, error: firstLine(cause) };
   }
+}
+
+/** The first line of whatever a caught spawn or read failure says. @param {unknown} cause @returns {string} */
+function firstLine(cause: unknown): string {
+  return String((cause as { message?: unknown })?.message ?? cause).split("\n")[0];
 }
 
 /**
@@ -91,57 +142,6 @@ export function runGh(task: GhTask, { cwd }: { cwd: string; }): Result {
   } catch (cause) {
     return { task, ok: false, error: firstLine(cause) };
   }
-}
-
-/**
- * Every task, run and returned TOGETHER -- one call answering what would otherwise be N. An unrecognised
- * kind is refused as its OWN task, never thrown: one bad entry in a batch must not discard the rest.
- * `run` starts `git`; a `gh` task goes to the code host's runner, which a test substitutes with the code host.
- * @param {Task[]} tasks @param {{ cwd: string, run?: typeof defaultRun, readFile?: typeof readFileSync }} ctx
- * @returns {Result[]}
- */
-export function survey(tasks: Task[], { cwd, run = defaultRun, readFile = readFileSync }: { cwd: string; run?: typeof defaultRun; readFile?: typeof readFileSync; }): Result[] {
-  return tasks.map((task) => {
-    if (task.kind === "grep") return runGrep(task, { cwd, run });
-    if (task.kind === "read") return runRead(task, { cwd, readFile });
-    if (task.kind === "gh") return runGh(task, { cwd });
-    return { task, ok: false, error: `unknown task kind ${JSON.stringify((task as any).kind)}` };
-  });
-}
-
-/** One task's own label, so a heading names what ran without reprinting the task JSON beside it.
- * @param {Task} task @returns {string} */
-function labelOf(task: Task): string {
-  if (task.kind === "grep") return `grep -e ${task.pattern} -- ${task.paths.join(" ")}`;
-  if (task.kind === "read") return `read ${task.path}:${task.offset ?? 1}+${task.limit ?? DEFAULT_READ_LIMIT}`;
-  return `gh ${task.args.join(" ")}`;
-}
-
-/**
- * The rendered batch: one heading and body per task, in the order given -- so a batch of five reads as
- * five answers, not one blob a reader has to re-split themselves.
- * @param {Result[]} results @returns {string}
- */
-export function render(results: Result[]): string {
-  return results.map((r) => `### ${labelOf(r.task)}\n${r.ok ? (r.output || "(no output)") : `ERROR: ${r.error}`}`).join("\n\n");
-}
-
-/** The task list from `--tasks=<file>`, or piped on stdin when that flag is absent. @returns {Task[]} */
-function tasksFromArgv(): Task[] {
-  const file = flagValue(process.argv, "tasks");
-  const text = file !== undefined ? readFileSync(file, "utf8") : readFileSync(0, "utf8");
-  const parsed = JSON.parse(text);
-  if (!Array.isArray(parsed)) {
-    throw new Error("survey: the task list must be a JSON array of { kind: \"grep\" | \"read\" | \"gh\", ... } "
-      + "(--tasks=<file>, or piped on stdin when --tasks is absent)");
-  }
-  return (parsed as Task[]);
-}
-
-function main() {
-  refuseUnknownFlags(["--tasks", "--repo"], { entry: import.meta.url, command: "pnpm run survey" });
-  const cwd = flagValue(process.argv, "repo") ?? process.cwd();
-  process.stdout.write(`${render(survey(tasksFromArgv(), { cwd }))}\n`);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

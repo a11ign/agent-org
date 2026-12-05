@@ -45,19 +45,6 @@ const WRITER_ACTION = /^\/api\/writer\/[A-Za-z0-9_-]+\/(?:stop|dismiss)$/;
 /** How a forward fails when nothing is at the other end of the tunnel's socket any more: closed under the request, refused, or removed. */
 const LINK_LOST = /\b(?:ECONNRESET|ECONNREFUSED|ENOENT|EPIPE)\b|socket hang up/;
 
-/** Whether the page may make this call to an instance: one of the routes it calls there, by the method it calls it with. */
-export function passedOn(method: string, pathname: string): boolean {
-  if (method === "GET") return READS.has(pathname) || RUN_READ.test(pathname);
-  if (method === "POST") return WRITES.has(pathname) || RUN_ACTION.test(pathname) || WRITER_ACTION.test(pathname);
-  return false;
-}
-
-/** The headers an instance is sent: its own host, its key, the encoding it may pack an answer in (A11-270), and the body's type and length. Nothing of the browser's. */
-export function forwardHeaders(target: Pick<Target, "host" | "key">, body: string | null): Record<string, string> {
-  return { host: target.host, "x-ticket-token": target.key, accept: "application/json", "accept-encoding": "gzip",
-    ...(body === null ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }) };
-}
-
 /** Send the request to the instance: over the tunnel's socket, or to its address. */
 export const httpForward: Forward = (target, { method, path, body }) => new Promise((done, fail) => {
   const options: RequestOptions = { method, headers: forwardHeaders(target, body), timeout: FORWARD_MS };
@@ -88,29 +75,10 @@ export const httpForward: Forward = (target, { method, path, body }) => new Prom
   outgoing.end(body ?? undefined);
 });
 
-/** Whether a forward failed because the link under it is gone, rather than because the instance was slow or answered too much. */
-export function linkLost(err: unknown): boolean {
-  return LINK_LOST.test(`${(err as NodeJS.ErrnoException)?.code ?? ""} ${String((err as Error)?.message ?? err)}`);
-}
-
-/**
- * Send `request` to `target`, and the target that answered. When an ssh connection's tunnel is found dead, it is opened again at once, and a GET
- * is sent once more on the new one; a POST is not, as it may have arrived. THROWS the forward's own error, or `Unreachable` when the tunnel
- * cannot be opened again.
- */
-async function sendOn(connections: Connections, name: string, target: Target, request: ForwardRequest, forward: Forward): Promise<{ answer: ForwardAnswer; target: Target }> {
-  try {
-    return { answer: await forward(target, request), target };
-  } catch (err) {
-    if (connections.get(name)?.kind !== "ssh" || !linkLost(err)) throw err;
-    const reopening = connections.restart(name, target);
-    if (request.method !== "GET") {
-      void reopening.catch(() => {});
-      throw err;
-    }
-    const reopened = await reopening;
-    return { answer: await forward(reopened, request), target: reopened };
-  }
+/** The headers an instance is sent: its own host, its key, the encoding it may pack an answer in (A11-270), and the body's type and length. Nothing of the browser's. */
+export function forwardHeaders(target: Pick<Target, "host" | "key">, body: string | null): Record<string, string> {
+  return { host: target.host, "x-ticket-token": target.key, accept: "application/json", "accept-encoding": "gzip",
+    ...(body === null ? {} : { "content-type": "application/json", "content-length": String(Buffer.byteLength(body)) }) };
 }
 
 /**
@@ -171,4 +139,36 @@ export async function proxy(connections: Connections, name: string, request: For
   }
   if (remembers && answer.status === 200) lastKnown.remember(name, identity, request.path, value);
   return [answer.status, value];
+}
+
+/**
+ * Send `request` to `target`, and the target that answered. When an ssh connection's tunnel is found dead, it is opened again at once, and a GET
+ * is sent once more on the new one; a POST is not, as it may have arrived. THROWS the forward's own error, or `Unreachable` when the tunnel
+ * cannot be opened again.
+ */
+async function sendOn(connections: Connections, name: string, target: Target, request: ForwardRequest, forward: Forward): Promise<{ answer: ForwardAnswer; target: Target }> {
+  try {
+    return { answer: await forward(target, request), target };
+  } catch (err) {
+    if (connections.get(name)?.kind !== "ssh" || !linkLost(err)) throw err;
+    const reopening = connections.restart(name, target);
+    if (request.method !== "GET") {
+      void reopening.catch(() => {});
+      throw err;
+    }
+    const reopened = await reopening;
+    return { answer: await forward(reopened, request), target: reopened };
+  }
+}
+
+/** Whether a forward failed because the link under it is gone, rather than because the instance was slow or answered too much. */
+export function linkLost(err: unknown): boolean {
+  return LINK_LOST.test(`${(err as NodeJS.ErrnoException)?.code ?? ""} ${String((err as Error)?.message ?? err)}`);
+}
+
+/** Whether the page may make this call to an instance: one of the routes it calls there, by the method it calls it with. */
+export function passedOn(method: string, pathname: string): boolean {
+  if (method === "GET") return READS.has(pathname) || RUN_READ.test(pathname);
+  if (method === "POST") return WRITES.has(pathname) || RUN_ACTION.test(pathname) || WRITER_ACTION.test(pathname);
+  return false;
 }

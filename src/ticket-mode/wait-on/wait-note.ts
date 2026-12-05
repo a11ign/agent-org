@@ -15,30 +15,6 @@ export const MAX_WAKE_TRIES = 3;
 /** The start of the stall reason of a run idle past the end of its wait: the deadline and what it waited on follow. */
 const WAITED_PAST = "waited past";
 
-/** What a note's wait was on, in words: the declared items still pending when the worker was woken late, else the job it named, else nothing in particular. */
-function waitedOn(note: WorkingNote): string | null {
-  return note.woke?.on ?? note.waitingOn ?? null;
-}
-
-/** The stall reason of a run that stayed idle past the end of its wait, naming what it waited on. PURE. */
-function waitedPastReason(note: WorkingNote): string {
-  const deadline = new Date(deadlineOf(note)).toISOString();
-  const on = waitedOn(note);
-  return on === null ? `${WAITED_PAST} ${deadline} with its background work still running` : `${WAITED_PAST} ${deadline} on ${on}`;
-}
-
-/** The note without the marks a pass recomputes: whether it waits, and whether it is stalled and why. */
-function unmarked({ waiting: _waiting, stalled: _stalled, stallReason: _why, ...rest }: WorkingNote): WorkingNote {
-  return rest;
-}
-
-/** The note of an idle run once its worker has been prompted for a wait: stalled when it has stayed idle for `stallMs` since, with the reason a late prompt gives, and otherwise neither waiting nor stalled. */
-function afterWake(note: WorkingNote, now: number, stallMs: number): WorkingNote {
-  const late = note.woke?.why === "late";
-  if (now - (note.idleSince ?? now) < stallMs) return note;
-  return { ...note, stalled: true, ...(late ? { stallReason: waitedPastReason(note) } : {}) };
-}
-
 /** Whether herdr has refused the wake prompt {@link MAX_WAKE_TRIES} times: the board stops offering it. */
 const refusedTooOften = (note: WorkingNote): boolean => (note.wakeTries ?? 0) >= MAX_WAKE_TRIES;
 
@@ -57,18 +33,32 @@ export function undeclaredMark(note: WorkingNote, now: number, stallMs: number):
   return afterWake(rest, now, stallMs);
 }
 
+/** The note of an idle run once its worker has been prompted for a wait: stalled when it has stayed idle for `stallMs` since, with the reason a late prompt gives, and otherwise neither waiting nor stalled. */
+function afterWake(note: WorkingNote, now: number, stallMs: number): WorkingNote {
+  const late = note.woke?.why === "late";
+  if (now - (note.idleSince ?? now) < stallMs) return note;
+  return { ...note, stalled: true, ...(late ? { stallReason: waitedPastReason(note) } : {}) };
+}
+
+/** The stall reason of a run that stayed idle past the end of its wait, naming what it waited on. PURE. */
+function waitedPastReason(note: WorkingNote): string {
+  const deadline = new Date(deadlineOf(note)).toISOString();
+  const on = waitedOn(note);
+  return on === null ? `${WAITED_PAST} ${deadline} with its background work still running` : `${WAITED_PAST} ${deadline} on ${on}`;
+}
+
+/** What a note's wait was on, in words: the declared items still pending when the worker was woken late, else the job it named, else nothing in particular. */
+function waitedOn(note: WorkingNote): string | null {
+  return note.woke?.on ?? note.waitingOn ?? null;
+}
+
+/** The note without the marks a pass recomputes: whether it waits, and whether it is stalled and why. */
+function unmarked({ waiting: _waiting, stalled: _stalled, stallReason: _why, ...rest }: WorkingNote): WorkingNote {
+  return rest;
+}
+
 /** The items of a wait that are not yet over, by the verdict's own list of the ones that are: what a late prompt says is still pending. PURE. */
 const pendingOf = (waits: readonly Wait[], ended: readonly Wait[]): string => waits.filter((wait) => !ended.some((over) => waitKey(over) === waitKey(wait))).map(subjectOf).join("; ");
-
-/** The first prompt a declared wait earns, from what was last read of it: its end (every item finished, or one failed), its deadline passing with items still pending, or null while it is still waiting. PURE. */
-function firstWake(note: WorkingNote, now: number, judged: Judged | null): Pick<WorkingNote, "woke" | "ended"> | null {
-  if (judged === null) return null;
-  const { verdict } = judged;
-  if (verdict.outcome !== "pending") return { woke: { at: now, why: verdict.outcome }, ended: verdict.ended };
-  const deadline = deadlineOf(note);
-  // A reading taken before the deadline says nothing of what is pending at it: the next poll's is waited for.
-  return now >= deadline && judged.readAt >= deadline ? { woke: { at: now, why: "late", on: pendingOf(note.waits ?? [], verdict.ended) } } : null;
-}
 
 /**
  * The note of an idle run that declared its wait (A11-245), at `now`, given the latest judged reading of it (null when none has been read). A wait whose items are over, or past its deadline with items pending, earns
@@ -84,6 +74,16 @@ export function declaredMark(note: WorkingNote, now: number, stallMs: number, ju
   const wake = firstWake(rest, now, judged);
   if (wake !== null) return { ...rest, ...wake, idleSince: now };
   return { ...rest, waiting: true, waitText: judged?.text ?? rest.waitText ?? pendingText(rest.waits ?? []) };
+}
+
+/** The first prompt a declared wait earns, from what was last read of it: its end (every item finished, or one failed), its deadline passing with items still pending, or null while it is still waiting. PURE. */
+function firstWake(note: WorkingNote, now: number, judged: Judged | null): Pick<WorkingNote, "woke" | "ended"> | null {
+  if (judged === null) return null;
+  const { verdict } = judged;
+  if (verdict.outcome !== "pending") return { woke: { at: now, why: verdict.outcome }, ended: verdict.ended };
+  const deadline = deadlineOf(note);
+  // A reading taken before the deadline says nothing of what is pending at it: the next poll's is waited for.
+  return now >= deadline && judged.readAt >= deadline ? { woke: { at: now, why: "late", on: pendingOf(note.waits ?? [], verdict.ended) } } : null;
 }
 
 /** A repeat note before its first reading is waiting; once read, it is stalled for re-declaring what had ended, or, if that is not over, the ordinary wait it is. PURE. */

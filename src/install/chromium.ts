@@ -45,14 +45,6 @@ const BINARY_NAMES = ["chrome", "chrome-headless-shell", "Google Chrome for Test
 /** How deep the browser's folder is searched for its binary. Playwright's layout is two folders down on Linux, and four inside an app bundle on macOS. */
 const SEARCH_DEPTH = 4;
 
-/** The shared libraries `ldd` says a binary lacks: each line that ends `=> not found`, by the library's name. PURE. */
-export function missingLibraries(ldd: string): string[] {
-  return ldd.split("\n").flatMap((line) => {
-    const match = /^\s*(\S+)\s+=>\s+not found/.exec(line);
-    return match === null ? [] : [match[1]];
-  });
-}
-
 /** Whether a build starts: its binary is here and it lacks no library. PURE. */
 export const buildStarts = (report: BuildReport): boolean => report.binary !== null && report.missing.length === 0;
 
@@ -85,6 +77,50 @@ export type ChromiumProbe = Readonly<{
   browsersJson: () => string | null;
 }>;
 
+/** The check on this machine, for doctor and onboard and for `ticket:capture`, which refuses when a build is missing. */
+export function chromiumReport(env: Env = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): ChromiumReport {
+  return checkBuilds(defaultChromiumProbe(env, home, platform));
+}
+
+/** The real probe: the browsers folder on this machine, and `ldd` on Linux. Nothing is started. */
+export function defaultChromiumProbe(env: Env, home: string, platform: NodeJS.Platform): ChromiumProbe {
+  const root = browsersPath(env, home, platform);
+  return {
+    binary: (build, revision) => findBinary(join(root, `${build.replaceAll("-", "_")}-${revision}`), BINARY_NAMES),
+    ldd: (binary) => {
+      if (platform !== "linux") return null;
+      const result = spawnSync("ldd", [binary], { encoding: "utf8" });
+      if (result.error !== undefined) throw result.error;
+      return `${result.stdout}${result.stderr}`;
+    },
+    browsersJson: () => {
+      const path = join(dirname(PLAYWRIGHT_CLI), "browsers.json");
+      return existsSync(path) ? readFileSync(path, "utf8") : null;
+    },
+  };
+}
+
+/** Where Playwright keeps its browsers: `PLAYWRIGHT_BROWSERS_PATH` when it names a folder, else its default for the platform. PURE. */
+export function browsersPath(env: Env, home: string, platform: NodeJS.Platform): string {
+  const named = env.PLAYWRIGHT_BROWSERS_PATH;
+  if (named !== undefined && named !== "" && named !== "0") return named;
+  return platform === "darwin" ? join(home, "Library", "Caches", "ms-playwright") : join(home, ".cache", "ms-playwright");
+}
+
+/** The first file named as one of `names` under `dir`, searched `depth` folders down, or null. Reads the disk. */
+function findBinary(dir: string, names: readonly string[], depth = SEARCH_DEPTH): string | null {
+  if (!existsSync(dir)) return null;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isFile() && names.includes(entry.name)) return path;
+    if (entry.isDirectory() && depth > 0) {
+      const found = findBinary(path, names, depth - 1);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
 /** Each build's report from the probe. PURE over the probe. */
 export function checkBuilds(probe: ChromiumProbe): ChromiumReport {
   const json = probe.browsersJson();
@@ -111,46 +147,10 @@ export function browserRevisions(json: string): Partial<Record<Build, string>> {
   return Object.fromEntries(browsers.filter(({ name }) => (BUILDS as readonly string[]).includes(name)).map(({ name, revision }) => [name, revision]));
 }
 
-/** Where Playwright keeps its browsers: `PLAYWRIGHT_BROWSERS_PATH` when it names a folder, else its default for the platform. PURE. */
-export function browsersPath(env: Env, home: string, platform: NodeJS.Platform): string {
-  const named = env.PLAYWRIGHT_BROWSERS_PATH;
-  if (named !== undefined && named !== "" && named !== "0") return named;
-  return platform === "darwin" ? join(home, "Library", "Caches", "ms-playwright") : join(home, ".cache", "ms-playwright");
-}
-
-/** The first file named as one of `names` under `dir`, searched `depth` folders down, or null. Reads the disk. */
-function findBinary(dir: string, names: readonly string[], depth = SEARCH_DEPTH): string | null {
-  if (!existsSync(dir)) return null;
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isFile() && names.includes(entry.name)) return path;
-    if (entry.isDirectory() && depth > 0) {
-      const found = findBinary(path, names, depth - 1);
-      if (found !== null) return found;
-    }
-  }
-  return null;
-}
-
-/** The real probe: the browsers folder on this machine, and `ldd` on Linux. Nothing is started. */
-export function defaultChromiumProbe(env: Env, home: string, platform: NodeJS.Platform): ChromiumProbe {
-  const root = browsersPath(env, home, platform);
-  return {
-    binary: (build, revision) => findBinary(join(root, `${build.replaceAll("-", "_")}-${revision}`), BINARY_NAMES),
-    ldd: (binary) => {
-      if (platform !== "linux") return null;
-      const result = spawnSync("ldd", [binary], { encoding: "utf8" });
-      if (result.error !== undefined) throw result.error;
-      return `${result.stdout}${result.stderr}`;
-    },
-    browsersJson: () => {
-      const path = join(dirname(PLAYWRIGHT_CLI), "browsers.json");
-      return existsSync(path) ? readFileSync(path, "utf8") : null;
-    },
-  };
-}
-
-/** The check on this machine, for doctor and onboard and for `ticket:capture`, which refuses when a build is missing. */
-export function chromiumReport(env: Env = process.env, home: string = homedir(), platform: NodeJS.Platform = process.platform): ChromiumReport {
-  return checkBuilds(defaultChromiumProbe(env, home, platform));
+/** The shared libraries `ldd` says a binary lacks: each line that ends `=> not found`, by the library's name. PURE. */
+export function missingLibraries(ldd: string): string[] {
+  return ldd.split("\n").flatMap((line) => {
+    const match = /^\s*(\S+)\s+=>\s+not found/.exec(line);
+    return match === null ? [] : [match[1]];
+  });
 }

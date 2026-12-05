@@ -58,14 +58,6 @@ const gh = (readingFor: GhRun): GhRun => readingFor;
 /** Every probe asked of the code host since a test last emptied this, across the hosts it installed: the path and the tag held. */
 const asked: { path: string; etag: string | undefined }[] = [];
 
-/** Installs the test's fake code host answering 200 with the reading `readingFor` names for each path of `repos` (and refusing the probes of any other repository). */
-function answering(readingFor: GhRun, repos: string[]): void {
-  const { readouts } = hostOfTest().rowsWorld.tail;
-  readouts.probeAsks = asked;
-  readouts.probes.clear();
-  for (const repo of repos) for (const path of probePaths(repo)) readouts.probes.set(path, { status: 200, etag: `"${readingFor(path).tag}"`, facts: readingFor(path).facts });
-  substituteCodeHost(hostOfTest());
-}
 /** `steady`, but the probe at `path` answers `reading` instead. */
 const instead = (path: string, reading: Reading): GhRun => gh((p) => (p === path ? reading : steadyReading(p)));
 const steady = gh(steadyReading);
@@ -110,6 +102,14 @@ function baselined(repos: string[] = [REPO]) {
   answering(steady, repos);
   refreshTickSnapshot({ repos, homeRepo: REPO, configDir: dir, nowMs: T0, events: healthy() });
   return dir;
+}
+/** Installs the test's fake code host answering 200 with the reading `readingFor` names for each path of `repos` (and refusing the probes of any other repository). */
+function answering(readingFor: GhRun, repos: string[]): void {
+  const { readouts } = hostOfTest().rowsWorld.tail;
+  readouts.probeAsks = asked;
+  readouts.probes.clear();
+  for (const repo of repos) for (const path of probePaths(repo)) readouts.probes.set(path, { status: 200, etag: `"${readingFor(path).tag}"`, facts: readingFor(path).facts });
+  substituteCodeHost(hostOfTest());
 }
 type Filer = { fileDrift: (drifts: readonly Drift[]) => boolean };
 const reconcileAll = (dir: string, repos: string[], run: GhRun, at: number, f: Filer, changed: string[] = []) => {

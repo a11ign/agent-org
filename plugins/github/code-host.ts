@@ -54,52 +54,6 @@ const notYet = (operation: string, ref: ChangeRef): never => {
   throw new Error(`the GitHub plugin does not ${operation} yet (${ref.id})`);
 };
 
-/** A change's address as the port spells it, `owner/name#number`. */
-function pullOf(ref: ChangeRef): { repo: string; number: string } {
-  const at = ref.id.lastIndexOf("#");
-  if (at <= 0 || at === ref.id.length - 1) throw new Error(`a change of the GitHub plugin is addressed owner/name#number, not ${ref.id}`);
-  return { repo: ref.id.slice(0, at), number: ref.id.slice(at + 1) };
-}
-
-/**
- * The runners row mode's operations use when their caller hands none, and the work gate's executor's process. The first two let `gh`'s stderr through to this process's own, as `execFileSync` did for the callers that moved; the queue's takes the git
- * variables a hook sets off the environment of each call (the dispatcher is started from a worktree), the ones that are set when the call is made.
- */
-function rowsRunners(deps: PluginDeps): RowsRunners {
-  const echo = deps.log;
-  return {
-    own: ghRunner(deps, {}, { echo }),
-    queue: ghRunner(deps, {}, { echo, withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) }),
-    within: (timeoutMs, options) => ghRunner(deps, {}, { echo, timeoutMs, ...(options?.withoutGitEnv ? { withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) } : {}) }),
-    gate: (options) => gateRunner(deps, options),
-    together: (request) => runGhTogether(deps, request),
-    with: (request) => runnerWith(deps, request),
-    withAsync: (request) => asyncRunnerWith(deps, request),
-    withAnswer: (request) => answeringRunnerWith(deps, request),
-  };
-}
-
-/** The two ways a write is run: it drops what was read of the `repositories` it touched, however it ended, so the next read of them is a fresh one. `writingAsync` is for a write that answers a promise (A11-282). */
-function invalidatingWrites(snapshots: Pick<ReturnType<typeof createPullSnapshots>, "invalidate">) {
-  const drop = (repositories: readonly string[]): void => { for (const repository of repositories) snapshots.invalidate(repository); };
-  return {
-    writing: <T>(repositories: readonly string[], write: () => T): T => {
-      try {
-        return write();
-      } finally {
-        drop(repositories);
-      }
-    },
-    writingAsync: async <T>(repositories: readonly string[], write: () => Promise<T>): Promise<T> => {
-      try {
-        return await write();
-      } finally {
-        drop(repositories);
-      }
-    },
-  };
-}
-
 /**
  * The GitHub code host, reading and moving pull requests through the plugin's `gh`. `settle` is how `armMerge` waits for a pull request that may have settled (a test gives none to wait for).
  * EVERY OPERATION THE INSTANCE'S LOOP MAKES RUNS THROUGH `deps.execAsync` (the reads of its sweeps, A11-356, contract 2.0; the operations it makes on an event, A11-395, contract 4.0), so the loop goes on while GitHub answers, but `armMerge`, which nothing on the loop calls; `now` is the clock the shared answers are kept by.
@@ -174,4 +128,50 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     repositories: createRepositories(deps),
     rows: createRows(deps.rows, rowsRunners(deps)),
   };
+}
+
+/** The two ways a write is run: it drops what was read of the `repositories` it touched, however it ended, so the next read of them is a fresh one. `writingAsync` is for a write that answers a promise (A11-282). */
+function invalidatingWrites(snapshots: Pick<ReturnType<typeof createPullSnapshots>, "invalidate">) {
+  const drop = (repositories: readonly string[]): void => { for (const repository of repositories) snapshots.invalidate(repository); };
+  return {
+    writing: <T>(repositories: readonly string[], write: () => T): T => {
+      try {
+        return write();
+      } finally {
+        drop(repositories);
+      }
+    },
+    writingAsync: async <T>(repositories: readonly string[], write: () => Promise<T>): Promise<T> => {
+      try {
+        return await write();
+      } finally {
+        drop(repositories);
+      }
+    },
+  };
+}
+
+/**
+ * The runners row mode's operations use when their caller hands none, and the work gate's executor's process. The first two let `gh`'s stderr through to this process's own, as `execFileSync` did for the callers that moved; the queue's takes the git
+ * variables a hook sets off the environment of each call (the dispatcher is started from a worktree), the ones that are set when the call is made.
+ */
+function rowsRunners(deps: PluginDeps): RowsRunners {
+  const echo = deps.log;
+  return {
+    own: ghRunner(deps, {}, { echo }),
+    queue: ghRunner(deps, {}, { echo, withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) }),
+    within: (timeoutMs, options) => ghRunner(deps, {}, { echo, timeoutMs, ...(options?.withoutGitEnv ? { withoutEnv: () => Object.keys(deps.env).filter((name) => name.startsWith("GIT_")) } : {}) }),
+    gate: (options) => gateRunner(deps, options),
+    together: (request) => runGhTogether(deps, request),
+    with: (request) => runnerWith(deps, request),
+    withAsync: (request) => asyncRunnerWith(deps, request),
+    withAnswer: (request) => answeringRunnerWith(deps, request),
+  };
+}
+
+/** A change's address as the port spells it, `owner/name#number`. */
+function pullOf(ref: ChangeRef): { repo: string; number: string } {
+  const at = ref.id.lastIndexOf("#");
+  if (at <= 0 || at === ref.id.length - 1) throw new Error(`a change of the GitHub plugin is addressed owner/name#number, not ${ref.id}`);
+  return { repo: ref.id.slice(0, at), number: ref.id.slice(at + 1) };
 }

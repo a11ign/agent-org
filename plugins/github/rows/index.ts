@@ -59,22 +59,6 @@ import { queueRowsOf } from "./queue-rows.ts";
 import { readoutsRowsOf } from "./readouts-rows.ts";
 import { plumbingRowsOf } from "./plumbing-rows.ts";
 
-/** The values of the rows, and the operations that read the project's declaration: what core hands over as `helpers`, asked when an operation needs it. */
-function projectRows(helpers: () => RowsHelpers): Pick<CodeHostRows, "acts" | "tracker" | "sincePageSize" | "projectItemsPage" | "openItemsQuery" | "corePoolProbe" | "ticketAdapter" | "boardFiledRow" | "isIssueOnBoard" | "boardItemOf"> {
-  return {
-    acts: "through-run",
-    tracker: TRACKER,
-    sincePageSize: SINCE_PAGE_SIZE,
-    projectItemsPage: PROJECT_ITEMS_PAGE,
-    openItemsQuery: OPEN_ITEMS_QUERY,
-    corePoolProbe: CORE_POOL_PROBE,
-    ticketAdapter: (options) => githubTicketAdapter(options, helpers()),
-    boardFiledRow: (request) => boardFiledRow(request, helpers().homeTracker()),
-    isIssueOnBoard: (issueNumber, { read, tracker }) => isIssueOnBoard(issueNumber, { read, tracker: tracker ?? helpers().homeTracker() }),
-    boardItemOf,
-  };
-}
-
 /** The reads and writes of pull requests, checks, comments, incidents and the merge queue, which read nothing of core's. */
 const pullRequestRows = {
   latestApprovals, keyedCommentsOf, postRowComment, createRow, editComment, reviewsOf, mergedWindowOf, openPullFieldsOf, briefChairmanOnPull,
@@ -83,20 +67,6 @@ const pullRequestRows = {
   ensureTriageLabel, pullRequestFieldsOf, queueEntriesOf, mergeGroupRunCountOf, jobLogOf, closedIncidentsOf, createIncident, closeIncident,
   isRowsByLabelRead, forgetRefusedReads, isSinceRead, parsePage, sincePageArgs, asListJson,
 };
-
-/** The reads of rows by label and of windows of rows, which read GitHub's rate-limit answers and the claim label, and throw core's error for a window too long. */
-function listRows(helpers: () => RowsHelpers): Pick<CodeHostRows, "readUnlessRefused" | "readRowsByLabel" | "readClaimedRows" | "foldPage" | "readRowsSince" | "readRowsSinceAsync" | "readMergedPullRequests"> {
-  const sincing = () => ({ pool: helpers().pool, WindowCutShort: helpers().WindowCutShort });
-  return {
-    readUnlessRefused: (request) => readUnlessRefused({ ...request, pool: helpers().pool }),
-    readRowsByLabel: (ask) => readRowsByLabel(ask, helpers().pool),
-    readClaimedRows: (request) => readClaimedRows(request, { pool: helpers().pool, claimLabel: helpers().claimLabel }),
-    foldPage: (request) => foldPage(request, helpers().WindowCutShort),
-    readRowsSince: (request) => readRowsSince(request, sincing()),
-    readRowsSinceAsync: (request) => readRowsSinceAsync(request, sincing()),
-    readMergedPullRequests: (request) => readMergedPullRequests(request, sincing()),
-  };
-}
 
 /**
  * The runners the plugin gives an operation whose caller hands none: `own` runs `gh` as the process's account, and `queue` runs it with the git environment variables a hook sets taken off (the merge queue's
@@ -126,6 +96,71 @@ const NO_BATCH = (): never => {
 };
 
 
+/** The reads and writes of the work gate (contract 1.9), which read nothing of core's: each takes the `run` the gate hands it. */
+const gateRows = {
+  unlabeledEventsOf, labeledEventTimesOf, newestLabellerOf, commentActivityOf, rowTimelineOf, waitRefOf, incidentItemOf, rowBodyOf, rowStateAndNewestComment, rowForPromotion, issueEventsPage, closedPullsPage, tagExistsOn, newestCommentsOf,
+  commentOnRow, commentBodiesOfRow, addLabelToRow, removeLabelFromRow, setRowBody, ensureLabel, fileLabelledRow, addLabelToRowByApi, markPullReady, addRowToProject, setProjectStatus,
+  readRequiredContexts, mainTipOf, pullsOfBranch, newestMergedPulls, openPullListArgs, pullFileNamesOf, commitShasOf, compareDiffOf, failingCheckNamesAt, checkRunSummariesAt, mergeGroupRunsOf, jobsOfMergeGroupRun, actionsJobOf, openRowsOf, labelNamesWithPrefix, closedClaimedRowsOf,
+};
+
+/** The GitHub code host's `rows`. `helpers` is what core owns of row mode, asked when an operation needs it; `runners` are the plugin's own, for the operations whose caller hands none. */
+export function createRows(helpers: () => RowsHelpers, runners: RowsRunners = NO_RUNNERS): CodeHostRows {
+  return { ...projectRows(helpers), ...pullRequestRows, ...listRows(helpers), ...movedCallers(helpers, runners), ...gateRows, ...gateRowsOf(helpers, runners), ...wakeRows, ...wakeRunnersOf(runners), ...claimRows, ...filingRows, ...rulesRows, ...miscRowsOf(runners.own), ...policyRunners(runners), ...messagingRows, ...traceRows, ...healthRows, ...doraRows, ...boardRows, ...pullworkRowsOf(runners, helpers), ...auditRowsOf(runners, helpers), ...closingRowsOf(runners, helpers), ...classesRowsOf(runners, helpers), ...queueRowsOf(runners, helpers), ...readoutsRowsOf(runners, helpers), ...plumbingRowsOf(runners, helpers) };
+}
+
+/** The runners for a caller that keeps its own policy, and the operations that start a program of their own (contract 1.11). Absent, a runner is refused as the others are. */
+function policyRunners(runners: RowsRunners): Pick<CodeHostRows, "command" | "runnerWith" | "asyncRunnerWith" | "commentOnRowByInput" | "conditionalGetOf"> {
+  const refuse = (): never => { throw new Error("this code host's rows were built with no runner of their own, so a runner with a policy cannot be made"); };
+  const answering = (request?: RunnerRequest): AnsweringRun => (runners.withAnswer ?? refuse)(request ?? {});
+  return {
+    command: "gh",
+    runnerWith: (request) => (runners.with ?? refuse)(request ?? {}),
+    asyncRunnerWith: (request) => (runners.withAsync ?? refuse)(request ?? {}),
+    commentOnRowByInput: ({ repo, number, body, timeoutMs }) => commentOnRowByInput({ repo, number, body, run: answering({ timeoutMs, echo: false }) }),
+    conditionalGetOf: ({ path, etag, maxBuffer }) => conditionalGetOf({ path, etag, run: answering({ maxBuffer, echo: false }) }),
+  };
+}
+
+/** The gate's operations that read the tick's refusal memory (which reads GitHub's rate-limit answers, core's) and the gate's executor's process. */
+function gateRowsOf(helpers: () => RowsHelpers, { gate, together }: RowsRunners): Pick<CodeHostRows, "gateRun" | "runTogether" | "recentlyClosedRowsOf" | "closedRowsCarryingLabels"> {
+  return {
+    gateRun: gate ?? (() => NO_RUNNER),
+    runTogether: together ?? NO_BATCH,
+    recentlyClosedRowsOf: (request) => recentlyClosedRowsOf(request, helpers().pool),
+    closedRowsCarryingLabels: (request) => closedRowsCarryingLabels(request, helpers().pool),
+  };
+}
+
+/** The values of the rows, and the operations that read the project's declaration: what core hands over as `helpers`, asked when an operation needs it. */
+function projectRows(helpers: () => RowsHelpers): Pick<CodeHostRows, "acts" | "tracker" | "sincePageSize" | "projectItemsPage" | "openItemsQuery" | "corePoolProbe" | "ticketAdapter" | "boardFiledRow" | "isIssueOnBoard" | "boardItemOf"> {
+  return {
+    acts: "through-run",
+    tracker: TRACKER,
+    sincePageSize: SINCE_PAGE_SIZE,
+    projectItemsPage: PROJECT_ITEMS_PAGE,
+    openItemsQuery: OPEN_ITEMS_QUERY,
+    corePoolProbe: CORE_POOL_PROBE,
+    ticketAdapter: (options) => githubTicketAdapter(options, helpers()),
+    boardFiledRow: (request) => boardFiledRow(request, helpers().homeTracker()),
+    isIssueOnBoard: (issueNumber, { read, tracker }) => isIssueOnBoard(issueNumber, { read, tracker: tracker ?? helpers().homeTracker() }),
+    boardItemOf,
+  };
+}
+
+/** The reads of rows by label and of windows of rows, which read GitHub's rate-limit answers and the claim label, and throw core's error for a window too long. */
+function listRows(helpers: () => RowsHelpers): Pick<CodeHostRows, "readUnlessRefused" | "readRowsByLabel" | "readClaimedRows" | "foldPage" | "readRowsSince" | "readRowsSinceAsync" | "readMergedPullRequests"> {
+  const sincing = () => ({ pool: helpers().pool, WindowCutShort: helpers().WindowCutShort });
+  return {
+    readUnlessRefused: (request) => readUnlessRefused({ ...request, pool: helpers().pool }),
+    readRowsByLabel: (ask) => readRowsByLabel(ask, helpers().pool),
+    readClaimedRows: (request) => readClaimedRows(request, { pool: helpers().pool, claimLabel: helpers().claimLabel }),
+    foldPage: (request) => foldPage(request, helpers().WindowCutShort),
+    readRowsSince: (request) => readRowsSince(request, sincing()),
+    readRowsSinceAsync: (request) => readRowsSinceAsync(request, sincing()),
+    readMergedPullRequests: (request) => readMergedPullRequests(request, sincing()),
+  };
+}
+
 /** The operations a moved caller reaches without a `run` of its own, and the 1.7 ones among them that took one. */
 function movedCallers(helpers: () => RowsHelpers, { own, queue }: RowsRunners): Omit<CodeHostRows, keyof ReturnType<typeof projectRows> | keyof typeof pullRequestRows | keyof ReturnType<typeof listRows> | keyof typeof gateRows | keyof typeof wakeRows | keyof typeof claimRows | keyof typeof filingRows | keyof typeof rulesRows | keyof ReturnType<typeof miscRowsOf> | keyof ReturnType<typeof policyRunners> | keyof typeof messagingRows | keyof typeof traceRows | keyof typeof healthRows | keyof typeof doraRows | keyof typeof boardRows | keyof ReturnType<typeof pullworkRowsOf> | keyof ReturnType<typeof auditRowsOf> | keyof ReturnType<typeof closingRowsOf> | keyof ReturnType<typeof classesRowsOf> | keyof ReturnType<typeof queueRowsOf> | keyof ReturnType<typeof readoutsRowsOf> | keyof ReturnType<typeof plumbingRowsOf> | "gateRun" | "runTogether" | "ownRunWithin" | "recentlyClosedRowsOf" | "closedRowsCarryingLabels"> {
   return {
@@ -146,39 +181,4 @@ function movedCallers(helpers: () => RowsHelpers, { own, queue }: RowsRunners): 
     approvalFactsOf: (pull, run = own) => approvalFactsOf(pull, run), readDisarmSeat: withOwnRun(readDisarmSeat, own), disableAutoMergeOf: withOwnRun(disableAutoMergeOf, own), readyPullRequest: withOwnRun(readyPullRequest, own),
     dequeuePullRequestOf: withOwnRun(dequeuePullRequestOf, own), testsFirstReadsOf: (request, run = own) => testsFirstReadsOf(request, run),
   };
-}
-
-/** The reads and writes of the work gate (contract 1.9), which read nothing of core's: each takes the `run` the gate hands it. */
-const gateRows = {
-  unlabeledEventsOf, labeledEventTimesOf, newestLabellerOf, commentActivityOf, rowTimelineOf, waitRefOf, incidentItemOf, rowBodyOf, rowStateAndNewestComment, rowForPromotion, issueEventsPage, closedPullsPage, tagExistsOn, newestCommentsOf,
-  commentOnRow, commentBodiesOfRow, addLabelToRow, removeLabelFromRow, setRowBody, ensureLabel, fileLabelledRow, addLabelToRowByApi, markPullReady, addRowToProject, setProjectStatus,
-  readRequiredContexts, mainTipOf, pullsOfBranch, newestMergedPulls, openPullListArgs, pullFileNamesOf, commitShasOf, compareDiffOf, failingCheckNamesAt, checkRunSummariesAt, mergeGroupRunsOf, jobsOfMergeGroupRun, actionsJobOf, openRowsOf, labelNamesWithPrefix, closedClaimedRowsOf,
-};
-
-/** The gate's operations that read the tick's refusal memory (which reads GitHub's rate-limit answers, core's) and the gate's executor's process. */
-function gateRowsOf(helpers: () => RowsHelpers, { gate, together }: RowsRunners): Pick<CodeHostRows, "gateRun" | "runTogether" | "recentlyClosedRowsOf" | "closedRowsCarryingLabels"> {
-  return {
-    gateRun: gate ?? (() => NO_RUNNER),
-    runTogether: together ?? NO_BATCH,
-    recentlyClosedRowsOf: (request) => recentlyClosedRowsOf(request, helpers().pool),
-    closedRowsCarryingLabels: (request) => closedRowsCarryingLabels(request, helpers().pool),
-  };
-}
-
-/** The runners for a caller that keeps its own policy, and the operations that start a program of their own (contract 1.11). Absent, a runner is refused as the others are. */
-function policyRunners(runners: RowsRunners): Pick<CodeHostRows, "command" | "runnerWith" | "asyncRunnerWith" | "commentOnRowByInput" | "conditionalGetOf"> {
-  const refuse = (): never => { throw new Error("this code host's rows were built with no runner of their own, so a runner with a policy cannot be made"); };
-  const answering = (request?: RunnerRequest): AnsweringRun => (runners.withAnswer ?? refuse)(request ?? {});
-  return {
-    command: "gh",
-    runnerWith: (request) => (runners.with ?? refuse)(request ?? {}),
-    asyncRunnerWith: (request) => (runners.withAsync ?? refuse)(request ?? {}),
-    commentOnRowByInput: ({ repo, number, body, timeoutMs }) => commentOnRowByInput({ repo, number, body, run: answering({ timeoutMs, echo: false }) }),
-    conditionalGetOf: ({ path, etag, maxBuffer }) => conditionalGetOf({ path, etag, run: answering({ maxBuffer, echo: false }) }),
-  };
-}
-
-/** The GitHub code host's `rows`. `helpers` is what core owns of row mode, asked when an operation needs it; `runners` are the plugin's own, for the operations whose caller hands none. */
-export function createRows(helpers: () => RowsHelpers, runners: RowsRunners = NO_RUNNERS): CodeHostRows {
-  return { ...projectRows(helpers), ...pullRequestRows, ...listRows(helpers), ...movedCallers(helpers, runners), ...gateRows, ...gateRowsOf(helpers, runners), ...wakeRows, ...wakeRunnersOf(runners), ...claimRows, ...filingRows, ...rulesRows, ...miscRowsOf(runners.own), ...policyRunners(runners), ...messagingRows, ...traceRows, ...healthRows, ...doraRows, ...boardRows, ...pullworkRowsOf(runners, helpers), ...auditRowsOf(runners, helpers), ...closingRowsOf(runners, helpers), ...classesRowsOf(runners, helpers), ...queueRowsOf(runners, helpers), ...readoutsRowsOf(runners, helpers), ...plumbingRowsOf(runners, helpers) };
 }

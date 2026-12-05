@@ -12,17 +12,6 @@ export const gitIn = (cwd: string): (args: string[]) => string => (args) => exec
 const TOOL_SRC = fileURLToPath(new URL("..", import.meta.url));
 
 /**
- * THE VERSION THE TOOL IS RUNNING: the newest release tag pointing at HEAD, or `null` when HEAD is no release. This is the producer #928's readings and the
- * liaison's "what's going on?" (a11ign/a11ign#3420) call; `git describe --tags --exact-match` names ONE tag when several point at HEAD, and this names the
- * newest release among them.
- * @param [run] git, in the directory whose version is asked (this tool's own when left to default)
- * @returns `vX.Y.Z`
- */
-export function liveToolVersion(run: (args: string[]) => string = gitIn(TOOL_SRC)): string | null {
-  return run(["tag", "--points-at", "HEAD"]).split("\n").filter(isReleaseTag).toSorted(compareReleaseTags).at(-1) ?? null;
-}
-
-/**
  * The line a tick prints FIRST, so a journal read says which version made each decision: `agent-org vX.Y.Z`. A checkout at no release says so and
  * names its commit, and one whose version cannot be read says that; it never throws, because a tick must not fail on the line that reports on it.
  */
@@ -33,4 +22,15 @@ export function toolVersionLine(run: (args: string[]) => string = gitIn(TOOL_SRC
   } catch (err) {
     return `agent-org (version unreadable: ${String((err as Error | null | undefined)?.message ?? err).split("\n")[0]})`;
   }
+}
+
+/**
+ * THE VERSION THE TOOL IS RUNNING: the newest release tag pointing at HEAD, or `null` when HEAD is no release. This is the producer #928's readings and the
+ * liaison's "what's going on?" (a11ign/a11ign#3420) call; `git describe --tags --exact-match` names ONE tag when several point at HEAD, and this names the
+ * newest release among them.
+ * @param [run] git, in the directory whose version is asked (this tool's own when left to default)
+ * @returns `vX.Y.Z`
+ */
+export function liveToolVersion(run: (args: string[]) => string = gitIn(TOOL_SRC)): string | null {
+  return run(["tag", "--points-at", "HEAD"]).split("\n").filter(isReleaseTag).toSorted(compareReleaseTags).at(-1) ?? null;
 }

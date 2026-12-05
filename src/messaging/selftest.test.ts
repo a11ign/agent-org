@@ -37,6 +37,32 @@ const entries = (path: string): Record<string, any>[] => (existsSync(path) ? rea
 const handoffId = (/** @type {string} */ session: string, /** @type {string} */ prompt: string) => `handoff/${session}/${createHash("sha256").update(prompt).digest("hex").slice(0, 8)}`;
 const attributed = (/** @type {string} */ text: string, /** @type {string | null} */ sender: string | null) => `Sent to you by \`${sender}\`:\n\n${text}`;
 
+/** The queue as the tick leaves it once a seat has taken an entry: the entry is gone. @param {string} path @param {string} id */
+function take(path: string, id: string) {
+  writeFileSync(path, entries(path).filter((entry) => entry.id !== id).map((entry) => `${JSON.stringify(entry)}\n`).join(""));
+}
+
+/** A fresh harness built with `options`, the self-test sent through it, and the verdict once the seat has had its wait. */
+async function judgeHarness(options?: Parameters<typeof harness>[0]) {
+  const h = harness(options);
+  return judgeWaiting(await sendSelftest(h.deps), { now: h.now, sleep: h.sleep });
+}
+
+/** @param {{ roster?: { label: string, status: string }[] | null, port?: ReturnType<typeof fakePort>, recorder?: ReturnType<typeof createRecorder>, prefill?: Record<string, number> }} [options] */
+function harness({ roster = WORKING, port = fakePort(), recorder = createRecorder(), prefill = {} }: { roster?: { label: string; status: string; }[] | null; port?: ReturnType<typeof fakePort>; recorder?: ReturnType<typeof createRecorder>; prefill?: Record<string, number>; } = {}) {
+  nextDir += 1;
+  const home = join(scratch, `home-${nextDir}`);
+  const queuePath = join(home, "queue");
+  mkdirSync(home, { recursive: true });
+  for (const [session, count] of Object.entries(prefill)) fillQueue(queuePath, count, session);
+  port.port.defaultQueuePath = () => queuePath;
+  const clock = { at: START };
+  const now = () => clock.at;
+  const sleep = async (/** @type {number} */ ms: number) => { clock.at += ms; };
+  const deps = { home, now, queue: port.port, queuePath, agents: () => roster, recorder };
+  return { home, queuePath, clock, now, sleep, deps, port, recorder, ledgerLines: () => readLedgerLines(selftestPaths(home).ledger) };
+}
+
 /**
  * The fake queue port: `promptOrQueue` reduced to its branches (an idle seat is typed into, a seat that is not on the roster or whose inbox is full is refused, anything else is queued).
  * `lies` makes it print QUEUED and write nothing, which is the "queue says it held the message and holds nothing" case.
@@ -75,32 +101,6 @@ function fakePort({ lies = false }: { lies?: boolean; } = {}) {
 /** @param {string} path @param {number} count @param {string} session an inbox already holding `count` orders */
 function fillQueue(path: string, count: number, session: string) {
   for (let index = 0; index < count; index += 1) appendFileSync(path, `${JSON.stringify({ id: handoffId(session, `earlier ${index}`), session, prompt: `earlier ${index}`, queuedAt: START })}\n`);
-}
-
-/** The queue as the tick leaves it once a seat has taken an entry: the entry is gone. @param {string} path @param {string} id */
-function take(path: string, id: string) {
-  writeFileSync(path, entries(path).filter((entry) => entry.id !== id).map((entry) => `${JSON.stringify(entry)}\n`).join(""));
-}
-
-/** @param {{ roster?: { label: string, status: string }[] | null, port?: ReturnType<typeof fakePort>, recorder?: ReturnType<typeof createRecorder>, prefill?: Record<string, number> }} [options] */
-function harness({ roster = WORKING, port = fakePort(), recorder = createRecorder(), prefill = {} }: { roster?: { label: string; status: string; }[] | null; port?: ReturnType<typeof fakePort>; recorder?: ReturnType<typeof createRecorder>; prefill?: Record<string, number>; } = {}) {
-  nextDir += 1;
-  const home = join(scratch, `home-${nextDir}`);
-  const queuePath = join(home, "queue");
-  mkdirSync(home, { recursive: true });
-  for (const [session, count] of Object.entries(prefill)) fillQueue(queuePath, count, session);
-  port.port.defaultQueuePath = () => queuePath;
-  const clock = { at: START };
-  const now = () => clock.at;
-  const sleep = async (/** @type {number} */ ms: number) => { clock.at += ms; };
-  const deps = { home, now, queue: port.port, queuePath, agents: () => roster, recorder };
-  return { home, queuePath, clock, now, sleep, deps, port, recorder, ledgerLines: () => readLedgerLines(selftestPaths(home).ledger) };
-}
-
-/** A fresh harness built with `options`, the self-test sent through it, and the verdict once the seat has had its wait. */
-async function judgeHarness(options?: Parameters<typeof harness>[0]) {
-  const h = harness(options);
-  return judgeWaiting(await sendSelftest(h.deps), { now: h.now, sleep: h.sleep });
 }
 
 describe("done-when 1: a green path is read, from the ledger file", () => {
@@ -385,7 +385,6 @@ describe("the command", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // THE TICK STEP in `wake.ts`: it is the one place a report can reach `ceo`'s queue, because `src/messaging/` may not name the queue.
 // `wake.ts` reads the project's declaration at import, so it loads where `AGENT_ORG_HOST` finds one; elsewhere these cases are SKIPPED WITH THE REFUSAL AS THE REASON,
 // and the "wake.ts loaded" test says which of the two this run was (a skip that fires always is a check that never runs).
@@ -463,7 +462,6 @@ describe("a quiet tick starts no process and asks no model", () => {
   });
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------
 // THE ENTRY, RUN AS THE TICK STARTS IT (a11ign/a11ign#3701). `wake.ts`'s `checkChairmanPath` spawns this file as a process, and the cases above call `main` with an injected queue, which skips
 // `realQueue()`: the one call that does `import("../wake.ts")`, and `wake.ts` imports `selftest.ts`. When the entry held a top-level `await` that import closed a cycle on a module still waiting on
 // its own `await`, so Node drained the loop and exited 13 every time a run was due. NOTHING HERE QUEUES AN ORDER: the state file says a run is already waiting, so the tick goes straight to

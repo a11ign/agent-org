@@ -68,6 +68,19 @@ const roots: string[] = [];
 afterEach(() => forgetActivation());
 after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); }); // the private-tmp guard fails a file that leaves a fixture behind
 
+const validIssues = () => ({ [NAMED_ON]: issue(NAMED_ON, { body: `Pilot rows.\nPilot-rows: ${EVEN_ROW}, 4302\n` }), [EVEN_ROW]: issue(EVEN_ROW) });
+const options = (over = {}) => ({ row: EVEN_ROW, namedOn: NAMED_ON, caps: CAPS, dryRun: false, ...over });
+const play = (subtype: string, accept: "pass" | "fail", exit = 0) => { process.env.FAKE_SUBTYPE = subtype; process.env.FAKE_ACCEPT = accept; process.env.FAKE_EXIT = String(exit); };
+const refusedWith = (got: any) => ("refused" in got ? got.refused.refusal : null);
+/** A fixture of the row whose fake claude succeeds, after the one headless run it makes: `launch` is that run's launch. */
+async function succeededRun() {
+  const f = fixture(validIssues());
+  play("success", "pass");
+  await runPilot(options(), f.deps);
+  const [launch] = f.launches();
+  return { f, launch };
+}
+
 function fixture(issues: Record<number, ReturnType<typeof issue>>) {
   const root = mkdtempSync(join(tmpdir(), "headless-pilot-test-"));
   roots.push(root);
@@ -107,19 +120,6 @@ function fixture(issues: Record<number, ReturnType<typeof issue>>) {
   process.env.CLAUDE_CONFIG_DIR = deps.configDir;
   const launches = () => (existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
   return { root, deps, ghStub, ghCalls, snapshotAsks, gitCalls, launches, worktree: join(deps.scratch, `wt-${EVEN_ROW}`) };
-}
-
-const validIssues = () => ({ [NAMED_ON]: issue(NAMED_ON, { body: `Pilot rows.\nPilot-rows: ${EVEN_ROW}, 4302\n` }), [EVEN_ROW]: issue(EVEN_ROW) });
-const options = (over = {}) => ({ row: EVEN_ROW, namedOn: NAMED_ON, caps: CAPS, dryRun: false, ...over });
-const play = (subtype: string, accept: "pass" | "fail", exit = 0) => { process.env.FAKE_SUBTYPE = subtype; process.env.FAKE_ACCEPT = accept; process.env.FAKE_EXIT = String(exit); };
-const refusedWith = (got: any) => ("refused" in got ? got.refused.refusal : null);
-/** A fixture of the row whose fake claude succeeds, after the one headless run it makes: `launch` is that run's launch. */
-async function succeededRun() {
-  const f = fixture(validIssues());
-  play("success", "pass");
-  await runPilot(options(), f.deps);
-  const [launch] = f.launches();
-  return { f, launch };
 }
 
 test("the arguments claude is launched with EQUAL agentArgs(profile, { headless }) for the per-row engineer profile, with the given caps", async () => {

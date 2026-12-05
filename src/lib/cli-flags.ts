@@ -38,32 +38,6 @@ import { pathToFileURL } from "node:url";
 const NEAR = 4;
 
 /**
- * Levenshtein, small and iterative — the inputs are flag names, never long strings.
- * @param {string} a @param {string} b @returns {number}
- */
-function distance(a: string, b: string): number {
-  let previous = Array.from({ length: b.length + 1 }, (_unused, index) => index);
-  for (let i = 1; i <= a.length; i += 1) {
-    const row = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
-    }
-    previous = row;
-  }
-  return previous[b.length];
-}
-
-/**
- * The flag name alone: `--shard=0/4` and `--shard` both name `--shard`.
- * @param {string} argument @returns {string}
- */
-export function nameOf(argument: string): string {
-  const equals = argument.indexOf("=");
-  return equals === -1 ? argument : argument.slice(0, equals);
-}
-
-/**
  * `--name=value`'s value, or `undefined` if `--name=` was never passed. audit §9's "argv parsing" row:
  * VALIDATION is owned here (`refuseUnknownFlags`), but 15+ files each hand-rolled this exact three-line
  * idiom for EXTRACTION, and one of them had already drifted from the rest.
@@ -85,48 +59,6 @@ export function flagValue(argv: readonly string[], name: string): string | undef
   const prefix = `--${name}=`;
   const hit = argv.find((a) => a.startsWith(prefix));
   return hit === undefined ? undefined : hit.slice(prefix.length);
-}
-
-/**
- * Which of `argv` are flags this command does not know. PURE, so it is testable without a process.
- *
- * A bare `--` is npm's separator and never a flag. Anything not starting with `-` is positional — a URL,
- * a worker address, a page path — and is not this guard's business.
- *
- * SINGLE-DASH FLAGS ARE INSPECTED TOO, AND THE OMISSION COST A 14-MINUTE FLEET OPERATION.
- *
- * This read `startsWith("--")`, on the reasoning that only long flags are ever this repo's own. But an
- * ANSIBLE-shaped argument is single-dash, and several of these commands wrap `ansible-playbook` — so
- * `npm run fleet:provision -- -e worker_edge_allow_downgrade=true` (control's script today) passed straight through the guard,
- * was never forwarded by the wrapper, and the whole fleet was provisioned WITHOUT the authorisation the
- * operator believed they had given. Measured 2026-09-05. The role then refused, correctly, with a message
- * telling the operator to pass the very flag they had just passed.
- *
- * That is precisely the defect this file exists to prevent — "an ignored flag runs the default and reports
- * success" — surviving inside its own remedy, because the remedy was written to match one flag SHAPE
- * rather than the idea of a flag. `-e` is not a URL and not a page path; nothing positional here begins
- * with a dash followed by a letter, which is what makes this safe to refuse rather than merely warn on.
- */
-/**
- * @param {string[]} argv @param {string[]} known @returns {string[]}
- */
-export function unknownFlags(argv: string[], known: string[]): string[] {
-  const accepted = new Set(known.map(nameOf));
-  return argv
-    .filter((argument) => argument !== "--" && (argument.startsWith("--") || /^-[A-Za-z]/.test(argument)))
-    .map(nameOf)
-    .filter((flag) => !accepted.has(flag));
-}
-
-/**
- * The closest known flag, when there is one close enough to be a likely typo rather than a guess.
- * @param {string} flag @param {string[]} known @returns {string | undefined}
- */
-export function didYouMean(flag: string, known: string[]): string | undefined {
-  const ranked = known.map(nameOf)
-    .map((candidate) => ({ candidate, gap: distance(flag, candidate) }))
-    .sort((left, right) => left.gap - right.gap);
-  return ranked[0] && ranked[0].gap <= NEAR ? ranked[0].candidate : undefined;
 }
 
 /**
@@ -216,4 +148,72 @@ export function refuseUnknownFlags(known: string[], { entry, argv = process.argv
     : `  It takes: ${accepted.join(" ")}`);
   console.error("  Refusing rather than ignoring it: an ignored flag runs the default and reports success.");
   process.exit(2);
+}
+
+/**
+ * The flag name alone: `--shard=0/4` and `--shard` both name `--shard`.
+ * @param {string} argument @returns {string}
+ */
+export function nameOf(argument: string): string {
+  const equals = argument.indexOf("=");
+  return equals === -1 ? argument : argument.slice(0, equals);
+}
+
+/**
+ * The closest known flag, when there is one close enough to be a likely typo rather than a guess.
+ * @param {string} flag @param {string[]} known @returns {string | undefined}
+ */
+export function didYouMean(flag: string, known: string[]): string | undefined {
+  const ranked = known.map(nameOf)
+    .map((candidate) => ({ candidate, gap: distance(flag, candidate) }))
+    .sort((left, right) => left.gap - right.gap);
+  return ranked[0] && ranked[0].gap <= NEAR ? ranked[0].candidate : undefined;
+}
+
+/**
+ * Levenshtein, small and iterative — the inputs are flag names, never long strings.
+ * @param {string} a @param {string} b @returns {number}
+ */
+function distance(a: string, b: string): number {
+  let previous = Array.from({ length: b.length + 1 }, (_unused, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const row = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1,
+        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = row;
+  }
+  return previous[b.length];
+}
+
+/**
+ * Which of `argv` are flags this command does not know. PURE, so it is testable without a process.
+ *
+ * A bare `--` is npm's separator and never a flag. Anything not starting with `-` is positional — a URL,
+ * a worker address, a page path — and is not this guard's business.
+ *
+ * SINGLE-DASH FLAGS ARE INSPECTED TOO, AND THE OMISSION COST A 14-MINUTE FLEET OPERATION.
+ *
+ * This read `startsWith("--")`, on the reasoning that only long flags are ever this repo's own. But an
+ * ANSIBLE-shaped argument is single-dash, and several of these commands wrap `ansible-playbook` — so
+ * `npm run fleet:provision -- -e worker_edge_allow_downgrade=true` (control's script today) passed straight through the guard,
+ * was never forwarded by the wrapper, and the whole fleet was provisioned WITHOUT the authorisation the
+ * operator believed they had given. Measured 2026-09-05. The role then refused, correctly, with a message
+ * telling the operator to pass the very flag they had just passed.
+ *
+ * That is precisely the defect this file exists to prevent — "an ignored flag runs the default and reports
+ * success" — surviving inside its own remedy, because the remedy was written to match one flag SHAPE
+ * rather than the idea of a flag. `-e` is not a URL and not a page path; nothing positional here begins
+ * with a dash followed by a letter, which is what makes this safe to refuse rather than merely warn on.
+ */
+/**
+ * @param {string[]} argv @param {string[]} known @returns {string[]}
+ */
+export function unknownFlags(argv: string[], known: string[]): string[] {
+  const accepted = new Set(known.map(nameOf));
+  return argv
+    .filter((argument) => argument !== "--" && (argument.startsWith("--") || /^-[A-Za-z]/.test(argument)))
+    .map(nameOf)
+    .filter((flag) => !accepted.has(flag));
 }

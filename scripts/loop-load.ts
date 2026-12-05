@@ -71,16 +71,6 @@ export const ROUTES = ["/api/config", "/api/settings", "/api/plugins", "/api/pic
  */
 export const BOARD_THREAD_ROUTES: readonly string[] = ["/api/session-asks", PULL_RECORD_READ, BOARD_LOG_READ, HOST_READ, PANE_READ, PAGE_ADDRESS_READ, SETTINGS_KEYS_READ, DOCTOR_READ];
 
-/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
-function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
-    });
-  });
-}
-
 /** The file in the throwaway folder where the held call of the board thread (`loop-load-hold.ts`) says it began. */
 export const HOLD_LOG = "board-thread-hold.log";
 /** The preload that holds the board thread when the test asks (`loop-load-hold.ts`). */
@@ -97,72 +87,11 @@ const GATE_POLLS = 6_000;
  */
 export type GhHold = Readonly<{ kind: "sleep" }> | Readonly<{ kind: "gate"; gate: string; doneLog: string }>;
 
-/** The shell lines that hold a call as `hold` says: a sleep of GH_SECONDS, or a wait on the gate file, after which the call is logged to `hold.doneLog`. */
-function holdLines(hold: GhHold): string {
-  return hold.kind === "gate" ? `i=0\nwhile [ ! -e '${hold.gate}' ] && [ "$i" -lt ${GATE_POLLS} ]; do sleep 0.05; i=$((i + 1)); done\necho "$*" >> '${hold.doneLog}'\n` : `sleep ${GH_SECONDS}\n`;
-}
-
-/** A stand-in that appends its arguments to `log`, and for `gh` holds as `hold` says and answers `[]`. A gated `gh` also appends its arguments to `hold.doneLog` when it returns. */
-function standIn(program: string, log: string, hold: GhHold): string {
-  const answer = program === "gh" ? `${holdLines(hold)}echo '[]'\n` : "";
-  return `#!/bin/sh\n# loop-load's throwaway ${program}: it logs its arguments and reaches nothing.\necho "$*" >> '${log}'\n${answer}exit 0\n`;
-}
-
 /** The variables the preload that holds the board thread reads (`loop-load-hold.ts`): the file that starts the hold, the gate that ends it and the log it writes. */
 type BoardHold = Readonly<{ env: Readonly<Record<string, string>> }>;
 const boardHoldIn = (dir: string): BoardHold => ({ env: { LOOP_LOAD_HOLD_START: join(dir, "board-thread.start"), LOOP_LOAD_HOLD_GATE: join(dir, "gh.gate"), LOOP_LOAD_HOLD_LOG: join(dir, HOLD_LOG) } });
 
-/** The throwaway host file, board key and stand-ins in `dir`, and the environment the instance runs in. */
-function throwaway(dir: string, port: number, uiPort: number, hold: GhHold, boardHold: BoardHold | null): Readonly<{ env: NodeJS.ProcessEnv; ghLog: string; herdrLog: string }> {
-  const stateDir = join(dir, "state");
-  const stub = join(dir, "stub");
-  mkdirSync(join(stateDir, "tickets"), { recursive: true });
-  mkdirSync(stub, { recursive: true });
-  const host = captureHost({ checkout: CHECKOUT, stateDir, binDir: join(dir, "bin"), port, uiPort, keyPath: join(dir, "linear-key") });
-  const hostPath = join(dir, "host.json");
-  writeFileSync(hostPath, JSON.stringify(host), { mode: 0o600 });
-  writeFileSync(join(dir, "linear-key"), "placeholder\n", { mode: 0o600 });
-  writeFileSync(join(stateDir, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
-  for (const program of ["gh", "tailscale"]) writeFileSync(join(stub, program), standIn(program, join(dir, `${program}.log`), hold));
-  const herdrHold = hold.kind === "gate" ? `case "$*" in *"agent list"*)\n${holdLines(hold)}esac\n` : `sleep ${HERDR_SECONDS}\n`;
-  writeFileSync(join(stub, "herdr"), HERDR_STUB.replace("#!/bin/sh\n", `#!/bin/sh\necho "$*" >> '${join(dir, "herdr.log")}'\n${herdrHold}`));
-  // The service manager answers at once and reaches nothing: the tick's read of herdr's start is asynchronous, and holds no thread.
-  writeFileSync(join(stub, "systemctl"), `#!/bin/sh\n# loop-load's throwaway systemctl: it logs its arguments and reaches no service manager.\necho "$*" >> '${join(dir, "systemctl.log")}'\nexit 0\n`);
-  for (const program of ["gh", "tailscale", "herdr", "systemctl"]) chmodSync(join(stub, program), 0o755);
-  const env = { ...process.env, [HOST_FILE_ENV]: hostPath, XDG_CONFIG_HOME: join(dir, "xdg"), PATH: `${stub}${delimiter}${process.env.PATH ?? ""}`,
-    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${OFFLINE}`, ...(boardHold === null ? [] : [`--import=${HOLD_PRELOAD}`])].filter(Boolean).join(" "),
-    ...boardHold?.env, AGENT_ORG_TICK_MS: String(SWEEP_MS), AGENT_ORG_TRACKER_MS: String(SWEEP_MS), AGENT_ORG_FEEDBACK_MS: String(SWEEP_MS) };
-  return { env, ghLog: join(dir, "gh.log"), herdrLog: join(dir, "herdr.log") };
-}
-
-/** One timed read: how long it took in ms, and its status (0 when no answer came). */
-export async function timedRead(port: number, path: string): Promise<Readonly<{ ms: number; status: number; body: string }>> {
-  const started = performance.now();
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { "x-ticket-token": BOARD_KEY }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-    const body = await response.text();
-    return { ms: performance.now() - started, status: response.status, body };
-  } catch {
-    return { ms: performance.now() - started, status: 0, body: "" };
-  }
-}
-
-/** The nearest-rank percentile of `values`. PURE. */
-export function percentile(values: readonly number[], p: number): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
-}
-
 const round = (ms: number): number => Math.round(ms);
-
-export async function waitFor(what: string, holds: () => boolean | Promise<boolean>): Promise<void> {
-  const until = Date.now() + START_WAIT_MS;
-  while (Date.now() < until) {
-    if (await holds()) return;
-    await sleep(100);
-  }
-  throw new Error(`${what} did not happen within ${START_WAIT_MS / 1000} s`);
-}
 
 type RouteTimes = Readonly<{ route: string; p50Ms: number; p99Ms: number; maxMs: number; statuses: readonly number[] }>;
 /** What the instance's `/api/health` answers: the request thread's view, or the one thread's of an instance from before it. */
@@ -193,28 +122,90 @@ const STOP_GRACE_MS = 10_000;
 /** The signals that end a caller by default, and that reached the instance too while it shared the caller's group and terminal. */
 const CALLER_ENDING_SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 
-/**
- * Keeps the instance, which leads a group of its own, ending with its caller, as it did in the caller's group: a signal that ends the caller (a person's Ctrl-C, a closed terminal, a
- * runner's SIGTERM) is passed to the instance's group, which shuts down as it would have, and the caller then ends of it as it would have; a caller that exits without stopping the
- * instance (a script that throws) sends its group SIGTERM. Answers how to stop following, which `stop` does. A SIGKILL of the caller reaches neither, as before.
- */
-function followCaller(instance: ChildProcess): () => void {
-  const pgid = instance.pid;
-  if (pgid === undefined) return () => undefined;
-  const onExit = (): void => { signalGroup(pgid, "SIGTERM"); };
-  const handlers = CALLER_ENDING_SIGNALS.map((signal) => [signal, (): void => {
-    unfollow();
-    signalGroup(pgid, signal);
-    // No one else handles it: the caller ends of it, as it did before this handler was there.
-    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
-  }] as const);
-  function unfollow(): void {
-    process.removeListener("exit", onExit);
-    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
+/** How many rounds `readRounds` makes, and for how long it starts them: ROUNDS and READS_FOR_MS unless a test asks for fewer. */
+export type RoundLimits = Readonly<{ rounds: number; forMs: number }>;
+
+/** How many synchronous spawns the request thread made after it listened: 0 for an instance with one thread, which counts none. PURE. */
+const syncCallsOf = (health: Health | null): number => (health !== null && "requestThreadSyncCalls" in health ? health.requestThreadSyncCalls : 0);
+
+/** Starts the throwaway instance, waits for a sweep's first `gh` call, and reads every route while the sweeps run. */
+async function measure(dir: string): Promise<Result> {
+  const { port, ghLog, stop } = await startThrowawayInstance(dir);
+  try {
+    await waitFor("a sweep's first gh call", () => existsSync(ghLog));
+    const { routes, health, rounds } = await readRounds(port);
+    const ghCalls = readFileSync(ghLog, "utf8").split("\n").filter(Boolean).length;
+    return { routes, health, rounds, ghCalls, pass: passes(routes, health, rounds) };
+  } finally {
+    await stop();
   }
-  process.once("exit", onExit);
-  for (const [signal, handler] of handlers) process.once(signal, handler);
-  return unfollow;
+}
+
+/**
+ * Whether a run passes: every round made, every route the request thread answers under READ_LIMIT_MS at p99, no synchronous spawn on the request thread, and no hold of the board thread's loop: the figure the board watches
+ * (`syncHolds.lastHour`, under 10 an hour) is 0 here, since the stand-ins are slower than `HOLD_MS` and any synchronous call the passes make would be counted. PURE.
+ */
+export function passes(routes: readonly RouteTimes[], health: Health | null, rounds: number): boolean {
+  const bounded = routes.filter((route) => !BOARD_THREAD_ROUTES.includes(route.route));
+  return rounds === ROUNDS && bounded.every((route) => route.p99Ms < READ_LIMIT_MS) && syncCallsOf(health) === 0 && syncHoldsOf(health) === 0;
+}
+
+/** How many synchronous calls held the board thread's loop for `HOLD_MS` or more, as `/api/health` counts them (`syncHolds.lastHour`), or null when the health carries no such figure yet. PURE. */
+export function syncHoldsOf(health: Health | null): number | null {
+  if (health === null) return null;
+  return "figures" in health ? (health.figures?.syncHolds.lastHour ?? null) : health.measured.holds;
+}
+
+/**
+ * Every read route's times and statuses over up to `rounds` rounds, each round all at once, the last health the instance answered, and how many rounds were made. No round
+ * starts after `forMs`.
+ */
+export async function readRounds(port: number, { rounds, forMs }: RoundLimits = { rounds: ROUNDS, forMs: READS_FOR_MS }): Promise<Readonly<{ routes: readonly RouteTimes[]; health: Health | null; rounds: number }>> {
+  const times = new Map<string, { ms: number[]; statuses: number[] }>(ROUTES.map((route) => [route, { ms: [], statuses: [] }]));
+  let health: Health | null = null;
+  const until = Date.now() + forMs;
+  let done = 0;
+  for (; done < rounds && Date.now() < until; done += 1) {
+    const reads = await Promise.all(ROUTES.map(async (route) => [route, await timedRead(port, route)] as const));
+    for (const [route, read] of reads) {
+      times.get(route)?.ms.push(read.ms);
+      times.get(route)?.statuses.push(read.status);
+      if (route === "/api/health" && read.status === 200) health = JSON.parse(read.body) as Health;
+    }
+    await sleep(ROUND_GAP_MS);
+  }
+  const routes = ROUTES.map((route) => {
+    const { ms, statuses } = times.get(route) ?? { ms: [], statuses: [] };
+    return { route, p50Ms: round(percentile(ms, 50)), p99Ms: round(percentile(ms, 99)), maxMs: round(Math.max(...ms)), statuses: [...new Set(statuses)] };
+  });
+  return { routes, health, rounds: done };
+}
+
+/** The nearest-rank percentile of `values`. PURE. */
+export function percentile(values: readonly number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
+}
+
+/** One timed read: how long it took in ms, and its status (0 when no answer came). */
+export async function timedRead(port: number, path: string): Promise<Readonly<{ ms: number; status: number; body: string }>> {
+  const started = performance.now();
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { "x-ticket-token": BOARD_KEY }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+    const body = await response.text();
+    return { ms: performance.now() - started, status: response.status, body };
+  } catch {
+    return { ms: performance.now() - started, status: 0, body: "" };
+  }
+}
+
+export async function waitFor(what: string, holds: () => boolean | Promise<boolean>): Promise<void> {
+  const until = Date.now() + START_WAIT_MS;
+  while (Date.now() < until) {
+    if (await holds()) return;
+    await sleep(100);
+  }
+  throw new Error(`${what} did not happen within ${START_WAIT_MS / 1000} s`);
 }
 
 export async function startThrowawayInstance(dir: string, { gated = false, holdsBoardThread = false }: Readonly<{ gated?: boolean; holdsBoardThread?: boolean }> = {}): Promise<Throwaway> {
@@ -247,74 +238,72 @@ export async function startThrowawayInstance(dir: string, { gated = false, holds
   return { port, key: BOARD_KEY, dir, env, ghLog, herdrLog, ghDoneLog, releaseGh, holdBoardThread, stop };
 }
 
-/** How many rounds `readRounds` makes, and for how long it starts them: ROUNDS and READS_FOR_MS unless a test asks for fewer. */
-export type RoundLimits = Readonly<{ rounds: number; forMs: number }>;
-
-/**
- * Every read route's times and statuses over up to `rounds` rounds, each round all at once, the last health the instance answered, and how many rounds were made. No round
- * starts after `forMs`.
- */
-export async function readRounds(port: number, { rounds, forMs }: RoundLimits = { rounds: ROUNDS, forMs: READS_FOR_MS }): Promise<Readonly<{ routes: readonly RouteTimes[]; health: Health | null; rounds: number }>> {
-  const times = new Map<string, { ms: number[]; statuses: number[] }>(ROUTES.map((route) => [route, { ms: [], statuses: [] }]));
-  let health: Health | null = null;
-  const until = Date.now() + forMs;
-  let done = 0;
-  for (; done < rounds && Date.now() < until; done += 1) {
-    const reads = await Promise.all(ROUTES.map(async (route) => [route, await timedRead(port, route)] as const));
-    for (const [route, read] of reads) {
-      times.get(route)?.ms.push(read.ms);
-      times.get(route)?.statuses.push(read.status);
-      if (route === "/api/health" && read.status === 200) health = JSON.parse(read.body) as Health;
-    }
-    await sleep(ROUND_GAP_MS);
-  }
-  const routes = ROUTES.map((route) => {
-    const { ms, statuses } = times.get(route) ?? { ms: [], statuses: [] };
-    return { route, p50Ms: round(percentile(ms, 50)), p99Ms: round(percentile(ms, 99)), maxMs: round(Math.max(...ms)), statuses: [...new Set(statuses)] };
+/** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer().once("error", fail).listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
+    });
   });
-  return { routes, health, rounds: done };
 }
 
-/** How many synchronous spawns the request thread made after it listened: 0 for an instance with one thread, which counts none. PURE. */
-const syncCallsOf = (health: Health | null): number => (health !== null && "requestThreadSyncCalls" in health ? health.requestThreadSyncCalls : 0);
+/** The throwaway host file, board key and stand-ins in `dir`, and the environment the instance runs in. */
+function throwaway(dir: string, port: number, uiPort: number, hold: GhHold, boardHold: BoardHold | null): Readonly<{ env: NodeJS.ProcessEnv; ghLog: string; herdrLog: string }> {
+  const stateDir = join(dir, "state");
+  const stub = join(dir, "stub");
+  mkdirSync(join(stateDir, "tickets"), { recursive: true });
+  mkdirSync(stub, { recursive: true });
+  const host = captureHost({ checkout: CHECKOUT, stateDir, binDir: join(dir, "bin"), port, uiPort, keyPath: join(dir, "linear-key") });
+  const hostPath = join(dir, "host.json");
+  writeFileSync(hostPath, JSON.stringify(host), { mode: 0o600 });
+  writeFileSync(join(dir, "linear-key"), "placeholder\n", { mode: 0o600 });
+  writeFileSync(join(stateDir, "tickets", "board.key"), `${BOARD_KEY}\n`, { mode: 0o600 });
+  for (const program of ["gh", "tailscale"]) writeFileSync(join(stub, program), standIn(program, join(dir, `${program}.log`), hold));
+  const herdrHold = hold.kind === "gate" ? `case "$*" in *"agent list"*)\n${holdLines(hold)}esac\n` : `sleep ${HERDR_SECONDS}\n`;
+  writeFileSync(join(stub, "herdr"), HERDR_STUB.replace("#!/bin/sh\n", `#!/bin/sh\necho "$*" >> '${join(dir, "herdr.log")}'\n${herdrHold}`));
+  // The service manager answers at once and reaches nothing: the tick's read of herdr's start is asynchronous, and holds no thread.
+  writeFileSync(join(stub, "systemctl"), `#!/bin/sh\n# loop-load's throwaway systemctl: it logs its arguments and reaches no service manager.\necho "$*" >> '${join(dir, "systemctl.log")}'\nexit 0\n`);
+  for (const program of ["gh", "tailscale", "herdr", "systemctl"]) chmodSync(join(stub, program), 0o755);
+  const env = { ...process.env, [HOST_FILE_ENV]: hostPath, XDG_CONFIG_HOME: join(dir, "xdg"), PATH: `${stub}${delimiter}${process.env.PATH ?? ""}`,
+    NODE_OPTIONS: [process.env.NODE_OPTIONS, `--import=${OFFLINE}`, ...(boardHold === null ? [] : [`--import=${HOLD_PRELOAD}`])].filter(Boolean).join(" "),
+    ...boardHold?.env, AGENT_ORG_TICK_MS: String(SWEEP_MS), AGENT_ORG_TRACKER_MS: String(SWEEP_MS), AGENT_ORG_FEEDBACK_MS: String(SWEEP_MS) };
+  return { env, ghLog: join(dir, "gh.log"), herdrLog: join(dir, "herdr.log") };
+}
 
-/** How many synchronous calls held the board thread's loop for `HOLD_MS` or more, as `/api/health` counts them (`syncHolds.lastHour`), or null when the health carries no such figure yet. PURE. */
-export function syncHoldsOf(health: Health | null): number | null {
-  if (health === null) return null;
-  return "figures" in health ? (health.figures?.syncHolds.lastHour ?? null) : health.measured.holds;
+/** The shell lines that hold a call as `hold` says: a sleep of GH_SECONDS, or a wait on the gate file, after which the call is logged to `hold.doneLog`. */
+function holdLines(hold: GhHold): string {
+  return hold.kind === "gate" ? `i=0\nwhile [ ! -e '${hold.gate}' ] && [ "$i" -lt ${GATE_POLLS} ]; do sleep 0.05; i=$((i + 1)); done\necho "$*" >> '${hold.doneLog}'\n` : `sleep ${GH_SECONDS}\n`;
+}
+
+/** A stand-in that appends its arguments to `log`, and for `gh` holds as `hold` says and answers `[]`. A gated `gh` also appends its arguments to `hold.doneLog` when it returns. */
+function standIn(program: string, log: string, hold: GhHold): string {
+  const answer = program === "gh" ? `${holdLines(hold)}echo '[]'\n` : "";
+  return `#!/bin/sh\n# loop-load's throwaway ${program}: it logs its arguments and reaches nothing.\necho "$*" >> '${log}'\n${answer}exit 0\n`;
 }
 
 /**
- * Whether a run passes: every round made, every route the request thread answers under READ_LIMIT_MS at p99, no synchronous spawn on the request thread, and no hold of the board thread's loop: the figure the board watches
- * (`syncHolds.lastHour`, under 10 an hour) is 0 here, since the stand-ins are slower than `HOLD_MS` and any synchronous call the passes make would be counted. PURE.
+ * Keeps the instance, which leads a group of its own, ending with its caller, as it did in the caller's group: a signal that ends the caller (a person's Ctrl-C, a closed terminal, a
+ * runner's SIGTERM) is passed to the instance's group, which shuts down as it would have, and the caller then ends of it as it would have; a caller that exits without stopping the
+ * instance (a script that throws) sends its group SIGTERM. Answers how to stop following, which `stop` does. A SIGKILL of the caller reaches neither, as before.
  */
-export function passes(routes: readonly RouteTimes[], health: Health | null, rounds: number): boolean {
-  const bounded = routes.filter((route) => !BOARD_THREAD_ROUTES.includes(route.route));
-  return rounds === ROUNDS && bounded.every((route) => route.p99Ms < READ_LIMIT_MS) && syncCallsOf(health) === 0 && syncHoldsOf(health) === 0;
-}
-
-/** The loop lines of a health answer: the request thread's and the board thread's, or the one thread's. PURE. */
-function loopLines(health: Health | null): string[] {
-  if (health === null) return ["the instance answered no /api/health"];
-  const line = (name: string, loop: LoopReading) => `${name}: p50 ${loop.p50Ms} ms, p99 ${loop.p99Ms} ms, max ${loop.maxMs} ms over ${Math.round(loop.windowMs / 1000)} s`;
-  if (!("requests" in health.loop)) return [line("the instance's loop", health.loop.board)];
-  const split = health as RequestHealthView;
-  return [line("the request thread's loop", split.loop.requests), line("the board thread's loop", split.loop.board),
-    `the board snapshot was ${split.boardSnapshotAgeMs} ms old; the request thread made ${split.requestThreadSyncCalls} synchronous spawns after it listened`,
-    `the board thread held its loop ${syncHoldsOf(health) ?? "an unread number of"} times for ${HOLD_MS} ms or more (syncHolds.lastHour)`];
-}
-
-/** Starts the throwaway instance, waits for a sweep's first `gh` call, and reads every route while the sweeps run. */
-async function measure(dir: string): Promise<Result> {
-  const { port, ghLog, stop } = await startThrowawayInstance(dir);
-  try {
-    await waitFor("a sweep's first gh call", () => existsSync(ghLog));
-    const { routes, health, rounds } = await readRounds(port);
-    const ghCalls = readFileSync(ghLog, "utf8").split("\n").filter(Boolean).length;
-    return { routes, health, rounds, ghCalls, pass: passes(routes, health, rounds) };
-  } finally {
-    await stop();
+function followCaller(instance: ChildProcess): () => void {
+  const pgid = instance.pid;
+  if (pgid === undefined) return () => undefined;
+  const onExit = (): void => { signalGroup(pgid, "SIGTERM"); };
+  const handlers = CALLER_ENDING_SIGNALS.map((signal) => [signal, (): void => {
+    unfollow();
+    signalGroup(pgid, signal);
+    // No one else handles it: the caller ends of it, as it did before this handler was there.
+    if (process.listenerCount(signal) === 0) process.kill(process.pid, signal);
+  }] as const);
+  function unfollow(): void {
+    process.removeListener("exit", onExit);
+    for (const [signal, handler] of handlers) process.removeListener(signal, handler);
   }
+  process.once("exit", onExit);
+  for (const [signal, handler] of handlers) process.once(signal, handler);
+  return unfollow;
 }
 
 /** The result as a person reads it: a line per route, the loop's reading and the worst sites. PURE. */
@@ -331,6 +320,17 @@ export function report({ routes, health, rounds, ghCalls, pass }: Result): strin
   lines.push("", pass ? `PASS: every read the request thread answers has a p99 under ${READ_LIMIT_MS} ms, it spawned nothing synchronously, and the board thread held its loop ${HOLD_MS} ms or more 0 times`
     : `FAIL: a read's p99 is ${READ_LIMIT_MS} ms or more, the request thread spawned synchronously, the board thread held its loop (syncHolds.lastHour is not 0), or the rounds did not all fit in ${READS_FOR_MS / 1000} s`);
   return `${lines.join("\n")}\n`;
+}
+
+/** The loop lines of a health answer: the request thread's and the board thread's, or the one thread's. PURE. */
+function loopLines(health: Health | null): string[] {
+  if (health === null) return ["the instance answered no /api/health"];
+  const line = (name: string, loop: LoopReading) => `${name}: p50 ${loop.p50Ms} ms, p99 ${loop.p99Ms} ms, max ${loop.maxMs} ms over ${Math.round(loop.windowMs / 1000)} s`;
+  if (!("requests" in health.loop)) return [line("the instance's loop", health.loop.board)];
+  const split = health as RequestHealthView;
+  return [line("the request thread's loop", split.loop.requests), line("the board thread's loop", split.loop.board),
+    `the board snapshot was ${split.boardSnapshotAgeMs} ms old; the request thread made ${split.requestThreadSyncCalls} synchronous spawns after it listened`,
+    `the board thread held its loop ${syncHoldsOf(health) ?? "an unread number of"} times for ${HOLD_MS} ms or more (syncHolds.lastHour)`];
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

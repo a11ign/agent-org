@@ -32,16 +32,6 @@ const ghThatRefuses = (stderr: string) => (): string => execFileSync("sh",
   ["-c", '[ -n "$GH_STDERR" ] && printf \'%s\\n\' "$GH_STDERR" >&2; exit 1'],
   { encoding: "utf8", env: { ...process.env, GH_STDERR: stderr } });
 
-/** The error `gh` would have thrown: the failed child's, with its stderr. */
-function thrownBy(run: () => string): unknown {
-  try {
-    run();
-  } catch (error) {
-    return error;
-  }
-  return assert.fail("the stand-in for gh must fail");
-}
-
 /** The message a refused read throws, which is the refusal the claim prints: the code host's read fails with what the child threw (A11-160, step 7: the read is the code host's, the words are the claim's). */
 function refusalOf(run: () => string): string {
   const host = createFakeCodeHost();
@@ -54,6 +44,16 @@ function refusalOf(run: () => string): string {
     return (error as Error).message;
   }
   assert.fail("a refused read must throw, not guess");
+}
+
+/** The error `gh` would have thrown: the failed child's, with its stderr. */
+function thrownBy(run: () => string): unknown {
+  try {
+    run();
+  } catch (error) {
+    return error;
+  }
+  return assert.fail("the stand-in for gh must fail");
 }
 
 /** A ledger path of the test's own, so each test reads back only the line it wrote. */

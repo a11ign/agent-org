@@ -22,21 +22,6 @@ export type BoardItem = import("./board-status-health.ts").BoardItem;
 export type SettleableRow = { number: number, status: string | null };
 
 /**
- * WHY A MOVE WAS REFUSED, CLASSIFIED WHERE THE REFUSAL IS MADE -- never re-read from log text at the exit.
- *
- * `project-unreadable` is GitHub's `NOT_FOUND` for the Project itself: CI's token cannot read the user-owned
- * Project until the transfer (#546), so every move in CI is refused with it (trunk run 34769927592, `02ae7420`,
- * four rows, one message). Anchored on the GraphQL error's own shape, `NOT_FOUND (<owner>.projectV2)`, so a
- * NOT_FOUND for anything else -- a repository, an item -- stays `other`.
- * @param {string} message the refusal's reason, as `moveProjectStatus` reported it
- * @returns {Refusal["cause"]}
- */
-export function refusalCause(message: string): Refusal["cause"] {
-  return /NOT_FOUND \(\w+\.projectV2\): Could not resolve to a ProjectV2 with the number \d+/.test(message)
-    ? PROJECT_UNREADABLE : "other";
-}
-
-/**
  * THE BRIDGE'S WHOLE DECISION, PURE: a run is DEGRADED -- not failed -- only when it has refusals and EVERY one
  * is `project-unreadable`. `other` names the refusals that still fail the run; empty refusals are neither.
  * @param {Refusal[]} unsettled
@@ -123,6 +108,54 @@ export function settleClosedStatus(n: number, { moveStatus, currentStatus = () =
 }
 
 /**
+ * WHY A MOVE WAS REFUSED, CLASSIFIED WHERE THE REFUSAL IS MADE -- never re-read from log text at the exit.
+ *
+ * `project-unreadable` is GitHub's `NOT_FOUND` for the Project itself: CI's token cannot read the user-owned
+ * Project until the transfer (#546), so every move in CI is refused with it (trunk run 34769927592, `02ae7420`,
+ * four rows, one message). Anchored on the GraphQL error's own shape, `NOT_FOUND (<owner>.projectV2)`, so a
+ * NOT_FOUND for anything else -- a repository, an item -- stays `other`.
+ * @param {string} message the refusal's reason, as `moveProjectStatus` reported it
+ * @returns {Refusal["cause"]}
+ */
+export function refusalCause(message: string): Refusal["cause"] {
+  return /NOT_FOUND \(\w+\.projectV2\): Could not resolve to a ProjectV2 with the number \d+/.test(message)
+    ? PROJECT_UNREADABLE : "other";
+}
+
+/**
+ * #2081: SETTLE EVERY CLOSED ROW THE BOARD REPORTS AT SOMETHING OTHER THAN `Done` -- the whole pass, pure.
+ *
+ * `settle` is injected for the reason this file's header gives: the live one carries a `token`, and the
+ * decision must be drivable by a test in the job that runs Acceptance commands. It takes the Status the
+ * caller ALREADY HOLDS, because the board read that produced `items` is the same read `settleClosedStatus`
+ * would otherwise make per row -- #1360's own header names that as the point of `currentStatus`.
+ *
+ * THE CENSUS IS PRINTED WHATEVER THE VERDICT, for `statusCensus`'s reason: "no closed row is drifted" and
+ * "no item was examined" are the same empty result, and a pass that settled nothing must say which it was.
+ *
+ * @param {BoardItem[]} items
+ * @param {{ settle: (n: number, heldStatus: string | null) => SettleOutcome,
+ *   log?: (line: string) => void }} deps
+ * @returns {{ attempted: number[], unsettled: Refusal[] }} every row a move was issued for, and the
+ *   classified refusal for each one whose Status did not move
+ */
+export function settleBoardRows(items: BoardItem[], { settle, log = console.log }: {
+        settle: (n: number, heldStatus: string | null) => SettleOutcome;
+        log?: (line: string) => void;
+    }): { attempted: number[]; unsettled: Refusal[]; } {
+  const { atLiveStatus, withNoStatus } = closedRowsToSettle(items);
+  log(`SETTLE-BOARD: ${items.length} board item(s) read -- ${atLiveStatus.length} CLOSED at a live Status, `
+    + `${withNoStatus.length} CLOSED with no Status at all (#1228: counted apart, same repair).`);
+  const attempted: number[] = [];
+  const unsettled: Refusal[] = [];
+  for (const { number, status } of [...atLiveStatus, ...withNoStatus]) {
+    attempted.push(number);
+    unsettled.push(...settle(number, status).refused);
+  }
+  return { attempted, unsettled };
+}
+
+/**
  * #2081: THE POPULATION, KEYED ON THE BOARD RATHER THAN ON A MERGED PR.
  *
  * Both settle paths that existed before this one are keyed on **a merged PR inside a window**:
@@ -162,39 +195,6 @@ export function closedRowsToSettle(items: BoardItem[]): { atLiveStatus: Settleab
     .filter((i) => typeof i.number === "number")
     .map((i) => ({ number: (i.number as number), status: i.status }));
   return { atLiveStatus: withIssueNumber(closedButLive), withNoStatus: withIssueNumber(closedUnboarded) };
-}
-
-/**
- * #2081: SETTLE EVERY CLOSED ROW THE BOARD REPORTS AT SOMETHING OTHER THAN `Done` -- the whole pass, pure.
- *
- * `settle` is injected for the reason this file's header gives: the live one carries a `token`, and the
- * decision must be drivable by a test in the job that runs Acceptance commands. It takes the Status the
- * caller ALREADY HOLDS, because the board read that produced `items` is the same read `settleClosedStatus`
- * would otherwise make per row -- #1360's own header names that as the point of `currentStatus`.
- *
- * THE CENSUS IS PRINTED WHATEVER THE VERDICT, for `statusCensus`'s reason: "no closed row is drifted" and
- * "no item was examined" are the same empty result, and a pass that settled nothing must say which it was.
- *
- * @param {BoardItem[]} items
- * @param {{ settle: (n: number, heldStatus: string | null) => SettleOutcome,
- *   log?: (line: string) => void }} deps
- * @returns {{ attempted: number[], unsettled: Refusal[] }} every row a move was issued for, and the
- *   classified refusal for each one whose Status did not move
- */
-export function settleBoardRows(items: BoardItem[], { settle, log = console.log }: {
-        settle: (n: number, heldStatus: string | null) => SettleOutcome;
-        log?: (line: string) => void;
-    }): { attempted: number[]; unsettled: Refusal[]; } {
-  const { atLiveStatus, withNoStatus } = closedRowsToSettle(items);
-  log(`SETTLE-BOARD: ${items.length} board item(s) read -- ${atLiveStatus.length} CLOSED at a live Status, `
-    + `${withNoStatus.length} CLOSED with no Status at all (#1228: counted apart, same repair).`);
-  const attempted: number[] = [];
-  const unsettled: Refusal[] = [];
-  for (const { number, status } of [...atLiveStatus, ...withNoStatus]) {
-    attempted.push(number);
-    unsettled.push(...settle(number, status).refused);
-  }
-  return { attempted, unsettled };
 }
 
 /**

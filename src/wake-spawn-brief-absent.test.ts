@@ -48,21 +48,13 @@ const ORDER = {
   prompt: `Ready row #${ROW} is unclaimed. Claim it with \`--session=<you>\`. <launch-directory>`,
 };
 
-/** A recording host: `row-claim claim` lands the row, `git` answers, and `fs` holds what exists (the row's worktree after a claim). */
-function fakeHost() {
-  const events: string[] = [];
-  const fs = new Set<string>();
-  const exec = (command: string, args: string[]) => {
-    if (command === "git") {
-      events.push(`git ${args.join(" ")}`);
-      if (args[0] === "worktree") fs.add(args[3]);
-      return { status: args[0] === "symbolic-ref" ? 1 : 0, output: "" };
-    }
-    events.push(`row-claim ${args[1]} ${args.slice(2).join(" ")}`);
-    if (args[1] === "claim") fs.add(ROW_DIR);
-    return { status: 0, output: args[1] === "claim" ? `STARTED -- #${ROW} is now in-progress\n` : `DECLINED -- #${ROW} is unclaimed again\n` };
-  };
-  return { events, exec, exists: (path: string) => fs.has(path) };
+function spawn() {
+  const host = fakeHost();
+  const herdr = fakeHerdr(host.events);
+  const got = deliver([ORDER], [], [ROLE], { run: herdr.run, claimer: spawnClaimer({ exec: host.exec, exists: host.exists, readRow: ORDINARY_ROW }),
+    registerSpawn: () => {}, record: () => {} });
+  const said = (needle: string) => host.events.filter((e) => e.includes(needle));
+  return { got, events: host.events, said };
 }
 
 /** A recording herdr that answers `workspace create` as the live org does. */
@@ -82,13 +74,21 @@ function fakeHerdr(events: string[]) {
   return { calls, run };
 }
 
-function spawn() {
-  const host = fakeHost();
-  const herdr = fakeHerdr(host.events);
-  const got = deliver([ORDER], [], [ROLE], { run: herdr.run, claimer: spawnClaimer({ exec: host.exec, exists: host.exists, readRow: ORDINARY_ROW }),
-    registerSpawn: () => {}, record: () => {} });
-  const said = (needle: string) => host.events.filter((e) => e.includes(needle));
-  return { got, events: host.events, said };
+/** A recording host: `row-claim claim` lands the row, `git` answers, and `fs` holds what exists (the row's worktree after a claim). */
+function fakeHost() {
+  const events: string[] = [];
+  const fs = new Set<string>();
+  const exec = (command: string, args: string[]) => {
+    if (command === "git") {
+      events.push(`git ${args.join(" ")}`);
+      if (args[0] === "worktree") fs.add(args[3]);
+      return { status: args[0] === "symbolic-ref" ? 1 : 0, output: "" };
+    }
+    events.push(`row-claim ${args[1]} ${args.slice(2).join(" ")}`);
+    if (args[1] === "claim") fs.add(ROW_DIR);
+    return { status: 0, output: args[1] === "claim" ? `STARTED -- #${ROW} is now in-progress\n` : `DECLINED -- #${ROW} is unclaimed again\n` };
+  };
+  return { events, exec, exists: (path: string) => fs.has(path) };
 }
 
 test("the brief the pane is sent to is at its absolute path under the home project, and the fixture has none (the test's own premise)", () => {

@@ -15,19 +15,38 @@ export type ApprovedDirtyFacts = { enabled: boolean, prs: DirtyPr[] | null, hold
 
 const DIRTY_WINDOW_MS = APPROVED_DIRTY_MINUTES * MS_PER_MINUTE;
 
-/**
- * An approved pull request that has been DIRTY for MORE than the window, with no push to its head inside that window: a push inside it is a rebase in progress, and the reading waits for it.
- */
-function isApprovedDirty(pr: DirtyPr): boolean {
-  return pr.approved && pr.mergeStateStatus === "DIRTY";
+/** The three readings when the switch is decided on; NONE when it is OFF or undecided here, which is what makes the shipped-OFF change a no-op. */
+export function approvedDirtyReadings({ now, enabled, prs, holds, reruns }: ApprovedDirtyFacts & { now: number; }): Reading[] {
+  if (!enabled) return [];
+  return [approvedDirtyReading({ now, prs }), holdsPerPrReading({ holds }), sameWayRerunReading({ reruns })];
 }
-/** Past the window, but whether its head was pushed inside it is not known: an unread push time is not a push-free head, so it is unknown and never a finding. */
-function pushUnknown(pr: DirtyPr, now: number): boolean {
-  return isApprovedDirty(pr) && pr.dirtySince !== null && now - pr.dirtySince > DIRTY_WINDOW_MS && pr.headPushedAt === null;
+
+/** SIGNAL C: THE LAST TWO RUNS ON A HEAD FAILED THE SAME JOBS. A rerun that fails the way the last one did is the code's failure, not a flake, so another rerun answers nothing. */
+export function sameWayRerunReading({ reruns }: { reruns: RerunPr[] | null; }): Reading {
+  const signal = SAME_WAY_RERUN_SIGNAL;
+  if (reruns === null) return unknown(signal, "the runs on the pull requests' heads could not be read");
+  const jobsKey = (jobs: string[]) => [...jobs].sort().join("\n");
+  const tripped = reruns.flatMap((pr) => {
+    const last = pr.attempts.slice(-2);
+    return last.length === 2 && last[0].length > 0 && jobsKey(last[0]) === jobsKey(last[1]) ? [{ pr, jobs: [...last[1]].sort() }] : [];
+  });
+  if (tripped.length === 0) return clear(signal);
+  const named = tripped.slice(0, MAX_NAMED).map(({ pr, jobs }) => `#${pr.number} (${jobs.join(", ")})`);
+  const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
+  return { signal, status: "tripped", firstTrippedAt: null, discriminator: `${signal}:${tripped.map(({ pr }) => pr.number).sort().join(",")}`,
+    detail: `${tripped.length} PR(s) whose last two runs on the head failed the same jobs: ${named.join("; ")}${more}` };
 }
-function dirtyFinding(pr: DirtyPr, now: number): boolean {
-  if (!isApprovedDirty(pr) || pr.dirtySince === null || now - pr.dirtySince <= DIRTY_WINDOW_MS) return false;
-  return pr.headPushedAt !== null && pr.headPushedAt <= now - DIRTY_WINDOW_MS;
+
+/** SIGNAL B: A PULL REQUEST CARRYING `HOLDS_PER_PR` OR MORE HOLDS AT ONCE. Each hold is someone's stop on it, and a pile of them is a PR nobody is moving. */
+export function holdsPerPrReading({ holds }: { holds: HoldCount[] | null; }): Reading {
+  const signal = HOLDS_PER_PR_SIGNAL;
+  if (holds === null) return unknown(signal, "the pull requests' hold labels could not be read");
+  const tripped = holds.filter((pr) => pr.holds >= HOLDS_PER_PR);
+  if (tripped.length === 0) return clear(signal);
+  const named = tripped.slice(0, MAX_NAMED).map((pr) => `#${pr.number} (${pr.holds} holds)`);
+  const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
+  return { signal, status: "tripped", firstTrippedAt: null, discriminator: `${signal}:${tripped.map((pr) => pr.number).sort().join(",")}`,
+    detail: `${tripped.length} PR(s) carry ${HOLDS_PER_PR} or more holds at once: ${named.join("; ")}${more}` };
 }
 
 /** SIGNAL A: AN APPROVED PULL REQUEST IS DIRTY AND NOBODY IS REBASING IT. `org-health` never read the merge state, so #1130 and #1131 sat approved and DIRTY behind a red PR and no signal named them. */
@@ -47,39 +66,20 @@ export function approvedDirtyReading({ now, prs }: { now: number; prs: DirtyPr[]
   return { signal, status: "tripped", firstTrippedAt: first, discriminator: `${signal}@${hourOf(first)}`,
     detail: `${tripped.length} approved PR(s) DIRTY over ${APPROVED_DIRTY_MINUTES} min with no push to their head since: ${named.join("; ")}${more}` };
 }
-
-/** SIGNAL B: A PULL REQUEST CARRYING `HOLDS_PER_PR` OR MORE HOLDS AT ONCE. Each hold is someone's stop on it, and a pile of them is a PR nobody is moving. */
-export function holdsPerPrReading({ holds }: { holds: HoldCount[] | null; }): Reading {
-  const signal = HOLDS_PER_PR_SIGNAL;
-  if (holds === null) return unknown(signal, "the pull requests' hold labels could not be read");
-  const tripped = holds.filter((pr) => pr.holds >= HOLDS_PER_PR);
-  if (tripped.length === 0) return clear(signal);
-  const named = tripped.slice(0, MAX_NAMED).map((pr) => `#${pr.number} (${pr.holds} holds)`);
-  const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
-  return { signal, status: "tripped", firstTrippedAt: null, discriminator: `${signal}:${tripped.map((pr) => pr.number).sort().join(",")}`,
-    detail: `${tripped.length} PR(s) carry ${HOLDS_PER_PR} or more holds at once: ${named.join("; ")}${more}` };
+/**
+ * An approved pull request that has been DIRTY for MORE than the window, with no push to its head inside that window: a push inside it is a rebase in progress, and the reading waits for it.
+ */
+function isApprovedDirty(pr: DirtyPr): boolean {
+  return pr.approved && pr.mergeStateStatus === "DIRTY";
+}
+/** Past the window, but whether its head was pushed inside it is not known: an unread push time is not a push-free head, so it is unknown and never a finding. */
+function pushUnknown(pr: DirtyPr, now: number): boolean {
+  return isApprovedDirty(pr) && pr.dirtySince !== null && now - pr.dirtySince > DIRTY_WINDOW_MS && pr.headPushedAt === null;
 }
 
-/** SIGNAL C: THE LAST TWO RUNS ON A HEAD FAILED THE SAME JOBS. A rerun that fails the way the last one did is the code's failure, not a flake, so another rerun answers nothing. */
-export function sameWayRerunReading({ reruns }: { reruns: RerunPr[] | null; }): Reading {
-  const signal = SAME_WAY_RERUN_SIGNAL;
-  if (reruns === null) return unknown(signal, "the runs on the pull requests' heads could not be read");
-  const jobsKey = (jobs: string[]) => [...jobs].sort().join("\n");
-  const tripped = reruns.flatMap((pr) => {
-    const last = pr.attempts.slice(-2);
-    return last.length === 2 && last[0].length > 0 && jobsKey(last[0]) === jobsKey(last[1]) ? [{ pr, jobs: [...last[1]].sort() }] : [];
-  });
-  if (tripped.length === 0) return clear(signal);
-  const named = tripped.slice(0, MAX_NAMED).map(({ pr, jobs }) => `#${pr.number} (${jobs.join(", ")})`);
-  const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
-  return { signal, status: "tripped", firstTrippedAt: null, discriminator: `${signal}:${tripped.map(({ pr }) => pr.number).sort().join(",")}`,
-    detail: `${tripped.length} PR(s) whose last two runs on the head failed the same jobs: ${named.join("; ")}${more}` };
-}
-
-/** The three readings when the switch is decided on; NONE when it is OFF or undecided here, which is what makes the shipped-OFF change a no-op. */
-export function approvedDirtyReadings({ now, enabled, prs, holds, reruns }: ApprovedDirtyFacts & { now: number; }): Reading[] {
-  if (!enabled) return [];
-  return [approvedDirtyReading({ now, prs }), holdsPerPrReading({ holds }), sameWayRerunReading({ reruns })];
+function dirtyFinding(pr: DirtyPr, now: number): boolean {
+  if (!isApprovedDirty(pr) || pr.dirtySince === null || now - pr.dirtySince <= DIRTY_WINDOW_MS) return false;
+  return pr.headPushedAt !== null && pr.headPushedAt <= now - DIRTY_WINDOW_MS;
 }
 
 /**
@@ -105,12 +105,10 @@ export type ApprovedRequiredFacts = { enabled: boolean, prs: ApprovedRequiredPr[
 
 const APPROVED_REQUIRED_WINDOW_MS = APPROVED_REQUIRED_MINUTES * MS_PER_MINUTE;
 
-/** Approved on its head and held at `REVIEW_REQUIRED`: the state that is a finding once it has stood past the window. A closed or merged pull request is not held. */
-function isApprovedRequired(pr: ApprovedRequiredPr): boolean {
-  return pr.open && pr.reviewDecision === "REVIEW_REQUIRED" && pr.approvers.length > 0;
-}
-function heldFinding(pr: ApprovedRequiredPr, now: number): boolean {
-  return isApprovedRequired(pr) && pr.heldSince !== null && pr.heldHead === pr.head && now - pr.heldSince > APPROVED_REQUIRED_WINDOW_MS;
+/** The reading when the switch is decided on; NONE when it is OFF, which is what makes the shipped-OFF change a no-op. */
+export function approvedRequiredReadings({ now, enabled, prs }: ApprovedRequiredFacts & { now: number; }): Reading[] {
+  if (!enabled) return [];
+  return [approvedRequiredReading({ now, prs })];
 }
 
 /** SIGNAL D: AN APPROVED PULL REQUEST IS HELD AT `REVIEW_REQUIRED` PAST THE WINDOW. The approval is on the head and is not counting, which is a permission or a rule excluding the approver, not a red check. */
@@ -128,15 +126,23 @@ export function approvedRequiredReading({ now, prs }: { now: number; prs: Approv
   return { signal, status: "tripped", firstTrippedAt: first, discriminator: `${signal}@${hourOf(first)}`,
     detail: `${tripped.length} approved PR(s) held at REVIEW_REQUIRED over ${APPROVED_REQUIRED_MINUTES} min with an approval on their head that does not count toward the merge rule: ${named.join("; ")}${more}` };
 }
+/** Approved on its head and held at `REVIEW_REQUIRED`: the state that is a finding once it has stood past the window. A closed or merged pull request is not held. */
+function isApprovedRequired(pr: ApprovedRequiredPr): boolean {
+  return pr.open && pr.reviewDecision === "REVIEW_REQUIRED" && pr.approvers.length > 0;
+}
 
-/** The reading when the switch is decided on; NONE when it is OFF, which is what makes the shipped-OFF change a no-op. */
-export function approvedRequiredReadings({ now, enabled, prs }: ApprovedRequiredFacts & { now: number; }): Reading[] {
-  if (!enabled) return [];
-  return [approvedRequiredReading({ now, prs })];
+function heldFinding(pr: ApprovedRequiredPr, now: number): boolean {
+  return isApprovedRequired(pr) && pr.heldSince !== null && pr.heldHead === pr.head && now - pr.heldSince > APPROVED_REQUIRED_WINDOW_MS;
 }
 
 /** agent-org#1667: `enabled` is `reviews.outsideSessionPr`'s decision; `prs` names each same-repository pull request with a `session:` label that is classed OUTSIDE, and `since` is when the canary first saw it so (`now` while the canary keeps no clock yet). `null` is a refused read. */
 export type SessionPrOutsideFact = { enabled: boolean, prs: { number: number; author: string; session: string; since: number; }[] | null };
+
+/** The reading when `reviews.outsideSessionPr` is ON; NONE when it is OFF, so the shipped-OFF change adds no order to any tick. */
+export function sessionPrOutsideReadings({ now, enabled, prs }: SessionPrOutsideFact & { now: number; }): Reading[] {
+  if (!enabled) return [];
+  return [sessionPrOutsideReading({ now, prs })];
+}
 
 /** agent-org#1667, THE NAMED READING OF `session-pr-classed-outside`: a pull request classed OUTSIDE for `SESSION_PR_OUTSIDE_MINUTES` trips, named by author and session, so `ceo` reads whose it is. */
 export function sessionPrOutsideReading({ now, prs }: { now: number; prs: SessionPrOutsideFact["prs"]; }): Reading {
@@ -150,12 +156,6 @@ export function sessionPrOutsideReading({ now, prs }: { now: number; prs: Sessio
   const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
   return { signal, status: "tripped", firstTrippedAt: first, discriminator: `${signal}@${hourOf(first)}`,
     detail: `${tripped.length} same-repository PR(s) with a session: label classed OUTSIDE for ${SESSION_PR_OUTSIDE_MINUTES} min or more: ${named.join("; ")}${more}` };
-}
-
-/** The reading when `reviews.outsideSessionPr` is ON; NONE when it is OFF, so the shipped-OFF change adds no order to any tick. */
-export function sessionPrOutsideReadings({ now, enabled, prs }: SessionPrOutsideFact & { now: number; }): Reading[] {
-  if (!enabled) return [];
-  return [sessionPrOutsideReading({ now, prs })];
 }
 
 /**
@@ -190,32 +190,11 @@ const ledgerDir = () => process.env.GH_CONFIG_DIR ?? join(process.env.XDG_CONFIG
 /** @param {HostConfig} host @returns {string} the reviewer's `gh` config directory, `<home>/reviewer/gh` */
 export const reviewerGhDir = (host: HostConfig): string => join(host.home, "reviewer", "gh");
 
-/**
- * (#4916) EVERY LEDGER A DECLARED ROLE'S CALLS ARE WRITTEN TO: this process's own config directory and the workers', leads' and reviewer's (`plugins/github/wrapper/gh` routes a role to
- * whichever of them its session runs under, and `app:<role>` lines are in each). A directory that does not exist is not a ledger of this host and is left out; this
- * process's own stays, so a ledger it cannot read is still said. The reviewer's is `wake.ts`'s `REVIEWER_GH_CONFIG_DIR`, derived from `home` because `wake.ts` imports
- * this file; `org-health-app-spender.test.ts` pins the two together.
- * @param {{host: HostConfig, ownDir: string}} where @returns {string[]} the `gh-calls.tsv` paths, each once
- */
-export function ledgerPathsOf({ host, ownDir }: { host: HostConfig; ownDir: string; }): string[] {
-  const dirs = [ownDir, join(host.gh.workers, "gh"), join(host.gh.leads, "gh"), reviewerGhDir(host)].map((dir) => resolve(dir));
-  return [...new Set(dirs)].filter((dir) => dir === resolve(ownDir) || existsSync(dir)).map((dir) => join(dir, "gh-calls.tsv"));
-}
-
 /** A config directory that exists and holds no `gh-calls.tsv` has had no call written to it, which is a ledger with nothing in it; a directory that is not there is unread. */
 const readLedgerFile = (path: string): string => (existsSync(dirname(path)) && !existsSync(path) ? "" : readFileSync(path, "utf8"));
 
 /** @param {HostConfig} host @returns {string[]} the roles `host.json` declares as `github-apps` */
 const declaredAppRoles = (host: HostConfig): string[] => GITHUB_ROLES.filter((role) => roleIdentity(host, role).mode === "github-apps");
-
-/**
- * The spender sentence for ONE pool's login: an account is read from its own ledger line name, an App (`<slug>[bot]`) from the `app:<role>` lines of the role that
- * owns it, and both from every ledger `ledgerPathsOf` names. `read` is the seam a test uses.
- * @param {{account: string, host: HostConfig, ownDir: string, now?: number, read?: (path: string) => string}} where
- */
-export function spenderOfAccount({ account, host, ownDir, now, read = readLedgerFile, used }: { account: string; host: HostConfig; ownDir: string; now?: number; read?: (path: string) => string; used?: number; }): string | null {
-  return spenderPhraseFor({ ledgers: ledgerPathsOf({ host, ownDir }), login: account, appRoles: declaredAppRoles(host), now, read, used });
-}
 
 export function ledgerSpender(account: string, hostOf: () => HostConfig = homeHostConfig, used?: number): string | null {
   const ownDir = ledgerDir();
@@ -231,6 +210,27 @@ export function ledgerSpender(account: string, hostOf: () => HostConfig = homeHo
 }
 
 /**
+ * The spender sentence for ONE pool's login: an account is read from its own ledger line name, an App (`<slug>[bot]`) from the `app:<role>` lines of the role that
+ * owns it, and both from every ledger `ledgerPathsOf` names. `read` is the seam a test uses.
+ * @param {{account: string, host: HostConfig, ownDir: string, now?: number, read?: (path: string) => string}} where
+ */
+export function spenderOfAccount({ account, host, ownDir, now, read = readLedgerFile, used }: { account: string; host: HostConfig; ownDir: string; now?: number; read?: (path: string) => string; used?: number; }): string | null {
+  return spenderPhraseFor({ ledgers: ledgerPathsOf({ host, ownDir }), login: account, appRoles: declaredAppRoles(host), now, read, used });
+}
+
+/**
+ * (#4916) EVERY LEDGER A DECLARED ROLE'S CALLS ARE WRITTEN TO: this process's own config directory and the workers', leads' and reviewer's (`plugins/github/wrapper/gh` routes a role to
+ * whichever of them its session runs under, and `app:<role>` lines are in each). A directory that does not exist is not a ledger of this host and is left out; this
+ * process's own stays, so a ledger it cannot read is still said. The reviewer's is `wake.ts`'s `REVIEWER_GH_CONFIG_DIR`, derived from `home` because `wake.ts` imports
+ * this file; `org-health-app-spender.test.ts` pins the two together.
+ * @param {{host: HostConfig, ownDir: string}} where @returns {string[]} the `gh-calls.tsv` paths, each once
+ */
+export function ledgerPathsOf({ host, ownDir }: { host: HostConfig; ownDir: string; }): string[] {
+  const dirs = [ownDir, join(host.gh.workers, "gh"), join(host.gh.leads, "gh"), reviewerGhDir(host)].map((dir) => resolve(dir));
+  return [...new Set(dirs)].filter((dir) => dir === resolve(ownDir) || existsSync(dir)).map((dir) => join(dir, "gh-calls.tsv"));
+}
+
+/**
  * `. Spender: ...` for each low GRAPHQL pool whose account is named, else "". An account the ledger cannot say anything of reads `UNREADABLE`, because the omission would look
  * like a clean answer.
  */
@@ -243,7 +243,6 @@ function spendersOf(low: PoolReading[], spenderOf: (account: string, used?: numb
   return `. Spender: ${accounts.map((a) => spenderOf(a, usedOf(a)) ?? `${a}'s call ledger could not be read, so the spender is UNREADABLE`).join("; ")}`;
 }
 
-// =====================================================================================================================
 // MACHINERY CANARY (a11ign#5100): A CHANGE TO THE ORG'S OWN MACHINERY SHIPS BEHIND A FLAG, AND THE GATE WATCHES THE HOUR AFTER IT TURNS ON.
 //
 // Four regressions on 2026-10-11 were fixes, each green in its tests and broken live, and each found by the chairman: the verify row ran 24 hours after the merge and nothing watched the first hour.
@@ -256,7 +255,6 @@ function spendersOf(low: PoolReading[], spenderOf: (account: string, used?: numb
 //   `degradeFactor` times its before-rate, or the day's hourly mean if that is higher (a11ign#5444), and `minRise` more, turns the flag OFF, files an incident carrying both readings, and orders `ceo`. Counts only grow, so a degraded reading half way through the hour is
 //   degraded at its end, and the revert need not wait for the hour.
 //   THE EXPIRY (`expireSuppressions`): a suppression that keeps an order from its holder for `suppressionMinutes` with no claimed row working its reason hands the holder the reason and the original order.
-// =====================================================================================================================
 
 /** The signals every machinery change may name (the row's table). `Health-signals:` is checked against this list, so a signal the gate does not record cannot be promised. */
 export const MACHINERY_SIGNALS = Object.freeze({

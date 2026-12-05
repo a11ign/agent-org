@@ -49,6 +49,13 @@ export const SAID_ONCE: HoldWording = { retry: () => "" };
 /** The words after a failed read: what the tracker said, and when the board asks again as `wording` says it. */
 const failedWords = ({ error, retryAt }: NonNullable<ReadState["blockersFailure"]>, wording: HoldWording): string => `${error}${wording.retry(retryAt)}`;
 
+/**
+ * What the board says of a queued run held for blockers the tracker could not give, or null (A11-364): the run's blockers were never read, or were last read too long ago to start on when the read failed, and the failure is
+ * recorded. It needs no clock: a failure is the last word on the read until a read succeeds and clears it. A run whose read has only not been made yet says nothing, as it starts on the read in a moment. PURE.
+ */
+export const blockersFailureNote = (entry: ReadState): string | null =>
+  entry.phase === "queued" && entry.blockersFailure !== undefined ? blockersHold(entry, entry.blockersFailure.retryAt) : null;
+
 /** The reason a queued run's blockers keep it from starting, or null: they were never read, or are too old and not read again yet. Without `now` age is not judged. PURE. */
 export function blockersHold(entry: ReadState, now?: number, wording: HoldWording = WITH_RETRY): string | null {
   const failure = entry.blockersFailure;
@@ -58,19 +65,12 @@ export function blockersHold(entry: ReadState, now?: number, wording: HoldWordin
   return `blockers last read ${read}, older than ${MAX_AGE_WORDS}: ${failure === undefined ? "reading them again" : failedWords(failure, wording)}`;
 }
 
-/**
- * What the board says of a queued run held for blockers the tracker could not give, or null (A11-364): the run's blockers were never read, or were last read too long ago to start on when the read failed, and the failure is
- * recorded. It needs no clock: a failure is the last word on the read until a read succeeds and clears it. A run whose read has only not been made yet says nothing, as it starts on the read in a moment. PURE.
- */
-export const blockersFailureNote = (entry: ReadState): string | null =>
-  entry.phase === "queued" && entry.blockersFailure !== undefined ? blockersHold(entry, entry.blockersFailure.retryAt) : null;
+/** The reason the last known state of a queued run's blockers and plan does not let it start, or null when it does. `SAID_ONCE` leaves out the time the read is asked again, for a reason that is said in the log once. PURE. */
+export const startReadHold = (entry: ReadState, now?: number, wording: HoldWording = WITH_RETRY): string | null =>
+  entry.phase !== "queued" ? null : blockersHold(entry, now, wording) ?? pathsHold(entry, wording);
 
 /** The reason a queued run's plan keeps it from starting, or null: its paths were never read. A plan that failed says why and when the board asks again. PURE. */
 export function pathsHold(entry: ReadState, wording: HoldWording = WITH_RETRY): string | null {
   if (entry.pathsFailure !== undefined) return `plan unread: ${entry.pathsFailure}${wording.retry(entry.pathsRetryAt)}`;
   return pathsUnread(entry) ? "plan unread: not read yet" : null;
 }
-
-/** The reason the last known state of a queued run's blockers and plan does not let it start, or null when it does. `SAID_ONCE` leaves out the time the read is asked again, for a reason that is said in the log once. PURE. */
-export const startReadHold = (entry: ReadState, now?: number, wording: HoldWording = WITH_RETRY): string | null =>
-  entry.phase !== "queued" ? null : blockersHold(entry, now, wording) ?? pathsHold(entry, wording);

@@ -79,7 +79,7 @@ function recordingHerdr() {
   return { run, said: (verb: string) => calls.map((c) => c.join(" ")).filter((s) => s.includes(verb)) };
 }
 
-// --- Done-when 1: the allocation --------------------------------------------------------------------------------
+// --- Done-when 1: the allocation
 // #2469: a spare is NAMED FOR ITS ROW (`worker-<row>`), so the tests that once read the LOWEST free counter now read
 // the row's own number; what they still pin is that there is NO CEILING and that a held address is not shared.
 
@@ -162,7 +162,7 @@ test("#2403: ONE spawn per tick still holds, and an instance that exists is OFFE
     ["worker-9", "worker-10"]);
 });
 
-// --- Done-when 2: both directions, by each reader -----------------------------------------------------------------
+// --- Done-when 2: both directions, by each reader
 
 /** Names INSIDE the family, the largest of them spelled every way a reader could mishandle. */
 const IN_FAMILY = ["worker-4", "worker-9", "worker-10", "worker-11", "worker-99", "worker-1000"];
@@ -251,7 +251,7 @@ test("#2403: pr-open labels a PR opened from a family member's tree, and not one
   assert.deepEqual(labelAfterCreate("create", args, "worker-3"), []);
 });
 
-// --- Done-when 4 of the ruling: the label exists before it is used ------------------------------------------------
+// --- Done-when 4 of the ruling: the label exists before it is used
 
 test("#2403: `row-claim` creates `session:worker-<n>` before adding it, so the first use of an address never fails", () => {
   const host = createFakeCodeHost();
@@ -276,7 +276,7 @@ test("#2403: `row-claim` creates `session:worker-<n>` before adding it, so the f
   assert.deepEqual([...host.rowsWorld.rows.get(2403)!.labels].sort(), [CLAIM_LABEL, "session:worker-12", STARTED_LABEL].sort(), "the row carries the claim, the session's label and started");
 });
 
-// --- Done-when 3: the engineer lifecycle is unchanged -------------------------------------------------------------
+// --- Done-when 3: the engineer lifecycle is unchanged
 
 const T0 = Date.UTC(2026, 8, 24, 12, 0, 0);
 const HOUR = 3_600_000;
@@ -339,18 +339,6 @@ test("#2403 (3) POSITIVE CONTROL: a standing engineer and a number below the fam
   }
 });
 
-/** #3549: a transcript under `$HOME/.claude/projects` that says `worker-2403`'s last turn read more than the compact threshold. */
-function overThresholdHome(): string {
-  const home = mkdtempSync(join(tmpdir(), "a11y-3549-home-"));
-  mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
-  writeFileSync(join(home, ".claude", "projects", "p", "t.jsonl"), `${[
-    JSON.stringify({ type: "user", message: { role: "user", content: "You are `worker-2403`, an org session in this repository." } }),
-    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
-      usage: { input_tokens: 5, cache_read_input_tokens: COMPACT_THRESHOLD_TOKENS + 1, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
-  ].join("\n")}\n`);
-  return home;
-}
-
 /** Whether `deliverTo` made herdr see a `/compact` while `$HOME` holds that transcript. */
 function compactsFromHostTranscript(deliverTo: (run: (args: string[]) => string) => unknown): boolean {
   const home = overThresholdHome();
@@ -364,6 +352,18 @@ function compactsFromHostTranscript(deliverTo: (run: (args: string[]) => string)
     rmSync(home, { recursive: true, force: true });
   }
   return calls.some((call) => call.includes("/compact"));
+}
+
+/** #3549: a transcript under `$HOME/.claude/projects` that says `worker-2403`'s last turn read more than the compact threshold. */
+function overThresholdHome(): string {
+  const home = mkdtempSync(join(tmpdir(), "a11y-3549-home-"));
+  mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
+  writeFileSync(join(home, ".claude", "projects", "p", "t.jsonl"), `${[
+    JSON.stringify({ type: "user", message: { role: "user", content: "You are `worker-2403`, an org session in this repository." } }),
+    JSON.stringify({ type: "assistant", message: { id: "m1", model: "claude-sonnet-5",
+      usage: { input_tokens: 5, cache_read_input_tokens: COMPACT_THRESHOLD_TOKENS + 1, cache_creation_input_tokens: 0, output_tokens: 12 } } }),
+  ].join("\n")}\n`);
+  return home;
 }
 
 

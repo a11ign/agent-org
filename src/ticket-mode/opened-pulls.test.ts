@@ -17,6 +17,13 @@ const SECTION = "## Pull requests already opened for this ticket";
 type Fixture = ReturnType<typeof poolFixture>;
 type Host = ReturnType<typeof createFakeCodeHost>;
 
+/** A host that holds one open pull request naming NBF-1. */
+async function hostWithOpenPull(made: Fixture): Promise<Host> {
+  const { host, repo } = await hostOf(made);
+  host.seedPull(repo, 140, { body: "Refs NBF-1" });
+  return host;
+}
+
 /** A fake code host that can be asked about every repository the board reviews, and the first of them. */
 async function hostOf(made: Fixture): Promise<{ host: Host; repo: string }> {
   await loadReviewerGate();
@@ -25,13 +32,6 @@ async function hostOf(made: Fixture): Promise<{ host: Host; repo: string }> {
   const [repo] = reviewedRepositoriesOf(made.settings.clones, remote);
   for (const repository of reviewedRepositoriesOf(made.settings.clones, remote)) host.seedRepository(repository);
   return { host, repo };
-}
-
-/** A host that holds one open pull request naming NBF-1. */
-async function hostWithOpenPull(made: Fixture): Promise<Host> {
-  const { host, repo } = await hostOf(made);
-  host.seedPull(repo, 140, { body: "Refs NBF-1" });
-  return host;
 }
 
 const briefOf = (made: Fixture, key = "NBF-1"): string => readFileSync(join(ticketDir(made.settings, key), "brief.md"), "utf8");

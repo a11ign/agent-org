@@ -49,7 +49,7 @@ function withDir<T>(body: (dir: string) => T): T {
   }
 }
 
-// --- the credential and the registry -------------------------------------------------------------------------
+// --- the credential and the registry
 
 test("#2401: `last_refresh` is read from the credential file's real shape -- and only that field", () => {
   withDir((dir) => {
@@ -76,7 +76,7 @@ test("#2401: an unreadable or unstamped credential is `null` -- 'could not ask' 
   });
 });
 
-// --- signal (a): codex's own text --------------------------------------------------------------------------
+// --- signal (a): codex's own text
 
 // THE POSITIVE CONTROL for every `null` in this file: a pane mid-review reads healthy, and so does no pane at all.
 testEach("#2401 (a): codex's auth-failure text is matched verbatim as codex spells it -- and a healthy pane matches none", [
@@ -128,7 +128,7 @@ test("#2401 (a) PROVENANCE: every phrase the detector matches IS in the installe
     assert.ok(!binary.includes("Nothing in codex says this, invented"), "and the check can fail: an invented phrase is absent");
   });
 
-// --- signal (b) and the two-directional core ---------------------------------------------------------------
+// --- signal (b) and the two-directional core
 
 const FRESH = { "reviewer-2398": { spawnedAt: T0 } };
 const facts = (over: Record<string, unknown> = {}) => ({ instances: FRESH, owing: new Set(["reviewer-2398"]),
@@ -174,7 +174,7 @@ test("#2401: which reviewers OWE a verdict is read from this tick's orders -- re
     "`reviewer-2` is the retired standing pane, and a non-verdict cause owes no verdict");
 });
 
-// --- the order --------------------------------------------------------------------------------------------
+// --- the order
 
 test("#2401 (Acceptance 3): a reviewer whose `last_refresh` moved while it produced no verdict yields the incident "
   + "order to `ceo`; a healthy reviewer yields none", () => {
@@ -215,7 +215,7 @@ test("#2401: the incident is a JUDGMENT keyed on the failed set and the refresh,
   assert.equal("refusal" in profileFor("reviewer-auth-failed"), false, "and it has a profile, or it cannot be dispatched");
 });
 
-// --- the ledger -------------------------------------------------------------------------------------------
+// --- the ledger
 
 test("#2401: EVERY `last_refresh` change is a ledger line with the live-instance count, and a failure is its own line naming the refresh", () => {
   const live = ["reviewer-2398", "reviewer-2399", "reviewer-2400"];
@@ -287,7 +287,7 @@ test("#2401: the pane reader asks herdr for the workspace, then its pane, then t
   assert.equal(herdrPaneReader(() => { throw new Error("down"); })("reviewer-2398"), null, "herdr down is not an empty pane");
 });
 
-// --- THE WIRING, AS A PROCESS -----------------------------------------------------------------------------------
+// --- THE WIRING, AS A PROCESS
 //
 // The gate's `main` must call the detector, and a test that injects the seam cannot see a deleted call. This runs the
 // real gate against a stub `gh` that lists one GREEN DRAFT with no verdict and a stub `herdr` that shows codex's own

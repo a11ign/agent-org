@@ -35,16 +35,6 @@ export const installCommand = (account: Account): string => (account.GH_CONFIG_D
   ? `gh extension install ${STACK_EXTENSION}`
   : `GH_CONFIG_DIR=${account.GH_CONFIG_DIR} gh extension install ${STACK_EXTENSION}`);
 
-/** The extension's version when `listing` (the output of `gh extension list`) names it, or null. A row's command is made of words of its own, so the repository is found as a word and the version is the word after it. PURE. */
-export function stackExtensionIn(listing: string): { version: string } | null {
-  for (const line of listing.split("\n")) {
-    const words = line.trim().split(/\s+/);
-    const at = words.indexOf(STACK_EXTENSION);
-    if (at !== -1) return { version: words[at + 1] ?? "" };
-  }
-  return null;
-}
-
 export type StackExtension = Readonly<{ state: "present"; version: string }> | Readonly<{ state: "installed"; version: string }> | Readonly<{ state: "failed"; reason: string }>;
 
 const firstLine = (result: Program) => (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.status}`;
@@ -65,6 +55,16 @@ export function ensureStackExtension(run: ProgramRunner): StackExtension {
   return found === null
     ? { state: "failed", reason: `the install succeeded, but the extension list does not show ${STACK_EXTENSION}` }
     : { state: "installed", version: found.version };
+}
+
+/** The extension's version when `listing` (the output of `gh extension list`) names it, or null. A row's command is made of words of its own, so the repository is found as a word and the version is the word after it. PURE. */
+export function stackExtensionIn(listing: string): { version: string } | null {
+  for (const line of listing.split("\n")) {
+    const words = line.trim().split(/\s+/);
+    const at = words.indexOf(STACK_EXTENSION);
+    if (at !== -1) return { version: words[at + 1] ?? "" };
+  }
+  return null;
 }
 
 /** GitHub's answer to whether stacked pull requests are available to a repository: enabled (an empty or full list), refused (its 404), or not read, with why. */

@@ -55,12 +55,6 @@ const config: { globalSetup?: string[]; setupFiles?: string[] } | undefined = ex
 const scratch = mkdtempSync(join(tmpdir(), "private-tmp-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-function freshBase(name: string): string {
-  const base = join(scratch, name);
-  mkdirSync(base, { recursive: true });
-  return base;
-}
-
 test("requirePrivate refuses empty, unset, relative and shared paths, and accepts a run root and what is inside it", () => {
   const base = freshBase("guard");
   assert.throws(() => requirePrivate("", base), /empty or unset/);
@@ -125,7 +119,7 @@ test("findLeaks names a file whose directory holds something, not one whose dire
   assert.equal(existsSync(runRoot), false, "a run root with a nested tree is gone");
 });
 
-// ---- what each leaked entry is (agent-org#939: main went red twice on one `a11y-git-sandbox-*` and the report could not say what made it) --------------------
+// ---- what each leaked entry is (agent-org#939: main went red twice on one `a11y-git-sandbox-*` and the report could not say what made it)
 
 /** The report line as it was before the details were appended: the new line must begin with it, so the log greps that read it keep matching. */
 const earlierLine = (file: string, names: string[]) => `  ${file} left ${names.length} in its TMPDIR: ${names.join(", ")}`;
@@ -138,6 +132,12 @@ async function leakerDir(name: string, testPath = "/p/src/leaker.test.ts"): Prom
   const runRoot = await createRunRoot({ base });
   const dir = await enterFileDir({ runRoot, testPath, projectRoot: "/p", env: {}, base });
   return { base, runRoot, dir };
+}
+
+function freshBase(name: string): string {
+  const base = join(scratch, name);
+  mkdirSync(base, { recursive: true });
+  return base;
 }
 
 test("a leaked directory is reported as a directory with its entry count, its first three names and its age; the earlier line is a prefix of the new one", async () => {
@@ -235,7 +235,7 @@ test("a tidy run and a directory holding only the runtime's caches report nothin
   await finishRun({ runRoot: reported.runRoot, base: reported.base, env: { [LEAK_POLICY_ENV]: "report" }, write });
 });
 
-// ---- the behaviour, through real rstest runs -----------------------------------------------------------------------------------------------------------
+// ---- the behaviour, through real rstest runs
 
 const LEAKER = `test("leaks a directory", () => { const fs = require("node:fs"), os = require("node:os"), path = require("node:path");
   fs.mkdirSync(path.join(os.tmpdir(), "left-behind-dir")); });`;
@@ -296,7 +296,7 @@ test("BY DEFAULT a leaking run is red, names the leaker, and still removes the r
   assert.equal(runFixture("policy-tidy", { "tidy.fixture.test.js": TIDY }).status, 0);
 });
 
-// ---- the wiring, read on THIS run ----------------------------------------------------------------------------------------------------------------------
+// ---- the wiring, read on THIS run
 
 /**
  * Why the LIVE test cannot be read here, or `undefined` when it can. The test reads a run of agent-org's OWN rstest config: the config must be on disk, and the

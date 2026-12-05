@@ -56,13 +56,6 @@ export function reviewerRefusal(): string | null {
   return refusal instanceof Error ? refusal.message.split("\n")[0] : String(refusal);
 }
 
-/** The gate's modules, once `loadReviewerGate` has read them (the reviewer plugin is handed them through `deps.reviewing`). Throws the refusal when they do not load on this host. */
-export function reviewerGate(): ReviewerGate {
-  if (gate === null) throw new Error("the gate is not loaded: loadReviewerGate runs first");
-  if (!gate.ok) throw gate.refusal;
-  return gate.modules;
-}
-
 /** The account the gate's reviewer posts as. Its reviews are the reviewer's, never the feedback a worker answers. */
 export const REVIEWER_LOGIN = "a11ign-reviewer";
 
@@ -74,6 +67,13 @@ export const REVIEWER_LOGIN = "a11ign-reviewer";
 export function replyAuthorsOf(ownLogin: string): string[] {
   const { exact } = reviewerGate().trust.declaredIdentities();
   return [...new Set([ownLogin, ...exact])].filter((login) => login !== REVIEWER_LOGIN);
+}
+
+/** The gate's modules, once `loadReviewerGate` has read them (the reviewer plugin is handed them through `deps.reviewing`). Throws the refusal when they do not load on this host. */
+export function reviewerGate(): ReviewerGate {
+  if (gate === null) throw new Error("the gate is not loaded: loadReviewerGate runs first");
+  if (!gate.ok) throw gate.refusal;
+  return gate.modules;
 }
 
 /** The host's checkouts by repository name (`host.json`'s `clones`), which carry no owner: a name is one of this org's repositories. */
@@ -124,15 +124,15 @@ export function reviewPostedAt(reviews: readonly Review[], head: string): boolea
 /** The words a reviewer's review states read as on the board (A11-119). A review in any other state is no verdict. */
 const REVIEW_WORDS: Readonly<Record<string, ReviewWord>> = { APPROVED: "approved", CHANGES_REQUESTED: "changes requested", DISMISSED: "dismissed" };
 
+/** The word of the reviewer's newest review on `head`, or null while it has posted none there (A11-119). */
+export function reviewWordAt(reviews: readonly Review[], head: string): ReviewWord | null {
+  return reviewWordOf(reviews, (r) => r.commit === head)?.word ?? null;
+}
+
 /** The newest review the reviewer posted that `keep` accepts, as its head and its word, or null when there is none. */
 function reviewWordOf(reviews: readonly Review[], keep: (review: Review) => boolean): Readonly<{ head: string; word: ReviewWord }> | null {
   const newest = reviews.filter((r) => r.author === REVIEWER_LOGIN && Object.hasOwn(REVIEW_WORDS, r.state) && keep(r)).sort((a, b) => b.at - a.at)[0];
   return newest === undefined ? null : { head: newest.commit, word: REVIEW_WORDS[newest.state] };
-}
-
-/** The word of the reviewer's newest review on `head`, or null while it has posted none there (A11-119). */
-export function reviewWordAt(reviews: readonly Review[], head: string): ReviewWord | null {
-  return reviewWordOf(reviews, (r) => r.commit === head)?.word ?? null;
 }
 
 /** The newest word of the reviewer's review on a head other than `head`, with that head, or null (A11-119). */
@@ -178,17 +178,17 @@ function keptOriginOf(path: string): string | undefined {
   return origins.get(path)?.url;
 }
 
+/** The key under which `clones` lists the clone of `repository` (`owner/name`), or undefined when it lists none: a writer places a ticket by this key. `remote` is the reader {@link warmOrigins} answers. */
+export function cloneKeyForRepository(clones: Clones, repository: string, remote: OriginReader): string | undefined {
+  return repositoriesOfClones(clones, remote).find((cloned) => cloned.repository === repository)?.key;
+}
+
 /** Each clone of `clones` with the repository it is the checkout of: the declaration's, else its remote's, else its key taken as a name under the primary's owner (A11-360). */
 function repositoriesOfClones(clones: Clones, remote: OriginReader): { key: string; repository: string }[] {
   const { config, identity } = reviewerGate();
   const owner = identity.REPO.split("/")[0];
   const code = config.homeProjectDeclaration().code;
   return Object.entries(clones).map(([key, path]) => ({ key, repository: repositoryOfClone(key, path, { code, remote }) ?? `${owner}/${key}` }));
-}
-
-/** The key under which `clones` lists the clone of `repository` (`owner/name`), or undefined when it lists none: a writer places a ticket by this key. `remote` is the reader {@link warmOrigins} answers. */
-export function cloneKeyForRepository(clones: Clones, repository: string, remote: OriginReader): string | undefined {
-  return repositoriesOfClones(clones, remote).find((cloned) => cloned.repository === repository)?.key;
 }
 
 /**

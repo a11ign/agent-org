@@ -39,7 +39,7 @@ const quiet = { diagnostic: () => {}, state: {} as never };
 
 const OPEN: OutsideArmPr = { number: 7, state: "OPEN", isDraft: false, baseRefName: "main", isCrossRepository: false, reviewDecision: "REVIEW_REQUIRED", labels: [{ name: "agent" }] };
 
-// --- 1. the flag -----------------------------------------------------------------------------------------------------------------------
+// --- 1. the flag
 
 test("the flag is `outside.arm`, and only the literal `true` in an object of booleans turns it on", () => {
   assert.equal(OUTSIDE_ARM_FLAG, "outside.arm");
@@ -58,7 +58,7 @@ test("a declaration that cannot be used is off and says so once, naming the file
   assert.ok(lines[0].includes(path) && !lines[0].includes("SECRET-TEXT"));
 });
 
-// --- 2. the refusals -------------------------------------------------------------------------------------------------------------------
+// --- 2. the refusals
 
 test("the verdict leaves alone what the project's jobs refuse, and arms the one case they arm (a positive control beside every refusal)", () => {
   assert.deepEqual(outsideArmVerdict(OPEN, false).act, "arm", "CONTROL: an ordinary open pull request is armed");
@@ -82,7 +82,7 @@ test("the verdict leaves alone what the project's jobs refuse, and arms the one 
   assert.equal(outsideArmVerdict({ ...OPEN, isDraft: true, reviewDecision: "APPROVED", labels: ["hold:x"] }, false).act, "leave", "an approved draft that is held is still held");
 });
 
-// --- 3. the pass: the fake code host's world, so the second actor can be watched ------------------------------------------------------------
+// --- 3. the pass: the fake code host's world, so the second actor can be watched
 
 /**
  * The fake code host holding `prs` as its open pull requests (`armed` of them already armed). `writes` is what the pass did, in order: the arm the test injects records `arm <n>` and sets the pull
@@ -207,7 +207,7 @@ test("the gate's half takes the tick's list as it is (label objects, no `state`)
   assert.deepEqual(w.writes(), [], "the tick's list was the list: `readOutsideArmListed` was refused above and not reached, and nothing was written");
 });
 
-// --- 4. the sweep and the stalled report, as commands, and the workflow ---------------------------------------------------------------------
+// --- 4. the sweep and the stalled report, as commands, and the workflow
 
 test("the sweep and the stalled report, given an OFF declaration, say so and run nothing (no `gh` is on the PATH, so any read would fail the run)", () => {
   for (const script of ["auto-arm-sweep.ts", "queue-stalled.ts"]) {
@@ -262,7 +262,7 @@ test("the workflow reads the flag BEFORE it mints, mints only when it is on, sco
   assert.ok(doc.jobs.arm.steps.some((s) => s.id === "octo-sts") && !doc.jobs.arm.steps.some((s) => s.id === "flag"));
 });
 
-// --- 5. the lanes the pass is handed are the lanes `arm-pr` judges authorship by -----------------------------------------------------------
+// --- 5. the lanes the pass is handed are the lanes `arm-pr` judges authorship by
 
 test("agent-org#1627: `arm-pr` under the pass judges authorship from the lanes the caller passed, not from the home checkout's file", () => {
   const LEADS = "a11ign-ai-leads";

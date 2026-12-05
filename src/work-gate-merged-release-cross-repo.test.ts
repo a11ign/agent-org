@@ -49,6 +49,16 @@ const HOLDER_TREE: Tree = { path: PR_TREE, branch: PR_HEAD };
 /** The clone's own checkout and ANOTHER row's worktree: neither is the holder's, and neither may hold a release. */
 const BYSTANDERS: Tree[] = [{ path: CLONE, branch: null }, { path: "/home/agent/repos/agent-org-wt-3399", branch: "agent/other-row-3399", dirty: 4, unpushed: 2 }];
 
+const NO_AGENTS = null;
+const readingOf = (world: World = {}, input: { open?: object[]; elsewhereOpen?: object[]; merged?: import("./claim-stall/stall-causes-and-claim-readings.ts").MergedPr[] } = {}) => {
+  const h = host(world);
+  const facts = claimFactsFrom({ row: 3390, session: "worker-3390", waiting: null, blockedBy: [], comments: [comment], openPrs: input.open ?? [],
+    mergedPrs: [], elsewhere: { open: input.elsewhereOpen ?? [], merged: input.merged ?? [PR_134] }, repo: REPO, trackerRepo: "a11ign/a11ign", sessionRows: 1 }, h.io);
+  assert.ok(!("skip" in facts), "the fixture's claim record reads");
+  const reading = readClaim(facts, { now: NOW, restartAt: null, agents: NO_AGENTS, nudge: null, goneSince: null, idleSince: null });
+  return { facts, reading, h };
+};
+
 /** A fake host for two repositories: a home tree that is clean and a clone whose worktrees `world` describes. */
 function host(world: World = {}) {
   const trees = world.trees ?? [...BYSTANDERS, HOLDER_TREE];
@@ -68,16 +78,6 @@ function host(world: World = {}) {
   const cloneOf = (key: string) => (world.declared === false ? { refusal: `host.json declares no absolute \`clones.${key}\` path` } : { clone: CLONE });
   return { calls, io: { git, exists: (p: string) => known.has(p), mtime: () => null, cloneOf } };
 }
-
-const NO_AGENTS = null;
-const readingOf = (world: World = {}, input: { open?: object[]; elsewhereOpen?: object[]; merged?: import("./claim-stall/stall-causes-and-claim-readings.ts").MergedPr[] } = {}) => {
-  const h = host(world);
-  const facts = claimFactsFrom({ row: 3390, session: "worker-3390", waiting: null, blockedBy: [], comments: [comment], openPrs: input.open ?? [],
-    mergedPrs: [], elsewhere: { open: input.elsewhereOpen ?? [], merged: input.merged ?? [PR_134] }, repo: REPO, trackerRepo: "a11ign/a11ign", sessionRows: 1 }, h.io);
-  assert.ok(!("skip" in facts), "the fixture's claim record reads");
-  const reading = readClaim(facts, { now: NOW, restartAt: null, agents: NO_AGENTS, nudge: null, goneSince: null, idleSince: null });
-  return { facts, reading, h };
-};
 
 /** Everything a release reaches, in ONE trace, so the ORDER the close, the decline and the comment happen in is assertable. */
 function releaseHost(world: World, { spare = true } = {}) {
@@ -115,7 +115,7 @@ const releaseOf = (world: World = {}) => {
   return order?.release;
 };
 
-// --- (1) the #3390 fixture, and the control the refusals below are read against -------------------------------------------------------
+// --- (1) the #3390 fixture, and the control the refusals below are read against
 
 test("#3453 (1) the #3390 fixture: a clean, fully pushed worktree on #134's head releases, and the release is PERFORMED close -> decline -> comment", () => {
   const { reading } = readingOf();
@@ -147,7 +147,7 @@ test("#3453 (1) the holder's other branches in the clone are read by the SAME te
   assert.deepEqual([work.state, work.dirty, work.unpushed, work.trees!.length], ["at-risk", 1, 1, 3]);
 });
 
-// --- (2)-(5) each differs from (1) in exactly one fact ----------------------------------------------------------------------------------
+// --- (2)-(5) each differs from (1) in exactly one fact
 
 test("#3453 (2) THE DANGER CASE: ONE dirty file in the worktree on that head reads `holding`, naming the count and the tree; nothing is closed and no decline runs", () => {
   const world = { trees: [...BYSTANDERS, { ...HOLDER_TREE, dirty: 1 }] };
@@ -204,7 +204,7 @@ test("#3453 (5) `host.json`'s clones: a declared key answers, an undeclared one 
   assert.match("refusal" in unreadable ? unreadable.refusal : "", /\/h\.json cannot be read as the host declaration/);
 });
 
-// --- (6) the performer's own fresh re-read -----------------------------------------------------------------------------------------
+// --- (6) the performer's own fresh re-read
 
 test("#3453 (6) `performRelease` re-reads the PULL REQUEST'S repository too: the gate read `none`, the tree has since gone dirty, and the release is REFUSED before anything closes", () => {
   const release = releaseOf()!;
@@ -222,7 +222,7 @@ test("#3453 (6) `performRelease` re-reads the PULL REQUEST'S repository too: the
   assert.deepEqual(unread.trace, []);
 });
 
-// --- (7) a standing seat is kept ----------------------------------------------------------------------------------------------------
+// --- (7) a standing seat is kept
 
 test("#3453 (7) a STANDING SEAT is `kept`: its release declines and comments, and its process is NOT closed", () => {
   const r = releaseHost({}, { spare: false });
@@ -232,7 +232,7 @@ test("#3453 (7) a STANDING SEAT is `kept`: its release declines and comments, an
   assert.equal(r.decline()!.args.includes("--predecessor-gone"), false, "and it does not attest the process gone");
 });
 
-// --- (8) whose merge it is ---------------------------------------------------------------------------------------------------------
+// --- (8) whose merge it is
 
 test("#3453 (8) a merge dated BEFORE the claim, and a pull request that is not the holder's, release nothing", () => {
   const before = readingOf({}, { merged: [{ ...PR_134, mergedAt: "2026-10-04T09:00:00Z" }] });

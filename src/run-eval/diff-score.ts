@@ -10,12 +10,6 @@
 /** The folders whose files are named by their author, compared by folder. */
 const AUTHOR_NAMED = [".changeset/", ".acceptance/"];
 
-/** The path a file is compared under: its folder, for a file its author names. PURE. */
-export function comparedPath(path: string): string {
-  const folder = AUTHOR_NAMED.find((prefix) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/") && path.endsWith(".md"));
-  return folder === undefined ? path : `${folder}*`;
-}
-
 /** A diff, read: each file it changes (as compared, see `comparedPath`) with its changed lines, `+text` or `-text`, trimmed. */
 export type ReadDiff = ReadonlyMap<string, readonly string[]>;
 
@@ -49,13 +43,10 @@ export function readDiff(diff: string): ReadDiff {
   return files;
 }
 
-/** The changed lines of a read diff as counts of `file \t +text`. PURE. */
-function lineCounts(read: ReadDiff): Map<string, number> {
-  const counts = new Map<string, number>();
-  for (const [file, lines] of read) {
-    for (const line of lines) counts.set(`${file}\t${line}`, (counts.get(`${file}\t${line}`) ?? 0) + 1);
-  }
-  return counts;
+/** The path a file is compared under: its folder, for a file its author names. PURE. */
+export function comparedPath(path: string): string {
+  const folder = AUTHOR_NAMED.find((prefix) => path.startsWith(prefix) && !path.slice(prefix.length).includes("/") && path.endsWith(".md"));
+  return folder === undefined ? path : `${folder}*`;
 }
 
 /**
@@ -72,6 +63,15 @@ export function similarity(worker: ReadDiff, merged: ReadDiff): number | null {
     either += Math.max(a.get(key) ?? 0, b.get(key) ?? 0);
   }
   return either === 0 ? null : shared / either;
+}
+
+/** The changed lines of a read diff as counts of `file \t +text`. PURE. */
+function lineCounts(read: ReadDiff): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const [file, lines] of read) {
+    for (const line of lines) counts.set(`${file}\t${line}`, (counts.get(`${file}\t${line}`) ?? 0) + 1);
+  }
+  return counts;
 }
 
 /** The files the worker changed that the merged diff did not, sorted: its scope beyond the ticket's merged work. PURE. */

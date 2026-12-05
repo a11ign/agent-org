@@ -77,14 +77,6 @@ export const NOT_STARTABLE = Object.freeze(
 export const LANE_OWNER = Object.freeze({ [`${LANE_PREFIX}ceo`]: "ceo", [`${LANE_PREFIX}orchestrator`]: "orchestrator" });
 
 /**
- * The session a row's lane assigns it to, or `null` for the engineer pool.
- */
-export function laneOwnerOf(row: any) {
-  const lane = labelsOf(row).find((n: string) => n in LANE_OWNER);
-  return lane ? (LANE_OWNER as Record<string,string>)[lane] : null;
-}
-
-/**
  * The session (or, for a routed row, the POOL of sessions) a row belongs to -- BY LANE FIRST, THEN BY
  * ROUTING -- or `null` for the engineer pool.
  *
@@ -114,6 +106,14 @@ export function ownerOf(row: any): string | readonly string[] | null {
   if (labelsOf(row).includes("decision")) return "product-manager";
   const routed = labelsOf(row).find((n: string) => n in ROUTED_TO);
   return routed ? (ROUTED_TO as Record<string, string | readonly string[]>)[routed] : null;
+}
+
+/**
+ * The session a row's lane assigns it to, or `null` for the engineer pool.
+ */
+export function laneOwnerOf(row: any) {
+  const lane = labelsOf(row).find((n: string) => n in LANE_OWNER);
+  return lane ? (LANE_OWNER as Record<string,string>)[lane] : null;
 }
 
 /**
@@ -281,7 +281,7 @@ export const isChairmanRow = (row: any, chairmanRows: ReadonlySet<number> | unde
 
 export const standingText = (ms: number): string => (ms >= 2 * 3_600_000 ? `${Math.floor(ms / 3_600_000)}h` : `${Math.max(1, Math.round(ms / 60_000))} min`);
 
-// --- #2401: A REVIEWER WHOSE CODEX FAILED TO AUTHENTICATE ---------------------------------------------------
+// --- #2401: A REVIEWER WHOSE CODEX FAILED TO AUTHENTICATE
 
 /** Where the org's runtime state lives -- beside `wake.ts`'s ledger, which defaults to the same directory. */
 export const REVIEWER_STATE_DIR = stateEntryPath("");
@@ -291,7 +291,7 @@ export const REVIEWER_REGISTRY_FILE = "reviewer-instances.json";
 
 export const MS_PER_MINUTE = 60_000;
 
-// --- #2618 (child 3c of #69): EVERY REPOSITORY THE PROJECT DECLARES, NOT ONE ---------------------------------------------
+// --- #2618 (child 3c of #69): EVERY REPOSITORY THE PROJECT DECLARES, NOT ONE
 
 export type ScopeRepository = { repo: string };
 

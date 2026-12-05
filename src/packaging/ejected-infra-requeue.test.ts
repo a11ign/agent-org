@@ -40,7 +40,7 @@ const EJECTED_ONLY_ON = withMachineryFlag(emptyCanaryState(), { name: REENQUEUE_
 const BOTH_ON = withMachineryFlag(INFRA_ON, { name: REENQUEUE_EJECTED_FLAG, on: true });
 const OFF = emptyCanaryState();
 
-// --- the logs: `gh run view --log-failed`, one `job\tstep\tline` per line -------------------------------------------------------------------------
+// --- the logs: `gh run view --log-failed`, one `job\tstep\tline` per line
 
 const row = (job: string, step: string, line: string) => `${job}\t${step}\t2026-10-16T17:02:05.2013948Z ${line}`;
 const ROLL_UP = row("gate", "The suite, the typecheck, the changeset check and the release dry run all succeeded", "##[error]a job reported 'failure', not success");
@@ -67,7 +67,7 @@ const REGISTRY_LOG = installFailure(["npm error code E503", "npm error 503 Servi
 const NO_SIGNATURE_LOG = installFailure(["npm error code E404", "npm error 404 Not Found - GET https://registry.npmjs.org/no-such-package"]);
 const NETWORK_OUTSIDE_INSTALL_LOG = [row("ts", "Test", "not ok 3 - fetches the registry"), row("ts", "Test", "  error: read ECONNRESET"), ROLL_UP].join("\n");
 
-// --- the world ------------------------------------------------------------------------------------------------------------------------------
+// --- the world
 
 type World = { log?: string; changed?: string[]; entries?: number; groups?: { head_branch: string; conclusion: string | null; created_at: string }[]; armRefused?: boolean; };
 
@@ -75,6 +75,31 @@ const QUEUE_EVENTS = (entries: number) => Array.from({ length: entries }, (_, at
   { __typename: "AddedToMergeQueueEvent", createdAt: `2026-10-16T16:${10 + at * 20}:00Z` },
   { __typename: "RemovedFromMergeQueueEvent", createdAt: at === entries - 1 ? REMOVED_AT : `2026-10-16T16:${30 + at * 20}:00Z`, reason: "failed_checks" },
 ]).flat();
+
+const RED_AFTER = [{ head_branch: "gh-readonly-queue/main/pr-1700-ddd", conclusion: "failure", created_at: "2026-10-16T17:06:00Z" }];
+
+const prOf = (changed: string[] = ["src/unrelated.ts"]) => ({
+  number: NUMBER, isDraft: false, labels: [], reviewDecision: "APPROVED", headRefOid: "deadbeef", body: "Closes: none -- test", files: changed.map((path) => ({ path })), changedFiles: changed.length, comments: [],
+  statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
+});
+
+function tick(world: World = {}, state: ReturnType<typeof emptyCanaryState> = INFRA_ON) {
+  const gh = seeded(world);
+  const port = fakePort();
+  const said: string[] = [];
+  const arming = readArmingOf([prOf(world.changed)], ["gate"], { scope: HOME, run: gh.run, portFor: port.portFor, env: {}, log: (line) => said.push(line), state, now: NOW });
+  assert.ok(arming !== null, "the stubbed reads answer");
+  return { arming, gh, port, said: said.join("") };
+}
+
+function fakePort() {
+  const comments: { kind: string; text: string }[] = [];
+  const portFor = (): ArmingPort => ({
+    armMerge() { throw new Error("the code-host port's arm runs arm-pr, which refuses an ejected PR: the re-queue must not go through it"); },
+    postDecision(_ref, decision) { comments.push({ kind: decision.kind, text: decision.text }); return "1"; },
+  });
+  return { portFor, comments };
+}
 
 /**
  * THE WORLD: the pull request in the fake code host (its arm takes unless `armRefused`), the merge-group runs and the failed run's log it holds, and a `run` for the two reads core still parses itself, whose arguments the
@@ -96,34 +121,9 @@ function seeded(world: World = {}) {
   return { run, host, get armed() { return held.calls.filter((call) => call.startsWith("armPullAuto ")); } };
 }
 
-const RED_AFTER = [{ head_branch: "gh-readonly-queue/main/pr-1700-ddd", conclusion: "failure", created_at: "2026-10-16T17:06:00Z" }];
-
-function fakePort() {
-  const comments: { kind: string; text: string }[] = [];
-  const portFor = (): ArmingPort => ({
-    armMerge() { throw new Error("the code-host port's arm runs arm-pr, which refuses an ejected PR: the re-queue must not go through it"); },
-    postDecision(_ref, decision) { comments.push({ kind: decision.kind, text: decision.text }); return "1"; },
-  });
-  return { portFor, comments };
-}
-
-const prOf = (changed: string[] = ["src/unrelated.ts"]) => ({
-  number: NUMBER, isDraft: false, labels: [], reviewDecision: "APPROVED", headRefOid: "deadbeef", body: "Closes: none -- test", files: changed.map((path) => ({ path })), changedFiles: changed.length, comments: [],
-  statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
-});
-
-function tick(world: World = {}, state: ReturnType<typeof emptyCanaryState> = INFRA_ON) {
-  const gh = seeded(world);
-  const port = fakePort();
-  const said: string[] = [];
-  const arming = readArmingOf([prOf(world.changed)], ["gate"], { scope: HOME, run: gh.run, portFor: port.portFor, env: {}, log: (line) => said.push(line), state, now: NOW });
-  assert.ok(arming !== null, "the stubbed reads answer");
-  return { arming, gh, port, said: said.join("") };
-}
-
 const armCalls = (gh: ReturnType<typeof seeded>) => gh.armed;
 
-// --- (1) re-queued once -----------------------------------------------------------------------------------------------------------------------
+// --- (1) re-queued once
 
 test("an install step that ends `npm error code ECONNRESET` is re-queued once by the gate, and no owner is woken", () => {
   const { arming, gh, port, said } = tick();
@@ -152,7 +152,7 @@ test("CONTROL: the same ejection with the flag off, or with only the older flag 
   }
 });
 
-// --- (2) the bound ----------------------------------------------------------------------------------------------------------------------------
+// --- (2) the bound
 
 test("the same log on a head the gate already re-queued once is NOT re-queued, and the detector names it with the error line", () => {
   const second = tick({ entries: 2 });
@@ -164,7 +164,7 @@ test("the same log on a head the gate already re-queued once is NOT re-queued, a
   assert.equal(tick({ entries: 1 }).arming.ejections.size, 0);
 });
 
-// --- (3) a file in the diff is the owner's -----------------------------------------------------------------------------------------------------
+// --- (3) a file in the diff is the owner's
 
 test("a log that names a file in the pull request's diff is still the owner's, even beside a network failure", () => {
   const own = tick({ log: testFailure("src/work-gate/causes/pr-ejected.ts"), changed: ["src/work-gate/causes/pr-ejected.ts"] });
@@ -182,7 +182,7 @@ test("a log that names a file in the pull request's diff is still the owner's, e
   assert.equal(tick({ changed: ["README.md"] }).arming.ejections.size, 0);
 });
 
-// --- (4) no recognised signature is unknown -----------------------------------------------------------------------------------------------------
+// --- (4) no recognised signature is unknown
 
 test("a log with no recognised signature is still `unknown`, and a network word outside an install step is not infrastructure", () => {
   const none = tick({ log: NO_SIGNATURE_LOG }, BOTH_ON); // both flags, so the decider speaks: with only the infra flag it leaves a non-network ejection silently as today
@@ -199,7 +199,7 @@ test("a log with no recognised signature is still `unknown`, and a network word 
   assert.equal(jobFailuresOf(installFailure(undefined, "Run the suite")).some((failure) => failure.network !== undefined), false, "the same lines under a step that is not an install");
 });
 
-// --- (5) off reads and writes nothing -----------------------------------------------------------------------------------------------------------
+// --- (5) off reads and writes nothing
 
 test("with the flag OFF the decider reads nothing and writes nothing; the detector still counts, from the log the tick already holds", () => {
   const evidence = new Map<number, EjectionEvidence>([[NUMBER, { failedEntries: 1, log: NETWORK_LOG, runs: RED_AFTER }]]);
@@ -232,7 +232,7 @@ test("an arm that does not read back as armed is the owner's AND is counted by t
   assert.match(refused.said, /does not read as armed/);
 });
 
-// --- the pure parts, each alone ------------------------------------------------------------------------------------------------------------------
+// --- the pure parts, each alone
 
 test("ownershipOfFailure: infrastructure needs EVERY failing job to be an install on the network, and own outranks it", () => {
   const network = { job: "typecheck", file: null, network: "npm error code ECONNRESET" };
@@ -263,7 +263,7 @@ test("ejected-network-not-requeued counts the removals in the tick's window, and
   assert.equal(machineryValues({ facts: { claimRefusals: [], unread: [], deferredWakes: 0, unarmed: [], releaseRuns: null }, since: NOW - 60_000, now: NOW, memo: {} }).values[MACHINERY_SIGNALS.EJECTED_NETWORK_NOT_REQUEUED], null, "a caller that passes none leaves it unread");
 });
 
-// --- the workflow -------------------------------------------------------------------------------------------------------------------------
+// --- the workflow
 
 test("ci.yml retries every install's fetches, with the count named in the comment, and no job overrides it", () => {
   const text = readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8");

@@ -591,7 +591,7 @@ test("#920: the tick-cost line a tick writes carries prestartSteps (null off sys
   assert.equal(lines[0].prestartSteps, null, "off systemd the steps are unknown, not an empty list");
 });
 
-// ---- agent-org#1050: THE GATE'S FIVE LARGEST SPANS ---------------------------------------------------------------------------------------------
+// ---- agent-org#1050: THE GATE'S FIVE LARGEST SPANS
 
 const span = (name: string, wallMs: number, cpuMs: number | null = 0) => ({ name, wallMs, cpuMs, ghCalls: null });
 

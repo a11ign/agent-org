@@ -64,114 +64,8 @@ type Refusal = { refusal: string; why: string };
 /** The one thing every refusal and every record is keyed by. */
 const refuse = (refusal: string, why: string): Refusal => ({ refusal, why });
 
-/** THE GUARD THAT MAKES "READ-ONLY" A PROPERTY OF THE CODE: `issue view` and a GET `api` are the only calls this script may make through `gh`. Anything else throws before it is sent. */
-export function assertGhRead(args: string[]) {
-  const [group, verb] = args;
-  const isView = group === "issue" && verb === "view";
-  const writes = args.some((a, i) => /^(-X|--method)$/.test(a) && args[i + 1]?.toUpperCase() !== "GET" || /^(-f|-F|--field|--raw-field|--input)$/.test(a));
-  if (isView || (group === "api" && !writes)) return;
-  throw new Error(`headless-pilot is read-only against the org: refused \`gh ${args.join(" ")}\``);
-}
-
-/**
- * The row numbers on an issue's `Pilot-rows:` line. TWO such lines are ambiguous and read as none: the script does not choose between them.
- * Returns `null` when the issue has no single `Pilot-rows:` line
- */
-export function pilotRowsOf(body: string): number[] | null {
-  const lines = String(body).split("\n").filter((line) => /^\s*(?:[-*]\s*)?\**Pilot-rows:/i.test(line));
-  if (lines.length !== 1) return null;
-  return [...lines[0].replace(/^[^:]*:/, "").matchAll(/\d+/g)].map((m) => Number(m[0]));
-}
-
-/** Every refusal that needs no row read: an odd row is the pane arm's, and a cap that is missing is one the launch form has no default for. */
-export function earlyRefusal({ row, caps, namedOn }: { row: number; caps: Partial<Caps>; namedOn: number; }): Refusal | null {
-  if (!Number.isInteger(row) || row <= 0) return refuse("bad-row", `--row must be a row number, got ${row}`);
-  if (!Number.isInteger(namedOn) || namedOn <= 0) return refuse("no-named-on", "--named-on must name the issue whose `Pilot-rows:` line lists this row");
-  if (row % 2 !== 0) return refuse("odd-row", `row #${row} is odd: the pane arm works an odd row, as usual`);
-  if (caps.maxTurns === undefined) return refuse("missing-cap", "--max-turns is required: the headless form has no default");
-  if (caps.maxBudgetUsd === undefined) return refuse("missing-cap", "--max-budget-usd is required: the headless form has no default");
-  return null;
-}
-
-/**
- * The row's own answer to "does it need the fleet or the lab": the template's full-question section (`declaredFleetAnswer`), else the `## Fleet` section this row family carries.
- * The platform reader knows only the first, and a row written with the second would otherwise read as undeclared. The first word decides, as it does there; anything else is `null`.
- */
-export function fleetAnswerOf(body: string): "no" | "yes" | null {
-  const declared = declaredFleetAnswer(body);
-  if (declared !== null) return declared;
-  const word = (extractLabeledSection(body, "Fleet") ?? "").replace(/^[\s*_`]+/, "");
-  if (/^(?:no|neither)(?=$|[\s.,:;!\u2014\u2013])/i.test(word)) return "no";
-  return /^(?:yes|both)(?=$|[\s.,:;!\u2014\u2013])/i.test(word) ? "yes" : null;
-}
-
-/** Every refusal that needs the row and the issue naming it. ABSENCE IS NOT AN ANSWER: a row with no `## Fleet` section is refused as unreadable, never passed as `No`. */
-export function rowRefusal({ row, namedOn, namedBody, issue }: { row: number; namedOn: number; namedBody: string; issue: Issue; }): Refusal | null {
-  const named = pilotRowsOf(namedBody);
-  if (named === null) return refuse("not-named", `#${namedOn} carries no single \`Pilot-rows:\` line, so no row is named for the pilot`);
-  if (!named.includes(row)) return refuse("not-named", `row #${row} is not in #${namedOn}'s \`Pilot-rows:\` line (${named.join(", ")}): only a row product-manager has named is run`);
-  if (issue.state !== "OPEN") return refuse("not-open", `row #${row} is ${issue.state}, not OPEN`);
-  const claimed = issue.labels.map((l) => l.name).find((name) => name.startsWith(SESSION_PREFIX));
-  if (claimed) return refuse("claimed", `row #${row} already carries \`${claimed}\`: it is being worked`);
-  const fleet = fleetAnswerOf(issue.body);
-  if (fleet !== "no") return refuse("fleet", `row #${row}'s \`## Fleet\` is ${fleet === "yes" ? "Yes" : "not a plain No (absent or prose)"}: a pilot row never touches the fleet or the lab`);
-  const acceptance = extractAcceptanceSection(issue.body);
-  if (acceptance.kind !== "commands") return refuse("no-acceptance", `row #${row}'s Acceptance is ${acceptance.kind}, so there is no command whose exit says success`);
-  return null;
-}
-
-/** The first-contact order a pane worker would get for this row, plus {@link MEASUREMENT_TAIL}. `addressed` is wake.ts's, handed the facts a spawn hands it. */
-export function pilotOrder({ issue, label, worktree, branch }: { issue: Issue; label: string; worktree: string; branch: string; }) {
-  const order = { session: label, prompt: "", title: issue.title, cause: PILOT_CAUSE };
-  const claimed = { row: issue.number, branch, launchDir: worktree, worktree };
-  return `${addressed(order, label, { spawned: claimed, engineers: [] })}\n\n${MEASUREMENT_TAIL}`;
-}
-
-export function launchArgs(caps: Caps) {
-  const profile = profileFor(PILOT_CAUSE);
-  if ("refusal" in profile) throw new Error(profile.refusal);
-  return agentArgs(profile, { headless: caps });
-}
-
 /** The stream-json line `claude -p --input-format stream-json` reads as one user turn. */
 export const userTurn = (text: string) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
-
-/** What the stream says happened: the session id (from `init`, else the result) and the `result` record's fields. A stream with no `result` line is a run that did not finish. */
-export function readStream(stdout: string) {
-  let sessionId = null;
-  let result = null;
-  for (const line of stdout.split("\n")) {
-    let record;
-    try { record = JSON.parse(line); } catch { continue; } // a non-JSON line is the CLI's chatter; the result line is what counts and its absence is recorded
-    if (typeof record?.session_id === "string") sessionId ??= record.session_id;
-    if (record?.type === "result") result = record;
-  }
-  return { sessionId, result };
-}
-
-/** The trace store's dollars for one transcript, found by session id under `<config>/projects/*`. */
-export function traceCost({ sessionId, configDir }: { sessionId: string | null; configDir: string; }): { traceCostUsd: number | null; traceApiCalls: number | null; unpricedTurns: number | null; transcript: string | null; } {
-  const none = { traceCostUsd: null, traceApiCalls: null, unpricedTurns: null, transcript: null };
-  const root = join(configDir, "projects");
-  if (sessionId === null || !existsSync(root)) return none;
-  const dir = readdirSync(root).find((name) => existsSync(join(root, name, `${sessionId}.jsonl`)));
-  if (dir === undefined) return none;
-  const file = join(root, dir, `${sessionId}.jsonl`);
-  const read = eventsOfTranscript({ text: readFileSync(file, "utf8"), file, ledger: [], rowRepo: REPO });
-  const turns = repriceEvents(read.events).filter((event) => event.kind === "turn");
-  const priced = turns.map((turn) => turn.costUsd).filter((cost) => typeof cost === "number");
-  return { traceCostUsd: priced.reduce((sum, cost) => sum + cost, 0), traceApiCalls: turns.length, unpricedTurns: turns.length - priced.length, transcript: file };
-}
-
-/** The row's own Acceptance, as written, in the worktree. Its exit is the first non-zero command's, else 0. */
-export function runAcceptance(commands: string[], cwd: string) {
-  for (const command of commands) {
-    const ran = spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", timeout: ACCEPTANCE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
-    const exit = ran.status ?? 1;
-    if (exit !== 0) return exit;
-  }
-  return 0;
-}
 
 /**
  * `success` IS TRUE ONLY WHEN BOTH ARE: the run ended on `subtype: success` AND the Acceptance exited 0. A stop at a cap (`error_max_turns`, a budget stop) is false and is WRITTEN: the cap is
@@ -185,87 +79,38 @@ export const worktreePathFor = (scratch: string, row: number) => join(scratch, `
 type Deps = { gh?: (args: string[]) => string; git?: (args: string[]) => string; claudeBin?: string; scratch?: string; checkout?: string;
   recordDir?: string; configDir?: string; out?: (line: string) => void };
 
-function resolved(deps: Deps) {
-  const checkout = deps.checkout ?? PRIMARY_CHECKOUT;
-  return {
-    gh: deps.gh ?? ((args) => rows().runnerWith({})(args)),
-    // named checkout (#3363) and a scrubbed environment (#1185): a leaked GIT_DIR must not send these calls to another repository
-    git: deps.git ?? ((args) => execFileSync("git", args, { cwd: checkout, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })),
-    claudeBin: deps.claudeBin ?? "claude",
-    scratch: deps.scratch ?? join(tmpdir(), "headless-pilot"),
-    checkout,
-    recordDir: deps.recordDir ?? join(homedir(), ".cache", "a11ign", "headless-pilot"),
-    configDir: deps.configDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
-    out: deps.out ?? ((line) => process.stdout.write(`${line}\n`)),
+async function main() {
+  const argv = normalizeArgv(process.argv.slice(2));
+  refuseUnknownFlags(FLAGS, { entry: import.meta.url, argv, command: "node src/trace/headless-pilot.ts" });
+  const options = {
+    row: numberFlag(argv, "row") ?? Number.NaN, namedOn: numberFlag(argv, "named-on") ?? Number.NaN, dryRun: argv.includes("--dry-run"),
+    caps: { maxTurns: numberFlag(argv, "max-turns"), maxBudgetUsd: numberFlag(argv, "max-budget-usd") },
   };
-}
-
-function readIssue(gh: (args: string[]) => string, number: number): Issue {
-  return rows().rowSnapshotOf({ repo: REPO, number, run: (args) => { assertGhRead(args); return gh(args); } });
-}
-
-/**
- * Add the throwaway worktree on its own branch off `origin/main`, and the function that removes both. The branch is `pilot/…`, a namespace nothing else writes, so `-B` resets only a
- * leftover of this script's own.
- */
-function addWorktree({ git, checkout, worktree, branch }: { git: (args: string[]) => string; checkout: string; worktree: string; branch: string; }) {
-  git(["-C", checkout, "fetch", "--quiet", "origin", "main"]);
-  git(["-C", checkout, "worktree", "add", "-B", branch, worktree, "origin/main"]);
-  return () => {
-    git(["-C", checkout, "worktree", "remove", "--force", worktree]);
-    rmSync(worktree, { recursive: true, force: true });
-    git(["-C", checkout, "worktree", "prune"]);
-    git(["-C", checkout, "branch", "-D", branch]);
-  };
-}
-
-/** One record per row. A record already there is a measurement and is renamed aside, never overwritten. */
-function writeRecord(dir: string, row: number, record: object) {
-  mkdirSync(dir, { recursive: true });
-  const path = join(dir, `${row}.json`);
-  if (existsSync(path)) renameSync(path, join(dir, `${row}.${statSync(path).mtimeMs}.json`));
-  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
-  return path;
-}
-
-/** Launch `claude` in the worktree with the order on stdin. A `claude` that cannot start is a run that ended with nothing, and is returned as one. */
-function launchClaude({ claudeBin, args, order, cwd }: { claudeBin: string; args: string[]; order: string; cwd: string; }) {
-  const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "remote.origin.pushurl", GIT_CONFIG_VALUE_0: "headless-pilot-refuses-push" };
-  const ran = spawnSync(claudeBin, args, { cwd, env, input: userTurn(order), encoding: "utf8", timeout: CLAUDE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
-  return { exit: ran.status, launchError: ran.error ? String(ran.error.message) : null, stdout: ran.stdout ?? "" };
-}
-
-function claudeVersion(claudeBin: string) {
-  const ran = spawnSync(claudeBin, ["--version"], { encoding: "utf8" });
-  return ran.status === 0 ? ran.stdout.trim() : null;
-}
-
-/** Work the row in the throwaway worktree and say what happened. The worktree is removed in `finally`, so a run that throws is cleaned up as well as one that finishes. */
-function work(run: { issue: Issue; caps: Caps; args: string[]; order: string; worktree: string; branch: string; row: number; namedOn: number; }, env: ReturnType<typeof resolved>) {
-  const remove = addWorktree({ git: env.git, checkout: env.checkout, worktree: run.worktree, branch: run.branch });
-  try {
-    const launched = launchClaude({ claudeBin: env.claudeBin, args: run.args, order: run.order, cwd: run.worktree });
-    const { sessionId, result } = readStream(launched.stdout);
-    const section = extractAcceptanceSection(run.issue.body);
-    const acceptanceExit = section.kind === "commands" ? runAcceptance(section.commands, run.worktree) : null;
-    const subtype = result?.subtype ?? null;
-    const record = {
-      row: run.row, namedOn: run.namedOn, sessionId: sessionId ?? result?.session_id ?? null, claudeVersion: claudeVersion(env.claudeBin), caps: run.caps,
-      resultSubtype: subtype, exitCode: launched.exit, launchError: launched.launchError, numTurns: result?.num_turns ?? null,
-      cliTotalCostUsd: result?.total_cost_usd ?? null, ...traceCost({ sessionId: sessionId ?? result?.session_id ?? null, configDir: env.configDir }),
-      acceptanceExitCode: acceptanceExit, success: successOf(subtype, acceptanceExit),
-    };
-    return { record, path: writeRecord(env.recordDir, run.row, record) };
-  } finally {
-    remove();
+  const deps = { scratch: flagValue(argv, "scratch"), checkout: flagValue(argv, "checkout"), recordDir: flagValue(argv, "record-dir") };
+  const got = await runPilot(options, Object.fromEntries(Object.entries(deps).filter(([, v]) => v !== undefined)));
+  if ("refused" in got) {
+    process.stderr.write(`headless-pilot: REFUSED (${got.refused.refusal}): ${got.refused.why}\n`);
+    process.exit(2);
   }
 }
 
-/** The dry run's whole output: nothing is launched and no worktree is made. */
-function printDryRun(args: string[], order: string, out: (line: string) => void) {
-  out(`claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
-  out(`--- the order's first ${ORDER_PREVIEW_LINES} lines ---`);
-  for (const line of order.split("\n").slice(0, ORDER_PREVIEW_LINES)) out(line);
+function numberFlag(argv: string[], name: string): number | undefined {
+  const raw = flagValue(argv, name);
+  return raw === undefined || raw === "" ? undefined : Number(raw);
+}
+
+/**
+ * `--row 4` and `--row=4` are the same flag: the row's usage line is the space form and `flagValue` reads only the `=` form, so the space form is joined to its value first.
+ * A value flag at the end of the line with no value stays as it is and reads as absent.
+ */
+export function normalizeArgv(argv: string[]) {
+  const valued = new Set(FLAGS.filter((f) => f.endsWith("=")).map((f) => f.slice(0, -1)));
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const joins = valued.has(argv[i]) && i + 1 < argv.length && !argv[i + 1].startsWith("--");
+    out.push(joins ? `${argv[i]}=${argv[++i]}` : argv[i]);
+  }
+  return out;
 }
 
 export async function runPilot(options: { row: number; namedOn: number; caps: Partial<Caps>; dryRun: boolean; }, deps: Deps = {}): Promise<{ refused: Refusal; } | { dryRun: true; args: string[]; order: string; } | { record: object; path: string; }> {
@@ -291,38 +136,193 @@ export async function runPilot(options: { row: number; namedOn: number; caps: Pa
   return done;
 }
 
+/** Every refusal that needs no row read: an odd row is the pane arm's, and a cap that is missing is one the launch form has no default for. */
+export function earlyRefusal({ row, caps, namedOn }: { row: number; caps: Partial<Caps>; namedOn: number; }): Refusal | null {
+  if (!Number.isInteger(row) || row <= 0) return refuse("bad-row", `--row must be a row number, got ${row}`);
+  if (!Number.isInteger(namedOn) || namedOn <= 0) return refuse("no-named-on", "--named-on must name the issue whose `Pilot-rows:` line lists this row");
+  if (row % 2 !== 0) return refuse("odd-row", `row #${row} is odd: the pane arm works an odd row, as usual`);
+  if (caps.maxTurns === undefined) return refuse("missing-cap", "--max-turns is required: the headless form has no default");
+  if (caps.maxBudgetUsd === undefined) return refuse("missing-cap", "--max-budget-usd is required: the headless form has no default");
+  return null;
+}
+
+/** Every refusal that needs the row and the issue naming it. ABSENCE IS NOT AN ANSWER: a row with no `## Fleet` section is refused as unreadable, never passed as `No`. */
+export function rowRefusal({ row, namedOn, namedBody, issue }: { row: number; namedOn: number; namedBody: string; issue: Issue; }): Refusal | null {
+  const named = pilotRowsOf(namedBody);
+  if (named === null) return refuse("not-named", `#${namedOn} carries no single \`Pilot-rows:\` line, so no row is named for the pilot`);
+  if (!named.includes(row)) return refuse("not-named", `row #${row} is not in #${namedOn}'s \`Pilot-rows:\` line (${named.join(", ")}): only a row product-manager has named is run`);
+  if (issue.state !== "OPEN") return refuse("not-open", `row #${row} is ${issue.state}, not OPEN`);
+  const claimed = issue.labels.map((l) => l.name).find((name) => name.startsWith(SESSION_PREFIX));
+  if (claimed) return refuse("claimed", `row #${row} already carries \`${claimed}\`: it is being worked`);
+  const fleet = fleetAnswerOf(issue.body);
+  if (fleet !== "no") return refuse("fleet", `row #${row}'s \`## Fleet\` is ${fleet === "yes" ? "Yes" : "not a plain No (absent or prose)"}: a pilot row never touches the fleet or the lab`);
+  const acceptance = extractAcceptanceSection(issue.body);
+  if (acceptance.kind !== "commands") return refuse("no-acceptance", `row #${row}'s Acceptance is ${acceptance.kind}, so there is no command whose exit says success`);
+  return null;
+}
+
 /**
- * `--row 4` and `--row=4` are the same flag: the row's usage line is the space form and `flagValue` reads only the `=` form, so the space form is joined to its value first.
- * A value flag at the end of the line with no value stays as it is and reads as absent.
+ * The row's own answer to "does it need the fleet or the lab": the template's full-question section (`declaredFleetAnswer`), else the `## Fleet` section this row family carries.
+ * The platform reader knows only the first, and a row written with the second would otherwise read as undeclared. The first word decides, as it does there; anything else is `null`.
  */
-export function normalizeArgv(argv: string[]) {
-  const valued = new Set(FLAGS.filter((f) => f.endsWith("=")).map((f) => f.slice(0, -1)));
-  const out: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    const joins = valued.has(argv[i]) && i + 1 < argv.length && !argv[i + 1].startsWith("--");
-    out.push(joins ? `${argv[i]}=${argv[++i]}` : argv[i]);
-  }
-  return out;
+export function fleetAnswerOf(body: string): "no" | "yes" | null {
+  const declared = declaredFleetAnswer(body);
+  if (declared !== null) return declared;
+  const word = (extractLabeledSection(body, "Fleet") ?? "").replace(/^[\s*_`]+/, "");
+  if (/^(?:no|neither)(?=$|[\s.,:;!\u2014\u2013])/i.test(word)) return "no";
+  return /^(?:yes|both)(?=$|[\s.,:;!\u2014\u2013])/i.test(word) ? "yes" : null;
 }
 
-function numberFlag(argv: string[], name: string): number | undefined {
-  const raw = flagValue(argv, name);
-  return raw === undefined || raw === "" ? undefined : Number(raw);
+/**
+ * The row numbers on an issue's `Pilot-rows:` line. TWO such lines are ambiguous and read as none: the script does not choose between them.
+ * Returns `null` when the issue has no single `Pilot-rows:` line
+ */
+export function pilotRowsOf(body: string): number[] | null {
+  const lines = String(body).split("\n").filter((line) => /^\s*(?:[-*]\s*)?\**Pilot-rows:/i.test(line));
+  if (lines.length !== 1) return null;
+  return [...lines[0].replace(/^[^:]*:/, "").matchAll(/\d+/g)].map((m) => Number(m[0]));
 }
 
-async function main() {
-  const argv = normalizeArgv(process.argv.slice(2));
-  refuseUnknownFlags(FLAGS, { entry: import.meta.url, argv, command: "node src/trace/headless-pilot.ts" });
-  const options = {
-    row: numberFlag(argv, "row") ?? Number.NaN, namedOn: numberFlag(argv, "named-on") ?? Number.NaN, dryRun: argv.includes("--dry-run"),
-    caps: { maxTurns: numberFlag(argv, "max-turns"), maxBudgetUsd: numberFlag(argv, "max-budget-usd") },
+/** The first-contact order a pane worker would get for this row, plus {@link MEASUREMENT_TAIL}. `addressed` is wake.ts's, handed the facts a spawn hands it. */
+export function pilotOrder({ issue, label, worktree, branch }: { issue: Issue; label: string; worktree: string; branch: string; }) {
+  const order = { session: label, prompt: "", title: issue.title, cause: PILOT_CAUSE };
+  const claimed = { row: issue.number, branch, launchDir: worktree, worktree };
+  return `${addressed(order, label, { spawned: claimed, engineers: [] })}\n\n${MEASUREMENT_TAIL}`;
+}
+
+export function launchArgs(caps: Caps) {
+  const profile = profileFor(PILOT_CAUSE);
+  if ("refusal" in profile) throw new Error(profile.refusal);
+  return agentArgs(profile, { headless: caps });
+}
+
+function readIssue(gh: (args: string[]) => string, number: number): Issue {
+  return rows().rowSnapshotOf({ repo: REPO, number, run: (args) => { assertGhRead(args); return gh(args); } });
+}
+
+/** THE GUARD THAT MAKES "READ-ONLY" A PROPERTY OF THE CODE: `issue view` and a GET `api` are the only calls this script may make through `gh`. Anything else throws before it is sent. */
+export function assertGhRead(args: string[]) {
+  const [group, verb] = args;
+  const isView = group === "issue" && verb === "view";
+  const writes = args.some((a, i) => /^(-X|--method)$/.test(a) && args[i + 1]?.toUpperCase() !== "GET" || /^(-f|-F|--field|--raw-field|--input)$/.test(a));
+  if (isView || (group === "api" && !writes)) return;
+  throw new Error(`headless-pilot is read-only against the org: refused \`gh ${args.join(" ")}\``);
+}
+
+function resolved(deps: Deps) {
+  const checkout = deps.checkout ?? PRIMARY_CHECKOUT;
+  return {
+    gh: deps.gh ?? ((args) => rows().runnerWith({})(args)),
+    // named checkout (#3363) and a scrubbed environment (#1185): a leaked GIT_DIR must not send these calls to another repository
+    git: deps.git ?? ((args) => execFileSync("git", args, { cwd: checkout, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })),
+    claudeBin: deps.claudeBin ?? "claude",
+    scratch: deps.scratch ?? join(tmpdir(), "headless-pilot"),
+    checkout,
+    recordDir: deps.recordDir ?? join(homedir(), ".cache", "a11ign", "headless-pilot"),
+    configDir: deps.configDir ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"),
+    out: deps.out ?? ((line) => process.stdout.write(`${line}\n`)),
   };
-  const deps = { scratch: flagValue(argv, "scratch"), checkout: flagValue(argv, "checkout"), recordDir: flagValue(argv, "record-dir") };
-  const got = await runPilot(options, Object.fromEntries(Object.entries(deps).filter(([, v]) => v !== undefined)));
-  if ("refused" in got) {
-    process.stderr.write(`headless-pilot: REFUSED (${got.refused.refusal}): ${got.refused.why}\n`);
-    process.exit(2);
+}
+
+/** Work the row in the throwaway worktree and say what happened. The worktree is removed in `finally`, so a run that throws is cleaned up as well as one that finishes. */
+function work(run: { issue: Issue; caps: Caps; args: string[]; order: string; worktree: string; branch: string; row: number; namedOn: number; }, env: ReturnType<typeof resolved>) {
+  const remove = addWorktree({ git: env.git, checkout: env.checkout, worktree: run.worktree, branch: run.branch });
+  try {
+    const launched = launchClaude({ claudeBin: env.claudeBin, args: run.args, order: run.order, cwd: run.worktree });
+    const { sessionId, result } = readStream(launched.stdout);
+    const section = extractAcceptanceSection(run.issue.body);
+    const acceptanceExit = section.kind === "commands" ? runAcceptance(section.commands, run.worktree) : null;
+    const subtype = result?.subtype ?? null;
+    const record = {
+      row: run.row, namedOn: run.namedOn, sessionId: sessionId ?? result?.session_id ?? null, claudeVersion: claudeVersion(env.claudeBin), caps: run.caps,
+      resultSubtype: subtype, exitCode: launched.exit, launchError: launched.launchError, numTurns: result?.num_turns ?? null,
+      cliTotalCostUsd: result?.total_cost_usd ?? null, ...traceCost({ sessionId: sessionId ?? result?.session_id ?? null, configDir: env.configDir }),
+      acceptanceExitCode: acceptanceExit, success: successOf(subtype, acceptanceExit),
+    };
+    return { record, path: writeRecord(env.recordDir, run.row, record) };
+  } finally {
+    remove();
   }
+}
+
+function claudeVersion(claudeBin: string) {
+  const ran = spawnSync(claudeBin, ["--version"], { encoding: "utf8" });
+  return ran.status === 0 ? ran.stdout.trim() : null;
+}
+
+/** Launch `claude` in the worktree with the order on stdin. A `claude` that cannot start is a run that ended with nothing, and is returned as one. */
+function launchClaude({ claudeBin, args, order, cwd }: { claudeBin: string; args: string[]; order: string; cwd: string; }) {
+  const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "remote.origin.pushurl", GIT_CONFIG_VALUE_0: "headless-pilot-refuses-push" };
+  const ran = spawnSync(claudeBin, args, { cwd, env, input: userTurn(order), encoding: "utf8", timeout: CLAUDE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
+  return { exit: ran.status, launchError: ran.error ? String(ran.error.message) : null, stdout: ran.stdout ?? "" };
+}
+
+/** One record per row. A record already there is a measurement and is renamed aside, never overwritten. */
+function writeRecord(dir: string, row: number, record: object) {
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, `${row}.json`);
+  if (existsSync(path)) renameSync(path, join(dir, `${row}.${statSync(path).mtimeMs}.json`));
+  writeFileSync(path, `${JSON.stringify(record, null, 2)}\n`);
+  return path;
+}
+
+/**
+ * Add the throwaway worktree on its own branch off `origin/main`, and the function that removes both. The branch is `pilot/…`, a namespace nothing else writes, so `-B` resets only a
+ * leftover of this script's own.
+ */
+function addWorktree({ git, checkout, worktree, branch }: { git: (args: string[]) => string; checkout: string; worktree: string; branch: string; }) {
+  git(["-C", checkout, "fetch", "--quiet", "origin", "main"]);
+  git(["-C", checkout, "worktree", "add", "-B", branch, worktree, "origin/main"]);
+  return () => {
+    git(["-C", checkout, "worktree", "remove", "--force", worktree]);
+    rmSync(worktree, { recursive: true, force: true });
+    git(["-C", checkout, "worktree", "prune"]);
+    git(["-C", checkout, "branch", "-D", branch]);
+  };
+}
+
+/** The row's own Acceptance, as written, in the worktree. Its exit is the first non-zero command's, else 0. */
+export function runAcceptance(commands: string[], cwd: string) {
+  for (const command of commands) {
+    const ran = spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", timeout: ACCEPTANCE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
+    const exit = ran.status ?? 1;
+    if (exit !== 0) return exit;
+  }
+  return 0;
+}
+
+/** The trace store's dollars for one transcript, found by session id under `<config>/projects/*`. */
+export function traceCost({ sessionId, configDir }: { sessionId: string | null; configDir: string; }): { traceCostUsd: number | null; traceApiCalls: number | null; unpricedTurns: number | null; transcript: string | null; } {
+  const none = { traceCostUsd: null, traceApiCalls: null, unpricedTurns: null, transcript: null };
+  const root = join(configDir, "projects");
+  if (sessionId === null || !existsSync(root)) return none;
+  const dir = readdirSync(root).find((name) => existsSync(join(root, name, `${sessionId}.jsonl`)));
+  if (dir === undefined) return none;
+  const file = join(root, dir, `${sessionId}.jsonl`);
+  const read = eventsOfTranscript({ text: readFileSync(file, "utf8"), file, ledger: [], rowRepo: REPO });
+  const turns = repriceEvents(read.events).filter((event) => event.kind === "turn");
+  const priced = turns.map((turn) => turn.costUsd).filter((cost) => typeof cost === "number");
+  return { traceCostUsd: priced.reduce((sum, cost) => sum + cost, 0), traceApiCalls: turns.length, unpricedTurns: turns.length - priced.length, transcript: file };
+}
+
+/** What the stream says happened: the session id (from `init`, else the result) and the `result` record's fields. A stream with no `result` line is a run that did not finish. */
+export function readStream(stdout: string) {
+  let sessionId = null;
+  let result = null;
+  for (const line of stdout.split("\n")) {
+    let record;
+    try { record = JSON.parse(line); } catch { continue; } // a non-JSON line is the CLI's chatter; the result line is what counts and its absence is recorded
+    if (typeof record?.session_id === "string") sessionId ??= record.session_id;
+    if (record?.type === "result") result = record;
+  }
+  return { sessionId, result };
+}
+
+/** The dry run's whole output: nothing is launched and no worktree is made. */
+function printDryRun(args: string[], order: string, out: (line: string) => void) {
+  out(`claude ${args.map((a) => JSON.stringify(a)).join(" ")}`);
+  out(`--- the order's first ${ORDER_PREVIEW_LINES} lines ---`);
+  for (const line of order.split("\n").slice(0, ORDER_PREVIEW_LINES)) out(line);
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

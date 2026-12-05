@@ -40,18 +40,6 @@ const UPDATE_PANE = `
   Press enter to continue
 `;
 
-/** A machine: a CODEX_HOME, two clones the host file names, and a directory it does not. */
-function machine() {
-  const root = tmpDir("reviewer-dialog-");
-  const codexHome = join(root, "codex");
-  const clones = { alpha: join(root, "repos", "alpha"), beta: join(root, "repos", "beta") };
-  const stranger = join(root, "repos", "stranger");
-  for (const dir of [...Object.values(clones), stranger]) mkdirSync(dir, { recursive: true });
-  const file = join(codexHome, "config.toml");
-  const write = (text: string) => { mkdirSync(codexHome, { recursive: true }); writeFileSync(file, text); };
-  return { clones, stranger, file, write, env: { CODEX_HOME: codexHome } };
-}
-
 /**
  * A seat's reviewer-7 in the tickets' session, whose agent has `status` and whose pane shows `pane`, over a real Codex trust on `m`: the port, the keys herdr was sent and the panes it was asked for. The head the seat was
  * started for is h1.
@@ -83,6 +71,18 @@ async function blockedPort(m: ReturnType<typeof machine>, { status = "blocked", 
   const helpers = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => createFakeCodeHost(), clones: m.clones, instance: "work", heads: new Map([["reviewer-7", "h1"]]) });
   const port = atomicReviewerPort(helpers, { codexTrust: codexTrustSeam(deps) });
   return { port, sent, tried, read, logged, state };
+}
+
+/** A machine: a CODEX_HOME, two clones the host file names, and a directory it does not. */
+function machine() {
+  const root = tmpDir("reviewer-dialog-");
+  const codexHome = join(root, "codex");
+  const clones = { alpha: join(root, "repos", "alpha"), beta: join(root, "repos", "beta") };
+  const stranger = join(root, "repos", "stranger");
+  for (const dir of [...Object.values(clones), stranger]) mkdirSync(dir, { recursive: true });
+  const file = join(codexHome, "config.toml");
+  const write = (text: string) => { mkdirSync(codexHome, { recursive: true }); writeFileSync(file, text); };
+  return { clones, stranger, file, write, env: { CODEX_HOME: codexHome } };
 }
 
 /** The pane text a test sets to have `agent read` fail. */

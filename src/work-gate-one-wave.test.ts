@@ -53,16 +53,16 @@ function hostReadingThroughRun() {
 beforeEach(() => substituteCodeHost(hostReadingThroughRun()));
 afterEach(() => forgetActivation());
 
+/** The `run` the gate hands its readers: one call at a time, noted. */
+function sequentialRun(seen: Call[]) {
+  return (args: string[], repo?: string) => { seen.push({ args, repo }); return answerOf({ args, repo }); };
+}
+
 /** What the run answers per call: a pull request named for its repository, so a lane that reads another repository's answer is visible; a tracker's list asks and is answered by the world. */
 function answerOf({ args, repo }: Call): string {
   if (args[0] === REPOSITORY_CALL) return JSON.stringify([{ number: (repo ?? "primary").length, isDraft: false, headRefOid: "abc", statusCheckRollup: [],
     author: { login: "x" }, comments: [], labels: [], files: [], changedFiles: 0, body: "", reviewDecision: "" }]);
   return "[]";
-}
-
-/** The `run` the gate hands its readers: one call at a time, noted. */
-function sequentialRun(seen: Call[]) {
-  return (args: string[], repo?: string) => { seen.push({ args, repo }); return answerOf({ args, repo }); };
 }
 
 /** A batch that answers as `answerOf` does, refuses what `refuse` names, and notes every call it was handed, one entry per BATCH. */

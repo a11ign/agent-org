@@ -35,12 +35,9 @@ let nextCase = 0;
 /** @param {string} text @returns {string} */
 const sha256Of = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
-/** @returns {import("./record.ts").Ledger} a ledger holding message 45 and its receipt, in its own file, with the clock at NOW */
-function ledgerWithMessage(): import("./record.ts").Ledger {
-  const ledger = createLedger({ path: join(scratch, `ledger-${nextCase += 1}.jsonl`), now: () => NOW });
-  ledger.append({ direction: "in", updateId: 11, verdict: "forward", reason: null, kind: "message", userId: 7, chatId: 7, chatType: "private", length: WORDS.length, sha256: sha256Of(WORDS) });
-  ledger.append({ direction: "in", origin: "converse", updateId: 11, messageRef: REF, verdict: "queued", handoff: "handoff/liaison/x", ackRef: "46", error: null });
-  return ledger;
+/** @param {{ledger?: import("./record.ts").Ledger, github?: ReturnType<typeof fakeGithub>}} [ports] */
+function corrector({ ledger = ledgerWithMessage(), github = fakeGithub() }: { ledger?: import("./record.ts").Ledger; github?: ReturnType<typeof fakeGithub>; } = {}) {
+  return { ledger, github, correct: createCorrector({ ledger, github, now: () => NOW, rerouteLabel: REROUTE_LABEL }).correct };
 }
 
 /**
@@ -73,9 +70,12 @@ function fakeGithub({ labels = [NEEDS, "backlog"], failOnce = [] }: { labels?: s
   };
 }
 
-/** @param {{ledger?: import("./record.ts").Ledger, github?: ReturnType<typeof fakeGithub>}} [ports] */
-function corrector({ ledger = ledgerWithMessage(), github = fakeGithub() }: { ledger?: import("./record.ts").Ledger; github?: ReturnType<typeof fakeGithub>; } = {}) {
-  return { ledger, github, correct: createCorrector({ ledger, github, now: () => NOW, rerouteLabel: REROUTE_LABEL }).correct };
+/** @returns {import("./record.ts").Ledger} a ledger holding message 45 and its receipt, in its own file, with the clock at NOW */
+function ledgerWithMessage(): import("./record.ts").Ledger {
+  const ledger = createLedger({ path: join(scratch, `ledger-${nextCase += 1}.jsonl`), now: () => NOW });
+  ledger.append({ direction: "in", updateId: 11, verdict: "forward", reason: null, kind: "message", userId: 7, chatId: 7, chatType: "private", length: WORDS.length, sha256: sha256Of(WORDS) });
+  ledger.append({ direction: "in", origin: "converse", updateId: 11, messageRef: REF, verdict: "queued", handoff: "handoff/liaison/x", ackRef: "46", error: null });
+  return ledger;
 }
 
 /** @param {import("./record.ts").Ledger} ledger @param {string} verb */

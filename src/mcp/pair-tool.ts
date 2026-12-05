@@ -20,15 +20,14 @@ type PairCode = Readonly<{ code: string; minutes: number }>;
 
 const MINUTE_MS = 60_000;
 
-/** The second line of the concise answer: where to type the code and within how long, or that the page is reached only on this machine's loopback. PURE. */
-function whereLine(page: string, reach: PageAddress["reach"], minutes: number): string {
-  const where = reach === "loopback" ? `the board's page, which is served only on this machine's loopback, ${page},` : page;
-  return `Type it into ${where} within ${minutes} minutes. It works once, on this board only.`;
-}
-
-/** The concise answer: the code, where and within how long to type it, and that another board refuses it. PURE. */
-function concisePairCode(minted: PairCode, page: string, reach: PageAddress["reach"]): string {
-  return [minted.code, whereLine(page, reach, minted.minutes), "A code typed into another board's page is refused there."].join("\n");
+/** The pair_code tool, over `deps`. */
+export function pairTools(deps: PairDeps): Tool[] {
+  return [
+    actionTool({ name: "pair_code", title: "Pairing code", annotations: CHANGES, inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
+      description: "A one-time code that pairs a browser with this board's page: the code, how many minutes it lasts, and the address of the page it is for. Type it only into that address: another board refuses it. "
+        + "A new code replaces the last one. Mints nothing when the board cannot name its page, and says why. Concise by default; detail: true answers { code, minutes, page, reach, expiresAt } as JSON." },
+    (args) => pairCode(deps, args)),
+  ];
 }
 
 /** `pair_code(detail?)`: the page's address from the board, then a code from the page; refused, minting nothing, when the board cannot name its page. */
@@ -41,12 +40,13 @@ async function pairCode(deps: PairDeps, args: Args): Promise<ToolAnswer> {
   return { text: detailText({ code: minted.code, minutes: minted.minutes, page: address.page, reach: address.reach, expiresAt }) };
 }
 
-/** The pair_code tool, over `deps`. */
-export function pairTools(deps: PairDeps): Tool[] {
-  return [
-    actionTool({ name: "pair_code", title: "Pairing code", annotations: CHANGES, inputSchema: objectSchema({ detail: DETAIL_SCHEMA }),
-      description: "A one-time code that pairs a browser with this board's page: the code, how many minutes it lasts, and the address of the page it is for. Type it only into that address: another board refuses it. "
-        + "A new code replaces the last one. Mints nothing when the board cannot name its page, and says why. Concise by default; detail: true answers { code, minutes, page, reach, expiresAt } as JSON." },
-    (args) => pairCode(deps, args)),
-  ];
+/** The concise answer: the code, where and within how long to type it, and that another board refuses it. PURE. */
+function concisePairCode(minted: PairCode, page: string, reach: PageAddress["reach"]): string {
+  return [minted.code, whereLine(page, reach, minted.minutes), "A code typed into another board's page is refused there."].join("\n");
+}
+
+/** The second line of the concise answer: where to type the code and within how long, or that the page is reached only on this machine's loopback. PURE. */
+function whereLine(page: string, reach: PageAddress["reach"], minutes: number): string {
+  const where = reach === "loopback" ? `the board's page, which is served only on this machine's loopback, ${page},` : page;
+  return `Type it into ${where} within ${minutes} minutes. It works once, on this board only.`;
 }

@@ -52,6 +52,9 @@ export const mainVersionName = (git: Git): string => `main-${git(["rev-parse", "
 /** What building a version folder did, and a line to say about its UI build when there is one (A11-191). A `failed` build leaves nothing behind but the reason. */
 export type Build = Readonly<{ state: "built" | "present"; folder: string; said?: string }> | Readonly<{ state: "failed"; folder: string; reason: string }>;
 
+/** Where the UI builds are fetched from: `AGENT_ORG_RELEASES_URL`, else the releases of the repository the mirror was cloned from (A11-191). */
+export const mirrorUiSource = (tool: string, env: NodeJS.ProcessEnv = process.env, exec: Exec = execFileSync): UiSource => ({ releases: () => releasesUrl(originOf(tool, exec), env), exec });
+
 /** The URL the mirror was cloned from, or null when it has none. */
 function originOf(tool: string, exec: Exec): string | null {
   try {
@@ -61,30 +64,8 @@ function originOf(tool: string, exec: Exec): string | null {
   }
 }
 
-/** Where the UI builds are fetched from: `AGENT_ORG_RELEASES_URL`, else the releases of the repository the mirror was cloned from (A11-191). */
-export const mirrorUiSource = (tool: string, env: NodeJS.ProcessEnv = process.env, exec: Exec = execFileSync): UiSource => ({ releases: () => releasesUrl(originOf(tool, exec), env), exec });
-
-/**
- * Give the version folder `name` the UI build its release ships, when the release declares one and the folder has none (A11-191). Used on the current folder when an update finds nothing newer: the
- * release that first ships the build is installed by the previous version's update, which fetches nothing, so the new version's own update completes it.
- */
-export function completeUiBuild({ tool, name, ui = mirrorUiSource(tool) }: { tool: string; name: string; ui?: UiSource }): Build {
-  const folder = versionFolder(tool, name);
-  const step = ensureUiBuild({ folder, name, source: ui });
-  return step.state === "failed" ? { state: "failed", folder, reason: step.reason } : { state: "present", folder, ...(step.said === undefined ? {} : { said: step.said }) };
-}
-
 /** Whether the release `tag` has its UI build for this machine (A11-284): a version folder that holds the build is attached, whatever the release now answers, and any other is asked for. */
 export const uiBuildReleased = ({ tool, tag, ui = mirrorUiSource(tool) }: { tool: string; tag: string; ui?: UiSource }): UiAttached => (hasUiBuild(versionFolder(tool, tag)) ? "attached" : uiBuildAttached(ui, tag));
-
-/** `dependencies` of the `package.json` in `folder`: none when there is no file or it names none. */
-function dependenciesIn(folder: string): string[] {
-  try {
-    return Object.keys((JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { dependencies?: Record<string, string> }).dependencies ?? {});
-  } catch {
-    return [];
-  }
-}
 
 /**
  * Fetch the UI build of the release folder `root` when it declares one and has none (2026-10-26), behind the update lock so it never races an update: what `doctor --fix` and the ui server's heal run.
@@ -102,6 +83,16 @@ export function fetchMissingUiBuild(root: string, ui?: UiSource): { line: string
   } catch (err) {
     return { line: `the UI build of ${name} was not fetched now: ${String((err as Error).message).split("\n")[0]}`, failed: true };
   }
+}
+
+/**
+ * Give the version folder `name` the UI build its release ships, when the release declares one and the folder has none (A11-191). Used on the current folder when an update finds nothing newer: the
+ * release that first ships the build is installed by the previous version's update, which fetches nothing, so the new version's own update completes it.
+ */
+export function completeUiBuild({ tool, name, ui = mirrorUiSource(tool) }: { tool: string; name: string; ui?: UiSource }): Build {
+  const folder = versionFolder(tool, name);
+  const step = ensureUiBuild({ folder, name, source: ui });
+  return step.state === "failed" ? { state: "failed", folder, reason: step.reason } : { state: "present", folder, ...(step.said === undefined ? {} : { said: step.said }) };
 }
 
 /**
@@ -146,6 +137,15 @@ export function buildVersion({ tool, name, ref, exec = execFileSync, pnpm = pinn
   }
 }
 
+/** `dependencies` of the `package.json` in `folder`: none when there is no file or it names none. */
+function dependenciesIn(folder: string): string[] {
+  try {
+    return Object.keys((JSON.parse(readFileSync(join(folder, "package.json"), "utf8")) as { dependencies?: Record<string, string> }).dependencies ?? {});
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Run `work` holding `<tool>/update.lock`, so two updates (the timer's and a person's, or the drain's forced start) never build the same folder at once. A lock whose process is gone is taken over. REFUSES,
  * naming the process, while another update holds it.
@@ -178,15 +178,6 @@ export function processAlive(pid: number): boolean {
     return true;
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-/** The version `<tool>/current` names, or null when there is no link. */
-export function currentVersionName(tool: string): string | null {
-  try {
-    return basename(readlinkSync(currentLink(tool)));
-  } catch {
-    return null;
   }
 }
 
@@ -236,6 +227,15 @@ export function pruneVersions({ tool, inUse, self }: { tool: string; inUse: read
     removed.push(name);
   }
   return removed;
+}
+
+/** The version `<tool>/current` names, or null when there is no link. */
+export function currentVersionName(tool: string): string | null {
+  try {
+    return basename(readlinkSync(currentLink(tool)));
+  } catch {
+    return null;
+  }
 }
 
 /**

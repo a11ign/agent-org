@@ -25,6 +25,10 @@ const scopeOf = (key: string) => scopes.find((scope) => scope.key === key)!;
 
 type Readings = NonNullable<Parameters<typeof scopeTick>[3]>;
 
+const ordersOf = (scope: ReturnType<typeof scopeOf>, readings: ReturnType<typeof stubTracker>["readings"]) =>
+  (scopeTick(scope, { drain: false }, readLanes(scope, () => "[]"), readings).orders as { cause: string, causeKey: string, prompt: string }[])
+    .filter((order) => order.cause === "answer-owed");
+
 /** A tracker that answers with the one closed row, and counts how often it was asked. */
 function stubTracker() {
   const calls: unknown[] = [];
@@ -33,10 +37,6 @@ function stubTracker() {
     tracker: (lists: unknown) => { calls.push(lists); return { claimedComments: [], epics: [], closedRows: [CLOSED_ROW], closings: null }; },
   } as unknown as Readings }; // deliberately partial: the real reads return more fields than the gate's tests read
 }
-
-const ordersOf = (scope: ReturnType<typeof scopeOf>, readings: ReturnType<typeof stubTracker>["readings"]) =>
-  (scopeTick(scope, { drain: false }, readLanes(scope, () => "[]"), readings).orders as { cause: string, causeKey: string, prompt: string }[])
-    .filter((order) => order.cause === "answer-owed");
 
 function owedOf(key: string) {
   const { readings, calls } = stubTracker();

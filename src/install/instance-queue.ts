@@ -11,17 +11,17 @@ import { loadQueue } from "../ticket-mode/queue.ts";
 import { HOST_FILE_ENV, readTicketSettings, type TicketSettings } from "../ticket-mode/settings.ts";
 import { hostFilePath } from "./paths.ts";
 
-/** The host file's ticket settings, or null when they cannot be read. */
-export function hostSettings(env: NodeJS.ProcessEnv = process.env): TicketSettings | null {
-  try {
-    return readTicketSettings({ ...env, [HOST_FILE_ENV]: hostFilePath(env) });
-  } catch {
-    return null;
-  }
-}
-
 /** The queue file the settings name. */
 export const queueFileOf = (settings: Pick<TicketSettings, "stateDir">): string => join(settings.stateDir, "tickets", "queue.json");
+
+/**
+ * The instance's live runs, from its queue file in the state directory the host file names. Null when there is no host file or it holds no
+ * ticket settings: that machine's update is not held back by a queue it cannot read.
+ */
+export function readLiveRuns(env: NodeJS.ProcessEnv = process.env): number | null {
+  const queue = readQueue(env);
+  return queue === null ? null : liveRunCount(queue);
+}
 
 /** The instance's queue, from the state directory the host file names, or null when that cannot be read. */
 export function readQueue(env: NodeJS.ProcessEnv = process.env): Queue | null {
@@ -34,13 +34,13 @@ export function readQueue(env: NodeJS.ProcessEnv = process.env): Queue | null {
   }
 }
 
-/**
- * The instance's live runs, from its queue file in the state directory the host file names. Null when there is no host file or it holds no
- * ticket settings: that machine's update is not held back by a queue it cannot read.
- */
-export function readLiveRuns(env: NodeJS.ProcessEnv = process.env): number | null {
-  const queue = readQueue(env);
-  return queue === null ? null : liveRunCount(queue);
+/** The host file's ticket settings, or null when they cannot be read. */
+export function hostSettings(env: NodeJS.ProcessEnv = process.env): TicketSettings | null {
+  try {
+    return readTicketSettings({ ...env, [HOST_FILE_ENV]: hostFilePath(env) });
+  } catch {
+    return null;
+  }
 }
 
 /** How many of the instance's runs are still starting (A11-294), or null when its queue cannot be read. */

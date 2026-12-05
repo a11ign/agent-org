@@ -49,27 +49,24 @@ const holds = (checkout: string, sha: string): boolean => {
   }
 };
 
-/** The switch `--key` names when it is one the eval may set; null when there is none, or when it is malformed or refused, which `main` then refuses by name. */
-function wellFormedKey(): KeySetting | null {
-  const parsed = parseArgs(argv);
-  const text = typeof parsed === "string" ? undefined : parsed.options.get("key");
-  if (text === undefined) return null;
+/** A run of a set: the settings with its switch, the real reads and runs, and the board's saved model and effort as defaults. Returns the exit code. */
+async function runEval(): Promise<number> {
+  let settings: TicketSettings;
   try {
-    return parseKey(text, defaultSchema());
-  } catch {
-    return null;
+    settings = runSettings();
+  } catch (error) {
+    process.stderr.write(`REFUSED: ${String((error as Error).message).split("\n")[0]}\n`);
+    return 2;
   }
+  const { model, effort } = readChoice(join(settings.stateDir, "tickets", "choice.json"));
+  const store = { resultsDir: join(settings.stateDir, "evals"), revision: revision(), tokenCap: settings.evalTokenCap };
+  return main(argv, await realDeps(settings), { defaults: { model, effort }, store, schema: defaultSchema() });
 }
 
-/**
- * The settings the run reads: the host file's, with `--key`'s switch set in this read alone. A malformed or refused `--key` is left as it is here, for `main` to refuse by name
- * before any ticket starts. THROWS naming the reason when the switch cannot be set in the file (a part of its path is not an object).
- */
-function runSettings(): TicketSettings {
-  const switched = wellFormedKey();
-  if (switched === null) return readTicketSettings();
-  const host = withKey(readFileSync(hostFilePath(process.env), "utf8"), switched);
-  return readTicketSettings(process.env, () => host);
+/** The commit of this checkout, which holds the brief the eval measures, and whether it has changes not committed, untracked files included. */
+function revision(): Revision {
+  const checkout = fileURLToPath(new URL("..", import.meta.url));
+  return { sha: git(["rev-parse", "HEAD"], checkout).trim(), dirty: git(["status", "--porcelain"], checkout).trim() !== "" };
 }
 
 /** What the eval reads and runs, for real: the host's tracker and code host, read-only; `claude`, `sh` and `codex` in the offline environment. */
@@ -120,24 +117,27 @@ async function realDeps(settings: TicketSettings): Promise<RunEvalDeps> {
   };
 }
 
-/** The commit of this checkout, which holds the brief the eval measures, and whether it has changes not committed, untracked files included. */
-function revision(): Revision {
-  const checkout = fileURLToPath(new URL("..", import.meta.url));
-  return { sha: git(["rev-parse", "HEAD"], checkout).trim(), dirty: git(["status", "--porcelain"], checkout).trim() !== "" };
+/**
+ * The settings the run reads: the host file's, with `--key`'s switch set in this read alone. A malformed or refused `--key` is left as it is here, for `main` to refuse by name
+ * before any ticket starts. THROWS naming the reason when the switch cannot be set in the file (a part of its path is not an object).
+ */
+function runSettings(): TicketSettings {
+  const switched = wellFormedKey();
+  if (switched === null) return readTicketSettings();
+  const host = withKey(readFileSync(hostFilePath(process.env), "utf8"), switched);
+  return readTicketSettings(process.env, () => host);
 }
 
-/** A run of a set: the settings with its switch, the real reads and runs, and the board's saved model and effort as defaults. Returns the exit code. */
-async function runEval(): Promise<number> {
-  let settings: TicketSettings;
+/** The switch `--key` names when it is one the eval may set; null when there is none, or when it is malformed or refused, which `main` then refuses by name. */
+function wellFormedKey(): KeySetting | null {
+  const parsed = parseArgs(argv);
+  const text = typeof parsed === "string" ? undefined : parsed.options.get("key");
+  if (text === undefined) return null;
   try {
-    settings = runSettings();
-  } catch (error) {
-    process.stderr.write(`REFUSED: ${String((error as Error).message).split("\n")[0]}\n`);
-    return 2;
+    return parseKey(text, defaultSchema());
+  } catch {
+    return null;
   }
-  const { model, effort } = readChoice(join(settings.stateDir, "tickets", "choice.json"));
-  const store = { resultsDir: join(settings.stateDir, "evals"), revision: revision(), tokenCap: settings.evalTokenCap };
-  return main(argv, await realDeps(settings), { defaults: { model, effort }, store, schema: defaultSchema() });
 }
 
 /** `compare` and `bar` read stored runs (and `bar` the outcome log) alone: no tracker, brief or choice, so they work wherever the host file names its state directory. */

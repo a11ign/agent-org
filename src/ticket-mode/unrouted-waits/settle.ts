@@ -21,29 +21,6 @@ const isOver = (ticket: Ticket | null): boolean => ticket === null || OVER.has(t
 /** The first line of an error's message, for a log line. */
 export const firstLine = (err: unknown): string => String((err as Error)?.message ?? err).split("\n")[0] ?? "";
 
-/**
- * Why a recurrence after `closed` is held, or null when it is not (A11-516). A ticket closes when its pull request merges, before the board runs the fix: a case in that gap is the cause the fix ended, not a
- * recurrence. Held while a merged pull request of the board's own repository is not in the version the board runs, and while that cannot be told, which is a stated unknown and files nothing this tick. A
- * ticket with no merged pull request of the board's (closed by hand, canceled, a duplicate), or on a tracker that cannot list its pull requests, holds nothing.
- */
-async function heldBy(deps: WaitSweepDeps, closed: string): Promise<string | null> {
-  const cannotTell = (why: string): string => `whether the board runs ${closed}'s fix cannot be told (${why}), and until it can`;
-  // A tracker that cannot list a ticket's pull requests leaves the kind to its ticket's state, as the contract says of every reader of it: the next generation is filed, as before.
-  if (deps.source.pullStates === undefined) return null;
-  let pulls: Readonly<Record<string, string>>;
-  try {
-    pulls = (await deps.source.pullStates([closed])).get(closed) ?? {};
-  } catch (err) {
-    return cannotTell(`its pull requests cannot be read: ${firstLine(err)}`);
-  }
-  for (const url of Object.keys(pulls).filter((each) => pulls[each] === "merged").sort()) {
-    const running = await deps.fixRunning(url);
-    if (typeof running === "object") return cannotTell(running.unknown);
-    if (running === "not-running") return `${closed} is closed by ${url}, which the version the board runs does not contain yet`;
-  }
-  return null;
-}
-
 /** What settling a kind needs: the sweep's dependencies, where it puts the requests due, and how it says a line once. */
 export type Settling = Readonly<{ deps: WaitSweepDeps; ask: (request: TicketRequest) => void; sayOnce: (line: string) => void }>;
 
@@ -124,4 +101,27 @@ export function kindSettler({ deps, ask, sayOnce }: Settling): (kind: WaitKind, 
 
 
   return settleKind;
+}
+
+/**
+ * Why a recurrence after `closed` is held, or null when it is not (A11-516). A ticket closes when its pull request merges, before the board runs the fix: a case in that gap is the cause the fix ended, not a
+ * recurrence. Held while a merged pull request of the board's own repository is not in the version the board runs, and while that cannot be told, which is a stated unknown and files nothing this tick. A
+ * ticket with no merged pull request of the board's (closed by hand, canceled, a duplicate), or on a tracker that cannot list its pull requests, holds nothing.
+ */
+async function heldBy(deps: WaitSweepDeps, closed: string): Promise<string | null> {
+  const cannotTell = (why: string): string => `whether the board runs ${closed}'s fix cannot be told (${why}), and until it can`;
+  // A tracker that cannot list a ticket's pull requests leaves the kind to its ticket's state, as the contract says of every reader of it: the next generation is filed, as before.
+  if (deps.source.pullStates === undefined) return null;
+  let pulls: Readonly<Record<string, string>>;
+  try {
+    pulls = (await deps.source.pullStates([closed])).get(closed) ?? {};
+  } catch (err) {
+    return cannotTell(`its pull requests cannot be read: ${firstLine(err)}`);
+  }
+  for (const url of Object.keys(pulls).filter((each) => pulls[each] === "merged").sort()) {
+    const running = await deps.fixRunning(url);
+    if (typeof running === "object") return cannotTell(running.unknown);
+    if (running === "not-running") return `${closed} is closed by ${url}, which the version the board runs does not contain yet`;
+  }
+  return null;
 }

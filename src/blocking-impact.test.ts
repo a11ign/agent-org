@@ -278,18 +278,18 @@ function inScratch(body: (dir: string) => void) {
   try { body(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-/** A tick over `behind(100, count)` at minute `minute`, with every effect recorded. */
-function tickAt(dir: string, minute: number, count: number, seen: { comments: [number, string][]; log: string[] }) {
-  return blockingImpactTick({ blocked: behind(100, count), resolve, stateDir: dir, now: T0 + minute * MINUTE,
-    comment: (row, body) => { seen.comments.push([row, body]); }, log: (line) => seen.log.push(line) });
-}
-
 const STEP = 5;
 /** Ticks every `STEP` minutes over [from, to] (a gap past `MAX_TICK_GAP_MS` would end the episode), returning every order. */
 function tickThrough(dir: string, { from, to, count }: { from: number; to: number; count: number }, seen: { comments: [number, string][]; log: string[] }) {
   const orders = [];
   for (let minute = from; minute <= to; minute += STEP) orders.push(...tickAt(dir, minute, count, seen));
   return orders;
+}
+
+/** A tick over `behind(100, count)` at minute `minute`, with every effect recorded. */
+function tickAt(dir: string, minute: number, count: number, seen: { comments: [number, string][]; log: string[] }) {
+  return blockingImpactTick({ blocked: behind(100, count), resolve, stateDir: dir, now: T0 + minute * MINUTE,
+    comment: (row, body) => { seen.comments.push([row, body]); }, log: (line) => seen.log.push(line) });
 }
 
 /** The product-manager order after an hour of ticks every 5 minutes, with `open` as the board the resolver reads. */

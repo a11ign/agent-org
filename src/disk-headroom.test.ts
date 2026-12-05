@@ -44,7 +44,7 @@ const ONE_FS = () => 1;
 
 const headroom = (s: ReturnType<typeof stat>, mounts = ["/"]) => diskHeadroom({ mounts, statfs: () => s, deviceOf: ONE_FS });
 
-// --- the four controls, through the reader ---------------------------------------------------------------------
+// --- the four controls, through the reader
 
 test("#2163 (a): NO FREE INODES WITH 70% OF THE BYTES FREE fires -- the outage itself", () => {
   const { low } = headroom(stat(BYTES_OK, 0));
@@ -70,7 +70,7 @@ test("#2163 (d): a filesystem reporting ZERO TOTAL INODES has no inode limit, an
   assert.equal(headroom(stat(BYTES_OK, 0, TOTAL)).low.length, 1);
 });
 
-// --- the judgement --------------------------------------------------------------------------------------------
+// --- the judgement
 
 test("#2163: both resources low is TWO findings, never one combined figure", () => {
   assert.deepEqual(headroom(stat(0, 0)).low.map((f) => f.resource), ["bytes", "inodes"]);
@@ -88,7 +88,7 @@ test("#2163: a figure that is not a finite number is not 'low' -- absence is not
   assert.deepEqual(lowResources({ ...reading, bytesTotal: 0 }), [], "zero total bytes is no measurement either");
 });
 
-// --- one filesystem, read once ---------------------------------------------------------------------------------
+// --- one filesystem, read once
 
 test("#2163: `/` and `/tmp` on ONE filesystem are read once and reported once, naming both", () => {
   let reads = 0;
@@ -118,7 +118,7 @@ test("#2163: the watched mounts are `/` and `/tmp`, and the REAL host answers fo
   assert.deepEqual(readingCovers, ["/", "/tmp"], "every watched mount is accounted for exactly once");
 });
 
-// --- the order --------------------------------------------------------------------------------------------------
+// --- the order
 
 const LOW_INODES = headroom(stat(BYTES_OK, 0), ["/", "/tmp"]).low;
 
@@ -149,7 +149,7 @@ test("#2163: it is a JUDGMENT cause, not a START cause, and its profile exists a
   assert.equal("refusal" in profileFor("disk-headroom-low"), false);
 });
 
-// --- the tick ---------------------------------------------------------------------------------------------------
+// --- the tick
 
 test("#2163: the tick says on stderr what is low, returns the order, and says nothing when healthy", () => {
   const said: string[] = [];
@@ -174,7 +174,7 @@ test("#2163: an unreadable mount is said on stderr and yields no order; a reader
   assert.match(crashed[0], /could not run \(statfs exploded\) -- no order this tick/);
 });
 
-// --- THE GATE AS A PROCESS: the reading reaches stdout FIRST and stderr on every path -----------------------------
+// --- THE GATE AS A PROCESS: the reading reaches stdout FIRST and stderr on every path
 
 /** A preload that makes `statfsSync` report no free inodes, so the real gate sees the outage. */
 const PRELOAD = "const fs = require('node:fs');\n"
@@ -228,7 +228,7 @@ test("#2163: when GitHub cannot be read the gate still says DISK LOW -- a CANNOT
   assert.match(ran.stderr, /DISK LOW: \/ \+ \/tmp {2}FREE INODES/);
 });
 
-// --- WHAT `wake` DOES WHEN ITS OWN WRITES THROW (#2163 done-when 4) -----------------------------------------------
+// --- WHAT `wake` DOES WHEN ITS OWN WRITES THROW (#2163 done-when 4)
 //
 // MEASURED 2026-09-25 with the real `wake.ts` and a `herdr` stub. A full disk breaks the writes `wake` makes, and
 // the two it makes around a delivery fail differently. These are CHARACTERISATION, not a specification: they pin

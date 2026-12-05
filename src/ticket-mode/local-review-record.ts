@@ -36,6 +36,13 @@ export type LocalReviewRecord = Readonly<{ head: string; base: string; verdict: 
 /** The records beside the outcome file, by the worktree's top folder: a run that changes two repositories reviews each. */
 export type LocalReviewRecords = Readonly<Record<string, LocalReviewRecord>>;
 
+const VERDICTS: readonly unknown[] = ["convinced", "not convinced", null];
+
+/** Write `record` for `tree` into `path`, keeping every other tree's. */
+export function writeLocalReview(path: string, tree: string, record: LocalReviewRecord): void {
+  writeFileSync(path, `${JSON.stringify({ ...readLocalReviews(path), [tree]: record }, null, 2)}\n`);
+}
+
 /** The records in `path`, or none when the file is missing or unreadable: a record that cannot be read is no review, and the check asks for one. */
 export function readLocalReviews(path: string, read: (path: string) => string = (p) => readFileSync(p, "utf8")): LocalReviewRecords {
   try {
@@ -47,18 +54,11 @@ export function readLocalReviews(path: string, read: (path: string) => string = 
   }
 }
 
-const VERDICTS: readonly unknown[] = ["convinced", "not convinced", null];
-
 /** Whether `value` has a record's shape: a commit and a base, and a verdict the check knows. A record of another shape is no review, so the check asks for one rather than crashing on it. */
 function isRecord(value: unknown): value is LocalReviewRecord {
   if (value === null || typeof value !== "object") return false;
   const { head, base, verdict } = value as Record<string, unknown>;
   return typeof head === "string" && head !== "" && typeof base === "string" && VERDICTS.includes(verdict);
-}
-
-/** Write `record` for `tree` into `path`, keeping every other tree's. */
-export function writeLocalReview(path: string, tree: string, record: LocalReviewRecord): void {
-  writeFileSync(path, `${JSON.stringify({ ...readLocalReviews(path), [tree]: record }, null, 2)}\n`);
 }
 
 /** A `## Local review` heading in a pull request body, where a worker says why a finding still raised stands, or that the reviewer could not run. */

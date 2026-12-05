@@ -44,12 +44,6 @@ const prOf = (rollup: object[]) => ({
 });
 const NEVER_STARTED = { conclusion: "cancelled", runner_name: "", steps: 0 };
 const RAN = { conclusion: "failure", runner_name: "GitHub Actions 1000051907", steps: 12 };
-/** The fake code host with the Actions jobs GitHub holds, by job id; a job it holds none of is refused, which no order may be held on. */
-function hostWithJobs(jobs: Record<string, typeof NEVER_STARTED>): void {
-  const host = createFakeCodeHost();
-  for (const [id, job] of Object.entries(jobs)) host.rowsWorld.gate.actionsJobs.set(id, job);
-  substituteCodeHost(host);
-}
 
 const summary = (actions: string) => JSON.stringify({
   components: [{ name: "Actions", status: actions }, { name: "API Requests", status: "operational" }, { name: "Git Operations", status: "operational" }],
@@ -70,6 +64,13 @@ function redPrSignal(pr: ReturnType<typeof prOf>, incident: Incident, jobs: Reco
     { now: NOW, lastMergedAt: () => NOW - MINUTE, log: () => {}, readCaptures: (() => undefined) as never, readLabJobs: () => [],
       readWaits: (() => ({ facts: new Map(), stale: [], bare: [], manual: 0 })) as never, teamAccess: () => undefined }) as Order[];
   return { ordered: decided.filter((o) => o.cause === "pr-checks-failing").length, held: held.length, signals: orders.filter((o) => o.subject === RED_PR_SIGNAL) };
+}
+
+/** The fake code host with the Actions jobs GitHub holds, by job id; a job it holds none of is refused, which no order may be held on. */
+function hostWithJobs(jobs: Record<string, typeof NEVER_STARTED>): void {
+  const host = createFakeCodeHost();
+  for (const [id, job] of Object.entries(jobs)) host.rowsWorld.gate.actionsJobs.set(id, job);
+  substituteCodeHost(host);
 }
 
 test("CONTROL: with no incident a red that never started is red-pr-unattended after three hours -- or every 'no signal' below is vacuous", () => {

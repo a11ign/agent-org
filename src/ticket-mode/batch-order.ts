@@ -28,29 +28,6 @@ const WAITS: readonly unknown[] = ["stacked", "merged"];
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** A cycle in `order`, as the keys around it with the first repeated at the end, or null when it has none. */
-function cycleIn(order: Order): string[] | null {
-  const done = new Set<string>();
-  const path: string[] = [];
-  const visit = (key: string): string[] | null => {
-    if (path.includes(key)) return [...path.slice(path.indexOf(key)), key];
-    if (done.has(key)) return null;
-    path.push(key);
-    for (const next of order.get(key)?.after ?? []) {
-      const cycle = visit(next);
-      if (cycle !== null) return cycle;
-    }
-    path.pop();
-    done.add(key);
-    return null;
-  };
-  for (const key of order.keys()) {
-    const cycle = visit(key);
-    if (cycle !== null) return cycle;
-  }
-  return null;
-}
-
 /** The order in `text`, for a batch of `keys`, or why it is refused. */
 export function parseOrder(text: string, keys: readonly string[]): { order: Order } | { refusal: string } {
   let value: unknown;
@@ -79,6 +56,29 @@ export function parseOrder(text: string, keys: readonly string[]): { order: Orde
   const cycle = cycleIn(order);
   if (cycle !== null) return { refusal: `its order goes round in a cycle: ${cycle.join(" -> ")}` };
   return { order };
+}
+
+/** A cycle in `order`, as the keys around it with the first repeated at the end, or null when it has none. */
+function cycleIn(order: Order): string[] | null {
+  const done = new Set<string>();
+  const path: string[] = [];
+  const visit = (key: string): string[] | null => {
+    if (path.includes(key)) return [...path.slice(path.indexOf(key)), key];
+    if (done.has(key)) return null;
+    path.push(key);
+    for (const next of order.get(key)?.after ?? []) {
+      const cycle = visit(next);
+      if (cycle !== null) return cycle;
+    }
+    path.pop();
+    done.add(key);
+    return null;
+  };
+  for (const key of order.keys()) {
+    const cycle = visit(key);
+    if (cycle !== null) return cycle;
+  }
+  return null;
 }
 
 /**

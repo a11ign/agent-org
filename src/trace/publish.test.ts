@@ -14,6 +14,9 @@ const HOUR = 60 * MINUTE;
 const repos = ["a11ign/a11ign", "a11ign/agent-org"];
 
 const scratch = () => tmpDir("trace-publish-");
+const heads = (a: string, b: string) => (repo: string) => (repo === repos[0] ? a : b);
+const wantedRows = [{ row: 3406, input: "2026-10-04T00:00:00Z" }, { row: 3512, input: "2026-10-05T00:00:00Z" }];
+const run = (out: string, over = {}) => publish({ out, repos, rows: () => wantedRows, readHead: heads("aaa111111", "bbb222222"), render: renderer().render, now: T0, maxAgeMs: HOUR, minGapMs: 0, ...over });
 /** A renderer that writes a recognisable page and counts its calls, so "does nothing" is a count and not an inference. */
 function renderer() {
   const calls: string[] = [];
@@ -23,9 +26,6 @@ function renderer() {
   };
   return { render, calls };
 }
-const heads = (a: string, b: string) => (repo: string) => (repo === repos[0] ? a : b);
-const wantedRows = [{ row: 3406, input: "2026-10-04T00:00:00Z" }, { row: 3512, input: "2026-10-05T00:00:00Z" }];
-const run = (out: string, over = {}) => publish({ out, repos, rows: () => wantedRows, readHead: heads("aaa111111", "bbb222222"), render: renderer().render, now: T0, maxAgeMs: HOUR, minGapMs: 0, ...over });
 
 test("a run into an empty directory leaves both pages, an index that links them, and the stamp (#3515)", () => {
   const out = join(scratch(), "pages");
@@ -194,6 +194,9 @@ test("recentClosedRows pages the list until a short page, and REFUSES a list it 
   assert.throws(() => recentClosedRows("a11ign/a11ign", 3, since, reading(() => ({ items: [] })).read), /no list where one was expected/);
 });
 
+const issue = (number: number, closedAt: string, updatedAt = closedAt) => ({ number, closed_at: closedAt, updated_at: updatedAt, title: "x".repeat(400), body: "not kept" });
+const fixture = () => github({ heads: { [repos[0]]: "aaa111111", [repos[1]]: "bbb222222" }, closed: { [repos[0]]: [issue(3406, "2026-10-03T00:00:00Z"), issue(3512, "2026-10-04T00:00:00Z")] } });
+
 /**
  * A fake GitHub: `ask` answers a 304 to the ETag it gave for the CURRENT body and a 200 with a new ETag otherwise, as GitHub does, and records what each request sent. `heads` and `closed` are what it holds and a test changes them.
  * The issues list is served as pages of 100 from `closed[repo]`, whatever `since` says (the publisher filters by the exact time itself).
@@ -217,9 +220,6 @@ function github({ heads: held, closed }) {
   };
   return { ask, log, heads: held, closed };
 }
-
-const issue = (number: number, closedAt: string, updatedAt = closedAt) => ({ number, closed_at: closedAt, updated_at: updatedAt, title: "x".repeat(400), body: "not kept" });
-const fixture = () => github({ heads: { [repos[0]]: "aaa111111", [repos[1]]: "bbb222222" }, closed: { [repos[0]]: [issue(3406, "2026-10-03T00:00:00Z"), issue(3512, "2026-10-04T00:00:00Z")] } });
 /** A renderer whose pages carry the number of the render that made them, so "was not rewritten" is a page that still says the OLD number. */
 function numbered() {
   const calls: string[] = [];

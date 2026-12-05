@@ -17,14 +17,14 @@ const DEPS: PluginDeps = fakePluginDeps();
 /** The contract major this agent-org reads of a concern, for a plugin whose test names no version of its own: the code host and the reviewer moved to 3.0 and 2.0 (A11-379). */
 const READ_VERSION: Readonly<Record<string, string>> = { codeHost: "3.0", reviewer: "2.0" };
 
+/** The catalog of a checkout with no pins, so a bundled plugin may be enabled; and the imports a loader makes, recorded. */
+const catalogOf = (concerns: Record<string, string>, contract?: string) => buildCatalog({ root: ROOT, files: checkout(concerns, contract) });
+
 function checkout(concerns: Readonly<Record<string, string>>, contract?: string): PackageFiles {
   const manifests = new Map(Object.entries(concerns).map(([name, concern]) => [`${ROOT}/plugins/${name}/package.json`,
     JSON.stringify({ agentOrg: { concern, contract: contract ?? READ_VERSION[concern] ?? "1.0", description: `A ${concern}.`, entry: "index.ts" } })]));
   return { directories: (path) => (path === `${ROOT}/plugins` ? Object.keys(concerns).sort() : []), text: (path) => manifests.get(path) ?? null, isFile: (path) => path.endsWith("/index.ts") };
 }
-
-/** The catalog of a checkout with no pins, so a bundled plugin may be enabled; and the imports a loader makes, recorded. */
-const catalogOf = (concerns: Record<string, string>, contract?: string) => buildCatalog({ root: ROOT, files: checkout(concerns, contract) });
 const host = (providers: Record<string, unknown>) => ({ tickets: { providers } });
 
 function moduleOf(create: PluginModule["create"] = () => ({})): PluginModule {

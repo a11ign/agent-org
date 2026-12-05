@@ -49,28 +49,9 @@ import { watchedRows } from "../plugins/fakes/watched-rows.test.support.ts";
 
 afterEach(() => forgetActivation());
 
-/** The fake code host in place, its operations WATCHED, and its world. A case seeds the world and counts what the snapshot asked of the rows (`asked("boardItemsPageOf")`). */
-function board() {
-  const host = createFakeCodeHost();
-  const watched = watchedRows(host);
-  substituteCodeHost(watched.host);
-  const asked = (op: string) => watched.calls.filter((call) => call.op === op);
-  return { world: host.rowsWorld, calls: watched.calls, asked };
-}
-
-/** A row on the board at `status` (`null`: boarded with no Status), open unless it says otherwise; `ready` also labels it so. */
-function onBoard(world: FakeRowsWorld, number: number, { status = null, ready = false, ...over }: { status?: string | null; ready?: boolean } & Partial<FakeRow> = {}) {
-  world.rows.set(number, fakeRow(world, number, { onBoard: true, boardStatus: status, labels: ready ? ["ready"] : [], ...over }));
-}
-
 /** A row that is ready and open but is NOT an item of the project. */
 function readyOffBoard(world: FakeRowsWorld, number: number) {
   world.rows.set(number, fakeRow(world, number, { labels: ["ready"] }));
-}
-
-/** A board of `pages` pages of items (a page holds 100), every item at Ready. */
-function boardOfPages(world: FakeRowsWorld, pages: number) {
-  for (let number = 1; number <= (pages - 1) * 100 + 1; number += 1) onBoard(world, number, { status: "Ready" });
 }
 
 /** A process that failed as `gh` does: its message, its exit status, and the response body it printed before exiting on `.stdout`. */
@@ -85,6 +66,20 @@ function itemsOfOneRow(number: number, title: string, status: string) {
   const { world } = board();
   onBoard(world, number, { title, status });
   return fetchBoardItems({ fetchReady: () => [] });
+}
+
+/** A row on the board at `status` (`null`: boarded with no Status), open unless it says otherwise; `ready` also labels it so. */
+function onBoard(world: FakeRowsWorld, number: number, { status = null, ready = false, ...over }: { status?: string | null; ready?: boolean } & Partial<FakeRow> = {}) {
+  world.rows.set(number, fakeRow(world, number, { onBoard: true, boardStatus: status, labels: ready ? ["ready"] : [], ...over }));
+}
+
+/** The fake code host in place, its operations WATCHED, and its world. A case seeds the world and counts what the snapshot asked of the rows (`asked("boardItemsPageOf")`). */
+function board() {
+  const host = createFakeCodeHost();
+  const watched = watchedRows(host);
+  substituteCodeHost(watched.host);
+  const asked = (op: string) => watched.calls.filter((call) => call.op === op);
+  return { world: host.rowsWorld, calls: watched.calls, asked };
 }
 
 test("fetchBoardItems reads number, title and Status off a single page", () => {
@@ -609,7 +604,7 @@ test("fetchBoardItems, MUTATION TARGET: excludeIssueNumber naming the WRONG row 
   assert.throws(() => fetchBoardItems({ excludeIssueNumber: 1 }), /#891/);
 });
 
-// --- #852: ONE SWEEP PER PROCESS ----------------------------------------------------------------
+// --- #852: ONE SWEEP PER PROCESS
 //
 // Every Status move swept the whole board first: `moveProjectStatus` wraps a single-field edit in
 // `withBoardSnapshot`, and the page count grows with the board, so every row added made every future
@@ -626,6 +621,11 @@ function boardOf(pages: number) {
   const fake = board();
   boardOfPages(fake.world, pages);
   return { ...fake, boardPages: () => fake.asked("boardItemsPageOf").length };
+}
+
+/** A board of `pages` pages of items (a page holds 100), every item at Ready. */
+function boardOfPages(world: FakeRowsWorld, pages: number) {
+  for (let number = 1; number <= (pages - 1) * 100 + 1; number += 1) onBoard(world, number, { status: "Ready" });
 }
 
 // `exists` is stubbed TRUE here because `writeFile` is stubbed to drop the file: with the real
@@ -726,7 +726,7 @@ test("#852: #399's guarantee is untouched -- a failed write still means the muta
   assert.equal(ran, false, "mutate must never be reached when the snapshot could not be written");
 });
 
-// --- #1275: THE WRAPPER'S ROUTE, WHICH ONLY THIS FILE CAN SHOW -------------------------------------------------
+// --- #1275: THE WRAPPER'S ROUTE, WHICH ONLY THIS FILE CAN SHOW
 //
 // The scoped snapshot itself -- its request, parsing, refusals, file and reuse -- is tested in
 // board-snapshot-scope.test.ts, which imports nothing from this file so CI's acceptance job can run it. What stays
@@ -783,7 +783,7 @@ test("#1275: `touches` that names no issue refuses in the wrapper before the cod
   assert.equal(fake.calls.length, 0);
 });
 
-// --- #1425: the FULL route honours the same once-per-process record ---------------------------------------------------
+// --- #1425: the FULL route honours the same once-per-process record
 //
 // A mutation that names no item takes the full sweep. Against a Project the token cannot read, that sweep's first
 // page is refused, and before #1425 every later mutation in the process asked again. The record lives in the scoped
@@ -831,7 +831,7 @@ test("#1425 CONTROL: a full-route failure that is NOT project-unreadable is read
 });
 
 
-// --- #1352: ONE snapshot directory from every worktree, and policy scripts refuse outside a linked worktree -----------
+// --- #1352: ONE snapshot directory from every worktree, and policy scripts refuse outside a linked worktree
 
 /** A filesystem of `dirs` and `files` (path -> text), in the shapes git writes, for `commonGitDirOf` and the refusal. */
 function fakeGitFs({ dirs = [] as string[], files = {} as Record<string, string> }) {
@@ -967,7 +967,7 @@ test("#1352 DONE-WHEN 1: each policy script, launched from a plain checkout, ref
 });
 
 
-// --- #1996/#2010: THE CALL, NOT THE HELPER -------------------------------------------------------------
+// --- #1996/#2010: THE CALL, NOT THE HELPER
 //
 // `reviewer-2` on #2010, upheld by `product-manager`: clause 2's deliverable is a CALL --
 // `fetchBoardItems` parsing `field.options` and handing them to `reportVocabularyDrift`. The reviewer

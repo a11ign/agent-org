@@ -19,12 +19,6 @@ const plain = (line: string): string => line.replace(MARKDOWN_LEAD, "").replace(
 /** The lines of `decisions` long enough to be quoted, as {@link plain} reads them. */
 const quotable = (decisions: string | null | undefined): string[] => (decisions ?? "").split("\n").map(plain).filter((line) => line.length >= QUOTE_MIN_CHARS);
 
-/** The first line of `reply` that starts with one of {@link DISPUTE_PHRASES}, or null. */
-function phrased(reply: string): string | null {
-  const lines = reply.split("\n").map((line) => line.replace(/^[\s>*\-+]+/, "").replace(/\*+/g, "").trim());
-  return lines.find((line) => DISPUTE_PHRASES.some((phrase) => line.toLowerCase().startsWith(phrase.toLowerCase()))) ?? null;
-}
-
 /**
  * What of the worker's `replies` disputes a decision: the line it says so in, or the decision line it quotes, or null when it disputes none. `decisions` are the texts the decisions come from (the plan's, the ticket's). PURE.
  */
@@ -38,4 +32,10 @@ export function disputedDecision(replies: readonly string[], decisions: readonly
     if (hit !== undefined) return hit;
   }
   return null;
+}
+
+/** The first line of `reply` that starts with one of {@link DISPUTE_PHRASES}, or null. */
+function phrased(reply: string): string | null {
+  const lines = reply.split("\n").map((line) => line.replace(/^[\s>*\-+]+/, "").replace(/\*+/g, "").trim());
+  return lines.find((line) => DISPUTE_PHRASES.some((phrase) => line.toLowerCase().startsWith(phrase.toLowerCase()))) ?? null;
 }

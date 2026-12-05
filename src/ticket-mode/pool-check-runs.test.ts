@@ -24,6 +24,13 @@ const check = (id: string, over: Partial<CheckRecord> = {}): CheckRecord => ({
   id, key: id.split("#")[0], url: `https://linear.app/a11ign/issue/${id.split("#")[0]}`, line: LINE, owner: null, runner: "agent", evidence: EVIDENCE, listedAt: 1_000, state: "open", ...over,
 });
 
+/** A sweep and a tick on a world with several installed agent checks: the runs the board started for them. */
+async function startedRuns(board: ReturnType<typeof world>) {
+  await board.sweep();
+  await board.tick();
+  return board.writers();
+}
+
 /** A pool over fakes whose clock `clock.at` the test moves, whose host names a ticket writer, and whose checks file holds `checks`; the queue's run log says which pull requests merged. */
 function world(checks: readonly CheckRecord[], { writer = true, merged = {} }: { writer?: boolean; merged?: Record<string, readonly RunEvent[]> } = {}) {
   const clock = { at: 10 * HOUR };
@@ -45,20 +52,6 @@ function world(checks: readonly CheckRecord[], { writer = true, merged = {} }: {
     await tick();
   };
   return { ...made, clock, path, writers, run, sweep, tick, dirOf, answers, checks: () => loadChecks(path).checks };
-}
-
-/** A sweep and a tick on a world holding one installed agent check: the id of the verifier run that started for it. */
-async function startVerifier(board: ReturnType<typeof world>): Promise<string> {
-  await board.sweep();
-  await board.tick();
-  return board.writers()[0].id;
-}
-
-/** A sweep and a tick on a world with several installed agent checks: the runs the board started for them. */
-async function startedRuns(board: ReturnType<typeof world>) {
-  await board.sweep();
-  await board.tick();
-  return board.writers();
 }
 
 const MERGED_AT = 10 * HOUR - 2 * HOUR;
@@ -91,6 +84,13 @@ async function verifierAnswers(outcome: Record<string, unknown>) {
   const id = await startVerifier(board);
   await board.answers(id, outcome);
   return { board, id, after: board.checks()["A11-310#1"] };
+}
+
+/** A sweep and a tick on a world holding one installed agent check: the id of the verifier run that started for it. */
+async function startVerifier(board: ReturnType<typeof world>): Promise<string> {
+  await board.sweep();
+  await board.tick();
+  return board.writers()[0].id;
 }
 
 test("A11-302: a verifier run that records passed closes its check with the evidence, through the after-merge route, and files no follow-up", async () => {

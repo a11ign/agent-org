@@ -9,13 +9,13 @@ const URL_A = "https://github.com/a11ign/agent-org/pull/21";
 const URL_B = "https://github.com/a11ign/agent-org/pull/22";
 const PULL = { repo: "agent-org", url: URL_A };
 
-function run(key: string, over: Record<string, unknown> = {}): Entry {
-  return ({ ticket: { key, title: key, description: "", url: `https://linear.app/a11ign/issue/${key}`, branch: key.toLowerCase() }, repos: [], model: "opus", effort: "high", phase: "queued", queuedAt: 1, ...over }) as unknown as Entry;
-}
-
 /** A finished run the board watches (its pull request is approved and green), at `rounds` of its own. */
 const watched = (over: Record<string, unknown> = {}): Entry => run("A11-1", {
   phase: "finished", finishedAt: 5, outcome: { kind: "reviewed", prs: [PULL] }, pullStates: { [URL_A]: "open" }, pullHeads: { [URL_A]: { head: "h".repeat(40), approved: true, review: "approved", red: [], pending: [] } }, ...over });
+
+function run(key: string, over: Record<string, unknown> = {}): Entry {
+  return ({ ticket: { key, title: key, description: "", url: `https://linear.app/a11ign/issue/${key}`, branch: key.toLowerCase() }, repos: [], model: "opus", effort: "high", phase: "queued", queuedAt: 1, ...over }) as unknown as Entry;
+}
 
 /** A finished run that is parked on a question: the board resumes it for a conflict, and does not watch it. */
 const parked = (over: Record<string, unknown> = {}): Entry => run("A11-1", {

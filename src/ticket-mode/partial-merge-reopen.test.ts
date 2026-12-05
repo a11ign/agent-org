@@ -37,12 +37,6 @@ function world(over: Partial<TicketSource> = {}) {
 
 type World = ReturnType<typeof world>;
 
-/** The merged pull request at `url`, held by `codeHost` with `body`, as GitHub holds it once it merges. */
-function seedBody(codeHost: World["codeHost"], url: string, body: string): void {
-  const [, repository, number] = /github\.com\/(.+)\/pull\/(\d+)$/.exec(url)!;
-  codeHost.seedPull(repository, Number(number), { state: "merged", findings: { title: `Pull request ${number}`, number: Number(number), body, sections: [] } });
-}
-
 type Finished = Readonly<{ url?: string; partial?: string | null; state?: PullState; by?: "integration" | "person"; fields?: Partial<Entry> }>;
 
 /**
@@ -57,6 +51,12 @@ function finishedOn({ store, tracker, codeHost }: World, { url = STEP_1_PR, part
   store.set({ ...store.get(), entries: [{ ...entry, phase: "finished", outcome, finishedAt: 100, ...(partial === null ? {} : { partial }), ...fields }] });
   tracker.linkPull("NBF-1", url, state);
   if (by !== undefined) tracker.completeAs("NBF-1", by);
+}
+
+/** The merged pull request at `url`, held by `codeHost` with `body`, as GitHub holds it once it merges. */
+function seedBody(codeHost: World["codeHost"], url: string, body: string): void {
+  const [, repository, number] = /github\.com\/(.+)\/pull\/(\d+)$/.exec(url)!;
+  codeHost.seedPull(repository, Number(number), { state: "merged", findings: { title: `Pull request ${number}`, number: Number(number), body, sections: [] } });
 }
 
 /** NBF-1's run is queued for step 2, as the board queued it, and the ticket is completed by `by` (not at all when none). */

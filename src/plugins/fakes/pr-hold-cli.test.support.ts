@@ -38,17 +38,6 @@ export type HoldProject = { first: string; keyed: Record<string, string> };
 export type HoldRepoAfter = { pulls: Record<number, { labels: string[]; comments: string[]; armed: boolean }>; repoLabels: string[] | null; written: string[] };
 export type HoldRun = { status: number | null; stdout: string; stderr: string; asked: string[]; repos: Record<string, HoldRepoAfter> };
 
-/** The host's own declaration with `tracker` and `code` replaced, so the keys the test names are declared exactly as the first repository is; returns the host file. */
-export function declareProject(dir: string, { first, keyed }: HoldProject): string {
-  mkdirSync(join(dir, ".agent-org"), { recursive: true });
-  const own = JSON.parse(readFileSync(join(HOME_CHECKOUT, PROJECT_DECLARATION_PATH), "utf8")) as Record<string, unknown>;
-  writeFileSync(join(dir, PROJECT_DECLARATION_PATH), JSON.stringify({ ...own, tracker: [{ key: "", repo: first, board: { owner: "a11ign", number: 1 } }],
-    code: [{ key: "", repo: first }, ...Object.entries(keyed).map(([key, repo]) => ({ key, repo }))] }));
-  const host = join(dir, ".agent-org", "host.json");
-  writeFileSync(host, JSON.stringify({ schema: 1, home: dir, binDir: dir, primary: "fx", tool: dir, projects: [{ id: "fx", checkout: dir }] }));
-  return host;
-}
-
 /** Runs `pr-hold.ts` with `argv` over the fake code host `spec` describes, in the project `project` declares. */
 export function holdOverFake(project: HoldProject, spec: HoldSpec, ...argv: string[]): HoldRun {
   const dir = mkdtempSync(join(tmpdir(), "pr-hold-fake-"));
@@ -63,4 +52,15 @@ export function holdOverFake(project: HoldProject, spec: HoldSpec, ...argv: stri
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The host's own declaration with `tracker` and `code` replaced, so the keys the test names are declared exactly as the first repository is; returns the host file. */
+export function declareProject(dir: string, { first, keyed }: HoldProject): string {
+  mkdirSync(join(dir, ".agent-org"), { recursive: true });
+  const own = JSON.parse(readFileSync(join(HOME_CHECKOUT, PROJECT_DECLARATION_PATH), "utf8")) as Record<string, unknown>;
+  writeFileSync(join(dir, PROJECT_DECLARATION_PATH), JSON.stringify({ ...own, tracker: [{ key: "", repo: first, board: { owner: "a11ign", number: 1 } }],
+    code: [{ key: "", repo: first }, ...Object.entries(keyed).map(([key, repo]) => ({ key, repo }))] }));
+  const host = join(dir, ".agent-org", "host.json");
+  writeFileSync(host, JSON.stringify({ schema: 1, home: dir, binDir: dir, primary: "fx", tool: dir, projects: [{ id: "fx", checkout: dir }] }));
+  return host;
 }

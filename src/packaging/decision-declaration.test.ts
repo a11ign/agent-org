@@ -22,15 +22,27 @@ import { handoffBacklog, backlogReport, addressed } from "../wake/fyi-queue.ts";
 const HANDOFF = { id: handoffId("reviewer", "Draft #1963"), session: "reviewer",
   prompt: "Draft #1963", queuedAt: 1_000 };
 
-/** `n` queued orders for one session, oldest first. */
-function backlogOf(session: string, n: number, now: number, gap = 10): {
-  id: string; session: string; prompt: string; queuedAt: number;
-}[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: `handoff/${session}/${String(i).padStart(4, "0")}`,
-    session,
-    prompt: `report ${i}`,
-    queuedAt: now - (n - i) * gap * 60_000,
+/** A real directory, removed afterwards whatever `body` does. */
+function inTempDir(body: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "decision-declaration-"));
+  try {
+    body(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// #2222 -- THE SENDER DECLARES WHETHER AN ORDER ASKS FOR AN ANSWER, and the queue records it.
+//
+// On the 27-order delivery that filed the row, 22 of the 30 orders that OPENED as a routine report also
+// asked for a decision, so nothing downstream can compute this: it is declared here or it is lost.
+
+const PM = [{ label: "product-manager", status: "working" }];
+
+/** Sends the same declined-PR question as the upgrade tests below, with the stance the call declares. */
+function sendDeclined(path: string, stance: "decision" | "fyi") {
+  withStderr(() => queueOrLose({
+    label: "product-manager", text: "Do you want #2057 declined?", why: "is working", agents: PM, path, stance,
   }));
 }
 
@@ -46,31 +58,6 @@ function withStderr<T>(body: () => T): { value: T; err: string } {
   } finally {
     (process.stderr as unknown as { write: typeof original }).write = original;
   }
-}
-
-/** A real directory, removed afterwards whatever `body` does. */
-function inTempDir(body: (dir: string) => void): void {
-  const dir = mkdtempSync(join(tmpdir(), "decision-declaration-"));
-  try {
-    body(dir);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
-// ---------------------------------------------------------------------------------------------------
-// #2222 -- THE SENDER DECLARES WHETHER AN ORDER ASKS FOR AN ANSWER, and the queue records it.
-//
-// On the 27-order delivery that filed the row, 22 of the 30 orders that OPENED as a routine report also
-// asked for a decision, so nothing downstream can compute this: it is declared here or it is lost.
-
-const PM = [{ label: "product-manager", status: "working" }];
-
-/** Sends the same declined-PR question as the upgrade tests below, with the stance the call declares. */
-function sendDeclined(path: string, stance: "decision" | "fyi") {
-  withStderr(() => queueOrLose({
-    label: "product-manager", text: "Do you want #2057 declined?", why: "is working", agents: PM, path, stance,
-  }));
 }
 
 test("THE DECLARATION IS RECORDED ON THE QUEUE ENTRY -- a decision as true, an FYI as false", () => {
@@ -178,7 +165,6 @@ test("END TO END: the real command records --decision on the queue and strips it
   });
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #2222 -- A BUNDLED DELIVERY SAYS WHICH OF ITS ORDERS THEIR SENDERS DECLARED AS ASKING FOR AN ANSWER.
 //
 // Measured on the 27-order delivery that filed the row: 22 of the 30 orders that OPENED as a routine
@@ -191,6 +177,18 @@ function declared(n: number, decisions: readonly number[], now: number) {
     ...h,
     prompt: `Completion report from worker-judge on row #${2000 + i}. Your call: 64 KiB, or nearer the ceiling?`,
     decision: decisions.includes(i + 1),
+  }));
+}
+
+/** `n` queued orders for one session, oldest first. */
+function backlogOf(session: string, n: number, now: number, gap = 10): {
+  id: string; session: string; prompt: string; queuedAt: number;
+}[] {
+  return Array.from({ length: n }, (_, i) => ({
+    id: `handoff/${session}/${String(i).padStart(4, "0")}`,
+    session,
+    prompt: `report ${i}`,
+    queuedAt: now - (n - i) * gap * 60_000,
   }));
 }
 

@@ -188,7 +188,7 @@ test("the retrospective prints the line, and a refused or unmade read prints `un
   assert.match(renderReport(unread), /Ready rows with no tier decision[^\n]*: unknown \(the trackers were not read\)/);
 });
 
-// --- #636: THE GATE OFFERS `product-manager` THE SWEEP AFTER TWO TICKS ABOVE ZERO ------------------------------------------------------------------------------
+// --- #636: THE GATE OFFERS `product-manager` THE SWEEP AFTER TWO TICKS ABOVE ZERO
 
 const stateDir = () => tmpDir("untiered-sweep-");
 /** One gate tick over `rows` (an Error is a refused tracker, `null` a reader that answered nothing); a ledger that cannot be read holds the daily retrospective off, so only the sweep answers. */

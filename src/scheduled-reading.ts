@@ -83,62 +83,9 @@ const EXPECT_FIELD = FIELD("Reading-expect");
 const CHECKOUT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const EXPECT_BOUND = /^(<=|>=|==|<|>|=)?[ \t]*(\d+)$/;
 
-/** The first matching line's value, with one wrapping pair of backticks removed (a row is markdown). First wins, as `Reading:` does. */
-function fieldValue(body: string | null | undefined, field: RegExp): string | null {
-  const raw = field.exec(String(body ?? ""))?.[1];
-  if (raw === undefined) return null;
-  return raw.replace(/^`([^`]*)`$/, "$1").trim();
-}
-
 const normalizeCommand = (text: string) => text.replace(/\s+/g, " ");
 
-/** The comparison said on the row, or `null` when the row declares no bound. A bound nobody can read is SAID, not skipped. */
-export function judgeExpectation(body: string | null | undefined, value: number): ExpectVerdict | null {
-  const text = fieldValue(body, EXPECT_FIELD);
-  if (text === null) return null;
-  const m = EXPECT_BOUND.exec(text);
-  if (!m) return { kind: "unreadable", text };
-  const op = m[1] === "=" || m[1] === undefined ? "==" : m[1];
-  const limit = Number(m[2]);
-  const holds = { "<=": value <= limit, ">=": value >= limit, "<": value < limit, ">": value > limit, "==": value === limit }[op];
-  return { kind: holds ? "met" : "not-met", bound: `${op} ${limit}` };
-}
-
-function verdictLine(verdict: ExpectVerdict | null, value: number): string | null {
-  if (verdict === null) return null;
-  if (verdict.kind === "unreadable") return `Expected bound not understood (\`${verdict.text}\`), so nothing was compared; the reading stands.`;
-  const outcome = verdict.kind === "met" ? "met" : `NOT met by ${value}`;
-  return `Expected ${verdict.bound}: ${outcome}. Closing stays with the row's owner.`;
-}
-
-/** The two lines the row's record needs, plus the bound's verdict when one was declared. */
-export function readingComment(args: { n: number; value: number; command: string; at: string; verdict: ExpectVerdict | null }): string {
-  const stamp = `${new Date(args.at).toISOString().slice(0, 19)}Z`;
-  const lines = [`Reading ${args.n} posted`, `Reading ${args.n}: ${args.value} (${args.command}, ${stamp})`];
-  const said = verdictLine(args.verdict, args.value);
-  return (said === null ? lines : [...lines, said]).join("\n");
-}
-
 type Declaration = { command: string; measure: Measurement; checkout: string };
-
-/** The row's declaration, or the reason it cannot be run. Checked BEFORE the clock so a bad row is refused when filed, not when due. */
-function declarationOf(row: ScheduledRow, reposRoot: string): Declaration | { refused: string } {
-  const command = normalizeCommand(fieldValue(row.body, SCRIPT_FIELD) ?? "");
-  const measure = Object.hasOwn(ALLOWED_SCRIPTS, command) ? ALLOWED_SCRIPTS[command] : undefined;
-  if (!measure) {
-    return { refused: `Reading-script \`${command}\` is not on the allowlist (${ALLOWED_COMMANDS.map((c) => `\`${c}\``).join(", ")}); nothing was run.` };
-  }
-  const name = fieldValue(row.body, CHECKOUT_FIELD);
-  if (name === null) return { refused: `Reading-script \`${command}\` needs a \`Reading-checkout: <name>\` line to say which repository it is read in; nothing was run.` };
-  if (!CHECKOUT_NAME.test(name)) return { refused: `Reading-checkout \`${name}\` is not a directory name under ${reposRoot}; nothing was run.` };
-  return { command, measure, checkout: join(reposRoot, name) };
-}
-
-/** The first declared reading with no receipt on the row, or `null` when every one is posted. */
-function nextOwed(row: ScheduledRow): { n: number; at: string } | null {
-  const posted = readingsPosted(row.comments);
-  return readingsDeclared(row.body).find((r) => !posted.has(r.n)) ?? null;
-}
 
 const defaultRun: RunCommand = async (file, args, cwd) => {
   const { stdout } = await execFileAsync(file, [...args], {
@@ -171,6 +118,32 @@ export async function takeDueReading(row: ScheduledRow, deps: TakeDueReadingDeps
   return measureAndPost(row, owed.n, declaration, deps);
 }
 
+/** The first declared reading with no receipt on the row, or `null` when every one is posted. */
+function nextOwed(row: ScheduledRow): { n: number; at: string } | null {
+  const posted = readingsPosted(row.comments);
+  return readingsDeclared(row.body).find((r) => !posted.has(r.n)) ?? null;
+}
+
+/** The first matching line's value, with one wrapping pair of backticks removed (a row is markdown). First wins, as `Reading:` does. */
+function fieldValue(body: string | null | undefined, field: RegExp): string | null {
+  const raw = field.exec(String(body ?? ""))?.[1];
+  if (raw === undefined) return null;
+  return raw.replace(/^`([^`]*)`$/, "$1").trim();
+}
+
+/** The row's declaration, or the reason it cannot be run. Checked BEFORE the clock so a bad row is refused when filed, not when due. */
+function declarationOf(row: ScheduledRow, reposRoot: string): Declaration | { refused: string } {
+  const command = normalizeCommand(fieldValue(row.body, SCRIPT_FIELD) ?? "");
+  const measure = Object.hasOwn(ALLOWED_SCRIPTS, command) ? ALLOWED_SCRIPTS[command] : undefined;
+  if (!measure) {
+    return { refused: `Reading-script \`${command}\` is not on the allowlist (${ALLOWED_COMMANDS.map((c) => `\`${c}\``).join(", ")}); nothing was run.` };
+  }
+  const name = fieldValue(row.body, CHECKOUT_FIELD);
+  if (name === null) return { refused: `Reading-script \`${command}\` needs a \`Reading-checkout: <name>\` line to say which repository it is read in; nothing was run.` };
+  if (!CHECKOUT_NAME.test(name)) return { refused: `Reading-checkout \`${name}\` is not a directory name under ${reposRoot}; nothing was run.` };
+  return { command, measure, checkout: join(reposRoot, name) };
+}
+
 async function measureAndPost(row: ScheduledRow, n: number, declaration: Declaration, deps: TakeDueReadingDeps): Promise<ReadingRun> {
   let value: number;
   try {
@@ -184,4 +157,31 @@ async function measureAndPost(row: ScheduledRow, n: number, declaration: Declara
   const comment = readingComment({ n, value, command: declaration.command, at, verdict });
   await deps.post(row.number, comment);
   return { kind: "posted", n, value, comment, verdict };
+}
+
+/** The two lines the row's record needs, plus the bound's verdict when one was declared. */
+export function readingComment(args: { n: number; value: number; command: string; at: string; verdict: ExpectVerdict | null }): string {
+  const stamp = `${new Date(args.at).toISOString().slice(0, 19)}Z`;
+  const lines = [`Reading ${args.n} posted`, `Reading ${args.n}: ${args.value} (${args.command}, ${stamp})`];
+  const said = verdictLine(args.verdict, args.value);
+  return (said === null ? lines : [...lines, said]).join("\n");
+}
+
+function verdictLine(verdict: ExpectVerdict | null, value: number): string | null {
+  if (verdict === null) return null;
+  if (verdict.kind === "unreadable") return `Expected bound not understood (\`${verdict.text}\`), so nothing was compared; the reading stands.`;
+  const outcome = verdict.kind === "met" ? "met" : `NOT met by ${value}`;
+  return `Expected ${verdict.bound}: ${outcome}. Closing stays with the row's owner.`;
+}
+
+/** The comparison said on the row, or `null` when the row declares no bound. A bound nobody can read is SAID, not skipped. */
+export function judgeExpectation(body: string | null | undefined, value: number): ExpectVerdict | null {
+  const text = fieldValue(body, EXPECT_FIELD);
+  if (text === null) return null;
+  const m = EXPECT_BOUND.exec(text);
+  if (!m) return { kind: "unreadable", text };
+  const op = m[1] === "=" || m[1] === undefined ? "==" : m[1];
+  const limit = Number(m[2]);
+  const holds = { "<=": value <= limit, ">=": value >= limit, "<": value < limit, ">": value > limit, "==": value === limit }[op];
+  return { kind: holds ? "met" : "not-met", bound: `${op} ${limit}` };
 }

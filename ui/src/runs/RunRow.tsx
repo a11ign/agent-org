@@ -27,105 +27,6 @@ export type RowContext = Readonly<{
 /** The number a pull request's address ends in. */
 const numberOf = (pull: PullRef): string => pull.url.split("/").pop() ?? "";
 
-/** A pull request of the run: `#1836`, linking to GitHub. An address that is not http or https is drawn as text, never as a link. */
-function PullPill({ pull }: Readonly<{ pull: PullRef }>) {
-  const href = safeHref(pull.url);
-  const label = `#${numberOf(pull)}`;
-  const title = `Open ${pull.repo ?? "the pull request"} ${label} on GitHub`;
-  return href === "" ? (
-    <span className="pr-pill" title={title}><PullIcon />{label}</span>
-  ) : (
-    <a className="pr-pill" href={href} target="_blank" rel="noreferrer" title={title}>
-      <PullIcon />
-      {label}
-      {pull.repo === undefined ? null : <span className="visually-hidden"> {pull.repo}</span>}
-    </a>
-  );
-}
-
-/** The run's buttons: exactly the verbs `runActions` returns, in its order, as icon buttons. They wait while the row's request is out. */
-function Buttons({ entry, context }: Readonly<{ entry: RunEntry; context: RowContext }>) {
-  const held = context.busy.has(entry.ticket.key);
-  return (
-    <div className="run-actions">
-      {actionsOf(entry, context.queue).map(({ verb, name, title }) => (
-        <button key={verb} type="button" className={`icon-button action-${verb}`} aria-label={name} title={title} disabled={held || context.disabled} onClick={() => context.press(entry, verb)}>
-          <ActionIcon verb={verb} />
-        </button>
-      ))}
-    </div>
-  );
-}
-
-/** The link to the Slack message a publish run posted, beside the pull requests; none for a run that has no message, or whose address is not http or https. */
-function MessageLink({ entry }: Readonly<{ entry: RunEntry }>) {
-  const href = safeHref(entry.published?.link ?? "");
-  if (href === "") return null;
-  return (
-    <a className="pr-pill" href={href} target="_blank" rel="noreferrer" title={MESSAGE_TITLE}>
-      <MessageIcon />
-      <span className="visually-hidden">Slack message</span>
-    </a>
-  );
-}
-
-/** The row's second column: the pull requests, and the timing lines. */
-function Timing({ entry, now }: Readonly<{ entry: RunEntry; now: number }>) {
-  const pulls = pullsOf(entry);
-  const { timing, started } = timingOf(entry, now);
-  return (
-    <div className="run-side">
-      <div className="run-pulls">
-        {pulls.map((pull) => <PullPill key={pull.url} pull={pull} />)}
-        <MessageLink entry={entry} />
-      </div>
-      <span className="run-timing">{timing}</span>
-      {started === null ? null : <span className="run-started">{started}</span>}
-    </div>
-  );
-}
-
-/** The run's CI line (A11-261): what its pushes cost, in the existing warn tone once the ticket is over its budget or the run is held for it. */
-function CiLine({ entry }: Readonly<{ entry: RunEntry }>) {
-  const line = ciLineOf(entry);
-  if (line === null) return null;
-  return <div className={line.tone === "warn" ? "run-ci tone-warn" : "run-ci"}>{line.text}</div>;
-}
-
-/**
- * The run's automatic answer (A11-438): what the answerer answered and how sure it was, or that a person overruled it, with each source it cites, linked when it has an http or https address. A person overrules it
- * through the board's answer route (`docs/answering-a-run.md`).
- */
-function AutoAnswerLine({ entry }: Readonly<{ entry: RunEntry }>) {
-  const line = autoAnswerLineOf(entry);
-  if (line === null) return null;
-  return (
-    <div className={line.overruled ? "run-auto-answer is-overruled" : "run-auto-answer"}>
-      {line.text}
-      {line.sources.length === 0 ? null : <> · from {line.sources.map(({ label, href }, at) => (
-        <span key={label}>
-          {at === 0 ? "" : ", "}
-          {href === "" ? label : <a href={href} target="_blank" rel="noreferrer">{label}</a>}
-        </span>
-      ))}</>}
-    </div>
-  );
-}
-
-/** The reserved first column of a machine with a publisher: a tick box on a run that can be published, and nothing on any other, so the rows stay in line. */
-function Tick({ entry, context, ticks }: Readonly<{ entry: RunEntry; context: RowContext; ticks: Ticks }>) {
-  const { key } = entry.ticket;
-  return (
-    <div className="run-tick">
-      {publishable(entry, context.queue.publish, context.queue.publishWhen) ? (
-        <label className="tick">
-          <input type="checkbox" checked={ticks.picked.includes(key)} disabled={context.disabled} onChange={() => ticks.toggle(key)} aria-label={`Select ${key} to publish`} />
-        </label>
-      ) : null}
-    </div>
-  );
-}
-
 /** One run: its status icon, its key and title (a link to Run detail), its status, repositories, model and tokens, its note, its CI line, its automatic answer, its pull requests and timing, and its buttons. */
 export function RunRow({ entry, context }: Readonly<{ entry: RunEntry; context: RowContext }>) {
   const { queue } = context;
@@ -164,6 +65,105 @@ export function RunRow({ entry, context }: Readonly<{ entry: RunEntry; context: 
         <Timing entry={entry} now={context.now} />
         <Buttons entry={entry} context={context} />
       </div>
+    </div>
+  );
+}
+
+/** The reserved first column of a machine with a publisher: a tick box on a run that can be published, and nothing on any other, so the rows stay in line. */
+function Tick({ entry, context, ticks }: Readonly<{ entry: RunEntry; context: RowContext; ticks: Ticks }>) {
+  const { key } = entry.ticket;
+  return (
+    <div className="run-tick">
+      {publishable(entry, context.queue.publish, context.queue.publishWhen) ? (
+        <label className="tick">
+          <input type="checkbox" checked={ticks.picked.includes(key)} disabled={context.disabled} onChange={() => ticks.toggle(key)} aria-label={`Select ${key} to publish`} />
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * The run's automatic answer (A11-438): what the answerer answered and how sure it was, or that a person overruled it, with each source it cites, linked when it has an http or https address. A person overrules it
+ * through the board's answer route (`docs/answering-a-run.md`).
+ */
+function AutoAnswerLine({ entry }: Readonly<{ entry: RunEntry }>) {
+  const line = autoAnswerLineOf(entry);
+  if (line === null) return null;
+  return (
+    <div className={line.overruled ? "run-auto-answer is-overruled" : "run-auto-answer"}>
+      {line.text}
+      {line.sources.length === 0 ? null : <> · from {line.sources.map(({ label, href }, at) => (
+        <span key={label}>
+          {at === 0 ? "" : ", "}
+          {href === "" ? label : <a href={href} target="_blank" rel="noreferrer">{label}</a>}
+        </span>
+      ))}</>}
+    </div>
+  );
+}
+
+/** The run's CI line (A11-261): what its pushes cost, in the existing warn tone once the ticket is over its budget or the run is held for it. */
+function CiLine({ entry }: Readonly<{ entry: RunEntry }>) {
+  const line = ciLineOf(entry);
+  if (line === null) return null;
+  return <div className={line.tone === "warn" ? "run-ci tone-warn" : "run-ci"}>{line.text}</div>;
+}
+
+/** The row's second column: the pull requests, and the timing lines. */
+function Timing({ entry, now }: Readonly<{ entry: RunEntry; now: number }>) {
+  const pulls = pullsOf(entry);
+  const { timing, started } = timingOf(entry, now);
+  return (
+    <div className="run-side">
+      <div className="run-pulls">
+        {pulls.map((pull) => <PullPill key={pull.url} pull={pull} />)}
+        <MessageLink entry={entry} />
+      </div>
+      <span className="run-timing">{timing}</span>
+      {started === null ? null : <span className="run-started">{started}</span>}
+    </div>
+  );
+}
+
+/** A pull request of the run: `#1836`, linking to GitHub. An address that is not http or https is drawn as text, never as a link. */
+function PullPill({ pull }: Readonly<{ pull: PullRef }>) {
+  const href = safeHref(pull.url);
+  const label = `#${numberOf(pull)}`;
+  const title = `Open ${pull.repo ?? "the pull request"} ${label} on GitHub`;
+  return href === "" ? (
+    <span className="pr-pill" title={title}><PullIcon />{label}</span>
+  ) : (
+    <a className="pr-pill" href={href} target="_blank" rel="noreferrer" title={title}>
+      <PullIcon />
+      {label}
+      {pull.repo === undefined ? null : <span className="visually-hidden"> {pull.repo}</span>}
+    </a>
+  );
+}
+
+/** The link to the Slack message a publish run posted, beside the pull requests; none for a run that has no message, or whose address is not http or https. */
+function MessageLink({ entry }: Readonly<{ entry: RunEntry }>) {
+  const href = safeHref(entry.published?.link ?? "");
+  if (href === "") return null;
+  return (
+    <a className="pr-pill" href={href} target="_blank" rel="noreferrer" title={MESSAGE_TITLE}>
+      <MessageIcon />
+      <span className="visually-hidden">Slack message</span>
+    </a>
+  );
+}
+
+/** The run's buttons: exactly the verbs `runActions` returns, in its order, as icon buttons. They wait while the row's request is out. */
+function Buttons({ entry, context }: Readonly<{ entry: RunEntry; context: RowContext }>) {
+  const held = context.busy.has(entry.ticket.key);
+  return (
+    <div className="run-actions">
+      {actionsOf(entry, context.queue).map(({ verb, name, title }) => (
+        <button key={verb} type="button" className={`icon-button action-${verb}`} aria-label={name} title={title} disabled={held || context.disabled} onClick={() => context.press(entry, verb)}>
+          <ActionIcon verb={verb} />
+        </button>
+      ))}
     </div>
   );
 }

@@ -42,12 +42,6 @@ function heldPr(labels: string[], waits: string[], extra: Record<string, unknown
     updatedAt: ISO(NOW - 2 * HOUR_MS), ...extra };
 }
 
-/** What the gate would find stale for `raw`, with `facts` as the referenced items. */
-function staleOf(raw: Record<string, unknown>, facts: Record<string, Fact>, kind: "pr" | "row" = "pr") {
-  const item = waitItemOf(raw, kind);
-  return staleWaits({ items: [item], facts: { items: facts }, now: NOW });
-}
-
 /** The gate's lift over `raw`, with a release that records who it was asked to release and answers `ok`. */
 function lift(raw: Record<string, unknown>, facts: Record<string, Fact>, { kind = "pr", ok = true }: { kind?: "pr" | "row"; ok?: boolean } = {}) {
   const asked: [number, string][] = [];
@@ -56,7 +50,13 @@ function lift(raw: Record<string, unknown>, facts: Record<string, Fact>, { kind 
   return { asked, said, remaining };
 }
 
-// --- (1) the population: every wait field that does not clear itself has a verdict and a reason ----------------------------------
+/** What the gate would find stale for `raw`, with `facts` as the referenced items. */
+function staleOf(raw: Record<string, unknown>, facts: Record<string, Fact>, kind: "pr" | "row" = "pr") {
+  const item = waitItemOf(raw, kind);
+  return staleWaits({ items: [item], facts: { items: facts }, now: NOW });
+}
+
+// --- (1) the population: every wait field that does not clear itself has a verdict and a reason
 
 const VERDICT: Record<string, [verdict: "gate lifts" | "a session lifts", reason: string]> = {
   "hold:*": ["gate lifts", "removing the label IS the whole remedy once the declared merged/closed condition is true, and `pr-hold.ts --release` re-arms what the hold disarmed"],
@@ -85,7 +85,7 @@ for (const kind of Object.keys(VERDICT)) {
   });
 }
 
-// --- (2) the lift, and the positive control (4) ---------------------------------------------------------------------------------
+// --- (2) the lift, and the positive control (4)
 
 test("POSITIVE CONTROL, THE INCIDENT: hold:ceo + `Waiting-for: closed #3220` with #3220 closed is released BY THE GATE, once, for the session whose label it is", () => {
   const { asked, said, remaining } = lift(heldPr(["hold:ceo"], ["closed #3220"]), { "#3220": resolved("closed") });
@@ -108,7 +108,7 @@ test("a release that FAILS leaves the stale wait ordered to its setter, and says
   assert.equal(failed.said.join(""), "", "no DID line for a lift that did not happen");
 });
 
-// --- (3) negative controls: each must NOT lift ---------------------------------------------------------------------------------
+// --- (3) negative controls: each must NOT lift
 
 const NEGATIVES: { name: string; raw: Record<string, unknown>; facts: Record<string, Fact>; kind?: "pr" | "row" }[] = [
   { name: "no Waiting-for: line at all", raw: heldPr(["hold:ceo"], []), facts: {} },
@@ -136,7 +136,7 @@ for (const { name, raw, facts, kind } of NEGATIVES) {
   });
 }
 
-// --- the release is the hold module's, and it re-arms ---------------------------------------------------------------------------
+// --- the release is the hold module's, and it re-arms
 
 /** A `gh` that answers `pr-hold.ts`'s calls from a JSON file, and writes its changes back to it. */
 const FAKE_GH = `#!/usr/bin/env node
@@ -186,7 +186,7 @@ test("THROUGH THE HOLD MODULE'S RELEASE: a pull request that carried `rearm-on-r
   }
 });
 
-// --- (5) the next tick --------------------------------------------------------------------------------------------------------
+// --- (5) the next tick
 
 /**
  * The tick over a code host whose world holds the one item the hold waits for: row #3220, closed an hour ago (`state` of the wait's referent is the world's, not a GitHub answer). Every other

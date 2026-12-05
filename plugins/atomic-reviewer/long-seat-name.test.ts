@@ -16,18 +16,6 @@ const OWNER = REPO.split("/")[0];
 const LABEL = "reviewer-announcement-emulator-11";
 const PR_URL = `https://github.com/${OWNER}/announcement-emulator/pull/11`;
 
-/** A code host that holds the pull request ready, green and inside the org, at head `h1`, and keeps the head's review claims, so the reviewer's claim is on the head after it is written. */
-function hostWithPull(): CodeHost {
-  const host = createFakeCodeHost("worker-bot");
-  host.seedPull(`${OWNER}/announcement-emulator`, 11, { head: "h1", state: "open", trust: "inside", settled: true, reviews: [] });
-  const entries: { id: number; description: string; created: number }[] = [];
-  return {
-    ...host,
-    readReviewClaims: async () => ({ entries }),
-    writeReviewClaim: async ({ description }) => { entries.push({ id: entries.length + 1, description, created: Date.now() }); return null; },
-  };
-}
-
 /** A herdr that opens workspaces, starts agents and lists the workspaces `listed` holds by label. `refuse` makes `agent start` fail the way herdr does: its answer on stdout, a bare line on stderr. */
 function herdr(listed: Map<string, string>, refuse?: string) {
   const calls: string[][] = [];
@@ -45,6 +33,18 @@ function portOver(run: (args: string[]) => string) {
   const codeHost = hostWithPull();
   const helpers = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => codeHost, clones: { "announcement-emulator": "/repos/announcement-emulator" }, instance: "work", heads: new Map() });
   return atomicReviewerPort(helpers, { mint: async () => null, checkout: async () => ({ path: "/work/pr-11", head: "h1" }) });
+}
+
+/** A code host that holds the pull request ready, green and inside the org, at head `h1`, and keeps the head's review claims, so the reviewer's claim is on the head after it is written. */
+function hostWithPull(): CodeHost {
+  const host = createFakeCodeHost("worker-bot");
+  host.seedPull(`${OWNER}/announcement-emulator`, 11, { head: "h1", state: "open", trust: "inside", settled: true, reviews: [] });
+  const entries: { id: number; description: string; created: number }[] = [];
+  return {
+    ...host,
+    readReviewClaims: async () => ({ entries }),
+    writeReviewClaim: async ({ description }) => { entries.push({ id: entries.length + 1, description, created: Date.now() }); return null; },
+  };
 }
 
 test("A11-241: the reviewer for announcement-emulator#11 keeps the full workspace label, starts and prompts one agent name within herdr's limit, and is live under the full label", async () => {

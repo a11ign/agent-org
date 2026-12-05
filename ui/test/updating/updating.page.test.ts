@@ -28,17 +28,6 @@ const NORMAL = { version: "v0.273.0", note: null, next: "v0.280.0" };
 const BREAKING = { version: "v0.273.0", note: NOTE, next: null };
 const BACK = { version: "v0.280.0", note: null, next: null };
 
-/** The instance the page is left open on: the Tickets board's, whose queue says `update` and whose service answers 503 while `down` is set. */
-function instance(update: object) {
-  const link = { down: false, update };
-  const base = ticketsBoardStand();
-  const answers = base.instances!.personal;
-  const live = { ...answers };
-  Object.defineProperty(live, "queue", { enumerable: true, get: () => ({ ...answers.queue, update: link.update }) });
-  Object.defineProperty(live, "queueFails", { enumerable: true, get: () => (link.down ? { status: 503, error: "service unavailable" } : undefined) });
-  return { link, stand: { ...base, instances: { personal: live } } satisfies Stand };
-}
-
 type Opened = Readonly<{ page: Page; context: BrowserContext; link: ReturnType<typeof instance>["link"] }>;
 
 /** The Tickets page open on `update`, at `width`, with the clock the test drives, once its sidebar has the instance's counts. */
@@ -54,12 +43,15 @@ async function openOn(update: object, width: number, path = "/tickets"): Promise
   return { page, context, link };
 }
 
-/** Lets the page's polls run for `ms` of its clock, a second at a time, so each read settles before the next timer. */
-async function runFor(page: Page, ms: number): Promise<void> {
-  for (let elapsed = 0; elapsed < ms; elapsed += 1000) {
-    await page.clock.runFor(1000);
-    await page.waitForTimeout(20);
-  }
+/** The instance the page is left open on: the Tickets board's, whose queue says `update` and whose service answers 503 while `down` is set. */
+function instance(update: object) {
+  const link = { down: false, update };
+  const base = ticketsBoardStand();
+  const answers = base.instances!.personal;
+  const live = { ...answers };
+  Object.defineProperty(live, "queue", { enumerable: true, get: () => ({ ...answers.queue, update: link.update }) });
+  Object.defineProperty(live, "queueFails", { enumerable: true, get: () => (link.down ? { status: 503, error: "service unavailable" } : undefined) });
+  return { link, stand: { ...base, instances: { personal: live } } satisfies Stand };
 }
 
 const title = (page: Page) => page.getByRole("heading", { level: 1 });
@@ -70,6 +62,14 @@ async function goDown({ page, link }: Opened): Promise<void> {
   link.down = true;
   await runFor(page, 5000);
   await page.locator(".updating-card").waitFor();
+}
+
+/** Lets the page's polls run for `ms` of its clock, a second at a time, so each read settles before the next timer. */
+async function runFor(page: Page, ms: number): Promise<void> {
+  for (let elapsed = 0; elapsed < ms; elapsed += 1000) {
+    await page.clock.runFor(1000);
+    await page.waitForTimeout(20);
+  }
 }
 
 /** The service answers again on the new version, and the page shows Back. */

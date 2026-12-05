@@ -645,10 +645,6 @@ export const LIVE: ReadonlySet<Phase> = new Set(["starting", "running"]);
 
 export const isLive = (entry: Entry): boolean => LIVE.has(entry.phase);
 
-export function replace(queue: Queue, key: string, change: (entry: Entry) => Entry): Queue {
-  return { ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? change(entry) : entry)) };
-}
-
 export const find = (queue: Queue, key: string): Entry | undefined => queue.entries.find((entry) => entry.ticket.key === key);
 
 /** The most tickets one planning run plans. A larger batch is split into runs of this many, in queue order. */
@@ -656,26 +652,6 @@ export const PLAN_BATCH_MAX = 8;
 
 /** Which tickets one press of Queue plans first, and on what. `batch` plans them together, {@link PLAN_BATCH_MAX} to a run. */
 export type PlanFirst = Readonly<{ keys: ReadonlySet<string>; choice: RunChoice; batch?: boolean }>;
-
-/**
- * Refuse a PARENT: a ticket the tracker says has open sub-issues. An epic has nothing of its own to build, so a worker given one plans it, runs,
- * and ends in Needs you with nothing done; one was queued, planned and run twice before this rule (A11-76). The board hides a parent's checkbox,
- * but the page is not the only caller of the API, so the queue holds the rule itself. The reason names each parent, how many sub-issues it has
- * open, and what to do instead. A ticket whose sub-issues are all done or canceled has none open and is queued as any other. PURE.
- */
-export function refuseParents(tickets: readonly Ticket[]): void {
-  const parents = tickets.filter((ticket) => (ticket.children?.length ?? 0) > 0);
-  if (parents.length === 0) return;
-  const named = parents.map(({ key, children = [] }) => `${key} has ${children.length} open sub-issue${children.length === 1 ? "" : "s"} (${children.join(", ")})`);
-  throw new Error(`${named.join("; ")}: a parent is not queued, because it has nothing of its own to build. Queue its children instead`);
-}
-
-/** Two tracker keys in identifier order: by team, then by number as a number, so `A11-9` comes before `A11-10`. PURE. */
-export function byIdentifier(a: string, b: string): number {
-  const [, teamA = a, numberA = "0"] = /^(.*)-(\d+)$/.exec(a) ?? [];
-  const [, teamB = b, numberB = "0"] = /^(.*)-(\d+)$/.exec(b) ?? [];
-  return teamA.localeCompare(teamB) || Number(numberA) - Number(numberB) || a.localeCompare(b);
-}
 
 /** The order a parent's children are queued in, and what the board says about how it was found. */
 export type ChildOrder = Readonly<{ keys: readonly string[]; note: string | null }>;
@@ -708,6 +684,13 @@ export function childOrder(children: readonly string[], blockers: ReadonlyMap<st
   return { keys: ordered, note: null };
 }
 
+/** Two tracker keys in identifier order: by team, then by number as a number, so `A11-9` comes before `A11-10`. PURE. */
+export function byIdentifier(a: string, b: string): number {
+  const [, teamA = a, numberA = "0"] = /^(.*)-(\d+)$/.exec(a) ?? [];
+  const [, teamB = b, numberB = "0"] = /^(.*)-(\d+)$/.exec(b) ?? [];
+  return teamA.localeCompare(teamB) || Number(numberA) - Number(numberB) || a.localeCompare(b);
+}
+
 /**
  * Add each ticket not already on the queue, after the last entry. A ticket already there is left as it is. Each ticket `planFirst` names is
  * planned, on its model and effort, before it is worked. With `planFirst.batch`, the ones added are batched in runs of up to
@@ -729,9 +712,26 @@ export function enqueue(queue: Queue, tickets: readonly Ticket[], choice: RunCho
   return fresh.reduce<Queue>((next, ticket) => logEvent(next, ticket.key, now, { kind: "queued", model: choice.model, effort: choice.effort, planFirst: planFirst?.keys.has(ticket.key) === true }), added);
 }
 
+/**
+ * Refuse a PARENT: a ticket the tracker says has open sub-issues. An epic has nothing of its own to build, so a worker given one plans it, runs,
+ * and ends in Needs you with nothing done; one was queued, planned and run twice before this rule (A11-76). The board hides a parent's checkbox,
+ * but the page is not the only caller of the API, so the queue holds the rule itself. The reason names each parent, how many sub-issues it has
+ * open, and what to do instead. A ticket whose sub-issues are all done or canceled has none open and is queued as any other. PURE.
+ */
+export function refuseParents(tickets: readonly Ticket[]): void {
+  const parents = tickets.filter((ticket) => (ticket.children?.length ?? 0) > 0);
+  if (parents.length === 0) return;
+  const named = parents.map(({ key, children = [] }) => `${key} has ${children.length} open sub-issue${children.length === 1 ? "" : "s"} (${children.join(", ")})`);
+  throw new Error(`${named.join("; ")}: a parent is not queued, because it has nothing of its own to build. Queue its children instead`);
+}
+
 /** The ticket is planned on its own, without the rest of its batch. */
 export function leaveBatch(queue: Queue, key: string): Queue {
   return replace(queue, key, ({ batch: _left, ...entry }) => entry);
+}
+
+export function replace(queue: Queue, key: string, change: (entry: Entry) => Entry): Queue {
+  return { ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? change(entry) : entry)) };
 }
 
 /** Change a queued entry's model or effort. An entry that has started keeps what it started with. */

@@ -48,47 +48,11 @@ type Heredoc = { delimiter: string; quoted: boolean; tabs: boolean };
  */
 type Reading = { text: string; at: number; code: string; expanded: string; pending: Heredoc[] };
 
-/** The index just past the parenthesis that closes the one at `open`, counting nested ones, or the end. PURE. */
-function closingParen(text: string, open: number): number {
-  let depth = 0;
-  for (let at = open; at < text.length; at += 1) {
-    if (text[at] === "(") depth += 1;
-    else if (text[at] === ")" && (depth -= 1) === 0) return at + 1;
-  }
-  return text.length;
-}
-
-/** The index just past the end of the single-quoted string that opens at `open`: nothing in it is escaped. PURE. */
-function singleQuoteEnd(text: string, open: number): number {
-  const close = text.indexOf("'", open + 1);
-  return close < 0 ? text.length : close + 1;
-}
-
-/** The index just past the end of the `$'…'` string whose quote opens at `open`: a backslash escapes the character after it, a quote too. PURE. */
-function ansiQuoteEnd(text: string, open: number): number {
-  let at = open + 1;
-  while (at < text.length && text[at] !== "'") at += text[at] === "\\" ? 2 : 1;
-  return Math.min(at + 1, text.length);
-}
-
 /** Whether the character at `at` starts a word. PURE. */
 const atWordStart = (text: string, at: number): boolean => at === 0 || WORD_START.test(text[at - 1]);
 
 /** The body of an unquoted heredoc as the shell expands it: escaped characters are plain. PURE. */
 const expandedBody = (body: string): string => body.replace(/\\[\s\S]/g, ESCAPED);
-
-/** Read the bodies of the heredocs opened on the line just ended: each runs to the line that is its delimiter, and only an unquoted one is expanded. */
-function readBodies(reading: Reading): void {
-  for (const { delimiter, quoted, tabs } of reading.pending) {
-    const lines = reading.text.slice(reading.at).split("\n");
-    const found = lines.findIndex((line) => (tabs ? line.replace(/^\t+/, "") : line) === delimiter);
-    const terminator = found < 0 ? lines.length - 1 : found;
-    if (!quoted) reading.expanded += `\n${expandedBody(lines.slice(0, found < 0 ? lines.length : found).join("\n"))}`;
-    // The cursor moves past the body and the delimiter's own line, and stops on the newline after it.
-    reading.at += lines.slice(0, terminator + 1).join("\n").length;
-  }
-  reading.pending = [];
-}
 
 /** Read a double-quoted string from just past its opening quote: its text is expanded, a command substitution in it is code, and an escaped character is plain. */
 function readDoubleQuoted(reading: Reading): void {
@@ -127,6 +91,16 @@ function readSubstitution(reading: Reading): boolean {
   return true;
 }
 
+/** The index just past the parenthesis that closes the one at `open`, counting nested ones, or the end. PURE. */
+function closingParen(text: string, open: number): number {
+  let depth = 0;
+  for (let at = open; at < text.length; at += 1) {
+    if (text[at] === "(") depth += 1;
+    else if (text[at] === ")" && (depth -= 1) === 0) return at + 1;
+  }
+  return text.length;
+}
+
 /** Read a quoted string, comment, test, arithmetic command or heredoc opening at the cursor, if one starts there. Whether one did. */
 function readQuotedOrSkipped(reading: Reading): boolean {
   const { text, at } = reading;
@@ -160,6 +134,37 @@ function readQuotedOrSkipped(reading: Reading): boolean {
   return true;
 }
 
+/** The index just past the end of the `$'…'` string whose quote opens at `open`: a backslash escapes the character after it, a quote too. PURE. */
+function ansiQuoteEnd(text: string, open: number): number {
+  let at = open + 1;
+  while (at < text.length && text[at] !== "'") at += text[at] === "\\" ? 2 : 1;
+  return Math.min(at + 1, text.length);
+}
+
+/** The index just past the end of the single-quoted string that opens at `open`: nothing in it is escaped. PURE. */
+function singleQuoteEnd(text: string, open: number): number {
+  const close = text.indexOf("'", open + 1);
+  return close < 0 ? text.length : close + 1;
+}
+
+/**
+ * Why a Bash command is refused for zsh-only syntax, or null when it uses none (A11-509): parameter flags (`${(f)…}`), `${=…}`, `${~…}` and `${^…}`, glob qualifiers (`*(.)`), and
+ * `=(…)` process substitution. Text the shell does not expand is not judged ({@link scan}), so a commit message, a `grep` pattern or a file written through a quoted heredoc passes,
+ * also inside `"$(cat <<'EOF' … EOF)"`. The reason names a form bash and zsh both run instead. PURE.
+ */
+export function zshSyntaxRefusal(command: string): string | null {
+  const { code, expanded } = scan(command);
+  const form = EXPANDED_FORMS.find(({ pattern }) => pattern.test(expanded)) ?? UNQUOTED_FORMS.find(({ pattern }) => pattern.test(code));
+  return form === undefined ? null : `the command uses ${form.name}: ${form.instead}. ${BOTH_SHELLS}`;
+}
+
+/** The command as the shell reads it: what is syntax, and what is expanded. PURE. */
+function scan(command: string): { code: string; expanded: string } {
+  const reading: Reading = { text: command, at: 0, code: "", expanded: "", pending: [] };
+  readCode(reading, null);
+  return { code: reading.code, expanded: `${reading.code}\n${reading.expanded}` };
+}
+
 /** Read code from the cursor to `closer` (the end of a command substitution) or to the end of the command. */
 function readCode(reading: Reading, closer: ")" | "`" | null): void {
   const { text } = reading;
@@ -183,20 +188,15 @@ function readCode(reading: Reading, closer: ")" | "`" | null): void {
   }
 }
 
-/** The command as the shell reads it: what is syntax, and what is expanded. PURE. */
-function scan(command: string): { code: string; expanded: string } {
-  const reading: Reading = { text: command, at: 0, code: "", expanded: "", pending: [] };
-  readCode(reading, null);
-  return { code: reading.code, expanded: `${reading.code}\n${reading.expanded}` };
-}
-
-/**
- * Why a Bash command is refused for zsh-only syntax, or null when it uses none (A11-509): parameter flags (`${(f)…}`), `${=…}`, `${~…}` and `${^…}`, glob qualifiers (`*(.)`), and
- * `=(…)` process substitution. Text the shell does not expand is not judged ({@link scan}), so a commit message, a `grep` pattern or a file written through a quoted heredoc passes,
- * also inside `"$(cat <<'EOF' … EOF)"`. The reason names a form bash and zsh both run instead. PURE.
- */
-export function zshSyntaxRefusal(command: string): string | null {
-  const { code, expanded } = scan(command);
-  const form = EXPANDED_FORMS.find(({ pattern }) => pattern.test(expanded)) ?? UNQUOTED_FORMS.find(({ pattern }) => pattern.test(code));
-  return form === undefined ? null : `the command uses ${form.name}: ${form.instead}. ${BOTH_SHELLS}`;
+/** Read the bodies of the heredocs opened on the line just ended: each runs to the line that is its delimiter, and only an unquoted one is expanded. */
+function readBodies(reading: Reading): void {
+  for (const { delimiter, quoted, tabs } of reading.pending) {
+    const lines = reading.text.slice(reading.at).split("\n");
+    const found = lines.findIndex((line) => (tabs ? line.replace(/^\t+/, "") : line) === delimiter);
+    const terminator = found < 0 ? lines.length - 1 : found;
+    if (!quoted) reading.expanded += `\n${expandedBody(lines.slice(0, found < 0 ? lines.length : found).join("\n"))}`;
+    // The cursor moves past the body and the delimiter's own line, and stops on the newline after it.
+    reading.at += lines.slice(0, terminator + 1).join("\n").length;
+  }
+  reading.pending = [];
 }

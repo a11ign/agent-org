@@ -12,15 +12,15 @@ import { readoutsReads } from "./readouts-reads.ts";
 /** The operations of this section. */
 export type ReadoutsRows = Pick<CodeHostRows, keyof RowsReadouts>;
 
-/** The runner that answers how the program ended, as the probe needs it: absent, the probe is refused as every runner of a code host built with none is. */
-function answeringOf(runners: RowsRunners, request: { timeoutMs: number; maxBuffer: number }): AnsweringRun {
-  if (runners.withAnswer === undefined) throw new Error("this code host's rows were built with no runner of their own, so a runner with a policy cannot be made");
-  return runners.withAnswer({ ...request, echo: false });
-}
-
 export function readoutsRowsOf(runners: RowsRunners, _helpers: () => RowsHelpers): ReadoutsRows {
   return {
     ...readoutsReads,
     conditionalProbeOf: ({ path, etag, timeoutMs, maxBuffer }) => probeOf({ path, etag, run: answeringOf(runners, { timeoutMs, maxBuffer }) }),
   };
+}
+
+/** The runner that answers how the program ended, as the probe needs it: absent, the probe is refused as every runner of a code host built with none is. */
+function answeringOf(runners: RowsRunners, request: { timeoutMs: number; maxBuffer: number }): AnsweringRun {
+  if (runners.withAnswer === undefined) throw new Error("this code host's rows were built with no runner of their own, so a runner with a policy cannot be made");
+  return runners.withAnswer({ ...request, echo: false });
 }

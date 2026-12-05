@@ -195,6 +195,97 @@ export const REVIEW_PREFIXES = [
 
 export type Family = { family: "review", pr: number } | { family: "scratchpad", session: string, project: string } | { family: "fixture", prefix: string } | { family: "doomed" } | { family: "aged" } | { family: "unknown" };
 
+/** The code host's own runner (A11-160, step 8): the one read of this file that reaches it is the list of open pull requests below. */
+const defaultRun: RowsRun = (args) => rows().runnerWith({})(args);
+
+/**
+ * How many pull requests `openPullRequests` will ask for. A listing that comes back AT the limit has been
+ * truncated, and a truncated open list reads a still-open pull request as closed -- which is the one
+ * mistake this authority exists to prevent. So the limit is far above any plausible open count and
+ * reaching it is an error rather than an answer.
+ */
+const OPEN_PR_LIMIT = 300;
+
+/** `agedOwner`: the user whose entries the aged family may sweep (A11-348); without it a name from no family is unrecognised. `owner`: whose a path is. */
+export type Authorities = { openPrs: Set<number> | "unknown", held: Set<string> | "unknown", selfSessions: Set<string>, now: number, windowMs?: number, fixtureWindowMs?: number, mtime?: (path: string) => number | "unknown", agedOwner?: number, owner?: (path: string) => PathStatus };
+
+export type Verdict = { path: string, family: Family["family"], verdict: "remove" | "refuse", reason: string };
+
+/** @param {string} path @param {Family["family"]} family @param {string} reason @returns {Verdict} */
+const refuse = (path: string, family: Family["family"], reason: string): Verdict => ({ path, family, verdict: ("refuse" as const), reason });
+
+/** Whose a path is and which filesystem it is on, or `"unknown"`. */
+export type PathStatus = { uid: number, dev: number } | "unknown";
+
+/**
+ * `tmpEntries` is how many entries the root held when the run began, read before any removal. `candidates` is every path the walk found and `examined` the ones this run looked at, so the difference is what the run's budget left for the next one. `partial` is a tree whose removal began and was stopped at a leaf by the budget: it is neither removed nor failed.
+ */
+export type PruneReport = { tmpEntries: number | "unknown", examined: number, candidates: number, removable: Verdict[], refused: Verdict[], removed: string[], partial: string[], failed: { path: string, reason: string }[] };
+
+/** @type {(ms: number) => void} A synchronous sleep: the whole tool is synchronous, and the pause is the point of the run's shape. */
+const sleep: (ms: number) => void = (ms): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+
+/**
+ * One path's turn: classify it, then (under `--apply`) remove it, putting the outcome in `report`.
+ * @param {string} path
+ * @param {{ tmpRoot: string, authorities: Authorities, budget: { left: number }, report: PruneReport, deps: Parameters<typeof pruneTmp>[1] & {} }} context
+ */
+function sweepOne(path: string, { tmpRoot, authorities, budget, report, deps }: { tmpRoot: string; authorities: Authorities; budget: { left: number; }; report: PruneReport; deps: Parameters<typeof pruneTmp>[1] & {}; }) {
+  const { dryRun = true, remove, claim = claimRefusal, record = recordRemoval, pause = sleep } = deps;
+  const verdict = classifyEntry(path, tmpRoot, authorities);
+  if (verdict.verdict === "refuse") { report.refused.push(verdict); return; }
+  // #2782: a whole directory goes, and any worktree inside it goes too -- so the ROW of each is read first, in the dry run
+  // as well, because the listing is this tool's own answer and a path it lists as removable must be one `--apply` removes.
+  const claimed = claimOnTrees(path, claim);
+  if (claimed.refused) { report.refused.push({ ...verdict, verdict: "refuse", reason: claimed.reason }); return; }
+  report.removable.push(verdict);
+  if (dryRun) { budget.left -= 1; return; }
+  const remover = remove ?? ((target) => removeFromLeaves(target, budget, pause));
+  const outcome = removeRecorded(path, tmpRoot, { remove: remover, record, family: verdict.family });
+  if (outcome.failure !== null) report.failed.push({ path, reason: outcome.failure });
+  else if (outcome.finished) report.removed.push(path);
+  else report.partial.push(outcome.path);
+  // A remover that was handed in does not spend the budget itself, so a run over one still stops after `maxRemovals` paths.
+  if (remove !== undefined) budget.left -= 1;
+}
+
+/**
+ * THE CLASSIFIER: one path in, one verdict and one REASON out.
+ *
+ * Every branch that cannot answer says so and refuses. There is deliberately no default that reads
+ * "could not tell" as "safe to remove" -- that collapse is the defect `prune-worktrees.ts`'s
+ * INCONCLUSIVE bucket exists for, and here it would be unrecoverable rather than merely wrong.
+ *
+ * The ORDER below decides which reason is printed and nothing else: every one of these refuses, so a path
+ * that trips two is removed by neither. Self before held because "this is your own scratchpad" is the
+ * more actionable sentence, and both before the pull request because they are true regardless of it.
+ *
+ * @param {string} absolutePath @param {string} tmpRoot @param {Authorities} authorities @returns {Verdict}
+ */
+export function classifyEntry(absolutePath: string, tmpRoot: string, authorities: Authorities): Verdict {
+  const relative = relativeUnder(absolutePath, tmpRoot);
+  if (relative === null) {
+    return refuse(absolutePath, "unknown", `outside ${tmpRoot} -- this tool removes nothing it did not walk`);
+  }
+  const named = familyOf(relative);
+  const family = named.family === "unknown" && authorities.agedOwner !== undefined ? agedFamilyOf(relative) : named;
+  if (family.family === "unknown") {
+    return refuse(absolutePath, "unknown",
+      "unrecognised: no family owns this name, so nothing here can say whether it is finished");
+  }
+  return sessionVerdict(absolutePath, family, authorities) ?? reviewVerdict(absolutePath, family, authorities)
+    ?? ownerVerdict(absolutePath, tmpRoot, family, authorities) ?? activityVerdict(absolutePath, family, authorities);
+}
+
+/** `absolutePath` relative to `tmpRoot`, or `null` when it is not under it at all.
+ * @param {string} absolutePath @param {string} tmpRoot @returns {string | null} */
+function relativeUnder(absolutePath: string, tmpRoot: string): string | null {
+  const root = tmpRoot.endsWith(sep) ? tmpRoot : tmpRoot + sep;
+  if (!absolutePath.startsWith(root)) return null;
+  const relative = absolutePath.slice(root.length);
+  return relative.split("/").includes("..") ? null : relative;
+}
+
 /**
  * Which family a path BELONGS TO, read from its name alone -- pure, so the test can ask it about a
  * spelling without that spelling existing on any host.
@@ -219,6 +310,20 @@ export function familyOf(relativePath: string): Family {
 }
 
 /**
+ * The pull request number a review-family name carries, or `null` when the name is not one.
+ * @param {string} name @returns {number | null}
+ */
+function reviewPullRequest(name: string): number | null {
+  for (const prefix of REVIEW_PREFIXES) {
+    if (!name.startsWith(prefix)) continue;
+    const digits = /^\d+/.exec(name.slice(prefix.length));
+    // A prefix with no number behind it names no pull request, so nothing can say whether it is finished.
+    if (digits !== null) return Number(digits[0]);
+  }
+  return null;
+}
+
+/**
  * Whether a name is in the AGED family (A11-348): a direct child of the tmp root that no other family owns and that is not the scratchpad root.
  *
  * `familyOf` stays what it was -- a name from nobody's family is `unknown` -- so the aged family is a SECOND, opt-in reading that
@@ -238,157 +343,39 @@ export function agedFamilyOf(relativePath: string): Family {
   return { family: "aged" };
 }
 
-/**
- * The pull request number a review-family name carries, or `null` when the name is not one.
- * @param {string} name @returns {number | null}
- */
-function reviewPullRequest(name: string): number | null {
-  for (const prefix of REVIEW_PREFIXES) {
-    if (!name.startsWith(prefix)) continue;
-    const digits = /^\d+/.exec(name.slice(prefix.length));
-    // A prefix with no number behind it names no pull request, so nothing can say whether it is finished.
-    if (digits !== null) return Number(digits[0]);
+/** The last authority, and the only one that can see a live session holding nothing open.
+ * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict} */
+function activityVerdict(path: string, family: Family, { now, windowMs = ACTIVITY_WINDOW_MS, fixtureWindowMs = FIXTURE_WINDOW_MS, mtime = newestMtimeMs }: Authorities): Verdict {
+  // A tree this tool already began removing is finished at any age: the rename that marked it came AFTER the age check.
+  if (family.family === "doomed") {
+    return { path, family: family.family, verdict: "remove", reason: "a removal this tool began and did not finish" };
   }
-  return null;
+  const newest = mtime(path);
+  if (newest === "unknown") {
+    return refuse(path, family.family, "its newest write time could not be read, so it is not known to be cold");
+  }
+  const ageMs = now - newest;
+  const hours = (ms: number) => (ms / MS_PER_HOUR).toFixed(1);
+  const window = family.family === "fixture" ? fixtureWindowMs : windowMs;
+  if (ageMs < window) {
+    // A fixed sentence for a fixture or an aged entry, so thousands of young ones tally as ONE reason in the report rather than thousands of lines.
+    if (family.family === "fixture") return refuse(path, family.family, `a test fixture written less than ${hours(window)}h ago, so a test may still be using it`);
+    if (family.family === "aged") return refuse(path, family.family, youngAgedReason(window));
+    return refuse(path, family.family, `written ${hours(ageMs)}h ago, inside the ${hours(window)}h window -- a session may still be using it`);
+  }
+  return { path, family: family.family, verdict: "remove", reason: `${settledBecause(family)}, and nothing has written here for ${hours(ageMs)}h` };
 }
 
-/** The code host's own runner (A11-160, step 8): the one read of this file that reaches it is the list of open pull requests below. */
-const defaultRun: RowsRun = (args) => rows().runnerWith({})(args);
-
-/**
- * How many pull requests `openPullRequests` will ask for. A listing that comes back AT the limit has been
- * truncated, and a truncated open list reads a still-open pull request as closed -- which is the one
- * mistake this authority exists to prevent. So the limit is far above any plausible open count and
- * reaching it is an error rather than an answer.
- */
-const OPEN_PR_LIMIT = 300;
-
-/**
- * The open pull request numbers, or `"unknown"` -- NEVER a partial set.
- *
- * ABSENCE FROM THIS SET IS WHAT AUTHORISES A REMOVAL, so every way of failing to read it has to answer
- * `"unknown"` rather than an empty or short list: `gh` missing, the pool exhausted, the JSON unparseable,
- * or the listing truncated at the limit. An empty set is a legitimate answer (no pull request is open) and
- * is returned as one; a set that CAME BACK SHORT is not.
- *
- * Spends the GRAPHQL pool, once per run -- `gh pr list` is a `gh` subcommand, not `gh api` (the two read
- * different pools, and a healthy `core` says nothing about `graphql`).
- *
- * @param {{ run?: typeof defaultRun }} [deps]
- * @returns {Set<number> | "unknown"}
- */
-export function openPullRequests({ run = defaultRun }: { run?: typeof defaultRun; } = {}): Set<number> | "unknown" {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(run(rows().openPullListArgs(OPEN_PR_LIMIT, "number")));
-  } catch {
-    return "unknown";
-  }
-  if (!Array.isArray(parsed) || parsed.length >= OPEN_PR_LIMIT) return "unknown";
-  const numbers = parsed.map((row) => (row as { number?: unknown })?.number);
-  // `typeof`, not `Number(...)`: a coercion turns `"2049"` and `null` into plausible numbers, and a
-  // listing shaped differently from the one this function asked for is a listing it did not understand.
-  return numbers.every((n) => typeof n === "number" && Number.isInteger(n))
-    ? new Set((numbers as number[])) : "unknown";
+/** The one sentence every young aged entry is refused with, so thousands of them tally as one line. @param {number} windowMs @returns {string} */
+function youngAgedReason(windowMs: number): string {
+  return `written less than ${(windowMs / MS_PER_HOUR).toFixed(1)}h ago, so a run may still be using it`;
 }
 
-/**
- * Every string a running process could be naming a path in: its open fds, its cwd, its argv and its
- * environment. Returns `"unknown"` when `/proc` itself cannot be listed, because "no process holds
- * anything" and "I could not look" must not be the same answer.
- *
- * A process that disappears mid-read, or belongs to another user, contributes nothing and is not an
- * error -- that is the ordinary case on a shared host, not a failure to look.
- *
- * @param {string} procRoot @returns {string[] | "unknown"}
- */
-export function processStrings(procRoot: string = "/proc"): string[] | "unknown" {
-  let pids: string[];
-  try {
-    pids = readdirSync(procRoot).filter((entry) => /^\d+$/.test(entry));
-  } catch {
-    return "unknown";
-  }
-  const strings: string[] = [];
-  for (const pid of pids) {
-    const dir = join(procRoot, pid);
-    for (const name of ["cmdline", "environ"]) {
-      try { strings.push(readFileSync(join(dir, name), "utf8").split("\0").join(" ")); } catch { /* gone or not ours */ }
-    }
-    // `cwd` and `exe`: a daemon started as `./server` from /tmp/x that then moved away is still running that file.
-    for (const link of ["cwd", "exe"]) {
-      try { strings.push(readlinkSync(join(dir, link))); } catch { /* gone or not ours */ }
-    }
-    strings.push(...openFdTargets(join(dir, "fd")));
-  }
-  const sockets = boundSocketPaths(join(procRoot, "net", "unix"));
-  // A table that cannot be read is "I could not look", not "no socket is bound": the same answer as an unlistable /proc.
-  if (sockets === "unknown") return "unknown";
-  strings.push(...sockets);
-  return strings;
-}
-
-/**
- * The filesystem paths a unix socket is bound to, from `/proc/net/unix` (its last column, after the seven the kernel always prints). A LISTENING SOCKET IS NOT
- * A PATH IN ANY PROCESS'S FD LIST (`readlink` of its fd reads `socket:[inode]`), so a server whose socket sits in `/tmp/qs-AbC123/s` or `/tmp/codex-daemon-1000/<hash>`
- * names that directory nowhere the other four reads look, and an age check alone would remove the directory from under it and leave a live server nobody can reach.
- * `"unknown"` when the table cannot be read: with no table, a directory holding a live socket reads as unheld, and the age check alone would remove it.
- * @param {string} table @returns {string[] | "unknown"}
- */
-function boundSocketPaths(table: string): string[] | "unknown" {
-  try {
-    return readFileSync(table, "utf8").split("\n").slice(1).map((line) => line.trim().split(/\s+/)[7]).filter((path): path is string => path !== undefined && path.startsWith("/"));
-  } catch {
-    return "unknown";
-  }
-}
-
-/** Where every open fd of one process points. `[]` when the directory is gone or not ours.
- * @param {string} fdDir @returns {string[]} */
-function openFdTargets(fdDir: string): string[] {
-  const targets: string[] = [];
-  let entries;
-  try { entries = readdirSync(fdDir); } catch { return targets; }
-  for (const entry of entries) {
-    try { targets.push(readlinkSync(join(fdDir, entry))); } catch { /* fd closed between the two calls */ }
-  }
-  return targets;
-}
-
-/**
- * The classified entries any running process names, as ABSOLUTE paths of the entries themselves.
- *
- * SUBSTRING, NOT PREFIX, and deliberately the conservative direction. An fd or a cwd is a resolved path
- * and a prefix test would do; an argv or an environment is arbitrary text that may carry the path as
- * `--out=/tmp/rv-2087-x/a` or inside a whole shell script. A substring match therefore refuses MORE than
- * it must -- a process merely mentioning a path holds it, by this reading -- and every extra refusal is a
- * path left on disk, which is the side this file errs towards.
- *
- * The sweep's own process is included on purpose: its environment carries `CLAUDE_CODE_SESSION_ID`, and
- * refusing the scratchpad it is standing in is the point rather than an accident.
- *
- * @param {string[]} entryPaths absolute paths to test
- * @param {string[] | "unknown"} strings from `processStrings`
- * @returns {Set<string> | "unknown"}
- */
-export function heldEntries(entryPaths: string[], strings: string[] | "unknown"): Set<string> | "unknown" {
-  if (strings === "unknown") return "unknown";
-  const held: Set<string> = new Set();
-  for (const path of entryPaths) {
-    // The boundary matters: `/tmp/rv-21` must not be held by a process naming `/tmp/rv-210`.
-    if (strings.some((text) => text.includes(path) && boundedAt(text, path))) held.add(path);
-  }
-  return held;
-}
-
-/** Whether every occurrence of `path` in `text` ends at a path boundary rather than mid-name.
- * @param {string} text @param {string} path @returns {boolean} */
-function boundedAt(text: string, path: string): boolean {
-  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
-    const next = text[at + path.length];
-    if (next === undefined || next === "/" || !/[A-Za-z0-9._-]/.test(next)) return true;
-  }
-  return false;
+/** @param {Family} family @returns {string} */
+function settledBecause(family: Family): string {
+  if (family.family === "review") return `pull request #${family.pr} is closed`;
+  if (family.family === "aged") return "the agent user's own, and no process holds it";
+  return family.family === "fixture" ? `a ${family.prefix}* test fixture no process holds` : "no live session claims it";
 }
 
 /**
@@ -448,82 +435,6 @@ function statIfPresent(path: string): import("node:fs").Stats | null | "unknown"
   try { return statSync(path); } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unknown"; }
 }
 
-/** `agedOwner`: the user whose entries the aged family may sweep (A11-348); without it a name from no family is unrecognised. `owner`: whose a path is. */
-export type Authorities = { openPrs: Set<number> | "unknown", held: Set<string> | "unknown", selfSessions: Set<string>, now: number, windowMs?: number, fixtureWindowMs?: number, mtime?: (path: string) => number | "unknown", agedOwner?: number, owner?: (path: string) => PathStatus };
-
-export type Verdict = { path: string, family: Family["family"], verdict: "remove" | "refuse", reason: string };
-
-/**
- * THE CLASSIFIER: one path in, one verdict and one REASON out.
- *
- * Every branch that cannot answer says so and refuses. There is deliberately no default that reads
- * "could not tell" as "safe to remove" -- that collapse is the defect `prune-worktrees.ts`'s
- * INCONCLUSIVE bucket exists for, and here it would be unrecoverable rather than merely wrong.
- *
- * The ORDER below decides which reason is printed and nothing else: every one of these refuses, so a path
- * that trips two is removed by neither. Self before held because "this is your own scratchpad" is the
- * more actionable sentence, and both before the pull request because they are true regardless of it.
- *
- * @param {string} absolutePath @param {string} tmpRoot @param {Authorities} authorities @returns {Verdict}
- */
-export function classifyEntry(absolutePath: string, tmpRoot: string, authorities: Authorities): Verdict {
-  const relative = relativeUnder(absolutePath, tmpRoot);
-  if (relative === null) {
-    return refuse(absolutePath, "unknown", `outside ${tmpRoot} -- this tool removes nothing it did not walk`);
-  }
-  const named = familyOf(relative);
-  const family = named.family === "unknown" && authorities.agedOwner !== undefined ? agedFamilyOf(relative) : named;
-  if (family.family === "unknown") {
-    return refuse(absolutePath, "unknown",
-      "unrecognised: no family owns this name, so nothing here can say whether it is finished");
-  }
-  return sessionVerdict(absolutePath, family, authorities) ?? reviewVerdict(absolutePath, family, authorities)
-    ?? ownerVerdict(absolutePath, tmpRoot, family, authorities) ?? activityVerdict(absolutePath, family, authorities);
-}
-
-/** @param {string} path @param {Family["family"]} family @param {string} reason @returns {Verdict} */
-const refuse = (path: string, family: Family["family"], reason: string): Verdict => ({ path, family, verdict: ("refuse" as const), reason });
-
-/** `absolutePath` relative to `tmpRoot`, or `null` when it is not under it at all.
- * @param {string} absolutePath @param {string} tmpRoot @returns {string | null} */
-function relativeUnder(absolutePath: string, tmpRoot: string): string | null {
-  const root = tmpRoot.endsWith(sep) ? tmpRoot : tmpRoot + sep;
-  if (!absolutePath.startsWith(root)) return null;
-  const relative = absolutePath.slice(root.length);
-  return relative.split("/").includes("..") ? null : relative;
-}
-
-/** The two refusals that are about the path being SOMEBODY'S, or `null` when neither fires.
- * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict | null} */
-function sessionVerdict(path: string, family: Family, { held, selfSessions }: Authorities): Verdict | null {
-  if (family.family === "scratchpad" && selfSessions.has(family.session)) {
-    return refuse(path, family.family,
-      `this is the sweeping session's OWN scratchpad (CLAUDE_CODE_SESSION_ID=${family.session})`);
-  }
-  if (held === "unknown") {
-    return refuse(path, family.family, "/proc could not be listed, so no process could be asked whether it holds this");
-  }
-  return held.has(path)
-    ? refuse(path, family.family, "a running process holds this open, names it in its argv, or is standing in it")
-    : null;
-}
-
-/** The pull request refusal, or `null` when the path is not a review leftover or its pull request is closed.
- * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict | null} */
-function reviewVerdict(path: string, family: Family, { openPrs }: Authorities): Verdict | null {
-  if (family.family !== "review") return null;
-  if (openPrs === "unknown") {
-    return refuse(path, family.family,
-      `the open pull request list could not be read, so #${family.pr} cannot be called closed`);
-  }
-  return openPrs.has(family.pr)
-    ? refuse(path, family.family, `pull request #${family.pr} is OPEN -- this is somebody's current review`)
-    : null;
-}
-
-/** Whose a path is and which filesystem it is on, or `"unknown"`. */
-export type PathStatus = { uid: number, dev: number } | "unknown";
-
 /** The aged family's refusals for an entry that is not the sweeping user's, or sits on another filesystem than the root (a mount point: removing "its" files would delete the mounted filesystem's), or `null` when neither, or the path is not an aged one. An entry that cannot be read is refused, not assumed ours.
  * @param {string} path @param {string} tmpRoot @param {Family} family @param {Authorities} authorities @returns {Verdict | null} */
 function ownerVerdict(path: string, tmpRoot: string, family: Family, { agedOwner, owner = statusOf }: Authorities): Verdict | null {
@@ -543,217 +454,32 @@ function statusOf(path: string): PathStatus {
   } catch { return "unknown"; }
 }
 
-/** The last authority, and the only one that can see a live session holding nothing open.
- * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict} */
-function activityVerdict(path: string, family: Family, { now, windowMs = ACTIVITY_WINDOW_MS, fixtureWindowMs = FIXTURE_WINDOW_MS, mtime = newestMtimeMs }: Authorities): Verdict {
-  // A tree this tool already began removing is finished at any age: the rename that marked it came AFTER the age check.
-  if (family.family === "doomed") {
-    return { path, family: family.family, verdict: "remove", reason: "a removal this tool began and did not finish" };
+/** The pull request refusal, or `null` when the path is not a review leftover or its pull request is closed.
+ * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict | null} */
+function reviewVerdict(path: string, family: Family, { openPrs }: Authorities): Verdict | null {
+  if (family.family !== "review") return null;
+  if (openPrs === "unknown") {
+    return refuse(path, family.family,
+      `the open pull request list could not be read, so #${family.pr} cannot be called closed`);
   }
-  const newest = mtime(path);
-  if (newest === "unknown") {
-    return refuse(path, family.family, "its newest write time could not be read, so it is not known to be cold");
+  return openPrs.has(family.pr)
+    ? refuse(path, family.family, `pull request #${family.pr} is OPEN -- this is somebody's current review`)
+    : null;
+}
+
+/** The two refusals that are about the path being SOMEBODY'S, or `null` when neither fires.
+ * @param {string} path @param {Family} family @param {Authorities} authorities @returns {Verdict | null} */
+function sessionVerdict(path: string, family: Family, { held, selfSessions }: Authorities): Verdict | null {
+  if (family.family === "scratchpad" && selfSessions.has(family.session)) {
+    return refuse(path, family.family,
+      `this is the sweeping session's OWN scratchpad (CLAUDE_CODE_SESSION_ID=${family.session})`);
   }
-  const ageMs = now - newest;
-  const hours = (ms: number) => (ms / MS_PER_HOUR).toFixed(1);
-  const window = family.family === "fixture" ? fixtureWindowMs : windowMs;
-  if (ageMs < window) {
-    // A fixed sentence for a fixture or an aged entry, so thousands of young ones tally as ONE reason in the report rather than thousands of lines.
-    if (family.family === "fixture") return refuse(path, family.family, `a test fixture written less than ${hours(window)}h ago, so a test may still be using it`);
-    if (family.family === "aged") return refuse(path, family.family, youngAgedReason(window));
-    return refuse(path, family.family, `written ${hours(ageMs)}h ago, inside the ${hours(window)}h window -- a session may still be using it`);
+  if (held === "unknown") {
+    return refuse(path, family.family, "/proc could not be listed, so no process could be asked whether it holds this");
   }
-  return { path, family: family.family, verdict: "remove", reason: `${settledBecause(family)}, and nothing has written here for ${hours(ageMs)}h` };
-}
-
-/** The one sentence every young aged entry is refused with, so thousands of them tally as one line. @param {number} windowMs @returns {string} */
-function youngAgedReason(windowMs: number): string {
-  return `written less than ${(windowMs / MS_PER_HOUR).toFixed(1)}h ago, so a run may still be using it`;
-}
-
-/** @param {Family} family @returns {string} */
-function settledBecause(family: Family): string {
-  if (family.family === "review") return `pull request #${family.pr} is closed`;
-  if (family.family === "aged") return "the agent user's own, and no process holds it";
-  return family.family === "fixture" ? `a ${family.prefix}* test fixture no process holds` : "no live session claims it";
-}
-
-/**
- * Every path in the two families this tool classifies, absolute. Anything else under `/tmp` is not walked
- * -- see this file's header for why a tool that cannot say what `board.json` is for does not offer to
- * remove it.
- *
- * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] `tmpRoot`'s own entries when the caller already read them @returns {string[]}
- */
-export function sweepablePaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
-  const topNames = top.map((entry) => entry.name);
-  const review = topNames.filter((name) => familyOf(name).family === "review").map((name) => join(tmpRoot, name));
-  const scratchRoot = join(tmpRoot, SCRATCHPAD_ROOT);
-  const scratchpads = childNames(scratchRoot).flatMap((project) =>
-    childNames(join(scratchRoot, project))
-      .filter((session) => UUID.test(session))
-      .map((session) => join(scratchRoot, project, session)));
-  return [...review, ...scratchpads].sort();
-}
-
-/**
- * The fixture directories directly under `tmpRoot`: a DIRECTORY (a file or a symlink with a fixture's name is not what the fixtures make)
- * whose name carries one of `FIXTURE_PREFIXES`. Names only, one `readdir` and no `stat`, because this is called over a `/tmp` of 120,000
- * entries every minute and the age is read lazily, for as many as the run can use.
- * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]}
- */
-export function fixturePaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
-  return directChildren(tmpRoot, top, (name) => familyOf(name).family === "fixture");
-}
-
-/**
- * The entries directly under `tmpRoot` in the aged family (A11-348), names only: whether one is the agent's, and how old, is read lazily by {@link classifyEntry},
- * for as many as the run can use. Entries of any type, because a log or a body file is as much a leftover as a directory.
- * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]}
- */
-export function agedPaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
-  return top.filter((entry) => agedFamilyOf(entry.name).family === "aged").map((entry) => join(tmpRoot, entry.name)).sort();
-}
-
-/** The trees an earlier run began removing and did not finish, which are the first thing the next run does. @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]} */
-export function doomedPaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
-  return directChildren(tmpRoot, top, (name) => name.startsWith(DOOMED_PREFIX));
-}
-
-/** @param {string} tmpRoot @param {import("node:fs").Dirent[]} top @param {(name: string) => boolean} wanted @returns {string[]} */
-function directChildren(tmpRoot: string, top: import("node:fs").Dirent[], wanted: (name: string) => boolean): string[] {
-  return top.filter((entry) => entry.isDirectory() && wanted(entry.name)).map((entry) => join(tmpRoot, entry.name)).sort();
-}
-
-/**
- * The entries directly under `tmpRoot`, read ONCE per run: the three lists above and the `tmp-entries:` reading all come from this one
- * `readdir` of a directory that held 123,850 entries (#3846), so the count costs no second walk. `null` is a directory that could not be
- * read, which is not the same claim as an empty one.
- * @param {string} tmpRoot @returns {import("node:fs").Dirent[] | null}
- */
-function topEntries(tmpRoot: string): import("node:fs").Dirent[] | null {
-  try { return readdirSync(tmpRoot, { withFileTypes: true }); } catch { return null; }
-}
-
-/** @param {string} dir @returns {string[]} */
-function childNames(dir: string): string[] {
-  try { return readdirSync(dir); } catch { return []; }
-}
-
-/**
- * The sessions this very process must never sweep. `CLAUDE_CODE_SESSION_ID` is set in the environment of
- * every process a session spawns and carries the CURRENT uuid -- the one the session is writing -- where
- * the live `claude` process's own argv carries only the stale uuid it was resumed with.
- *
- * @param {NodeJS.ProcessEnv} env @returns {Set<string>}
- */
-export function selfSessions(env: NodeJS.ProcessEnv): Set<string> {
-  const own = env.CLAUDE_CODE_SESSION_ID;
-  return new Set(own !== undefined && UUID.test(own) ? [own] : []);
-}
-
-/**
- * `tmpEntries` is how many entries the root held when the run began, read before any removal. `candidates` is every path the walk found and `examined` the ones this run looked at, so the difference is what the run's budget left for the next one. `partial` is a tree whose removal began and was stopped at a leaf by the budget: it is neither removed nor failed.
- */
-export type PruneReport = { tmpEntries: number | "unknown", examined: number, candidates: number, removable: Verdict[], refused: Verdict[], removed: string[], partial: string[], failed: { path: string, reason: string }[] };
-
-/** @type {(ms: number) => void} A synchronous sleep: the whole tool is synchronous, and the pause is the point of the run's shape. */
-const sleep: (ms: number) => void = (ms): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
-
-/**
- * The whole flow: walk the families, classify each path, and -- only under `--apply` -- remove the ones every authority called dead,
- * until the run's budget is spent.
- *
- * `dryRun` SKIPS THE REMOVAL AND NOTHING ELSE. Same walk, same classifier, same reasons, so the listing
- * is this tool's own answer rather than a second implementation of it -- the shape `prune-worktrees.ts`
- * records a hand-rolled re-implementation getting wrong on 99 of 114 worktrees.
- *
- * THE ORDER IS THE STATE MACHINE: trees an earlier run began removing first (a killed run leaves exactly that), then the two
- * original families, then the fixtures. A dry run spends one unit of budget per path it would remove, so its listing is the size of one run.
- *
- * @param {string} tmpRoot
- * @param {{ dryRun?: boolean, now?: number, windowMs?: number, fixtureWindowMs?: number, env?: NodeJS.ProcessEnv,
- *   run?: typeof defaultRun, procRoot?: string, remove?: (path: string) => void | boolean,
- *   claim?: typeof claimRefusal, record?: typeof recordRemoval, pause?: (ms: number) => void,
- *   maxRemovals?: number, maxExamined?: number, maxMs?: number, families?: Family["family"][], uid?: number, owner?: (path: string) => PathStatus }} [deps] `claim` and `record` are #2782's: the ROW's claim
- *   on any worktree inside a path, and the removal's log line. `families` narrows the walk (the timer passes the fixtures, the unfinished trees and the
- *   aged entries); `remove` returns `false` for "stopped before the end", and anything else is "finished". `uid` is the user whose entries the aged
- *   family may remove (the process's own), and the aged family is walked only when `families` names it; `owner` says whose a path is and on which device (lstat's, unless a test hands one in). `maxMs` bounds the run's wall clock.
- * @returns {PruneReport}
- */
-export function pruneTmp(tmpRoot: string, deps: {
-    dryRun?: boolean; now?: number; windowMs?: number; fixtureWindowMs?: number; env?: NodeJS.ProcessEnv;
-    run?: typeof defaultRun; procRoot?: string; remove?: (path: string) => void | boolean;
-    claim?: typeof claimRefusal; record?: typeof recordRemoval; pause?: (ms: number) => void;
-    maxRemovals?: number; maxExamined?: number; maxMs?: number; families?: Family["family"][]; uid?: number; owner?: (path: string) => PathStatus;
-} = {}): PruneReport {
-  const { dryRun = true, now = Date.now(), windowMs, fixtureWindowMs, env = process.env, run, procRoot, owner,
-    maxRemovals = MAX_REMOVALS_PER_RUN, maxExamined = MAX_EXAMINED_PER_RUN, maxMs = MAX_RUN_MS, families, uid = process.getuid?.() } = deps;
-  const wanted = (family: Family["family"]) => families === undefined || families.includes(family);
-  // THE AGED FAMILY IS NEVER IN A RUN THAT NAMED NO FAMILIES: `--tmp=<dir>` can point this tool anywhere, and "every direct child that user owns and nobody has written for a day" is a sweep of whatever that is. It is asked for by name (`--timer`).
-  const wantsAged = families?.includes("aged") === true && uid !== undefined;
-  const topRead = topEntries(tmpRoot);
-  const top = topRead ?? [];
-  const queue = [...(wanted("doomed") ? doomedPaths(tmpRoot, top) : []),
-    ...sweepablePaths(tmpRoot, top).filter((path) => wanted(familyOf(relativeUnder(path, tmpRoot) ?? "").family)),
-    ...(wanted("fixture") ? fixturePaths(tmpRoot, top) : []),
-    ...(wantsAged ? agedPaths(tmpRoot, top) : [])];
-  const strings = processStrings(procRoot);
-  let openPrs: Set<number> | "unknown" | undefined;
-  // The pull request list is read only when a review leftover is reached: a timer that sweeps fixtures must not spend the GraphQL pool every minute.
-  const readOpenPrs = () => (openPrs ??= openPullRequests({ run }));
-  const budget = { left: maxRemovals };
-  const report: PruneReport = { tmpEntries: topRead === null ? "unknown" : topRead.length, examined: 0, candidates: queue.length, removable: [], refused: [], removed: [], partial: [], failed: [] };
-  const stopAt = Date.now() + maxMs;
-  const read = { other: 0, aged: 0 };
-  for (const path of queue) {
-    if (budget.left <= 0 || Date.now() >= stopAt) break;
-    const aged = agedFamilyOf(relativeUnder(path, tmpRoot) ?? "").family === "aged";
-    // An entry's own mtime is a LOWER bound on its newest write, so one inside the window is young without reading below it. Those cost one `lstat` and no part of the read cap: with the cap spent on young entries sorted ahead of an old one, the old one would never be reached.
-    if (aged && youngByItself(path, now, windowMs ?? ACTIVITY_WINDOW_MS)) {
-      report.examined += 1;
-      report.refused.push(refuse(path, "aged", youngAgedReason(windowMs ?? ACTIVITY_WINDOW_MS)));
-      continue;
-    }
-    const family = aged ? "aged" : "other";
-    if (read[family] >= maxExamined) continue;
-    read[family] += 1;
-    report.examined += 1;
-    const authorities: Authorities = { openPrs: familyOf(relativeUnder(path, tmpRoot) ?? "").family === "review" ? readOpenPrs() : new Set(), held: heldEntries([path], strings),
-      selfSessions: selfSessions(env), now, windowMs, fixtureWindowMs, agedOwner: uid, owner };
-    sweepOne(path, { tmpRoot, authorities, budget, report, deps });
-  }
-  return report;
-}
-
-/** Whether the path's own modification time is inside `windowMs` of `now`. `false` when it cannot be read: that case is the classifier's to refuse, with its reason.
- * @param {string} path @param {number} now @param {number} windowMs @returns {boolean} */
-function youngByItself(path: string, now: number, windowMs: number): boolean {
-  try { return now - lstatSync(path).mtimeMs < windowMs; } catch { return false; }
-}
-
-/**
- * One path's turn: classify it, then (under `--apply`) remove it, putting the outcome in `report`.
- * @param {string} path
- * @param {{ tmpRoot: string, authorities: Authorities, budget: { left: number }, report: PruneReport, deps: Parameters<typeof pruneTmp>[1] & {} }} context
- */
-function sweepOne(path: string, { tmpRoot, authorities, budget, report, deps }: { tmpRoot: string; authorities: Authorities; budget: { left: number; }; report: PruneReport; deps: Parameters<typeof pruneTmp>[1] & {}; }) {
-  const { dryRun = true, remove, claim = claimRefusal, record = recordRemoval, pause = sleep } = deps;
-  const verdict = classifyEntry(path, tmpRoot, authorities);
-  if (verdict.verdict === "refuse") { report.refused.push(verdict); return; }
-  // #2782: a whole directory goes, and any worktree inside it goes too -- so the ROW of each is read first, in the dry run
-  // as well, because the listing is this tool's own answer and a path it lists as removable must be one `--apply` removes.
-  const claimed = claimOnTrees(path, claim);
-  if (claimed.refused) { report.refused.push({ ...verdict, verdict: "refuse", reason: claimed.reason }); return; }
-  report.removable.push(verdict);
-  if (dryRun) { budget.left -= 1; return; }
-  const remover = remove ?? ((target) => removeFromLeaves(target, budget, pause));
-  const outcome = removeRecorded(path, tmpRoot, { remove: remover, record, family: verdict.family });
-  if (outcome.failure !== null) report.failed.push({ path, reason: outcome.failure });
-  else if (outcome.finished) report.removed.push(path);
-  else report.partial.push(outcome.path);
-  // A remover that was handed in does not spend the budget itself, so a run over one still stops after `maxRemovals` paths.
-  if (remove !== undefined) budget.left -= 1;
+  return held.has(path)
+    ? refuse(path, family.family, "a running process holds this open, names it in its argv, or is standing in it")
+    : null;
 }
 
 /**
@@ -886,42 +612,36 @@ function removeEntry(call: () => void, budget: { left: number; }, pause: (ms: nu
   return true;
 }
 
+async function main() {
+  refuseUnknownFlags(["--apply", "--tmp", "--fixtures-only", "--timer"],
+    { entry: import.meta.url, command: "node packages/agent-org/src/prune-tmp.ts" });
+  // THE DEFAULT IS THE LISTING, for the reason `prune-worktrees.ts` paid for: a command whose name reads
+  // as a report, on a host with eight live sessions, is one somebody runs to LOOK. There is deliberately
+  // no timer for the REVIEW and SCRATCHPAD families -- #2166 puts that decision one cycle after the named list, which is
+  // the precedent #2012/#2146 set. The timer (#3849) passes `--timer`: a test fixture is made by this repository's own tests,
+  // so nobody's current work lives in one, and an entry the agent user owns that nothing has written for a day and no process holds (A11-348) is cold by the same
+  // reading. Those, with the unfinished trees, are the families it may remove unannounced.
+  const dryRun = !process.argv.includes("--apply");
+  const tmpRoot = process.argv.find((a) => a.startsWith("--tmp="))?.slice("--tmp=".length) ?? "/tmp";
+  if (!existsSync(tmpRoot)) throw new Error(`prune-tmp: ${tmpRoot} does not exist -- nothing was read or written`);
+  const families = cliFamilies(process.argv);
+  const report = pruneTmp(tmpRoot, { dryRun, families });
+  process.stdout.write((dryRun ? formatDryRunReport(report) : formatAppliedReport(report)) + "\n");
+}
+
 /**
- * What `main()` prints: the `tmp-entries:` reading, then the examined count, then every removal and every refusal WITH ITS REASON.
- *
- * THE EXAMINED COUNT IS WHAT MAKES A ZERO MEAN SOMETHING (#933). "0 removable of 1,306 examined" and "0
- * removable" are different claims, and only the first can be seen to be wrong: a sweep that walked
- * nothing reports the cleanest possible output and is indistinguishable from a clean host.
- *
- * REFUSALS ARE PRINTED, NOT COUNTED. The row this closes asks for anything a process holds open to be
- * "said as a refusal with a reason rather than silently skipped", and a refusal folded into a total is
- * exactly a silent skip wearing a number.
- *
- * @param {PruneReport} report @returns {string}
- *
- * The line `tmp-entries: <N>` comes first in EVERY report, nothing-to-remove included (#3868): a run that finds nothing is the one whose count is read hardest,
- * and the user journal of the janitor's unit is the only record of what `/tmp` held on a given day (#3849's done-when 2). It is the count at the START of
- * the run, so the next run reads what this one's removals left.
+ * The families a run walks. `--timer` is the minute timer's set (A11-348): the fixtures, the trees a killed run left, and the aged entries -- every one a thing
+ * nobody's current work can be in once it is a day cold and no process holds it. `--fixtures-only` is the narrower set the timer ran before. Neither flag: every family.
+ * @param {string[]} argv @returns {Family["family"][] | undefined}
  */
-export function formatDryRunReport(report: PruneReport): string {
-  return `tmp-entries: ${report.tmpEntries}\n${dryRunBody(report)}`;
+export function cliFamilies(argv: string[]): Family["family"][] | undefined {
+  if (argv.includes("--timer")) return ["fixture", "doomed", "aged"];
+  return argv.includes("--fixtures-only") ? ["fixture", "doomed"] : undefined;
 }
 
 /** The report an applied run prints: what it removed, and what it did not. */
 export function formatAppliedReport(report: PruneReport): string {
   return `tmp-entries: ${report.tmpEntries}\n${appliedBody(report)}`;
-}
-
-/**
- * The dry run's body. WOULD REMOVE versus REMOVED, never the same word: a listing that says "removed" is indistinguishable
- * from a run that removed, and the dry run exists so a session can read the list one cycle before its scratchpad disappears.
- */
-function dryRunBody(report: PruneReport): string {
-  if (report.candidates === 0) {
-    return "nothing to remove: 0 classified path(s) found (a dry run) -- nothing was removed";
-  }
-  return reportLines(report, `WOULD REMOVE ${report.removable.length} of ${report.examined} classified path(s) -- nothing has been `
-    + "removed; pass --apply, and announce the list one cycle first so no session loses its scratchpad:").join("\n");
 }
 
 /** The applied run's body, which says what was removed and never that a dry run would remove it. */
@@ -982,30 +702,310 @@ function refusalLines(refused: Verdict[]): string[] {
 }
 
 /**
- * The families a run walks. `--timer` is the minute timer's set (A11-348): the fixtures, the trees a killed run left, and the aged entries -- every one a thing
- * nobody's current work can be in once it is a day cold and no process holds it. `--fixtures-only` is the narrower set the timer ran before. Neither flag: every family.
- * @param {string[]} argv @returns {Family["family"][] | undefined}
+ * What `main()` prints: the `tmp-entries:` reading, then the examined count, then every removal and every refusal WITH ITS REASON.
+ *
+ * THE EXAMINED COUNT IS WHAT MAKES A ZERO MEAN SOMETHING (#933). "0 removable of 1,306 examined" and "0
+ * removable" are different claims, and only the first can be seen to be wrong: a sweep that walked
+ * nothing reports the cleanest possible output and is indistinguishable from a clean host.
+ *
+ * REFUSALS ARE PRINTED, NOT COUNTED. The row this closes asks for anything a process holds open to be
+ * "said as a refusal with a reason rather than silently skipped", and a refusal folded into a total is
+ * exactly a silent skip wearing a number.
+ *
+ * @param {PruneReport} report @returns {string}
+ *
+ * The line `tmp-entries: <N>` comes first in EVERY report, nothing-to-remove included (#3868): a run that finds nothing is the one whose count is read hardest,
+ * and the user journal of the janitor's unit is the only record of what `/tmp` held on a given day (#3849's done-when 2). It is the count at the START of
+ * the run, so the next run reads what this one's removals left.
  */
-export function cliFamilies(argv: string[]): Family["family"][] | undefined {
-  if (argv.includes("--timer")) return ["fixture", "doomed", "aged"];
-  return argv.includes("--fixtures-only") ? ["fixture", "doomed"] : undefined;
+export function formatDryRunReport(report: PruneReport): string {
+  return `tmp-entries: ${report.tmpEntries}\n${dryRunBody(report)}`;
 }
 
-async function main() {
-  refuseUnknownFlags(["--apply", "--tmp", "--fixtures-only", "--timer"],
-    { entry: import.meta.url, command: "node packages/agent-org/src/prune-tmp.ts" });
-  // THE DEFAULT IS THE LISTING, for the reason `prune-worktrees.ts` paid for: a command whose name reads
-  // as a report, on a host with eight live sessions, is one somebody runs to LOOK. There is deliberately
-  // no timer for the REVIEW and SCRATCHPAD families -- #2166 puts that decision one cycle after the named list, which is
-  // the precedent #2012/#2146 set. The timer (#3849) passes `--timer`: a test fixture is made by this repository's own tests,
-  // so nobody's current work lives in one, and an entry the agent user owns that nothing has written for a day and no process holds (A11-348) is cold by the same
-  // reading. Those, with the unfinished trees, are the families it may remove unannounced.
-  const dryRun = !process.argv.includes("--apply");
-  const tmpRoot = process.argv.find((a) => a.startsWith("--tmp="))?.slice("--tmp=".length) ?? "/tmp";
-  if (!existsSync(tmpRoot)) throw new Error(`prune-tmp: ${tmpRoot} does not exist -- nothing was read or written`);
-  const families = cliFamilies(process.argv);
-  const report = pruneTmp(tmpRoot, { dryRun, families });
-  process.stdout.write((dryRun ? formatDryRunReport(report) : formatAppliedReport(report)) + "\n");
+/**
+ * The dry run's body. WOULD REMOVE versus REMOVED, never the same word: a listing that says "removed" is indistinguishable
+ * from a run that removed, and the dry run exists so a session can read the list one cycle before its scratchpad disappears.
+ */
+function dryRunBody(report: PruneReport): string {
+  if (report.candidates === 0) {
+    return "nothing to remove: 0 classified path(s) found (a dry run) -- nothing was removed";
+  }
+  return reportLines(report, `WOULD REMOVE ${report.removable.length} of ${report.examined} classified path(s) -- nothing has been `
+    + "removed; pass --apply, and announce the list one cycle first so no session loses its scratchpad:").join("\n");
+}
+
+/**
+ * The whole flow: walk the families, classify each path, and -- only under `--apply` -- remove the ones every authority called dead,
+ * until the run's budget is spent.
+ *
+ * `dryRun` SKIPS THE REMOVAL AND NOTHING ELSE. Same walk, same classifier, same reasons, so the listing
+ * is this tool's own answer rather than a second implementation of it -- the shape `prune-worktrees.ts`
+ * records a hand-rolled re-implementation getting wrong on 99 of 114 worktrees.
+ *
+ * THE ORDER IS THE STATE MACHINE: trees an earlier run began removing first (a killed run leaves exactly that), then the two
+ * original families, then the fixtures. A dry run spends one unit of budget per path it would remove, so its listing is the size of one run.
+ *
+ * @param {string} tmpRoot
+ * @param {{ dryRun?: boolean, now?: number, windowMs?: number, fixtureWindowMs?: number, env?: NodeJS.ProcessEnv,
+ *   run?: typeof defaultRun, procRoot?: string, remove?: (path: string) => void | boolean,
+ *   claim?: typeof claimRefusal, record?: typeof recordRemoval, pause?: (ms: number) => void,
+ *   maxRemovals?: number, maxExamined?: number, maxMs?: number, families?: Family["family"][], uid?: number, owner?: (path: string) => PathStatus }} [deps] `claim` and `record` are #2782's: the ROW's claim
+ *   on any worktree inside a path, and the removal's log line. `families` narrows the walk (the timer passes the fixtures, the unfinished trees and the
+ *   aged entries); `remove` returns `false` for "stopped before the end", and anything else is "finished". `uid` is the user whose entries the aged
+ *   family may remove (the process's own), and the aged family is walked only when `families` names it; `owner` says whose a path is and on which device (lstat's, unless a test hands one in). `maxMs` bounds the run's wall clock.
+ * @returns {PruneReport}
+ */
+export function pruneTmp(tmpRoot: string, deps: {
+    dryRun?: boolean; now?: number; windowMs?: number; fixtureWindowMs?: number; env?: NodeJS.ProcessEnv;
+    run?: typeof defaultRun; procRoot?: string; remove?: (path: string) => void | boolean;
+    claim?: typeof claimRefusal; record?: typeof recordRemoval; pause?: (ms: number) => void;
+    maxRemovals?: number; maxExamined?: number; maxMs?: number; families?: Family["family"][]; uid?: number; owner?: (path: string) => PathStatus;
+} = {}): PruneReport {
+  const { dryRun = true, now = Date.now(), windowMs, fixtureWindowMs, env = process.env, run, procRoot, owner,
+    maxRemovals = MAX_REMOVALS_PER_RUN, maxExamined = MAX_EXAMINED_PER_RUN, maxMs = MAX_RUN_MS, families, uid = process.getuid?.() } = deps;
+  const wanted = (family: Family["family"]) => families === undefined || families.includes(family);
+  // THE AGED FAMILY IS NEVER IN A RUN THAT NAMED NO FAMILIES: `--tmp=<dir>` can point this tool anywhere, and "every direct child that user owns and nobody has written for a day" is a sweep of whatever that is. It is asked for by name (`--timer`).
+  const wantsAged = families?.includes("aged") === true && uid !== undefined;
+  const topRead = topEntries(tmpRoot);
+  const top = topRead ?? [];
+  const queue = [...(wanted("doomed") ? doomedPaths(tmpRoot, top) : []),
+    ...sweepablePaths(tmpRoot, top).filter((path) => wanted(familyOf(relativeUnder(path, tmpRoot) ?? "").family)),
+    ...(wanted("fixture") ? fixturePaths(tmpRoot, top) : []),
+    ...(wantsAged ? agedPaths(tmpRoot, top) : [])];
+  const strings = processStrings(procRoot);
+  let openPrs: Set<number> | "unknown" | undefined;
+  // The pull request list is read only when a review leftover is reached: a timer that sweeps fixtures must not spend the GraphQL pool every minute.
+  const readOpenPrs = () => (openPrs ??= openPullRequests({ run }));
+  const budget = { left: maxRemovals };
+  const report: PruneReport = { tmpEntries: topRead === null ? "unknown" : topRead.length, examined: 0, candidates: queue.length, removable: [], refused: [], removed: [], partial: [], failed: [] };
+  const stopAt = Date.now() + maxMs;
+  const read = { other: 0, aged: 0 };
+  for (const path of queue) {
+    if (budget.left <= 0 || Date.now() >= stopAt) break;
+    const aged = agedFamilyOf(relativeUnder(path, tmpRoot) ?? "").family === "aged";
+    // An entry's own mtime is a LOWER bound on its newest write, so one inside the window is young without reading below it. Those cost one `lstat` and no part of the read cap: with the cap spent on young entries sorted ahead of an old one, the old one would never be reached.
+    if (aged && youngByItself(path, now, windowMs ?? ACTIVITY_WINDOW_MS)) {
+      report.examined += 1;
+      report.refused.push(refuse(path, "aged", youngAgedReason(windowMs ?? ACTIVITY_WINDOW_MS)));
+      continue;
+    }
+    const family = aged ? "aged" : "other";
+    if (read[family] >= maxExamined) continue;
+    read[family] += 1;
+    report.examined += 1;
+    const authorities: Authorities = { openPrs: familyOf(relativeUnder(path, tmpRoot) ?? "").family === "review" ? readOpenPrs() : new Set(), held: heldEntries([path], strings),
+      selfSessions: selfSessions(env), now, windowMs, fixtureWindowMs, agedOwner: uid, owner };
+    sweepOne(path, { tmpRoot, authorities, budget, report, deps });
+  }
+  return report;
+}
+
+/** Whether the path's own modification time is inside `windowMs` of `now`. `false` when it cannot be read: that case is the classifier's to refuse, with its reason.
+ * @param {string} path @param {number} now @param {number} windowMs @returns {boolean} */
+function youngByItself(path: string, now: number, windowMs: number): boolean {
+  try { return now - lstatSync(path).mtimeMs < windowMs; } catch { return false; }
+}
+
+/**
+ * The open pull request numbers, or `"unknown"` -- NEVER a partial set.
+ *
+ * ABSENCE FROM THIS SET IS WHAT AUTHORISES A REMOVAL, so every way of failing to read it has to answer
+ * `"unknown"` rather than an empty or short list: `gh` missing, the pool exhausted, the JSON unparseable,
+ * or the listing truncated at the limit. An empty set is a legitimate answer (no pull request is open) and
+ * is returned as one; a set that CAME BACK SHORT is not.
+ *
+ * Spends the GRAPHQL pool, once per run -- `gh pr list` is a `gh` subcommand, not `gh api` (the two read
+ * different pools, and a healthy `core` says nothing about `graphql`).
+ *
+ * @param {{ run?: typeof defaultRun }} [deps]
+ * @returns {Set<number> | "unknown"}
+ */
+export function openPullRequests({ run = defaultRun }: { run?: typeof defaultRun; } = {}): Set<number> | "unknown" {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(run(rows().openPullListArgs(OPEN_PR_LIMIT, "number")));
+  } catch {
+    return "unknown";
+  }
+  if (!Array.isArray(parsed) || parsed.length >= OPEN_PR_LIMIT) return "unknown";
+  const numbers = parsed.map((row) => (row as { number?: unknown })?.number);
+  // `typeof`, not `Number(...)`: a coercion turns `"2049"` and `null` into plausible numbers, and a
+  // listing shaped differently from the one this function asked for is a listing it did not understand.
+  return numbers.every((n) => typeof n === "number" && Number.isInteger(n))
+    ? new Set((numbers as number[])) : "unknown";
+}
+
+/**
+ * Every string a running process could be naming a path in: its open fds, its cwd, its argv and its
+ * environment. Returns `"unknown"` when `/proc` itself cannot be listed, because "no process holds
+ * anything" and "I could not look" must not be the same answer.
+ *
+ * A process that disappears mid-read, or belongs to another user, contributes nothing and is not an
+ * error -- that is the ordinary case on a shared host, not a failure to look.
+ *
+ * @param {string} procRoot @returns {string[] | "unknown"}
+ */
+export function processStrings(procRoot: string = "/proc"): string[] | "unknown" {
+  let pids: string[];
+  try {
+    pids = readdirSync(procRoot).filter((entry) => /^\d+$/.test(entry));
+  } catch {
+    return "unknown";
+  }
+  const strings: string[] = [];
+  for (const pid of pids) {
+    const dir = join(procRoot, pid);
+    for (const name of ["cmdline", "environ"]) {
+      try { strings.push(readFileSync(join(dir, name), "utf8").split("\0").join(" ")); } catch { /* gone or not ours */ }
+    }
+    // `cwd` and `exe`: a daemon started as `./server` from /tmp/x that then moved away is still running that file.
+    for (const link of ["cwd", "exe"]) {
+      try { strings.push(readlinkSync(join(dir, link))); } catch { /* gone or not ours */ }
+    }
+    strings.push(...openFdTargets(join(dir, "fd")));
+  }
+  const sockets = boundSocketPaths(join(procRoot, "net", "unix"));
+  // A table that cannot be read is "I could not look", not "no socket is bound": the same answer as an unlistable /proc.
+  if (sockets === "unknown") return "unknown";
+  strings.push(...sockets);
+  return strings;
+}
+
+/**
+ * The filesystem paths a unix socket is bound to, from `/proc/net/unix` (its last column, after the seven the kernel always prints). A LISTENING SOCKET IS NOT
+ * A PATH IN ANY PROCESS'S FD LIST (`readlink` of its fd reads `socket:[inode]`), so a server whose socket sits in `/tmp/qs-AbC123/s` or `/tmp/codex-daemon-1000/<hash>`
+ * names that directory nowhere the other four reads look, and an age check alone would remove the directory from under it and leave a live server nobody can reach.
+ * `"unknown"` when the table cannot be read: with no table, a directory holding a live socket reads as unheld, and the age check alone would remove it.
+ * @param {string} table @returns {string[] | "unknown"}
+ */
+function boundSocketPaths(table: string): string[] | "unknown" {
+  try {
+    return readFileSync(table, "utf8").split("\n").slice(1).map((line) => line.trim().split(/\s+/)[7]).filter((path): path is string => path !== undefined && path.startsWith("/"));
+  } catch {
+    return "unknown";
+  }
+}
+
+/** Where every open fd of one process points. `[]` when the directory is gone or not ours.
+ * @param {string} fdDir @returns {string[]} */
+function openFdTargets(fdDir: string): string[] {
+  const targets: string[] = [];
+  let entries;
+  try { entries = readdirSync(fdDir); } catch { return targets; }
+  for (const entry of entries) {
+    try { targets.push(readlinkSync(join(fdDir, entry))); } catch { /* fd closed between the two calls */ }
+  }
+  return targets;
+}
+
+/**
+ * The classified entries any running process names, as ABSOLUTE paths of the entries themselves.
+ *
+ * SUBSTRING, NOT PREFIX, and deliberately the conservative direction. An fd or a cwd is a resolved path
+ * and a prefix test would do; an argv or an environment is arbitrary text that may carry the path as
+ * `--out=/tmp/rv-2087-x/a` or inside a whole shell script. A substring match therefore refuses MORE than
+ * it must -- a process merely mentioning a path holds it, by this reading -- and every extra refusal is a
+ * path left on disk, which is the side this file errs towards.
+ *
+ * The sweep's own process is included on purpose: its environment carries `CLAUDE_CODE_SESSION_ID`, and
+ * refusing the scratchpad it is standing in is the point rather than an accident.
+ *
+ * @param {string[]} entryPaths absolute paths to test
+ * @param {string[] | "unknown"} strings from `processStrings`
+ * @returns {Set<string> | "unknown"}
+ */
+export function heldEntries(entryPaths: string[], strings: string[] | "unknown"): Set<string> | "unknown" {
+  if (strings === "unknown") return "unknown";
+  const held: Set<string> = new Set();
+  for (const path of entryPaths) {
+    // The boundary matters: `/tmp/rv-21` must not be held by a process naming `/tmp/rv-210`.
+    if (strings.some((text) => text.includes(path) && boundedAt(text, path))) held.add(path);
+  }
+  return held;
+}
+
+/** Whether every occurrence of `path` in `text` ends at a path boundary rather than mid-name.
+ * @param {string} text @param {string} path @returns {boolean} */
+function boundedAt(text: string, path: string): boolean {
+  for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+    const next = text[at + path.length];
+    if (next === undefined || next === "/" || !/[A-Za-z0-9._-]/.test(next)) return true;
+  }
+  return false;
+}
+
+/**
+ * The entries directly under `tmpRoot`, read ONCE per run: the three lists above and the `tmp-entries:` reading all come from this one
+ * `readdir` of a directory that held 123,850 entries (#3846), so the count costs no second walk. `null` is a directory that could not be
+ * read, which is not the same claim as an empty one.
+ * @param {string} tmpRoot @returns {import("node:fs").Dirent[] | null}
+ */
+function topEntries(tmpRoot: string): import("node:fs").Dirent[] | null {
+  try { return readdirSync(tmpRoot, { withFileTypes: true }); } catch { return null; }
+}
+
+/**
+ * Every path in the two families this tool classifies, absolute. Anything else under `/tmp` is not walked
+ * -- see this file's header for why a tool that cannot say what `board.json` is for does not offer to
+ * remove it.
+ *
+ * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] `tmpRoot`'s own entries when the caller already read them @returns {string[]}
+ */
+export function sweepablePaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
+  const topNames = top.map((entry) => entry.name);
+  const review = topNames.filter((name) => familyOf(name).family === "review").map((name) => join(tmpRoot, name));
+  const scratchRoot = join(tmpRoot, SCRATCHPAD_ROOT);
+  const scratchpads = childNames(scratchRoot).flatMap((project) =>
+    childNames(join(scratchRoot, project))
+      .filter((session) => UUID.test(session))
+      .map((session) => join(scratchRoot, project, session)));
+  return [...review, ...scratchpads].sort();
+}
+
+/** @param {string} dir @returns {string[]} */
+function childNames(dir: string): string[] {
+  try { return readdirSync(dir); } catch { return []; }
+}
+
+/**
+ * The fixture directories directly under `tmpRoot`: a DIRECTORY (a file or a symlink with a fixture's name is not what the fixtures make)
+ * whose name carries one of `FIXTURE_PREFIXES`. Names only, one `readdir` and no `stat`, because this is called over a `/tmp` of 120,000
+ * entries every minute and the age is read lazily, for as many as the run can use.
+ * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]}
+ */
+export function fixturePaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
+  return directChildren(tmpRoot, top, (name) => familyOf(name).family === "fixture");
+}
+
+/** @param {string} tmpRoot @param {import("node:fs").Dirent[]} top @param {(name: string) => boolean} wanted @returns {string[]} */
+function directChildren(tmpRoot: string, top: import("node:fs").Dirent[], wanted: (name: string) => boolean): string[] {
+  return top.filter((entry) => entry.isDirectory() && wanted(entry.name)).map((entry) => join(tmpRoot, entry.name)).sort();
+}
+
+/**
+ * The entries directly under `tmpRoot` in the aged family (A11-348), names only: whether one is the agent's, and how old, is read lazily by {@link classifyEntry},
+ * for as many as the run can use. Entries of any type, because a log or a body file is as much a leftover as a directory.
+ * @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]}
+ */
+export function agedPaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
+  return top.filter((entry) => agedFamilyOf(entry.name).family === "aged").map((entry) => join(tmpRoot, entry.name)).sort();
+}
+
+/** The trees an earlier run began removing and did not finish, which are the first thing the next run does. @param {string} tmpRoot @param {import("node:fs").Dirent[]} [top] @returns {string[]} */
+export function doomedPaths(tmpRoot: string, top: import("node:fs").Dirent[] = topEntries(tmpRoot) ?? []): string[] {
+  return directChildren(tmpRoot, top, (name) => name.startsWith(DOOMED_PREFIX));
+}
+
+/**
+ * The sessions this very process must never sweep. `CLAUDE_CODE_SESSION_ID` is set in the environment of
+ * every process a session spawns and carries the CURRENT uuid -- the one the session is writing -- where
+ * the live `claude` process's own argv carries only the stale uuid it was resumed with.
+ *
+ * @param {NodeJS.ProcessEnv} env @returns {Set<string>}
+ */
+export function selfSessions(env: NodeJS.ProcessEnv): Set<string> {
+  const own = env.CLAUDE_CODE_SESSION_ID;
+  return new Set(own !== undefined && UUID.test(own) ? [own] : []);
 }
 
 import { pathToFileURL } from "node:url";

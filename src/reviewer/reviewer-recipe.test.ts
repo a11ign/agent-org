@@ -25,11 +25,6 @@ const KNOWN_GAPS = join(HOME_CHECKOUT, "docs/known-gaps.md");
 const SKIP_FIXTURE = trackedTopLevelDirs().includes("packages") ? false
   : "the fixture project is not a11ign's checkout: its reviewer brief is a stub and its known-gaps.md has no §48, so these read a11ign's own reviewer.md and known-gaps.md, which the fixture tree does not carry";
 
-/** Split a shell line into words, dropping quotes; enough for the `ln` lines a recipe carries. */
-function words(line: string): string[] {
-  return line.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ""));
-}
-
 /**
  * The lines that symlink a WHOLE `node_modules` — the source operand of an `ln -s...` ends in
  * `node_modules` itself, not in an entry beneath it. Comment lines are skipped: the recipe explains
@@ -46,6 +41,11 @@ function wholeTreeNodeModulesLinks(text: string): string[] {
     const operands = args.filter((a) => !a.startsWith("-"));
     return operands.length > 0 && /(^|\/)node_modules\/?$/.test(operands[0]);
   });
+}
+
+/** Split a shell line into words, dropping quotes; enough for the `ln` lines a recipe carries. */
+function words(line: string): string[] {
+  return line.trim().split(/\s+/).map((w) => w.replace(/^["']|["']$/g, ""));
 }
 
 /** The line as it stood in the shipped recipe before #2378 — the positive control. */

@@ -17,19 +17,6 @@ export type ArmedNode = { merged?: boolean; autoMergeRequest?: unknown; mergeQue
 export const ARMED_QUERY = "query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r)"
   + "{pullRequest(number:$n){merged autoMergeRequest{enabledAt} mergeQueueEntry{state}}}}";
 
-/** The `gh` arguments that ask {@link ARMED_QUERY} about one pull request, split out so every caller asks the IDENTICAL question (#2004 was a predicate re-spelled inside a shell argument). */
-export function armedQueryArgs({ number, repo }: { number: string | number; repo: string }): string[] {
-  const [owner, name] = String(repo).split("/");
-  return ["api", "graphql", "-f", `query=${ARMED_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`,
-    "-F", `n=${number}`, "--jq", ".data.repository.pullRequest"];
-}
-
-/** PURE. Is this pull request armed, given what the API said about it? Split from the read so the three-state rule is testable without a network. */
-export function armedFromApi(pr: ArmedNode): boolean {
-  if (!pr) return false;
-  return pr.merged === true || pr.autoMergeRequest != null || pr.mergeQueueEntry != null;
-}
-
 /**
  * PURE. WHICH of the three states it is in, or `null` when nobody has armed it. The order is most-advanced-first, so a pull request that is both merged and carries a stale entry reads as merged.
  * Never a default: {@link armedFromApi} decides, and this only names what it decided.
@@ -41,9 +28,22 @@ export function armedReason(pr: ArmedNode): string | null {
   return "auto-merge is already enabled on it";
 }
 
+/** PURE. Is this pull request armed, given what the API said about it? Split from the read so the three-state rule is testable without a network. */
+export function armedFromApi(pr: ArmedNode): boolean {
+  if (!pr) return false;
+  return pr.merged === true || pr.autoMergeRequest != null || pr.mergeQueueEntry != null;
+}
+
 /** The armed query's node for one pull request, read through `run`. THROWS when the read is refused or the answer is not JSON. */
 export function armedNodeOf({ number, repo, run }: { number: string | number; repo: string; run: RowsRun }): ArmedNode {
   return JSON.parse(run(armedQueryArgs({ number, repo })));
+}
+
+/** The `gh` arguments that ask {@link ARMED_QUERY} about one pull request, split out so every caller asks the IDENTICAL question (#2004 was a predicate re-spelled inside a shell argument). */
+export function armedQueryArgs({ number, repo }: { number: string | number; repo: string }): string[] {
+  const [owner, name] = String(repo).split("/");
+  return ["api", "graphql", "-f", `query=${ARMED_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`,
+    "-F", `n=${number}`, "--jq", ".data.repository.pullRequest"];
 }
 
 /**
@@ -61,14 +61,12 @@ export const EJECTION_QUERY = "query($o:String!,$r:String!,$n:Int!){repository(o
   + "{nodes{__typename ... on AddedToMergeQueueEvent{createdAt} "
   + "... on RemovedFromMergeQueueEvent{createdAt reason}}}}}}";
 
-/** The `gh` arguments that ask {@link EJECTION_QUERY} about one pull request: {@link armedQueryArgs}'s shape, for the same reason. */
-export function ejectionQueryArgs({ number, repo }: { number: string | number; repo: string }): string[] {
-  const [owner, name] = String(repo).split("/");
-  return ["api", "graphql", "-f", `query=${EJECTION_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`,
-    "-F", `n=${number}`, "--jq", ".data.repository.pullRequest"];
-}
-
 const QUEUE_EVENTS = ["AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent"];
+
+/** The merge queue's history of one pull request, read through `run`: `null` when the answer carries none. THROWS when the read is refused or the answer is not JSON. */
+export function readQueueEjection({ number, repo, run }: { number: string | number; repo: string; run: RowsRun }): QueueEjection | null {
+  return queueEjectionOf(JSON.parse(run(ejectionQueryArgs({ number, repo }))));
+}
 
 /**
  * PURE. Was this pull request ejected from the merge queue for a failed queue run, with its head unmoved since? `null` is "the API did not say" (no `timelineItems.nodes` array), and it is NEVER
@@ -86,7 +84,9 @@ export function queueEjectionOf(pr: { mergeQueueEntry?: unknown; timelineItems?:
   return pushedSince ? notEjected : { ejected: true, removedAt: String(last.createdAt ?? "") || null };
 }
 
-/** The merge queue's history of one pull request, read through `run`: `null` when the answer carries none. THROWS when the read is refused or the answer is not JSON. */
-export function readQueueEjection({ number, repo, run }: { number: string | number; repo: string; run: RowsRun }): QueueEjection | null {
-  return queueEjectionOf(JSON.parse(run(ejectionQueryArgs({ number, repo }))));
+/** The `gh` arguments that ask {@link EJECTION_QUERY} about one pull request: {@link armedQueryArgs}'s shape, for the same reason. */
+export function ejectionQueryArgs({ number, repo }: { number: string | number; repo: string }): string[] {
+  const [owner, name] = String(repo).split("/");
+  return ["api", "graphql", "-f", `query=${EJECTION_QUERY}`, "-f", `o=${owner}`, "-f", `r=${name}`,
+    "-F", `n=${number}`, "--jq", ".data.repository.pullRequest"];
 }

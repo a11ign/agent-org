@@ -34,12 +34,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isPerson = (value: unknown): value is Person => isRecord(value) && typeof value.id === "string" && typeof value.name === "string";
 const isNameOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
 
-function isHandoff(value: unknown): value is Handoff {
-  if (!isRecord(value)) return false;
-  return typeof value.key === "string" && isNameOrNull(value.project) && (value.assignee === null || isPerson(value.assignee)) && isNameOrNull(value.fromProject)
-    && typeof value.fromScope === "string" && typeof value.fromScopeName === "string" && typeof value.expires === "number";
-}
-
 /** Keeps `handoff` for the Tickets page: why the browser refused it, or null once it is kept. */
 export const handOver = (storage: Storage | null, handoff: Handoff): string | null => rememberedJson(storage, HANDOFF_MEMORY, handoff);
 
@@ -64,6 +58,12 @@ export function takeHandoff(storage: Storage | null, now: number): HandoffRead {
   return kept.value.expires > now ? { kind: "handoff", handoff: kept.value } : { kind: "none" };
 }
 
+function isHandoff(value: unknown): value is Handoff {
+  if (!isRecord(value)) return false;
+  return typeof value.key === "string" && isNameOrNull(value.project) && (value.assignee === null || isPerson(value.assignee)) && isNameOrNull(value.fromProject)
+    && typeof value.fromScope === "string" && typeof value.fromScopeName === "string" && typeof value.expires === "number";
+}
+
 /** Whether the scope the person came from would have listed the ticket. */
 export const wasInScope = (handoff: Handoff, viewer: Person | null): boolean => inScope({ key: handoff.key, assignee: handoff.assignee }, handoff.fromScope, viewer);
 
@@ -79,17 +79,6 @@ export type Recent = Readonly<{ matches: Match[]; unreadable: string | null }>;
 /** Why a kept Recently opened list is not one. */
 export const NOT_RECENT = "what this browser kept of Recently opened is not a list of tickets";
 
-/** The tickets recently opened from the palette, newest first, without their runs: the palette reads each one's run from the queue as it is now. */
-export function recentOf(storage: Storage | null): Recent {
-  const kept = recalledJson(storage, RECENT_MEMORY);
-  if (kept.kind === "absent") return { matches: [], unreadable: null };
-  if (kept.kind === "unreadable") return { matches: [], unreadable: kept.reason };
-  const rows: unknown[] = Array.isArray(kept.value) ? kept.value : [];
-  const readable = rows.filter(isRecent);
-  const matches = readable.slice(0, RECENT_MAX).map((recent) => ({ key: recent.key, title: recent.title, ticket: recent.ticket, run: null }));
-  return { matches, unreadable: Array.isArray(kept.value) && readable.length === rows.length ? null : NOT_RECENT };
-}
-
 /** The fields of a ticket a remembered row keeps. */
 const snapshotOf = (ticket: OpenTicket | null): OpenTicket | null => ticket === null ? null : {
   key: ticket.key, title: ticket.title, project: ticket.project, assignee: ticket.assignee ?? null, labels: ticket.labels ?? [], status: ticket.status, statusOrder: ticket.statusOrder, priority: ticket.priority,
@@ -104,4 +93,15 @@ export function rememberOpened(storage: Storage | null, match: Match): string | 
   const others = recentOf(storage).matches.filter(({ key }) => key !== match.key);
   const recent = [{ key: match.key, title: match.title, ticket: snapshotOf(match.ticket) }, ...others.map(({ key, title, ticket }) => ({ key, title, ticket }))];
   return rememberedJson(storage, RECENT_MEMORY, recent.slice(0, RECENT_MAX));
+}
+
+/** The tickets recently opened from the palette, newest first, without their runs: the palette reads each one's run from the queue as it is now. */
+export function recentOf(storage: Storage | null): Recent {
+  const kept = recalledJson(storage, RECENT_MEMORY);
+  if (kept.kind === "absent") return { matches: [], unreadable: null };
+  if (kept.kind === "unreadable") return { matches: [], unreadable: kept.reason };
+  const rows: unknown[] = Array.isArray(kept.value) ? kept.value : [];
+  const readable = rows.filter(isRecent);
+  const matches = readable.slice(0, RECENT_MAX).map((recent) => ({ key: recent.key, title: recent.title, ticket: recent.ticket, run: null }));
+  return { matches, unreadable: Array.isArray(kept.value) && readable.length === rows.length ? null : NOT_RECENT };
 }

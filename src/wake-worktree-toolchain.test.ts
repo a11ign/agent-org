@@ -52,6 +52,15 @@ const ROW_DIR = `${HOST_REPOS}/wt-${ROW}`;
 const TYPESCRIPT = `${ROW_DIR}/node_modules/typescript/package.json`;
 const NOBODY: { label: string; status: string }[] = [];
 
+/** The claimed row spawned over a tree with a package.json, and a claim install line when `install` is given: the host, the herdr fake, what the row writer got, and the spawn's result. */
+function spawnOverClaim(install?: string) {
+  const host = fakeHost([`${ROW_DIR}/package.json`], install);
+  const herdr = fakeHerdr();
+  const written: string[] = [];
+  const got = spawn(host, herdr, gateOver(host, written));
+  return { host, herdr, written, got };
+}
+
 /**
  * A host whose claim lands the row and creates `ROW_DIR`, and whose `git` answers as a clean tree. `existing` is what the filesystem holds before the spawn:
  * the claimed tree's `package.json`, and optionally its resolved `typescript`.
@@ -76,6 +85,14 @@ function fakeHost(existing: string[], install?: string) {
     return { status: 0, output: `DECLINED -- #${ROW} is unclaimed again\n` };
   };
   return { exec, events, exists: (path: string) => fs.has(path) };
+}
+
+/** The gate as production wires it, over the fake host's filesystem: the question the real check asks, answered by the fake's `exists`. */
+function gateOver(host: ReturnType<typeof fakeHost>, written: string[]): ToolchainGate {
+  return {
+    reason: (tree, install) => worktreeToolchainReason(tree, { exists: host.exists, install }),
+    refused: (_order, reason) => { written.push(reason); },
+  };
 }
 
 /** A recording herdr that answers `workspace create` as the live org does. */
@@ -103,23 +120,6 @@ function spawn(host: ReturnType<typeof fakeHost>, herdr: ReturnType<typeof fakeH
     registerSpawn: () => {},
     record: () => {},
   });
-}
-
-/** The gate as production wires it, over the fake host's filesystem: the question the real check asks, answered by the fake's `exists`. */
-function gateOver(host: ReturnType<typeof fakeHost>, written: string[]): ToolchainGate {
-  return {
-    reason: (tree, install) => worktreeToolchainReason(tree, { exists: host.exists, install }),
-    refused: (_order, reason) => { written.push(reason); },
-  };
-}
-
-/** The claimed row spawned over a tree with a package.json, and a claim install line when `install` is given: the host, the herdr fake, what the row writer got, and the spawn's result. */
-function spawnOverClaim(install?: string) {
-  const host = fakeHost([`${ROW_DIR}/package.json`], install);
-  const herdr = fakeHerdr();
-  const written: string[] = [];
-  const got = spawn(host, herdr, gateOver(host, written));
-  return { host, herdr, written, got };
 }
 
 test("#1169 REFUSAL: a claimed tree whose node_modules resolves no typescript is not handed to its worker; the refusal names it, the claim is released, no pane opens", () => {

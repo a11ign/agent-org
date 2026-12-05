@@ -44,7 +44,7 @@ const REVIEWER_APP = { mode: "github-apps", appId: "424242", keyPath: "/home/h/.
 /** The value the wake side puts in the reviewer instance's environment: the wrapper is driven with THIS, so the two halves cannot drift apart. */
 const REVIEWER_ROLE = reviewerEnvironment("reviewer-7").AGENT_ORG_GH_ROLE;
 
-// ---- 1. the declaration ----------------------------------------------------------------------------------------------------------
+// ---- 1. the declaration
 
 test("#955: `reviewer` is a role `github.identity` accepts, `user-accounts` unless a host says otherwise, and the other three are unmoved", () => {
   assert.deepEqual([...GITHUB_ROLES], ["scheduler", "workers", "managers", "reviewer"]);
@@ -79,7 +79,7 @@ test("#955: the reviewer App owns no review-only lane, and its token is cached i
   assert.notEqual(tokenPath("/cache", "reviewer"), tokenPath("/cache", "workers"), "one role's refresh never races another's");
 });
 
-// ---- 2. the wrapper, run ---------------------------------------------------------------------------------------------------------
+// ---- 2. the wrapper, run
 
 const wrapperFor = (identity: Record<string, unknown>) => {
   const rendered = join(tmpDirForFile("reviewer-app-role-wrapper-"), "gh");

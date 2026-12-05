@@ -16,51 +16,6 @@ export const CODEX_UPDATE_OWNER = "`agent-org agent-tool:update`";
 /** How long one read of `codex` may take: the check runs under the tick, and a wedged daemon must not hold it. */
 const CODEX_READ_TIMEOUT_MS = 10_000;
 
-/**
- * THE FEATURE DEFAULTS A `codex features list` PRINTS: `<name>  <stage>  <default>`, the stage being one or two words
- * (`stable`, `under development`), so the name is the first token and the default the LAST. A line whose last token is
- * not `true` or `false` is not a feature and is skipped.
- * @param {string} text @returns {Map<string, boolean>}
- */
-export function codexFeatureDefaults(text: string): Map<string, boolean> {
-  const defaults = new Map<string, boolean>();
-  for (const line of text.split("\n")) {
-    const tokens = line.trim().split(/\s+/);
-    const value = tokens[tokens.length - 1];
-    const isBooleanSetting = tokens.length >= 2 && /^[A-Za-z0-9_.-]+$/.test(tokens[0]) && (value === "true" || value === "false");
-    if (isBooleanSetting) {
-      defaults.set(tokens[0], value === "true");
-    }
-  }
-  return defaults;
-}
-
-/**
- * THE FEATURES A CODEX CONFIG DECLARES, read from the `[features]` table: a `name = true|false` key, a dotted `a.b = ...` key, and a
- * `[features.a]` sub-table's `b = ...` (which is feature `a.b`). A line scan and not a TOML parser, as `codexTrustedProjects` is: a
- * spelling it does not find reads as undeclared, which is the safe way to be wrong. A key whose value is not a boolean is not a
- * declaration of a feature.
- * @param {string} text @returns {Set<string>}
- */
-export function codexDeclaredFeatures(text: string): Set<string> {
-  const declared = new Set<string>();
-  let prefix: string | null = null;
-  for (const line of text.split("\n")) {
-    const header = /^\s*\[(.*)\]\s*(?:#.*)?$/.exec(line);
-    if (header !== null) {
-      const table = header[1].trim();
-      if (table === "features") prefix = "";
-      else if (table.startsWith("features.")) prefix = `${table.slice("features.".length).replace(/["']/g, "")}.`;
-      else prefix = null;
-      continue;
-    }
-    if (prefix === null) continue;
-    const key = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*(?:true|false)\s*(?:#.*)?$/.exec(line);
-    if (key !== null) declared.add(`${prefix}${key[1] ?? key[2] ?? key[3]}`);
-  }
-  return declared;
-}
-
 /** What a failed read said: the errno code when there is one, else the message's first line. @param {unknown} cause @returns {string} */
 const causeOf = (cause: unknown): string => {
   const { code, message, stderr } = cause as { code?: unknown, message?: string, stderr?: unknown };
@@ -153,6 +108,25 @@ export function codexClientDaemonDrift({ home, run = runProgram, readCodexConfig
   return findings;
 }
 
+/**
+ * THE FEATURE DEFAULTS A `codex features list` PRINTS: `<name>  <stage>  <default>`, the stage being one or two words
+ * (`stable`, `under development`), so the name is the first token and the default the LAST. A line whose last token is
+ * not `true` or `false` is not a feature and is skipped.
+ * @param {string} text @returns {Map<string, boolean>}
+ */
+export function codexFeatureDefaults(text: string): Map<string, boolean> {
+  const defaults = new Map<string, boolean>();
+  for (const line of text.split("\n")) {
+    const tokens = line.trim().split(/\s+/);
+    const value = tokens[tokens.length - 1];
+    const isBooleanSetting = tokens.length >= 2 && /^[A-Za-z0-9_.-]+$/.test(tokens[0]) && (value === "true" || value === "false");
+    if (isBooleanSetting) {
+      defaults.set(tokens[0], value === "true");
+    }
+  }
+  return defaults;
+}
+
 /** The reader of a program's output for `home`: `codex` is tried on the PATH and then in `<home>/.local/bin`, and a program that is not there is `absent`, not a failure. */
 function askerFor(home: string, run: (program: string, args: string[]) => string) {
   return (program: string, args: string[]): { text: string } | { absent: true } | { failure: string } => {
@@ -183,6 +157,32 @@ function readDeclaredFeatures(config: string, readCodexConfig: (path: string) =>
       detail: `\`${config}\` could not be read (${causeOf(cause)}), so which feature defaults it declares is UNKNOWN rather than all of them.` };
   }
   return { declared, configNote, configFinding };
+}
+
+/**
+ * THE FEATURES A CODEX CONFIG DECLARES, read from the `[features]` table: a `name = true|false` key, a dotted `a.b = ...` key, and a
+ * `[features.a]` sub-table's `b = ...` (which is feature `a.b`). A line scan and not a TOML parser, as `codexTrustedProjects` is: a
+ * spelling it does not find reads as undeclared, which is the safe way to be wrong. A key whose value is not a boolean is not a
+ * declaration of a feature.
+ * @param {string} text @returns {Set<string>}
+ */
+export function codexDeclaredFeatures(text: string): Set<string> {
+  const declared = new Set<string>();
+  let prefix: string | null = null;
+  for (const line of text.split("\n")) {
+    const header = /^\s*\[(.*)\]\s*(?:#.*)?$/.exec(line);
+    if (header !== null) {
+      const table = header[1].trim();
+      if (table === "features") prefix = "";
+      else if (table.startsWith("features.")) prefix = `${table.slice("features.".length).replace(/["']/g, "")}.`;
+      else prefix = null;
+      continue;
+    }
+    if (prefix === null) continue;
+    const key = /^\s*(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*=\s*(?:true|false)\s*(?:#.*)?$/.exec(line);
+    if (key !== null) declared.add(`${prefix}${key[1] ?? key[2] ?? key[3]}`);
+  }
+  return declared;
 }
 
 /**

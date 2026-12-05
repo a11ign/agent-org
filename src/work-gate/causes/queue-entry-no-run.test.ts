@@ -37,6 +37,15 @@ const entry = (pull: number, { age = 12, state = "AWAITING_CHECKS", position = 1
 
 type Calls = { readonly entries: number; readonly runs: string[]; readonly dequeued: string[]; armed: string[]; comments: { id: number; text: string }[] };
 
+afterEach(() => forgetActivation());
+
+/** Two gate runs over a memory file that does not parse: the first re-queues nothing, and the second is the one returned. */
+function gateOverGarbledMemory(dir: string) {
+  const harness = queue({ entries: () => [entry(5227)], runs: { [SHA(5227)]: 0 } });
+  gate(dir, harness, { now: T0 });
+  return { harness, garbled: gate(dir, harness, { now: T0 + 5 * MIN }) };
+}
+
 /**
  * The fake code host's merge queue (A11-160: the queue reads and the dequeue are the code host's `rows`, so this test seeds the fake's world and says nothing of GitHub's answers): `runs` maps a sha to a
  * count, or to `"throw"`; `dequeue` is `"ok"` or a refusal; `entries` is a function so a later tick may read another queue. The arming port is a fake that records the re-arm and the comment.
@@ -64,20 +73,11 @@ function queue({ entries, runs = {}, dequeue = "ok", queueRead = "ok", onDequeue
   return { run, port, calls };
 }
 
-afterEach(() => forgetActivation());
-
 /** One tick of the gate's call, with a state directory that persists between ticks of one test. */
 function gate(dir: string, harness: ReturnType<typeof queue>, { now, state = ON }: { now: number; state?: typeof ON }) {
   const said: string[] = [];
   const orders = queueEntryNoRunOrders({ scope: SCOPE, run: harness.run, state, stateDir: dir, now, log: (line) => said.push(line), portFor: () => harness.port });
   return { orders, said };
-}
-
-/** Two gate runs over a memory file that does not parse: the first re-queues nothing, and the second is the one returned. */
-function gateOverGarbledMemory(dir: string) {
-  const harness = queue({ entries: () => [entry(5227)], runs: { [SHA(5227)]: 0 } });
-  gate(dir, harness, { now: T0 });
-  return { harness, garbled: gate(dir, harness, { now: T0 + 5 * MIN }) };
 }
 
 const classesOf = (orders: { subject: string }[]) => orders.map((order) => order.subject);

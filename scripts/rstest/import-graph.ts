@@ -34,28 +34,7 @@ const EXTENSION_TRIES = ["", ".ts", ".tsx", ".mjs", ".js"] as const;
 
 const toRepoPath = (root: string, absolute: string): string => relative(root, absolute).split(sep).join(posix.sep);
 
-/** The paths a relative specifier could mean, in the order Node and the tool's own closure walk try them. */
-function candidatePaths(fromFile: string, specifier: string): string[] {
-  const raw = resolve(dirname(fromFile), specifier);
-  return [...EXTENSION_TRIES.map((extension) => `${raw}${extension}`), join(raw, "index.ts")];
-}
-
 const isFile = (path: string): boolean => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
-
-/** What one relative specifier points at: the first path that exists, or every path it could have meant when none does (the file was deleted or moved). */
-function resolveSpecifier(fromFile: string, specifier: string): string[] {
-  const candidates = candidatePaths(fromFile, specifier);
-  const found = candidates.find(isFile);
-  return found === undefined ? candidates : [found];
-}
-
-/** The repo-relative files `file` imports by a relative specifier, or names in a relative path string literal that resolves to a file. */
-export function readImportsOf(root: string, file: SourceText): string[] {
-  const absolute = join(root, file.path);
-  const imported = [...file.text.matchAll(SPECIFIER)].flatMap((match) => resolveSpecifier(absolute, match[1]));
-  const named = [...file.text.matchAll(RELATIVE_PATH_LITERAL)].map((match) => resolve(dirname(absolute), match[1])).filter(isFile);
-  return [...new Set([...imported, ...named].map((target) => toRepoPath(root, target)))];
-}
 
 /**
  * Read every file in `paths` (repo-relative) with its comments blanked. A path with no file is skipped: `git ls-files` lists a tracked file deleted in the working tree, and its importers are
@@ -86,23 +65,25 @@ export function buildImporterMap(root: string, sources: readonly SourceText[]): 
   return importers;
 }
 
-/** The sources whose text names `path` as a string, other than `path` itself: a test that reads a file by its path covers a change to it. */
-export function sourcesNaming(sources: readonly SourceText[], path: string): string[] {
-  return sources.filter((source) => source.path !== path && source.text.includes(path)).map((source) => source.path);
+/** The repo-relative files `file` imports by a relative specifier, or names in a relative path string literal that resolves to a file. */
+export function readImportsOf(root: string, file: SourceText): string[] {
+  const absolute = join(root, file.path);
+  const imported = [...file.text.matchAll(SPECIFIER)].flatMap((match) => resolveSpecifier(absolute, match[1]));
+  const named = [...file.text.matchAll(RELATIVE_PATH_LITERAL)].map((match) => resolve(dirname(absolute), match[1])).filter(isFile);
+  return [...new Set([...imported, ...named].map((target) => toRepoPath(root, target)))];
 }
 
-/** Walk the importers breadth-first from `seed`, recording for each file reached the chain that reached it. */
-function walkImporters(importers: ImporterMap, seed: string, firstHop: readonly string[], reached: Map<string, Reach>, kind: Reach["kind"]): void {
-  let frontier: Array<{ file: string; via: readonly string[] }> = firstHop.map((file) => ({ file, via: [seed] }));
-  while (frontier.length > 0) {
-    const next: typeof frontier = [];
-    for (const { file, via } of frontier) {
-      if (reached.has(file)) continue;
-      reached.set(file, { changed: seed, via, kind });
-      for (const importer of importers.get(file) ?? []) next.push({ file: importer, via: [file, ...via] });
-    }
-    frontier = next;
-  }
+/** What one relative specifier points at: the first path that exists, or every path it could have meant when none does (the file was deleted or moved). */
+function resolveSpecifier(fromFile: string, specifier: string): string[] {
+  const candidates = candidatePaths(fromFile, specifier);
+  const found = candidates.find(isFile);
+  return found === undefined ? candidates : [found];
+}
+
+/** The paths a relative specifier could mean, in the order Node and the tool's own closure walk try them. */
+function candidatePaths(fromFile: string, specifier: string): string[] {
+  const raw = resolve(dirname(fromFile), specifier);
+  return [...EXTENSION_TRIES.map((extension) => `${raw}${extension}`), join(raw, "index.ts")];
 }
 
 /**
@@ -119,4 +100,23 @@ export function filesReaching(importers: ImporterMap, sources: readonly SourceTe
     else for (const path of naming) reached.set(path, { changed: seed, via: [seed], kind: "names" });
   }
   return reached;
+}
+
+/** Walk the importers breadth-first from `seed`, recording for each file reached the chain that reached it. */
+function walkImporters(importers: ImporterMap, seed: string, firstHop: readonly string[], reached: Map<string, Reach>, kind: Reach["kind"]): void {
+  let frontier: Array<{ file: string; via: readonly string[] }> = firstHop.map((file) => ({ file, via: [seed] }));
+  while (frontier.length > 0) {
+    const next: typeof frontier = [];
+    for (const { file, via } of frontier) {
+      if (reached.has(file)) continue;
+      reached.set(file, { changed: seed, via, kind });
+      for (const importer of importers.get(file) ?? []) next.push({ file: importer, via: [file, ...via] });
+    }
+    frontier = next;
+  }
+}
+
+/** The sources whose text names `path` as a string, other than `path` itself: a test that reads a file by its path covers a change to it. */
+export function sourcesNaming(sources: readonly SourceText[], path: string): string[] {
+  return sources.filter((source) => source.path !== path && source.text.includes(path)).map((source) => source.path);
 }

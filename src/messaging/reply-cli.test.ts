@@ -41,25 +41,10 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 afterEach(() => forgetActivation());
 let nextCase = 0;
 
-/** @param {string} path @param {string} content */
-function writePrivate(path: string, content: string) {
-  mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, content, { mode: PRIVATE_MODE });
-  chmodSync(path, PRIVATE_MODE);
-}
-
-/**
- * A project and a home, as the command finds them: `<root>/.agent-org/project.json` and the secret files under `<home>/.config/agent-org/`.
- * @param {{messaging?: boolean}} [options] `messaging: false` is a project that declares none
- */
-function project({ messaging = true }: { messaging?: boolean; } = {}) {
-  const base = join(scratch, `case-${nextCase += 1}`);
-  const [root, home] = [join(base, "root"), join(base, "home")];
-  const declaration = { tracker: [{ key: "", repo: REPO }], ...(messaging ? { messaging: { provider: "telegram", tokenFile: "~/.config/agent-org/token", chairmanFile: "~/.config/agent-org/chairman.json" } } : {}) };
-  writePrivate(join(root, ".agent-org", "project.json"), JSON.stringify(declaration));
-  writePrivate(join(home, ".config", "agent-org", "token"), `${TOKEN}\n`);
-  writePrivate(join(home, ".config", "agent-org", "chairman.json"), JSON.stringify({ userId: 7, chatId: CHAT_ID }));
-  return { root, home, ledgerPath: defaultLedgerPath(home) };
+/** Row #3542 is closed, and there is no pull request of that number: the pull request read of it is a 404, as GitHub answers for an issue. */
+function closedRowWorld(world: FakeRowsWorld): void {
+  seedWorld(world);
+  world.rows.set(3542, fakeRow(world, 3542, { state: "CLOSED" }));
 }
 
 /** What the fake GitHub holds: row 3071 (open, with comment 5), two rows waiting, pull request 2881 merged and approved, and run 36891064128 concluded in success. */
@@ -68,18 +53,6 @@ function seedWorld(world: FakeRowsWorld): void {
   for (const number of [1, 2]) world.rows.set(number, fakeRow(world, number, { labels: ["ready"] }));
   world.pulls.set(2881, fakeRowPull(2881, { merged: true, mergedAt: "2026-10-02T11:00:00Z", reviewDecision: "APPROVED" }));
   world.reports.messaging.runs.set(36891064128, { status: "completed", conclusion: "success" });
-}
-
-/** Row #3542 is closed, and there is no pull request of that number: the pull request read of it is a 404, as GitHub answers for an issue. */
-function closedRowWorld(world: FakeRowsWorld): void {
-  seedWorld(world);
-  world.rows.set(3542, fakeRow(world, 3542, { state: "CLOSED" }));
-}
-
-/** @param {string[]} argv @returns {Promise<string>} */
-async function fixtureSystemctl(argv: string[]): Promise<string> {
-  assertReadOnlySystemctl(argv);
-  return "ActiveState=active\nLoadState=loaded\n";
 }
 
 /**
@@ -105,6 +78,33 @@ async function run(argv: string[], { messaging = true, env = { GH_CONFIG_DIR: "/
     out: (line) => out.push(line), err: (line) => err.push(line),
   });
   return { code, out: out.join("\n"), err: err.join("\n"), provider, ledger: readLedgerLines(defaultLedgerPath(home)).slice(inbound.length), ledgerPath: defaultLedgerPath(home) };
+}
+
+/** @param {string[]} argv @returns {Promise<string>} */
+async function fixtureSystemctl(argv: string[]): Promise<string> {
+  assertReadOnlySystemctl(argv);
+  return "ActiveState=active\nLoadState=loaded\n";
+}
+
+/** @param {string} path @param {string} content */
+function writePrivate(path: string, content: string) {
+  mkdirSync(join(path, ".."), { recursive: true });
+  writeFileSync(path, content, { mode: PRIVATE_MODE });
+  chmodSync(path, PRIVATE_MODE);
+}
+
+/**
+ * A project and a home, as the command finds them: `<root>/.agent-org/project.json` and the secret files under `<home>/.config/agent-org/`.
+ * @param {{messaging?: boolean}} [options] `messaging: false` is a project that declares none
+ */
+function project({ messaging = true }: { messaging?: boolean; } = {}) {
+  const base = join(scratch, `case-${nextCase += 1}`);
+  const [root, home] = [join(base, "root"), join(base, "home")];
+  const declaration = { tracker: [{ key: "", repo: REPO }], ...(messaging ? { messaging: { provider: "telegram", tokenFile: "~/.config/agent-org/token", chairmanFile: "~/.config/agent-org/chairman.json" } } : {}) };
+  writePrivate(join(root, ".agent-org", "project.json"), JSON.stringify(declaration));
+  writePrivate(join(home, ".config", "agent-org", "token"), `${TOKEN}\n`);
+  writePrivate(join(home, ".config", "agent-org", "chairman.json"), JSON.stringify({ userId: 7, chatId: CHAT_ID }));
+  return { root, home, ledgerPath: defaultLedgerPath(home) };
 }
 
 describe("done-when 2: with a fake provider and fixture readers it sends one message and exits 0", () => {

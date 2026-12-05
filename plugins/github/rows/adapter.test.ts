@@ -17,7 +17,7 @@ const ROW: ItemRef = { tracker: "github", scope: SCOPE, id: 484 };
 /** The board a node says it is an item of, by number: the project's own, never a copy of it. */
 const BOARD = HELPERS.board.number;
 
-// --- stubs ---------------------------------------------------------------------------------------------------------------------------
+// --- stubs
 
 type Calls = string[][];
 
@@ -50,7 +50,7 @@ function issue({ labels = ["ready"], status = "Ready", board = BOARD, state = "O
   } } } };
 }
 
-// --- 1. the adapter: the calls the gate made before -----------------------------------------------------------------------------------
+// --- 1. the adapter: the calls the gate made before
 
 test("#484 adapter: readItem asks ONE graphql call for the issue and returns the port's own vocabulary", () => {
   const { run, calls } = stub([{ when: isItemRead, reply: JSON.stringify(issue({ labels: ["in-progress", "lane:any", "answer:ceo", "out-of-release", "needs-triage"], status: "In progress",
@@ -160,7 +160,7 @@ test("#484 adapter: subscribe delivers a published hint to a matching handler on
   assert.deepEqual(seen, ["state-changed"], "a cancelled handler hears nothing");
 });
 
-// --- the native blockedBy edge (#921): a write the four operations do not hold, so it is `BlockerWriter`, not `TicketPort` -----------
+// --- the native blockedBy edge (#921): a write the four operations do not hold, so it is `BlockerWriter`, not `TicketPort`
 
 /** A blocker in ANOTHER repository from the row: a native edge may cross repositories. */
 const BLOCKER: ItemRef = { tracker: "github", scope: "a11ign/a11ign", id: 7 };

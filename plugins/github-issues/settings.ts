@@ -27,14 +27,6 @@ const isKeychainSource = (value: unknown): value is { keychain: string } => isOb
 /** Whether a value names an absolute file and no Keychain service. */
 const isFileSource = (value: unknown): value is { path: string } => isObject(value) && value.keychain === undefined && typeof value.path === "string" && isAbsolute(value.path);
 
-/** A token's source, from the block's `key` setting. Absent is the Keychain's default service. REFUSES a shape that is neither a service nor an absolute path. */
-export function tokenSource(value: unknown): TokenSource {
-  if (value === undefined) return { keychain: DEFAULT_KEYCHAIN_SERVICE };
-  if (isKeychainSource(value)) return { keychain: value.keychain };
-  if (isFileSource(value)) return { path: value.path };
-  throw new Error(`${FIELD}.token must be { "keychain": "<service>" } or { "path": "/abs/file" }, not ${JSON.stringify(value)}`);
-}
-
 /** The block's settings, read. REFUSES, by name, a repository that is not `owner/name` and a prefix that is not letters and digits starting with a letter. */
 export function issuesSettings(settings: PluginSettings): IssuesSettings {
   const repository = REPOSITORY.exec(typeof settings.repo === "string" ? settings.repo : "");
@@ -42,6 +34,14 @@ export function issuesSettings(settings: PluginSettings): IssuesSettings {
   const prefix = settings.prefix ?? DEFAULT_PREFIX;
   if (typeof prefix !== "string" || !PREFIX.test(prefix)) throw new Error(`${FIELD}.prefix must be letters and digits starting with a letter, such as "GH", not ${JSON.stringify(settings.prefix)}`);
   return { owner: repository[1], repo: repository[2], prefix: prefix.toUpperCase(), token: tokenSource(settings.token) };
+}
+
+/** A token's source, from the block's `key` setting. Absent is the Keychain's default service. REFUSES a shape that is neither a service nor an absolute path. */
+export function tokenSource(value: unknown): TokenSource {
+  if (value === undefined) return { keychain: DEFAULT_KEYCHAIN_SERVICE };
+  if (isKeychainSource(value)) return { keychain: value.keychain };
+  if (isFileSource(value)) return { path: value.path };
+  throw new Error(`${FIELD}.token must be { "keychain": "<service>" } or { "path": "/abs/file" }, not ${JSON.stringify(value)}`);
 }
 
 /** Where a source lives, in words: `Keychain service agent-org-github-issues`, or the file's path. */

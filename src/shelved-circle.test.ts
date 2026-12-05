@@ -49,6 +49,8 @@ type Pr = import("./org-health/board-truth-and-access-readings.ts").CirclePr;
 type Rows = import("./org-health/board-truth-and-access-readings.ts").CircleRow[];
 const lab39 = (more: Partial<Pr> = {}): Pr => ({ number: 39, repo: LAB, labels: ["hold:ceo"], body: "Closes: none -- first slice\n\nWaiting-for: closed #4372\n", ...more });
 
+const circlesOf = (prs: Pr[], rows: Rows = [], shelved = shelvedBy(4372, prs)) =>
+  shelvedCircles({ shelved, prs, rows, trackerRepo: TRACKER });
 /** B4's own refusal for row `number` against `prs`, exactly as the gate would shelve it: the PR's `closes` and `held` as `comparablePrFiles` reads them. */
 function shelvedBy(number: number, prs: Pr[], blockedBy: Record<number, number[]> = {}): Map<number, string> {
   const others = prs.map((pr) => ({ number: pr.number, repo: pr.repo as string, repoKey: "lab", files: ["tests/a.test.ts"], changedFiles: 1,
@@ -56,8 +58,6 @@ function shelvedBy(number: number, prs: Pr[], blockedBy: Record<number, number[]
   const { reason } = fileOverlapReason(REGION, others, { rowNumber: number, blockersOf: (row) => blockedBy[row] ?? [] });
   return reason === null ? new Map() : new Map([[number, reason]]);
 }
-const circlesOf = (prs: Pr[], rows: Rows = [], shelved = shelvedBy(4372, prs)) =>
-  shelvedCircles({ shelved, prs, rows, trackerRepo: TRACKER });
 
 let nonEmpty = 0;
 const counted = <T>(list: T[]): T[] => { if (list.length > 0) nonEmpty += 1; return list; };
@@ -126,7 +126,7 @@ test("the reading: a refused read is unknown, an empty list is clear, a circle i
   assert.match(orders[0].prompt, /QUALIFIED/);
 });
 
-// --- the tick: the gate's own shelving list, read by `orgHealthNow` against the 2026-10-09 shape, and no call of its own ------------------
+// --- the tick: the gate's own shelving list, read by `orgHealthNow` against the 2026-10-09 shape, and no call of its own
 
 const NOW = Date.parse("2026-10-09T07:00:00Z");
 const ROW_4372 = { number: 4372, labels: [{ name: "ready" }], blockedBy: { nodes: [] }, body: "## Region\n```\nlab:tests/a.test.ts\n```\n## Acceptance\nrun it\n## Open-check\ndone\n" };

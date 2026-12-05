@@ -33,6 +33,20 @@ const OTHER_ROW = "agent/a-branch-of-another-row-agent-org-999";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
 
+type Repository = ReturnType<typeof repository>;
+
+/** A local branch one commit ahead of origin/main, pushed to origin when `push` says so; the checkout is left on main. */
+function seedBranch(fx: ReturnType<typeof repository>, name: string, { push }: { push: boolean }): string {
+  git(fx.checkout, "checkout", "--quiet", "-b", name);
+  writeFileSync(resolve(fx.checkout, "work.txt"), `work on ${name}\n`);
+  git(fx.checkout, "add", "work.txt");
+  git(fx.checkout, "commit", "--quiet", "-m", `work on ${name}`);
+  const tip = git(fx.checkout, "rev-parse", "HEAD").trim();
+  if (push) git(fx.checkout, "push", "--quiet", "origin", name);
+  git(fx.checkout, "checkout", "--quiet", "main");
+  return tip;
+}
+
 /** A checkout with a bare origin holding `main`, and a tree path beside it that the claim may create. */
 function repository() {
   const dir = mkdtempSync(resolve(tmpdir(), "row-claim-existing-"));
@@ -48,18 +62,18 @@ function repository() {
   return { dir, checkout, tree: resolve(dir, "wt-1285") };
 }
 
-type Repository = ReturnType<typeof repository>;
+afterEach(() => forgetActivation());
 
-/** A local branch one commit ahead of origin/main, pushed to origin when `push` says so; the checkout is left on main. */
-function seedBranch(fx: ReturnType<typeof repository>, name: string, { push }: { push: boolean }): string {
-  git(fx.checkout, "checkout", "--quiet", "-b", name);
-  writeFileSync(resolve(fx.checkout, "work.txt"), `work on ${name}\n`);
-  git(fx.checkout, "add", "work.txt");
-  git(fx.checkout, "commit", "--quiet", "-m", `work on ${name}`);
-  const tip = git(fx.checkout, "rev-parse", "HEAD").trim();
-  if (push) git(fx.checkout, "push", "--quiet", "origin", name);
-  git(fx.checkout, "checkout", "--quiet", "main");
-  return tip;
+/** Claims row 1285 in `fx`'s checkout on `branch`; `order` records each call that would write. */
+function claimIn(fx: ReturnType<typeof repository>, { branch, records, order = [] as string[], lose = false }: { branch: string; records: string[]; order?: string[]; lose?: boolean }) {
+  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
+    order.push("claim");
+    return lose ? { claimed: false, reason: "another session took the row" } : { claimed: true, statusMoved: true, seen: deps.worktree };
+  }) as never;
+  return claimWithWorktree(ROW, SESSION, {
+    branch, worktree: fx.tree, clone: fx.checkout, claim, run: runWith(records),
+    exists: () => false, stamp: () => {}, exec: () => "",
+  });
 }
 
 /**
@@ -77,20 +91,6 @@ function runWith(records: string[]) {
     if (cmd === "gh") throw new Error("a claim reached `gh` through its run: GitHub is the code host's");
     return execFileSync(cmd, args, { encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
   };
-}
-
-afterEach(() => forgetActivation());
-
-/** Claims row 1285 in `fx`'s checkout on `branch`; `order` records each call that would write. */
-function claimIn(fx: ReturnType<typeof repository>, { branch, records, order = [] as string[], lose = false }: { branch: string; records: string[]; order?: string[]; lose?: boolean }) {
-  const claim = ((_n: number, _s: string, deps: { worktree?: string }) => {
-    order.push("claim");
-    return lose ? { claimed: false, reason: "another session took the row" } : { claimed: true, statusMoved: true, seen: deps.worktree };
-  }) as never;
-  return claimWithWorktree(ROW, SESSION, {
-    branch, worktree: fx.tree, clone: fx.checkout, claim, run: runWith(records),
-    exists: () => false, stamp: () => {}, exec: () => "",
-  });
 }
 
 const claimedRecord = (branch: string) => claimRecordComment({ session: "worker-agent-org-1285", branch, worktree: "../wt-1285" });

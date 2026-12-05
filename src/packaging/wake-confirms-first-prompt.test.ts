@@ -35,6 +35,25 @@ type Pane = {
   ready?: boolean;
 };
 
+const noWait = () => {};
+const spawnInto = (p: ReturnType<typeof pane>, extra = {}) => {
+  const c = claimer();
+  const record: string[] = [];
+  const got = deliver([ORDER], BUSY, ROSTER,
+    { run: p.run, sleep: noWait, claimer: c, record: (key: string) => { record.push(key); }, ...extra });
+  return { got, record, released: c.released };
+};
+
+/** A claimer that records what is released; `claim` answers as a row claimed for the role. */
+function claimer() {
+  const released: string[] = [];
+  return {
+    released,
+    claim: () => CLAIMED,
+    release: (_claimed: unknown, role: string) => { released.push(role); return " -- the claim on #3546 was released"; },
+  };
+}
+
 /** A `herdr` that is one pane: it records every call and answers `agent get` from the state the calls leave it in. */
 function pane({ promptStartsTurn, enterStartsTurn = false, ready = true }: Pane) {
   const calls: string[][] = [];
@@ -55,25 +74,6 @@ function pane({ promptStartsTurn, enterStartsTurn = false, ready = true }: Pane)
   const said = (verb: string) => calls.map((c) => c.slice(2).join(" ")).filter((s) => s.startsWith(verb));
   return { run, said };
 }
-
-/** A claimer that records what is released; `claim` answers as a row claimed for the role. */
-function claimer() {
-  const released: string[] = [];
-  return {
-    released,
-    claim: () => CLAIMED,
-    release: (_claimed: unknown, role: string) => { released.push(role); return " -- the claim on #3546 was released"; },
-  };
-}
-
-const noWait = () => {};
-const spawnInto = (p: ReturnType<typeof pane>, extra = {}) => {
-  const c = claimer();
-  const record: string[] = [];
-  const got = deliver([ORDER], BUSY, ROSTER,
-    { run: p.run, sleep: noWait, claimer: c, record: (key: string) => { record.push(key); }, ...extra });
-  return { got, record, released: c.released };
-};
 
 test("(a) the prompt is typed and the agent stays idle: ONE Enter, then UNDELIVERED -- never STARTED, never recorded", () => {
   const p = pane({ promptStartsTurn: false });
@@ -130,7 +130,7 @@ test("the bounds are the ones the row names: 30 s to be ready, 30 s to start a t
     `the gate waited ${total} ms in all, not unbounded and not short`);
 });
 
-// --- a refusal is never reported as delivery -----------------------------------------------------------------------
+// --- a refusal is never reported as delivery
 
 const STANDING = [{ label: "product-manager", status: "idle" }];
 const TO_PM = { session: "product-manager", causeKey: "product-manager/answer-owed/row-1", prompt: "p" };

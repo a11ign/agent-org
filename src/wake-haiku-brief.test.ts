@@ -40,19 +40,6 @@ after(() => {
   rmdirSync(DIR);
 });
 
-/** Runs `body` with `$AGENT_ORG_HOST` naming a host file that says `declaration` (a string is written as is, `undefined` is a path with no file). */
-function withHost<T>(declaration: unknown, body: () => T): T {
-  const previous = process.env[HOST_CONFIG_ENV];
-  const path = declaration === undefined ? ABSENT_FILE : HOST_FILE;
-  if (declaration !== undefined) writeFileSync(path, typeof declaration === "string" ? declaration : JSON.stringify(declaration));
-  process.env[HOST_CONFIG_ENV] = path;
-  try {
-    return body();
-  } finally {
-    if (previous === undefined) delete process.env[HOST_CONFIG_ENV];
-    else process.env[HOST_CONFIG_ENV] = previous;
-  }
-}
 const flagOn = { ...HOST, workers: { haikuBrief: true } };
 const flagOff = { ...HOST, workers: { haikuBrief: false } };
 const carriesText = (text: string) => PUBLISHED.every((paragraph) => text.includes(paragraph));
@@ -141,7 +128,7 @@ test("the text is the page's: the three published strings hash to the digest rea
   assert.match(VERIFY_TEXT, /^When you change code that can be run, built, or type-checked, run a real check/);
 });
 
-// ---- the call site: `deliver` -> `promptTarget` is what hands `addressed` the model the seat was STARTED on -----------------------------------------------------------------
+// ---- the call site: `deliver` -> `promptTarget` is what hands `addressed` the model the seat was STARTED on
 
 const ROW_ORDER = {
   session: "engineers", cause: "ready-row-unclaimed", causeKey: "engineers/ready-row-unclaimed/2131",
@@ -164,6 +151,19 @@ function firstOrder(tier: TierProfile | null, declaration: unknown) {
   const prompts = calls.filter((args) => args.slice(2, 4).join(" ") === "agent prompt");
   assert.equal(prompts.length, 1, `the started seat is prompted once (sent: ${JSON.stringify(got.sent)}, refused: ${JSON.stringify(got.refused)})`);
   return { sent: got.sent, text: prompts[0][5] };
+}
+/** Runs `body` with `$AGENT_ORG_HOST` naming a host file that says `declaration` (a string is written as is, `undefined` is a path with no file). */
+function withHost<T>(declaration: unknown, body: () => T): T {
+  const previous = process.env[HOST_CONFIG_ENV];
+  const path = declaration === undefined ? ABSENT_FILE : HOST_FILE;
+  if (declaration !== undefined) writeFileSync(path, typeof declaration === "string" ? declaration : JSON.stringify(declaration));
+  process.env[HOST_CONFIG_ENV] = path;
+  try {
+    return body();
+  } finally {
+    if (previous === undefined) delete process.env[HOST_CONFIG_ENV];
+    else process.env[HOST_CONFIG_ENV] = previous;
+  }
 }
 
 test("deliver: a STARTED Haiku seat's first order carries the text with the flag on, and the same tick's Sonnet start does not", () => {

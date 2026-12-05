@@ -37,11 +37,6 @@ const UNKNOWN_COMMAND_EXIT = 2;
 const NODE_DIR = fileURLToPath(new URL(".", `file://${process.execPath}`));
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-org-launcher-")));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -55,16 +50,10 @@ function stubTool(name: string): string {
     + `process.exit(name === "unknown-command" ? ${UNKNOWN_COMMAND_EXIT} : 0);\n`);
   return tool;
 }
-
-/** The fixture host, with a scratch `binDir` and, when given, a `tool`: everything else the install reads is injected below. */
-function hostWith(binDir: string, tool?: string) {
-  // A scratch home: the launcher runs `<agent-org home>/tool/current` when the machine has one (A11-285), and a test must not find the machine's own.
-  return { ...homeHostConfig(), home: scratch(), binDir, ...(tool === undefined ? {} : { tool }) };
-}
-
-function where(binDir: string, tool?: string) {
-  const root = scratch();
-  return { host: hostWith(binDir, tool), env: {}, scriptDir: binDir, workersDir: join(root, "workers"), leadsDir: join(root, "leads"), out: () => {} };
+function scratch(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "agent-org-launcher-")));
+  scratchDirs.push(dir);
+  return dir;
 }
 
 function installInto(tool: string): { binDir: string, launcher: string, deps: ReturnType<typeof where> } {
@@ -72,6 +61,17 @@ function installInto(tool: string): { binDir: string, launcher: string, deps: Re
   const deps = where(binDir, tool);
   hostIdentityInstall(deps as never);
   return { binDir, launcher: join(binDir, "agent-org"), deps };
+}
+
+function where(binDir: string, tool?: string) {
+  const root = scratch();
+  return { host: hostWith(binDir, tool), env: {}, scriptDir: binDir, workersDir: join(root, "workers"), leadsDir: join(root, "leads"), out: () => {} };
+}
+
+/** The fixture host, with a scratch `binDir` and, when given, a `tool`: everything else the install reads is injected below. */
+function hostWith(binDir: string, tool?: string) {
+  // A scratch home: the launcher runs `<agent-org home>/tool/current` when the machine has one (A11-285), and a test must not find the machine's own.
+  return { ...homeHostConfig(), home: scratch(), binDir, ...(tool === undefined ? {} : { tool }) };
 }
 
 /** What the launcher printed and exited with, run from a directory that is no repository and with no `AGENT_ORG_HOST`. */
@@ -82,7 +82,7 @@ function runFromElsewhere(launcher: string, args: string[]) {
   return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
 }
 
-// --- 1. the install writes the rendered launcher ---------------------------------------------------------------------
+// --- 1. the install writes the rendered launcher
 
 test("1. `host:install` writes an executable agent-org into binDir whose bytes are the rendered shipped launcher", () => {
   const tool = stubTool("tool-a");
@@ -101,7 +101,7 @@ test("1. the positive control: the owned list HAS the launcher for a host with a
   assert.ok(without.includes("gh"), "and the list is the same list otherwise: the control reads the gh wrapper in both");
 });
 
-// --- 2. it runs THE host's tool, with arguments and exit code ---------------------------------------------------------
+// --- 2. it runs THE host's tool, with arguments and exit code
 
 test("2. the launcher, RUN from a scratch directory, executes the tool the host names and passes arguments and the exit code through", () => {
   const tool = stubTool("tool-a");
@@ -119,7 +119,7 @@ test("2. the control: a launcher that execs a DIFFERENT checkout's bin.ts is tol
   assert.notEqual(ranTool(ofB), "tool-a", "the launcher of B does not satisfy the question 'does it run A'");
 });
 
-// --- 3. host:check reports it ----------------------------------------------------------------------------------------
+// --- 3. host:check reports it
 
 /** `host:check`'s own drift, with systemd stubbed and the fixture project's shipped directory, narrowed to the launcher's path. */
 function launcherFindings(deps: ReturnType<typeof where>, launcher: string) {
@@ -138,7 +138,7 @@ test("3. an absent launcher is NOT INSTALLED, an edited one DIVERGED, an install
   assert.deepEqual(hostIdentityDrift(deps as never).filter((d: { unit: string }) => d.unit === launcher).length, 1, "and the identity drift alone names it too");
 });
 
-// --- 4. from a linked worktree, the same project as the project's own bin ---------------------------------------------
+// --- 4. from a linked worktree, the same project as the project's own bin
 
 /**
  * A preload for every node process of the command: it records which project the tool resolved (or that it refused) and ends the process BEFORE the
@@ -156,8 +156,15 @@ if (!program.endsWith("bin.ts")) {
 }
 `;
 
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", env: sandboxGitEnv() });
+/** What the command resolved when run from the linked worktree, one line per node process that got as far as asking; `env` is added to a clean one. */
+function resolvedRoot(project: ReturnType<typeof projectWithLinkedWorktree>, argv: string[], env: Record<string, string> = {}): string {
+  const out = join(scratch(), "probe.out");
+  const clean = { ...sandboxGitEnv(), PATH: `${NODE_DIR}:/usr/bin:/bin`, NODE_OPTIONS: `--import ${project.probe}`, PROBE_OUT: out } as NodeJS.ProcessEnv;
+  delete clean[HOST_VARIABLE];
+  Object.assign(clean, env);
+  const [command, ...args] = argv;
+  spawnSync(command, args, { cwd: project.linked, env: clean, encoding: "utf8" });
+  return existsSync(out) ? readFileSync(out, "utf8").trim() : "(the command never asked)";
 }
 
 /** A project (its main checkout and a LINKED worktree of it) with the tool installed in its own `node_modules`, as a project's `pnpm run` finds it. */
@@ -191,15 +198,8 @@ function projectWithLinkedWorktree() {
   return { root, main, linked, standalone, hostFile, probe, ownBin: join(installed, "src/bin.ts") };
 }
 
-/** What the command resolved when run from the linked worktree, one line per node process that got as far as asking; `env` is added to a clean one. */
-function resolvedRoot(project: ReturnType<typeof projectWithLinkedWorktree>, argv: string[], env: Record<string, string> = {}): string {
-  const out = join(scratch(), "probe.out");
-  const clean = { ...sandboxGitEnv(), PATH: `${NODE_DIR}:/usr/bin:/bin`, NODE_OPTIONS: `--import ${project.probe}`, PROBE_OUT: out } as NodeJS.ProcessEnv;
-  delete clean[HOST_VARIABLE];
-  Object.assign(clean, env);
-  const [command, ...args] = argv;
-  spawnSync(command, args, { cwd: project.linked, env: clean, encoding: "utf8" });
-  return existsSync(out) ? readFileSync(out, "utf8").trim() : "(the command never asked)";
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", env: sandboxGitEnv() });
 }
 
 /**

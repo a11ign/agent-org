@@ -22,24 +22,6 @@ const reasonOf = (err: unknown): string => {
 /** `readClosedAnswerRows`'s last refusal as a line (`issue list: boom`: the `gh` call, then why), `null` when the last read answered. Written by that read, read by `closedAnswerRows`. */
 let closedRowsRefusal: string | null = null;
 
-/** Records the reason and answers the `null` the read returns. */
-function refusedClosedRows(verb: string, reason: string): null {
-  closedRowsRefusal = `${verb}: ${reason}`;
-  return null;
-}
-
-/**
- * #5050: THE CLOSED ISSUES (or the closed and merged pull requests) CARRYING ANY OF THE ANSWER LABELS, as ONE aliased GraphQL read -- `repository { a0: issues(labels:["answer:x"],
- * states:CLOSED) ... }`, a connection, where `issue list --search 'label:"answer:x","answer:y"'` was a SEARCH. A search's `label:a,b` is OR and a connection's `labels:[a,b]` is AND,
- * hence one alias per label and a row carrying two of them read twice and kept once.
- *
- * @returns the rows in the shape `gh` gave (`labels` an array); `null` when the answer is not whole (`errors` beside `data` is refused too, as for the reads beside it); a throw
- * is the caller's `catch`, which names the refused call
- */
-function closedRowsCarrying(names: string[], { kind, run }: { kind: "issues" | "pullRequests"; run: (args: string[]) => string; }): any[] | null {
-  return codeHostRows().closedRowsCarryingLabels({ names, kind, run });
-}
-
 /**
  * #2202: THE CLOSED ROWS THAT STILL OWE AN ANSWER -- the half of `answer-owed` that `readOpenRows` cannot see.
  *
@@ -110,6 +92,24 @@ export function readClosedAnswerRows(run: (args: string[]) => string = defaultRu
   } catch (err) {
     return refusedClosedRows(asking, reasonOf(err));
   }
+}
+
+/**
+ * #5050: THE CLOSED ISSUES (or the closed and merged pull requests) CARRYING ANY OF THE ANSWER LABELS, as ONE aliased GraphQL read -- `repository { a0: issues(labels:["answer:x"],
+ * states:CLOSED) ... }`, a connection, where `issue list --search 'label:"answer:x","answer:y"'` was a SEARCH. A search's `label:a,b` is OR and a connection's `labels:[a,b]` is AND,
+ * hence one alias per label and a row carrying two of them read twice and kept once.
+ *
+ * @returns the rows in the shape `gh` gave (`labels` an array); `null` when the answer is not whole (`errors` beside `data` is refused too, as for the reads beside it); a throw
+ * is the caller's `catch`, which names the refused call
+ */
+function closedRowsCarrying(names: string[], { kind, run }: { kind: "issues" | "pullRequests"; run: (args: string[]) => string; }): any[] | null {
+  return codeHostRows().closedRowsCarryingLabels({ names, kind, run });
+}
+
+/** Records the reason and answers the `null` the read returns. */
+function refusedClosedRows(verb: string, reason: string): null {
+  closedRowsRefusal = `${verb}: ${reason}`;
+  return null;
 }
 
 /**
@@ -205,27 +205,6 @@ export function liveWorkspaceLabels(): string[] | null {
   }
 }
 
-/** @returns `""` for a file that is not there; THROWS otherwise */
-function evidenceText(path: string, read: typeof readFileSync): string {
-  try {
-    return String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return "";
-    throw err;
-  }
-}
-
-/** @returns an unparseable line is skipped: it cannot establish an ending */
-function evidenceLines(path: string, read: typeof readFileSync): any[] {
-  return evidenceText(path, read).split("\n").filter((l) => l.trim() !== "").flatMap((line) => {
-    try {
-      return [JSON.parse(line)];
-    } catch {
-      return [];
-    }
-  });
-}
-
 /**
  * WHICH LABELS A TEARDOWN RECORDED AS ENDED, and when (ms) -- the same reading as `wake.ts`'s `endedSessions`, which this
  * file cannot import (it imports this one). Two ledgers name an ending (`spare-cycles`, one line per engineer instance
@@ -251,6 +230,27 @@ export function endedSessionLabels({ dir = REVIEWER_STATE_DIR, read = readFileSy
   return ended;
 }
 
+/** @returns `""` for a file that is not there; THROWS otherwise */
+function evidenceText(path: string, read: typeof readFileSync): string {
+  try {
+    return String(read(path, "utf8"));
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return "";
+    throw err;
+  }
+}
+
+/** @returns an unparseable line is skipped: it cannot establish an ending */
+function evidenceLines(path: string, read: typeof readFileSync): any[] {
+  return evidenceText(path, read).split("\n").filter((l) => l.trim() !== "").flatMap((line) => {
+    try {
+      return [JSON.parse(line)];
+    } catch {
+      return [];
+    }
+  });
+}
+
 /** The rows that owe someone an answer. */
 export function withAnswerLabel(rows: any[]) {
   return (rows ?? []).filter((r) => labelsOf(r).some((n: string) => n.startsWith(ANSWER_PREFIX)));
@@ -265,46 +265,6 @@ export function withAnswerLabel(rows: any[]) {
  */
 export function rowsOwingAnswers({ openRows, openPrs, closedRows }: { openRows: any[]; openPrs: any[]; closedRows: any[]; }) {
   return [...withAnswerLabel(openRows), ...withAnswerLabel(openPrs), ...closedRows];
-}
-
-/**
- * `blocked` ROWS THAT NAME NOTHING A MACHINE CAN CHECK -- the root cause, not the pile.
- *
- * THE THREE WHYS, run 2026-09-20 when the chairman asked why nobody was working:
- *
- *   1. The engineer pool had ZERO claimable rows -- 1 of 38 was free and it was lane-owned.
- *   2. The whole remaining supply was ELEVEN rows labelled `blocked`, untouched since 19 Sep.
- *   3. Nothing re-examines them: `blocked` is in `NOT_STARTABLE` and filtered out AT READ TIME, so no
- *      cause can see one; and the nightly prose check caught 1 of the 11 (#72, whose body happens to
- *      say "Blocked on npmjs"). TEN WERE INVISIBLE TO EVERY CHECK IN THE SYSTEM.
- *
- * AND THE FOURTH WHY, which is where the fix belongs: #1780 added `blockedBy` and `Not-before:` as
- * PREFERRED alternatives and left `blocked` legal, unexaminable and unmigrated. So the pile both
- * persisted AND regenerated. A cause that drained today's eleven would fix the symptom; this one fires
- * on the PROPERTY -- a `blocked` label naming nothing -- so it also catches every new one.
- *
- * `blocked` IS NOT BANNED, and should not be: a wait neither mechanism can express is real (#1520 waits
- * on a hosted-runner behaviour, not a row or a date). What is refused is a `blocked` that says nothing
- * at all, because a claim nobody can evaluate is one only a human re-reading the row can ever lift --
- * which is exactly how these eleven got to be a day stale with the queue empty behind them.
- */
-export function blockedWithoutReferent(rows: any[], today: string = todayIso()) {
-  return (rows ?? []).filter((r) => labelsOf(r).includes(BLOCKED_LABEL)
-    && waitingOn(r, today) === null
-    // `needs:chairman` IS A REFERENT, AND OMITTING IT MADE THIS CAUSE LOOP.
-    //
-    // It names a person, it is machine-readable, `chairman-blocked` already routes it, and removing it
-    // is the act of clearing -- every property `blockedBy` and `Not-before:` have. It existed before
-    // this cause did, and the prompt's three options were therefore the wrong three.
-    //
-    // MEASURED 2026-09-20 on #72 ("configure npm trusted publishing, then revoke the token"), which
-    // waits on an npm org-owner logging into npmjs.com -- a chairman action. `product-manager` read the
-    // three options, correctly found that neither `--add-blocked-by` nor `Not-before:` fits, took the
-    // third (name in one line what would clear it) and wrote a complete, accurate comment. The row then
-    // still carried `blocked` and still named nothing checkable, SO THE CAUSE FIRED AGAIN -- and would
-    // have forever. It cost one turn rather than one every two hours only because `product-manager`
-    // recognised its own prior comment and declined to re-post.
-    && !labelsOf(r).includes(CHAIRMAN_LABEL));
 }
 
 /**
@@ -353,46 +313,43 @@ export function blockedReferentOrders(rows: any[], readyRows: any[], today: stri
 }
 
 /**
- * PURE. Who owes an answer on which rows -- `{ session: rows }`, oldest row first within each session.
+ * `blocked` ROWS THAT NAME NOTHING A MACHINE CAN CHECK -- the root cause, not the pile.
+ *
+ * THE THREE WHYS, run 2026-09-20 when the chairman asked why nobody was working:
+ *
+ *   1. The engineer pool had ZERO claimable rows -- 1 of 38 was free and it was lane-owned.
+ *   2. The whole remaining supply was ELEVEN rows labelled `blocked`, untouched since 19 Sep.
+ *   3. Nothing re-examines them: `blocked` is in `NOT_STARTABLE` and filtered out AT READ TIME, so no
+ *      cause can see one; and the nightly prose check caught 1 of the 11 (#72, whose body happens to
+ *      say "Blocked on npmjs"). TEN WERE INVISIBLE TO EVERY CHECK IN THE SYSTEM.
+ *
+ * AND THE FOURTH WHY, which is where the fix belongs: #1780 added `blockedBy` and `Not-before:` as
+ * PREFERRED alternatives and left `blocked` legal, unexaminable and unmigrated. So the pile both
+ * persisted AND regenerated. A cause that drained today's eleven would fix the symptom; this one fires
+ * on the PROPERTY -- a `blocked` label naming nothing -- so it also catches every new one.
+ *
+ * `blocked` IS NOT BANNED, and should not be: a wait neither mechanism can express is real (#1520 waits
+ * on a hosted-runner behaviour, not a row or a date). What is refused is a `blocked` that says nothing
+ * at all, because a claim nobody can evaluate is one only a human re-reading the row can ever lift --
+ * which is exactly how these eleven got to be a day stale with the queue empty behind them.
  */
-export function answersOwed(rows: any[]): Map<string, any[]> {
-  const owed: Map<string, any[]> = new Map();
-  for (const row of rows ?? []) {
-    for (const name of labelsOf(row)) {
-      if (!name.startsWith(ANSWER_PREFIX)) continue;
-      const session = name.slice(ANSWER_PREFIX.length).trim();
-      // AN EMPTY SESSION NAME IS NOT A SESSION. A bare `answer:` would otherwise wake a session called
-      // "", which herdr reports as unknown and `wake` then counts as an order with nowhere to go.
-      if (!session) continue;
-      owed.set(session, [...(owed.get(session) ?? []), row]);
-    }
-  }
-  return owed;
-}
-
-/**
- * Whether `row` is a pull request as `readPrs` returns one. `gh issue list` never returns `isDraft` or
- * `headRefOid` and `gh pr list --json` always does, so the shape says which list it came from without a
- * tag every caller would have to remember to set. A PR from `readPrs` carries no `state` either -- it reads
- * as open, which is what `--state open` made it.
- */
-function isPullRequest(row: any) {
-  return typeof row?.isDraft === "boolean" || typeof row?.headRefOid === "string";
-}
-
-/**
- * The sentence that says the subject is no longer open, or "" when it is. A MERGED pull request is its own case (#2641):
- * `state` is `MERGED`, not `CLOSED`, and "a merge closed it" would be the wrong verb for one that was never closed.
- *  @param subject `"row"` or `"pull request"`
- */
-function closedNote(row: any, subject: string) {
-  if (row.state === "MERGED") {
-    return `THE ${subject.toUpperCase()} IS MERGED: it merged while your answer was still owed, and merging did not answer `
-      + "it (#2641). A merged pull request still takes a comment, so answer there.\n";
-  }
-  if (row.state !== "CLOSED") return "";
-  return `THE ${subject.toUpperCase()} IS CLOSED: ${subject === "row" ? "a merge closed it" : "it was closed"} while your answer `
-    + `was still owed, and closing did not answer it (#2202). A closed ${subject} takes a comment, so answer there.\n`;
+export function blockedWithoutReferent(rows: any[], today: string = todayIso()) {
+  return (rows ?? []).filter((r) => labelsOf(r).includes(BLOCKED_LABEL)
+    && waitingOn(r, today) === null
+    // `needs:chairman` IS A REFERENT, AND OMITTING IT MADE THIS CAUSE LOOP.
+    //
+    // It names a person, it is machine-readable, `chairman-blocked` already routes it, and removing it
+    // is the act of clearing -- every property `blockedBy` and `Not-before:` have. It existed before
+    // this cause did, and the prompt's three options were therefore the wrong three.
+    //
+    // MEASURED 2026-09-20 on #72 ("configure npm trusted publishing, then revoke the token"), which
+    // waits on an npm org-owner logging into npmjs.com -- a chairman action. `product-manager` read the
+    // three options, correctly found that neither `--add-blocked-by` nor `Not-before:` fits, took the
+    // third (name in one line what would clear it) and wrote a complete, accurate comment. The row then
+    // still carried `blocked` and still named nothing checkable, SO THE CAUSE FIRED AGAIN -- and would
+    // have forever. It cost one turn rather than one every two hours only because `product-manager`
+    // recognised its own prior comment and declined to re-post.
+    && !labelsOf(r).includes(CHAIRMAN_LABEL));
 }
 
 /**
@@ -448,104 +405,49 @@ export function answerOrders(rows: any[]) {
 }
 
 /**
- * This row/PR's own `labeled`, `unlabeled` and `commented` timeline events, projected to the fields
- * `bareAnswerLabel` and `answersGiven` read -- never the whole payload, which on a long-lived row carries
- * every review, commit and cross-reference too. `actor` is the account that wrote the event and `id` is a
- * comment's own id (#3632).
- *
- * `null` ON A REFUSED READ, NEVER `[]`: an empty timeline would read every outstanding `answer:` label on
- * it as bare, which is the false-positive direction a refused read must not produce (`readCommitShas`'s
- * own rule, applied here).
+ * The sentence that says the subject is no longer open, or "" when it is. A MERGED pull request is its own case (#2641):
+ * `state` is `MERGED`, not `CLOSED`, and "a merge closed it" would be the wrong verb for one that was never closed.
+ *  @param subject `"row"` or `"pull request"`
  */
-export function readRowTimeline(number: number, run: (args: string[]) => string = defaultRun): { event: string; label?: { name: string; }; actor?: string; id?: number; created_at: string; }[] | null {
-  try {
-    return codeHostRows().rowTimelineOf({ repo: repoNow(), number, run });
-  } catch {
-    return null;
+function closedNote(row: any, subject: string) {
+  if (row.state === "MERGED") {
+    return `THE ${subject.toUpperCase()} IS MERGED: it merged while your answer was still owed, and merging did not answer `
+      + "it (#2641). A merged pull request still takes a comment, so answer there.\n";
   }
+  if (row.state !== "CLOSED") return "";
+  return `THE ${subject.toUpperCase()} IS CLOSED: ${subject === "row" ? "a merge closed it" : "it was closed"} while your answer `
+    + `was still owed, and closing did not answer it (#2202). A closed ${subject} takes a comment, so answer there.\n`;
 }
 
 /**
- * One order: wake `holder` because `owed`'s `answer:` label has nothing said on `row` since `labelledAt`.
+ * Whether `row` is a pull request as `readPrs` returns one. `gh issue list` never returns `isDraft` or
+ * `headRefOid` and `gh pr list --json` always does, so the shape says which list it came from without a
+ * tag every caller would have to remember to set. A PR from `readPrs` carries no `state` either -- it reads
+ * as open, which is what `--state open` made it.
  */
-function bareAnswerLabelOrder(row: any, holder: string, owed: string, labelledAt: string) {
-  const subject = isPullRequest(row) ? "pull request" : "row";
-  return {
-    session: holder,
-    cause: "answer-label-unexplained",
-    subject: `row-${subjectRef(row.repoKey, row.number)}`,
-    discriminator: `${owed}/${labelledAt}`,
-    prompt: `${subjectMention(row)} carries \`${ANSWER_PREFIX}${owed}\`, applied at ${labelledAt}, with `
-      + `NOTHING posted on this ${subject} since -- so ${owed} cannot tell a real question from a label `
-      + "applied out of habit or by mistake (#2711).\n"
-      + `POST THE QUESTION ${owed} is meant to answer, or remove the label if it no longer applies -- `
-      + "leaving it as it is asks the addressee to clear a label that means nothing.",
-    causeKey: `${holder}/answer-label-unexplained/row-${subjectRef(row.repoKey, row.number)}/${owed}/${labelledAt}`,
-  };
+function isPullRequest(row: any) {
+  return typeof row?.isDraft === "boolean" || typeof row?.headRefOid === "string";
 }
 
 /**
- * Every unexplained `answer:` label on ONE row/PR, turned into orders. PAID ONLY BY A ROW THAT ALREADY
- * CARRIES THE LABEL AT ALL: the timeline read happens after both cheap checks below have already refused.
+ * PURE. Who owes an answer on which rows -- `{ session: rows }`, oldest row first within each session.
  */
-function bareAnswerLabelOrdersForRow(row: any, run: (args: string[]) => string, nowMs: number) {
-  const holder = sessionOf(row);
-  const owedSessions = answersOwedBy(row);
-  if (!holder || owedSessions.length === 0) return [];
-  const timeline = readRowTimeline(Number(row.number), run);
-  const orders = [];
-  for (const owed of owedSessions) {
-    const bare = bareAnswerLabel(timeline, owed, nowMs);
-    if (bare) orders.push(bareAnswerLabelOrder(row, holder, owed, bare.labelledAt));
+export function answersOwed(rows: any[]): Map<string, any[]> {
+  const owed: Map<string, any[]> = new Map();
+  for (const row of rows ?? []) {
+    for (const name of labelsOf(row)) {
+      if (!name.startsWith(ANSWER_PREFIX)) continue;
+      const session = name.slice(ANSWER_PREFIX.length).trim();
+      // AN EMPTY SESSION NAME IS NOT A SESSION. A bare `answer:` would otherwise wake a session called
+      // "", which herdr reports as unknown and `wake` then counts as an order with nowhere to go.
+      if (!session) continue;
+      owed.set(session, [...(owed.get(session) ?? []), row]);
+    }
   }
-  return orders;
+  return owed;
 }
 
-/**
- * `answerOrders`'s natural neighbour (#2711): that one wakes the NAMED session to answer; this wakes the
- * LABELLING session, because the addressee has no way to tell a real question from a label applied out of
- * habit or by mistake, and the label alone cannot say which. Live evidence: `worker-2632` added
- * `answer:ceo` to its own PR #2649 twice with no comment either time, and `ceo` cleared it twice with
- * nothing to answer.
- *
- * THE ROW'S OWN `session:` LABEL IS THE LABELLING SESSION, not the timeline's `actor.login`. Every org
- * session shares one of a handful of GitHub accounts (`.claude/rules/gh-api-budget.md`), so the timeline
- * can say which ACCOUNT wrote the label and never which SESSION -- but every observed case is the row's
- * own holder setting `answer:` on the row they are stopped on, which `sessionOf` already names. A row with
- * no holder has no session this cause can wake, so it is skipped rather than guessed at.
- *
- * @param rowsOwingAnswers `withAnswerLabel`'s output -- open rows and open pull requests together
- *
- * @param [nowMs] the gate's clock, for the label's grace window (`ANSWER_LABEL_GRACE_MS`)
- */
-export function bareAnswerLabelOrders(rowsOwingAnswers: any[], run: (args: string[]) => string = defaultRun, nowMs: number = Date.now()) {
-  const orders = [];
-  for (const row of rowsOwingAnswers ?? []) {
-    orders.push(...bareAnswerLabelOrdersForRow(row, run, nowMs));
-    if (orders.length >= MAX_ROW_ORDERS_PER_TICK) return orders.slice(0, MAX_ROW_ORDERS_PER_TICK);
-  }
-  return orders;
-}
-
-/**
- * One order: tell `claimant` that `answered`'s question on `row` was answered, with where the answer is.
- */
-function answerGivenOrder(row: any, claimant: string, given: ReturnType<typeof answersGiven>[number]) {
-  const { answered, removedAt, removedBy, commentId } = given;
-  const where = commentId === null
-    ? `${removedBy ?? "the account that removed it"} posted no comment before removing it, so read the row's most recent comments`
-    : `the answer is comment ${commentId}, the newest by ${removedBy} at or before the removal -- \`gh api repos/${repoNow()}/issues/comments/${commentId} --jq .body\``;
-  return {
-    session: claimant,
-    cause: "answer-given",
-    subject: `row-${subjectRef(row.repoKey, row.number)}`,
-    discriminator: `${answered}/${removedAt}`,
-    prompt: `${subjectMention(row)}: YOUR QUESTION WAS ANSWERED. \`${ANSWER_PREFIX}${answered}\` was removed at ${removedAt} by ${removedBy ?? "an unknown account"}, `
-      + `and removing it IS ${answered}'s answer -- ${where}.\n`
-      + "Act on it: the row is yours again, and nothing else will tell you it moved.",
-    causeKey: `${claimant}/answer-given/row-${subjectRef(row.repoKey, row.number)}/${answered}/${removedAt}`,
-  };
-}
+export const answerGivenOrdersOrNone = (orders: ReturnType<typeof answerGivenOrders> | undefined) => orders ?? [];
 
 /**
  * #3632: THE CLAIMANT WHOSE QUESTION WAS JUST ANSWERED -- `answer-owed`'s other half. That cause wakes the
@@ -587,6 +489,104 @@ function answerGivenOrdersFromTimelines(rows: any[], run: (args: string[]) => st
   return orders;
 }
 
-export const answerGivenOrdersOrNone = (orders: ReturnType<typeof answerGivenOrders> | undefined) => orders ?? [];
+/**
+ * This row/PR's own `labeled`, `unlabeled` and `commented` timeline events, projected to the fields
+ * `bareAnswerLabel` and `answersGiven` read -- never the whole payload, which on a long-lived row carries
+ * every review, commit and cross-reference too. `actor` is the account that wrote the event and `id` is a
+ * comment's own id (#3632).
+ *
+ * `null` ON A REFUSED READ, NEVER `[]`: an empty timeline would read every outstanding `answer:` label on
+ * it as bare, which is the false-positive direction a refused read must not produce (`readCommitShas`'s
+ * own rule, applied here).
+ */
+export function readRowTimeline(number: number, run: (args: string[]) => string = defaultRun): { event: string; label?: { name: string; }; actor?: string; id?: number; created_at: string; }[] | null {
+  try {
+    return codeHostRows().rowTimelineOf({ repo: repoNow(), number, run });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One order: tell `claimant` that `answered`'s question on `row` was answered, with where the answer is.
+ */
+function answerGivenOrder(row: any, claimant: string, given: ReturnType<typeof answersGiven>[number]) {
+  const { answered, removedAt, removedBy, commentId } = given;
+  const where = commentId === null
+    ? `${removedBy ?? "the account that removed it"} posted no comment before removing it, so read the row's most recent comments`
+    : `the answer is comment ${commentId}, the newest by ${removedBy} at or before the removal -- \`gh api repos/${repoNow()}/issues/comments/${commentId} --jq .body\``;
+  return {
+    session: claimant,
+    cause: "answer-given",
+    subject: `row-${subjectRef(row.repoKey, row.number)}`,
+    discriminator: `${answered}/${removedAt}`,
+    prompt: `${subjectMention(row)}: YOUR QUESTION WAS ANSWERED. \`${ANSWER_PREFIX}${answered}\` was removed at ${removedAt} by ${removedBy ?? "an unknown account"}, `
+      + `and removing it IS ${answered}'s answer -- ${where}.\n`
+      + "Act on it: the row is yours again, and nothing else will tell you it moved.",
+    causeKey: `${claimant}/answer-given/row-${subjectRef(row.repoKey, row.number)}/${answered}/${removedAt}`,
+  };
+}
 
 export const bareAnswerOrdersOrNone = (orders: ReturnType<typeof bareAnswerLabelOrders> | undefined) => orders ?? [];
+
+/**
+ * `answerOrders`'s natural neighbour (#2711): that one wakes the NAMED session to answer; this wakes the
+ * LABELLING session, because the addressee has no way to tell a real question from a label applied out of
+ * habit or by mistake, and the label alone cannot say which. Live evidence: `worker-2632` added
+ * `answer:ceo` to its own PR #2649 twice with no comment either time, and `ceo` cleared it twice with
+ * nothing to answer.
+ *
+ * THE ROW'S OWN `session:` LABEL IS THE LABELLING SESSION, not the timeline's `actor.login`. Every org
+ * session shares one of a handful of GitHub accounts (`.claude/rules/gh-api-budget.md`), so the timeline
+ * can say which ACCOUNT wrote the label and never which SESSION -- but every observed case is the row's
+ * own holder setting `answer:` on the row they are stopped on, which `sessionOf` already names. A row with
+ * no holder has no session this cause can wake, so it is skipped rather than guessed at.
+ *
+ * @param rowsOwingAnswers `withAnswerLabel`'s output -- open rows and open pull requests together
+ *
+ * @param [nowMs] the gate's clock, for the label's grace window (`ANSWER_LABEL_GRACE_MS`)
+ */
+export function bareAnswerLabelOrders(rowsOwingAnswers: any[], run: (args: string[]) => string = defaultRun, nowMs: number = Date.now()) {
+  const orders = [];
+  for (const row of rowsOwingAnswers ?? []) {
+    orders.push(...bareAnswerLabelOrdersForRow(row, run, nowMs));
+    if (orders.length >= MAX_ROW_ORDERS_PER_TICK) return orders.slice(0, MAX_ROW_ORDERS_PER_TICK);
+  }
+  return orders;
+}
+
+/**
+ * Every unexplained `answer:` label on ONE row/PR, turned into orders. PAID ONLY BY A ROW THAT ALREADY
+ * CARRIES THE LABEL AT ALL: the timeline read happens after both cheap checks below have already refused.
+ */
+function bareAnswerLabelOrdersForRow(row: any, run: (args: string[]) => string, nowMs: number) {
+  const holder = sessionOf(row);
+  const owedSessions = answersOwedBy(row);
+  if (!holder || owedSessions.length === 0) return [];
+  const timeline = readRowTimeline(Number(row.number), run);
+  const orders = [];
+  for (const owed of owedSessions) {
+    const bare = bareAnswerLabel(timeline, owed, nowMs);
+    if (bare) orders.push(bareAnswerLabelOrder(row, holder, owed, bare.labelledAt));
+  }
+  return orders;
+}
+
+/**
+ * One order: wake `holder` because `owed`'s `answer:` label has nothing said on `row` since `labelledAt`.
+ */
+function bareAnswerLabelOrder(row: any, holder: string, owed: string, labelledAt: string) {
+  const subject = isPullRequest(row) ? "pull request" : "row";
+  return {
+    session: holder,
+    cause: "answer-label-unexplained",
+    subject: `row-${subjectRef(row.repoKey, row.number)}`,
+    discriminator: `${owed}/${labelledAt}`,
+    prompt: `${subjectMention(row)} carries \`${ANSWER_PREFIX}${owed}\`, applied at ${labelledAt}, with `
+      + `NOTHING posted on this ${subject} since -- so ${owed} cannot tell a real question from a label `
+      + "applied out of habit or by mistake (#2711).\n"
+      + `POST THE QUESTION ${owed} is meant to answer, or remove the label if it no longer applies -- `
+      + "leaving it as it is asks the addressee to clear a label that means nothing.",
+    causeKey: `${holder}/answer-label-unexplained/row-${subjectRef(row.repoKey, row.number)}/${owed}/${labelledAt}`,
+  };
+}

@@ -84,13 +84,14 @@ export function verdictOf({ cases, tried, answered, agreed, agreement, meetsBar:
 /** What the replay asks with: the answerer and its model, the judge, and the threshold. */
 export type ReplayDeps = Readonly<{ ask: Answerer; model: string; judge: Judge; threshold: number }>;
 
-/** What the answerer decides on `question` from `sources` at the threshold, as on a live run: parked, saying why, when it cannot be asked. */
-async function answered(question: string, sources: readonly Source[], { ask, model, threshold }: Omit<ReplayDeps, "judge">): Promise<Decided> {
-  try {
-    return decide(await ask(answerPrompt(question, sources), model), sources, threshold);
-  } catch (err) {
-    return { parked: `the answerer could not be asked (${firstLine(err)})` };
+/** Replay every case, one after another, and stop before one when `spent()` says the token cap is reached: the cases not replayed are left out, and the caller says so. */
+export async function replay(cases: readonly ReplayCase[], deps: ReplayDeps, spent: () => boolean = () => false): Promise<readonly CaseResult[]> {
+  const results: CaseResult[] = [];
+  for (const each of cases) {
+    if (spent()) break;
+    results.push(await replayCase(each, deps));
   }
+  return results;
 }
 
 /** Replay one case: the live gate, the live prompt and the live decision, then the judge on an answer. A judge that cannot be asked counts the answer as not agreeing: an unchecked answer is never a pass. */
@@ -108,14 +109,13 @@ export async function replayCase(each: ReplayCase, { ask, model, judge, threshol
   }
 }
 
-/** Replay every case, one after another, and stop before one when `spent()` says the token cap is reached: the cases not replayed are left out, and the caller says so. */
-export async function replay(cases: readonly ReplayCase[], deps: ReplayDeps, spent: () => boolean = () => false): Promise<readonly CaseResult[]> {
-  const results: CaseResult[] = [];
-  for (const each of cases) {
-    if (spent()) break;
-    results.push(await replayCase(each, deps));
+/** What the answerer decides on `question` from `sources` at the threshold, as on a live run: parked, saying why, when it cannot be asked. */
+async function answered(question: string, sources: readonly Source[], { ask, model, threshold }: Omit<ReplayDeps, "judge">): Promise<Decided> {
+  try {
+    return decide(await ask(answerPrompt(question, sources), model), sources, threshold);
+  } catch (err) {
+    return { parked: `the answerer could not be asked (${firstLine(err)})` };
   }
-  return results;
 }
 
 /** The judge's prompt: the question, both answers, and the one JSON object it answers with. PURE. */

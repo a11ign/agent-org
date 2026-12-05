@@ -18,18 +18,6 @@ type CheckRun = { name?: string; conclusion?: string | null; details_url?: strin
 
 const json = (run: RowsRun, path: string): any => JSON.parse(run(["api", path]));
 
-/** The log of job `jobId`, colour codes among it. */
-export function jobLogTextOf({ repo, jobId, run }: { repo: string; jobId: string | number; run: RowsRun }): string {
-  return run(["api", `repos/${repo}/actions/jobs/${jobId}/logs`, "--allow-escape-sequences"]);
-}
-
-/** The red check of a head that is classified: the first failing check that is not the roll-up, else the first failing one. */
-function redCheckOfHead(checks: readonly CheckRun[]): CheckRun | undefined {
-  const reds = checks.filter((check) => RED_CONCLUSIONS.has(String(check.conclusion)));
-  const causes = reds.filter((check) => !ROLL_UP_CHECK.test(String(check.name ?? "")));
-  return causes[0] ?? reds[0];
-}
-
 export function redCheckOf({ repo, number, head8, run }: { repo: string; number: number; head8: string; run: RowsRun }): RedCheckRead | null {
   const pull = json(run, `repos/${repo}/pulls/${number}`);
   const sha = String(pull?.head?.sha ?? "");
@@ -41,6 +29,18 @@ export function redCheckOf({ repo, number, head8, run }: { repo: string; number:
   const workflowRun = json(run, `repos/${repo}/actions/runs/${ids[1]}`);
   const log = jobLogTextOf({ repo, jobId: ids[2], run });
   return { branch: String(pull?.head?.ref ?? ""), workflow: String(workflowRun.name ?? ""), runAttempt: Number(workflowRun.run_attempt ?? 1), log };
+}
+
+/** The red check of a head that is classified: the first failing check that is not the roll-up, else the first failing one. */
+function redCheckOfHead(checks: readonly CheckRun[]): CheckRun | undefined {
+  const reds = checks.filter((check) => RED_CONCLUSIONS.has(String(check.conclusion)));
+  const causes = reds.filter((check) => !ROLL_UP_CHECK.test(String(check.name ?? "")));
+  return causes[0] ?? reds[0];
+}
+
+/** The log of job `jobId`, colour codes among it. */
+export function jobLogTextOf({ repo, jobId, run }: { repo: string; jobId: string | number; run: RowsRun }): string {
+  return run(["api", `repos/${repo}/actions/jobs/${jobId}/logs`, "--allow-escape-sequences"]);
 }
 
 /** The path of the workflow runs a kind lists: the newest on `main`, or the newest that failed for a pull request. */

@@ -10,13 +10,6 @@ import { report, stuckOf, type ScenarioResult } from "./stuck-runs.ts";
 /** What the command prints, where, and the code it exits with. */
 export type CommandResult = Readonly<{ stdout: string; stderr: string; code: 0 | 1 | 2 }>;
 
-/** The scenarios `names` asks for, in the command's order, every one when none is named; or the names it does not know. PURE. */
-export function chosenScenarios(names: readonly string[] | undefined, scenarios: readonly Scenario[] = SCENARIOS): Readonly<{ chosen: Scenario[] } | { unknown: string[] }> {
-  if (names === undefined || names.length === 0) return { chosen: [...scenarios] };
-  const unknown = names.filter((name) => !scenarios.some((scenario) => scenario.name === name));
-  return unknown.length > 0 ? { unknown } : { chosen: scenarios.filter(({ name }) => names.includes(name)) };
-}
-
 /** The exit code for `results`: 1 when any run is stuck with no reason shown, else 0. PURE. */
 export const exitCodeOf = (results: readonly ScenarioResult[]): 0 | 1 => (results.some((result) => stuckOf(result).length > 0) ? 1 : 0);
 
@@ -29,4 +22,11 @@ export async function faultInjection(names: readonly string[] | undefined, scena
   const results: ScenarioResult[] = [];
   for (const scenario of picked.chosen) results.push(await runScenario(scenario));
   return { stdout: report(results), stderr: "", code: exitCodeOf(results) };
+}
+
+/** The scenarios `names` asks for, in the command's order, every one when none is named; or the names it does not know. PURE. */
+export function chosenScenarios(names: readonly string[] | undefined, scenarios: readonly Scenario[] = SCENARIOS): Readonly<{ chosen: Scenario[] } | { unknown: string[] }> {
+  if (names === undefined || names.length === 0) return { chosen: [...scenarios] };
+  const unknown = names.filter((name) => !scenarios.some((scenario) => scenario.name === name));
+  return unknown.length > 0 ? { unknown } : { chosen: scenarios.filter(({ name }) => names.includes(name)) };
 }

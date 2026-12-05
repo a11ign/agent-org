@@ -177,6 +177,288 @@ export function blockerClearedReading(rows: any[], today: string = todayIso(), n
 }
 
 /**
+ * agent-org#1648: the numbers of the red, chairman-opened pull requests NO ORDER REACHES. With `prs.ownerlessAsk` and `prs.ownerRouting` both on, every one is asked of `OWNERLESS_ASK_SESSION`, so none is unreached. `null` when the pull requests are unread.
+ */
+export function ownerlessUnreached(prs: any[] | null, required: string[] | null): number[] | null {
+  if (prs === null) return null;
+  if (ownerlessAskFlagOn() && prOwnerRoutingFlagOn()) return [];
+  return ownerlessRedPrs(prs, required).map((pr) => pr.number);
+}
+
+/**
+ * agent-org#1648: `OWNERLESS_ASK_FLAG` (`prs.ownerlessAsk`), read where the orders are decided, as `prOwnerRoutingFlagOn` is. Absent, unreadable or malformed is OFF: a chairman's red pull request is withheld as it was.
+ * @param [asked] the reading a caller already has; a test passes it so the answer does not move with the host's state directory
+ * @param [read] the flag's state, as `prOwnerRoutingFlagOn` reads it
+ */
+export function ownerlessAskFlagOn({ asked }: { asked?: boolean; } = {}, read: () => CanaryState = () => readReenqueueState(REVIEWER_STATE_DIR, () => undefined)): boolean {
+  return asked ?? machineryFlagOn(read(), OWNERLESS_ASK_FLAG);
+}
+
+/**
+ * agent-org#1325: `PR_OWNER_ROUTING_FLAG` (`prs.ownerRouting`), READ WHERE THE ORDERS ARE DECIDED, for `recheckFlagOn`'s reason. Absent, unreadable or malformed is OFF: every order as it was.
+ * @param [asked] the reading a caller already has; a test passes it so the answer does not move with the host's state directory
+ * @param [read] the flag's state, as `recheckFlagOn` reads it
+ */
+export function prOwnerRoutingFlagOn({ asked }: { asked?: boolean; } = {}, read: () => CanaryState = () => readReenqueueState(REVIEWER_STATE_DIR, () => undefined)): boolean {
+  return asked ?? machineryFlagOn(read(), PR_OWNER_ROUTING_FLAG);
+}
+
+export function readHostDrift(): { unit: string; problem: string; detail: string; }[] | null {
+  const run = spawnSync(process.execPath, [hostUnitsEntry(), "--json"], { encoding: "utf8" });
+  if (run.status !== 0 || typeof run.stdout !== "string") return null;
+  try {
+    const parsed = JSON.parse(run.stdout);
+    return parsed?.asked === true && Array.isArray(parsed.findings) ? parsed.findings : null;
+  } catch {
+    // UNPARSEABLE IS NOT CLEAN. A future `host:check` that prints a warning before its JSON lands here,
+    // and the only safe reading of output this function does not understand is that it did not ask.
+    return null;
+  }
+}
+
+/**
+ * The lab jobs that ended for a row (#2729), or `null` when the directory exists and cannot be read -- SAID on stderr, and
+ * emitting nothing, since "could not look" is not "nothing ended". A local disk read: it adds nothing to `GH_READS`.
+ */
+export function labJobRecordsOrSay(read: typeof readLabJobRecords = readLabJobRecords) {
+  try {
+    return read({ skipped: (file) => process.stderr.write(`SKIPPED lab job record ${file}: unreadable or not schema 1\n`) });
+  } catch (err) {
+    process.stderr.write(`COULD NOT READ lab job records: ${String((err as any)?.message ?? err).split("\n")[0]}\n`);
+    return null;
+  }
+}
+
+/**
+ * The lab jobs dispatched and not yet ended (#3007), or `null` when the read was refused -- SAID on stderr, and `null`, never `[]`: an
+ * empty list reads as "nothing waits". A local `ps`: it adds nothing to `GH_READS`.
+ */
+export function dispatchedLabJobsOrSay(read: typeof readDispatchedLabJobs = readDispatchedLabJobs) {
+  try {
+    return read();
+  } catch (err) {
+    process.stderr.write(`COULD NOT READ dispatched lab jobs: ${String((err as any)?.message ?? err).split("\n")[0]}\n`);
+    return null;
+  }
+}
+
+/**
+ * `readRowsOffBoard`, saying on stderr when it could not ask (split out of `main`, which sits on `complexity`'s limit).
+ * A refused read emits no order and MUST NOT read as a clean board, so the difference is written where the tick log reads.
+ *  @param [pools] where the read leaves the GraphQL pool it saw (#3448)
+ *  @param [run] the `gh` call, the real one unless a test hands it another
+ */
+export function rowsOffBoardOrSay(log: (line: string) => void = (line) => process.stderr.write(line), pools: import("../../org-health/claim-and-tick-readings.ts").PoolReading[] = [],
+  run: typeof defaultRun = defaultRun) {
+  const facts = readRowsOffBoard(run, pools);
+  if (facts === null) {
+    log("CANNOT ASK which open rows are off Project 1: the read was refused. row-off-board was NOT evaluated "
+      + "this tick, and that silence is not a clean board.\n");
+  }
+  return facts;
+}
+
+/**
+ * A CLAIMED row `blockerClearedOrders` would ask about -- the same conditions that function screens
+ * with EXCEPT `resumed`, which needs `openPrs` that this gate site does not carry (`main`/`trackerReadings`
+ * read `closings` before `code.prs` exists in a split-repo scope, #2618). Ignoring it makes this a
+ * SUPERSET of `blockerClearedOrders`' own population, never a narrower one: an already-resumed row pays
+ * for a `closings` read it turns out not to need, exactly as `unstaged first ask` already tolerates for a
+ * refused one.
+ */
+export function anyBlockerClearingCandidate(rows: any[], today: string = todayIso(), nowMs: number = Date.now()): boolean {
+  return (rows ?? []).some((row) => sessionOf(row) && labelsOf(row).includes(CLAIM_LABEL)
+    && declaredBlockers(row) !== null && !holderWaitingOn(row, today, nowMs));
+}
+
+/**
+ * a11ign#5169 (the wiring of #5128): THE TICK HOLDS THE GRAPHQL BUDGET AND SAYS WHAT IT SPENT. `gate.restConditional` is the marker file
+ * (`restConditionalOn`); off, nothing here runs and the gate's reads are the ones it has always made.
+ *
+ * A CAUSE OVER ITS SHARE IS CUT BACK FIRST. The cap is one number for the whole tick, so without more one cause's runaway (a `pr list` per repository, say)
+ * would spend what the others needed and the refusals would land on whoever asked last. A cause that already holds more than `CAUSE_SHARE` of the cap is
+ * refused once the tick has spent `CUT_BACK_FROM` of it, so the last quarter is for causes still under their share; below that line nobody is refused for
+ * the share, and at the cap everybody is (`budgetOf`).
+ */
+export const CAUSE_SHARE = 0.5;
+export const CUT_BACK_FROM = 0.75;
+
+export function cutBackFirst(budget: Budget): Budget {
+  return {
+    ...budget,
+    spend(cause: string, points: number): boolean {
+      const { total, cap, byCause } = budget.summary();
+      const overShare = (byCause[cause] ?? 0) > cap * CAUSE_SHARE;
+      if (overShare && total + points > cap * CUT_BACK_FROM) return false;
+      return budget.spend(cause, points);
+    },
+  };
+}
+
+/** The two lines the tick leaves for the live hour (#5169): the GraphQL spend by cause, and how many of the REST reads came back `304`. */
+export function tickReadingLines(budget: Budget, rest: { asked: number; notModified: number; }): string[] {
+  return [budgetLine(budget.summary()), `gate-rest: ${rest.notModified} of ${rest.asked} conditional reads answered 304`];
+}
+
+/** The rows a scope without a tracker finds its pull requests' owners in: the primary tracker's, with the repository they live in and where the session labels' ending is read. */
+export type HomeRows = { rows: any[]; repo: string; io?: Parameters<typeof withScopedPrOwners>[2]["io"]; };
+
+/** The primary tracker's open rows, handed to the scopes that have none of their own; `undefined` when the declaration names no primary tracker. */
+export function homeRowsOf(rows: any[]): HomeRows | undefined {
+  const repo = homeProjectDeclaration().tracker.find((entry) => entry.key === "")?.repo;
+  return repo === undefined ? undefined : { rows, repo, io: { agents: liveWorkspaceLabels, ended: endedSessionLabels } };
+}
+
+/**
+ * #4450 (move 1a of #4437): the tick's failure events go to `failure-ledger` (`failure-recorders.ts`). #4475: a keyed scope's `main` is recorded too, from the reading `scopeTick` already holds
+ * (`keyedTrunkReds`, one per scope, each with the repository it is of: `red` is `undefined` for a scope with no code repository or a `main` that could not be read, `null` for a green one) -- no second ask of GitHub.
+ */
+export function recordTickFailures({ trunkRed, prs, keyedTrunkReds = [], stateDir = REVIEWER_STATE_DIR, now = Date.now() }: { trunkRed: ReturnType<typeof readTrunkRed>; prs: any[]; keyedTrunkReds?: { repo: string | undefined; red: ReturnType<typeof readScopeTrunkRed>; }[]; stateDir?: string; now?: number; }): void {
+  recordFailuresOf({ trunkRed, keyedTrunkReds, prs, stateDir, now, ownerOf: ownerOfPr, homeRepo: REPO });
+}
+
+/**
+ * Whether a scope's own `main` is red, as `readTrunkRed` says it -- `undefined` for a scope with no code repository, which has no `main` to ask.
+ */
+export function readScopeTrunkRed(scope: Scope, run?: (args: string[]) => string) {
+  return scope.code === null ? undefined : readTrunkRed(run, trunkOfCodeRepository(scope.key, scope.code.repo));
+}
+
+/**
+ * What a scope with NO tracker of its own reads from a tracker: nothing, in the shapes an empty tracker returns. `inRepo(undefined)` means the
+ * AMBIENT repository, which is the primary's, so asking would hand the primary's closed rows to a scope that has no such rows, and each would
+ * come back as an `answer-owed` order naming a repository where the row does not exist (#3493).
+ */
+const NO_TRACKER_READINGS = { claimedComments: [], epics: [], closedRows: [], closings: null, chairmanRows: undefined };
+
+/**
+ * Every NON-PRIMARY scope, ticked from lanes already read. Each is told the pull requests of every OTHER declared code repository -- the
+ * primary's (`primaryPrs`) and its peers' -- for B4 (#3095).
+ *
+ * @param [home] #4386: the primary tracker's rows, which a scope without a tracker names its pull requests' owners from
+ */
+export function otherScopeTicks({ drain }: { drain: boolean; }, others: { scope: Scope; read: ReturnType<typeof readLanes>; }[], primaryPrs: any[], home?: HomeRows) {
+  // (#3566, slice 2) Each repository's `main` is asked ONCE here, together, and handed to its tick: seven `ci.yml` reads were 3.5 s of waiting in a row.
+  const trunkReds = readWithFirstWaveTogether((through) => others.map(({ scope }) => readScopeTrunkRed(scope, through)));
+  return others.map(({ scope, read }, at) => scopeTick(scope, { drain }, { ...read, siblingPrs: [...primaryPrs, ...pullRequestsOfOthers(others, scope.key)], home },
+    { code: (openPrs, ticked) => codeReadings(openPrs, ticked, trunkReds[at]), tracker: trackerReadings }));
+}
+
+/**
+ * THE ENUMERATION: what one scope's two lanes answered. `readPrs` and `readOpenRows` (and the Ready, backlog and chairman
+ * reads beside them) were the reads that assumed one repository; here each is asked of the scope's own, through `run`, which
+ * is handed the repository as a second argument. EACH LANE IS `null` WHEN ITS READ WAS REFUSED and `[]` when the scope has no
+ * such repository, so "could not ask" and "nothing there" never share a value (#1286), and a refusal in one scope
+ * is visible beside another scope's answer instead of taking it down.
+ */
+export function readLanes(scope: Scope, run: (args: string[], repo?: string) => string = defaultRun) {
+  const codeRepo = aimOf(scope, scope.code);
+  const trackerRepo = aimOf(scope, scope.tracker);
+  const aimed = (repo: string | undefined): (args: string[]) => string => standingFor(run, (args: string[]) => run(args, repo));
+  // #5169: a `run` that is not the gate's own stands for `gh` (a test's), and is never given a REST read it did not make.
+  const conditional = (repo: string | undefined) => (isGhRun(run) ? conditionalFor(repo) : null);
+  const lane = (part: ScopeRepository | null, read: (run: (args: string[]) => string) => any[] | null) => (part === null ? [] : tagged(read(aimed(aimOf(scope, part))), scope.key, aimOf(scope, part)));
+  return {
+    prs: lane(scope.code, (aim) => readPrs(aim, conditional(codeRepo))),
+    readyRows: lane(scope.tracker, (aim) => readReadyRows(aim)),
+    promotableRows: lane(scope.tracker, (aim) => readPromotableRows(aim)),
+    chairmanBlocked: lane(scope.tracker, (aim) => readChairmanBlocked(aim)),
+    openRows: lane(scope.tracker, (aim) => readOpenRows(aim, conditional(trackerRepo))),
+    codeRepo, trackerRepo,
+  };
+}
+
+/**
+ * #3095: THE OPEN PULL REQUESTS OF EVERY DECLARED CODE REPOSITORY BUT ONE -- the one `skip` names (the primary's own, `undefined`, or a
+ * scope's key) -- each tagged with the repository it came from. B4 at the claim compares a row with ALL of them (`lookupOpenPrFiles`, #2617),
+ * so a gate that compares with fewer offers every tick what the claim refuses every tick. A lane that could not be read contributes nothing:
+ * THE GATE FAILS OPEN and the claim stays the authority, and `scopeTick`'s `refused` names the repository (`unreadLanes`).
+ *  @param [skip] the key of the scope whose own list is not a sibling
+ */
+export function pullRequestsOfOthers(others: { scope: Scope; read: ReturnType<typeof readLanes>; }[], skip?: string): any[] {
+  return others.filter(({ scope }) => scope.key !== skip).flatMap(({ read }) => read.prs ?? []);
+}
+
+/**
+ * The reads about a scope's PULL REQUESTS that are made per tick beyond the list itself, and about its `main` (#3079). Run inside `inRepo` for the code repository.
+ * `trunkRed` is `undefined` for a scope with no code repository or a `main` that could not be read, and `null` for a green one: neither emits an order, but only a `null` ends a standing red in the failure ledger (agent-org#674).
+ *   @param [trunkRed] the scope's `main`, when the caller has already asked
+ */
+function codeReadings(openPrs: any[], scope: Scope, trunkRed: ReturnType<typeof readScopeTrunkRed> = readScopeTrunkRed(scope)) {
+  const required = requiredWhenNeeded(openPrs);
+  const split = readArmingOf(openPrs, required);
+  return { prs: withStaleRefusals(withVerifyStamps(withEjections(withEvidenceLabelAges(withPatchIds(withCheckMarkers(openPrs, defaultRun, required), defaultRun, required)), split?.ejections), { checkout: verifyCheckoutOf(scope.key) }), required), required, baseTip: baseTipWhenRed(openPrs),
+    unarmed: split === null ? null : split.unarmed,
+    trunkRed };
+}
+
+/**
+ * #3019: STAMP `ejection` ON THE PULL REQUESTS THE QUEUE EJECTED, so `stallReasonOf` -- which reads only the pull request --
+ * can classify them. Absent is not `null`: a pull request nobody read stays unstamped and is never accused.
+ */
+export function withEjections(prs: any[], ejections: Map<number, unknown> | undefined) {
+  if (!ejections || ejections.size === 0) return prs;
+  return prs.map((pr) => (ejections.has(Number(pr?.number)) ? { ...pr, ejection: ejections.get(Number(pr.number)) } : pr));
+}
+
+/**
+ * The orders and readings of ONE NON-PRIMARY SCOPE, made from its own lanes. The primary project's tick is `main`'s own, and
+ * stays where it is, so one declared project makes the calls it made before and the orders it made before.
+ *
+ * WHAT IT DOES NOT ASK, and why (each is the primary project's, or a later row's): the local git reads (`rowBranches`, claim
+ * stalls) look at THIS checkout and its worktrees; `hostDrift`, the disk and the reviewer's credentials are
+ * facts about the host; the scope's OWN `main` is asked (`codeReadings`' `trunkRed`, #3079) and the primary's is not; and Project-1 membership names a board, which 3d and 3f make a
+ * declaration's. Each is passed as `undefined`, which `decide` reads as "not asked", so nothing here invents a reading.
+ *
+ * @param [read] the lanes, when the caller has already asked. #3095: `siblingPrs` are the
+ *   open pull requests of the OTHER declared code repositories (already read, so the comparison costs no call), which B4 compares a row with too
+ * @param [readings] the per-tick reads beyond the lanes; a test hands stubs, so no `gh` is spawned
+ * #4386: `home` is the PRIMARY tracker's open rows and repository, which a scope with NO tracker of its own (agent-org's) takes its pull requests' owners from.
+ * @returns `defects`: the pull requests the ladder could not own though they name a live claimant; `trunkRed`: the scope's `main` as read, for the failure ledger (#4475), and `repo`: the code repository it is the `main` of (agent-org#674: a green reading carries no repository of its own, and the ledger ends a standing red by it)
+ */
+export function scopeTick(scope: Scope, { drain }: { drain: boolean; }, read: ReturnType<typeof readLanes> & { siblingPrs?: any[]; home?: HomeRows; } = readLanes(scope), readings: { code: typeof codeReadings; tracker: (lists: { allOpen: any[]; rows: any[]; }) => Omit<ReturnType<typeof trackerReadings>, "chairmanRows"> & { chairmanRows?: Set<number>; }; } = { code: codeReadings, tracker: trackerReadings }, identities?: DeclaredIdentities, { ownerlessAsk }: { ownerlessAsk?: boolean; } = {}): { orders: any[]; blocked: any[]; refused: string[]; defects: ResolverDefect[]; trunkRed: ReturnType<typeof readScopeTrunkRed>; repo: string | undefined; } {
+  const { prs, readyRows, promotableRows, chairmanBlocked, openRows } = read;
+  const refused = [
+    ...(prs === null ? [`the pull-request list of ${scope.code?.repo}`] : []),
+    ...(readyRows === null ? [`the Ready rows of ${scope.tracker?.repo}`] : []),
+  ];
+  const openPrs = prs ?? [];
+  const rows = readyRows ?? [];
+  const allOpen = openRows ?? [];
+  const code = inRepo(read.codeRepo, () => readings.code(openPrs, scope));
+  const tracker = scope.tracker === null ? NO_TRACKER_READINGS : inRepo(read.trackerRepo, () => readings.tracker({ allOpen, rows }));
+  const prFiles = comparablePrFiles([...openPrs, ...(read.siblingPrs ?? [])], { trackerRepo: scope.tracker?.repo });
+  // WHAT THE TRACKER READINGS RETURN IS TAGGED HERE, not inside them: an epic or a closed row that carried no key would make `epic-7` and
+  // `answer-owed/row-7` the primary's, whatever the reading that produced it.
+  const mark = (list: any[] | null) => tagged(list, scope.key, read.trackerRepo) ?? [];
+  const owned = ownedPrsOf(scope, code.prs, { own: allOpen, home: read.home });
+  const orders = decide({ prs: owned.prs, readyRows: rows, promotableRows: promotableRows ?? [],
+    chairmanBlocked: chairmanBlocked ?? [], prFiles, drain, required: code.required, baseTip: code.baseTip,
+    epics: mark(tracker.epics), answerOwed: rowsOwingAnswers({ openRows: allOpen, openPrs, closedRows: mark(tracker.closedRows) }),
+    openRows: allOpen, claimedComments: tracker.claimedComments, unarmed: code.unarmed, closings: tracker.closings, trunkRed: code.trunkRed,
+    // #1085: a keyed tracker's chairman rows are offered first, as a home row's are (#4524); a scope with no tracker has none to ask about
+    offerHierarchy: tracker.chairmanRows === undefined ? undefined : { chairmanRows: tracker.chairmanRows },
+    key: scope.key, repo: scope.code?.repo ?? scope.tracker?.repo, identities, ownerlessAsk });
+  return { orders: orders.map((order) => ({ ...order, prompt: `${order.prompt}${repositoryNote(scope)}` })),
+    blocked: partitionUnclaimed(rows, prFiles, { rowBranches: null, openRows: allOpen }).blocked, refused, defects: owned.defects, trunkRed: code.trunkRed, repo: scope.code?.repo };
+}
+
+/**
+ * #4386: THE OWNER OF EACH PULL REQUEST OF A NON-PRIMARY SCOPE, by the ladder the primary's use -- the scope's own label, the row it names
+ * (GitHub's resolution or a `Closes`/`Row:` line written `<owner/repo>#<n>`), then the row its branch number names. Before this `codeReadings`
+ * never ran it, so every agent-org pull request ended at `ceo` ("NOBODY COULD BE NAMED") however plainly its branch named a live worker.
+ *
+ * THE ROWS ARE THE SCOPE'S OWN TRACKER'S when it declares one, else the primary's (`home`). With neither, the pull requests are returned as they were:
+ * nothing is invented from rows nobody read. `defects` are the pull requests that still ended at `ceo` while naming a live claimant.
+ */
+function ownedPrsOf(scope: Scope, prs: any[], { own, home }: { own: any[]; home?: HomeRows }): { prs: any[]; defects: ResolverDefect[] } {
+  const rows = scope.tracker === null ? home : { rows: own, repo: scope.tracker.repo, io: home?.io };
+  if (rows === undefined) return { prs, defects: [] };
+  const owned = withWaitingEdges(withScopedPrOwners(prs, rows.rows, { rowsRepo: rows.repo, io: rows.io }), rows.rows, { rowsRepo: rows.repo, dir: REVIEWER_STATE_DIR }); // #4606: a wait on an open edge, at the head it began at
+  return { prs: owned, defects: resolverDefectsOf(owned, rows.rows, rows.repo) };
+}
+
+/**
  * PURE. The orders the state implies.
  *
  * Every order carries a `causeKey` derivable from GitHub state alone, so re-running this gate produces a
@@ -431,39 +713,12 @@ export function recheckFlagOn({ asked }: { asked?: boolean; } = {}, read: () => 
 }
 
 /**
- * agent-org#1325: `PR_OWNER_ROUTING_FLAG` (`prs.ownerRouting`), READ WHERE THE ORDERS ARE DECIDED, for `recheckFlagOn`'s reason. Absent, unreadable or malformed is OFF: every order as it was.
- * @param [asked] the reading a caller already has; a test passes it so the answer does not move with the host's state directory
- * @param [read] the flag's state, as `recheckFlagOn` reads it
- */
-export function prOwnerRoutingFlagOn({ asked }: { asked?: boolean; } = {}, read: () => CanaryState = () => readReenqueueState(REVIEWER_STATE_DIR, () => undefined)): boolean {
-  return asked ?? machineryFlagOn(read(), PR_OWNER_ROUTING_FLAG);
-}
-
-/**
- * agent-org#1648: `OWNERLESS_ASK_FLAG` (`prs.ownerlessAsk`), read where the orders are decided, as `prOwnerRoutingFlagOn` is. Absent, unreadable or malformed is OFF: a chairman's red pull request is withheld as it was.
- * @param [asked] the reading a caller already has; a test passes it so the answer does not move with the host's state directory
- * @param [read] the flag's state, as `prOwnerRoutingFlagOn` reads it
- */
-export function ownerlessAskFlagOn({ asked }: { asked?: boolean; } = {}, read: () => CanaryState = () => readReenqueueState(REVIEWER_STATE_DIR, () => undefined)): boolean {
-  return asked ?? machineryFlagOn(read(), OWNERLESS_ASK_FLAG);
-}
-
-/**
  * agent-org#1667: `SESSION_PR_OUTSIDE_FLAG` (`reviews.outsideSessionPr`), read where the orders are decided, as `ownerlessAskFlagOn` is. Absent, unreadable or malformed is OFF: a session's same-repository pull request is withheld as it was.
  * @param [asked] the reading a caller already has; a test passes it so the answer does not move with the host's state directory
  * @param [read] the flag's state, as `ownerlessAskFlagOn` reads it
  */
 export function outsideSessionPrFlagOn({ asked }: { asked?: boolean; } = {}, read: () => CanaryState = () => readReenqueueState(REVIEWER_STATE_DIR, () => undefined)): boolean {
   return asked ?? machineryFlagOn(read(), SESSION_PR_OUTSIDE_FLAG);
-}
-
-/**
- * agent-org#1648: the numbers of the red, chairman-opened pull requests NO ORDER REACHES. With `prs.ownerlessAsk` and `prs.ownerRouting` both on, every one is asked of `OWNERLESS_ASK_SESSION`, so none is unreached. `null` when the pull requests are unread.
- */
-export function ownerlessUnreached(prs: any[] | null, required: string[] | null): number[] | null {
-  if (prs === null) return null;
-  if (ownerlessAskFlagOn() && prOwnerRoutingFlagOn()) return [];
-  return ownerlessRedPrs(prs, required).map((pr) => pr.number);
 }
 
 /**
@@ -486,127 +741,6 @@ export function sameHeadRefailFlagOn({ asked }: { asked?: boolean; } = {}, read:
   return asked ?? machineryFlagOn(read(), SAME_HEAD_REFAIL_FLAG);
 }
 
-export function readHostDrift(): { unit: string; problem: string; detail: string; }[] | null {
-  const run = spawnSync(process.execPath, [hostUnitsEntry(), "--json"], { encoding: "utf8" });
-  if (run.status !== 0 || typeof run.stdout !== "string") return null;
-  try {
-    const parsed = JSON.parse(run.stdout);
-    return parsed?.asked === true && Array.isArray(parsed.findings) ? parsed.findings : null;
-  } catch {
-    // UNPARSEABLE IS NOT CLEAN. A future `host:check` that prints a warning before its JSON lands here,
-    // and the only safe reading of output this function does not understand is that it did not ask.
-    return null;
-  }
-}
-
-/**
- * The lab jobs that ended for a row (#2729), or `null` when the directory exists and cannot be read -- SAID on stderr, and
- * emitting nothing, since "could not look" is not "nothing ended". A local disk read: it adds nothing to `GH_READS`.
- */
-export function labJobRecordsOrSay(read: typeof readLabJobRecords = readLabJobRecords) {
-  try {
-    return read({ skipped: (file) => process.stderr.write(`SKIPPED lab job record ${file}: unreadable or not schema 1\n`) });
-  } catch (err) {
-    process.stderr.write(`COULD NOT READ lab job records: ${String((err as any)?.message ?? err).split("\n")[0]}\n`);
-    return null;
-  }
-}
-
-/**
- * The lab jobs dispatched and not yet ended (#3007), or `null` when the read was refused -- SAID on stderr, and `null`, never `[]`: an
- * empty list reads as "nothing waits". A local `ps`: it adds nothing to `GH_READS`.
- */
-export function dispatchedLabJobsOrSay(read: typeof readDispatchedLabJobs = readDispatchedLabJobs) {
-  try {
-    return read();
-  } catch (err) {
-    process.stderr.write(`COULD NOT READ dispatched lab jobs: ${String((err as any)?.message ?? err).split("\n")[0]}\n`);
-    return null;
-  }
-}
-
-/**
- * `readRowsOffBoard`, saying on stderr when it could not ask (split out of `main`, which sits on `complexity`'s limit).
- * A refused read emits no order and MUST NOT read as a clean board, so the difference is written where the tick log reads.
- *  @param [pools] where the read leaves the GraphQL pool it saw (#3448)
- *  @param [run] the `gh` call, the real one unless a test hands it another
- */
-export function rowsOffBoardOrSay(log: (line: string) => void = (line) => process.stderr.write(line), pools: import("../../org-health/claim-and-tick-readings.ts").PoolReading[] = [],
-  run: typeof defaultRun = defaultRun) {
-  const facts = readRowsOffBoard(run, pools);
-  if (facts === null) {
-    log("CANNOT ASK which open rows are off Project 1: the read was refused. row-off-board was NOT evaluated "
-      + "this tick, and that silence is not a clean board.\n");
-  }
-  return facts;
-}
-
-/**
- * A CLAIMED row `blockerClearedOrders` would ask about -- the same conditions that function screens
- * with EXCEPT `resumed`, which needs `openPrs` that this gate site does not carry (`main`/`trackerReadings`
- * read `closings` before `code.prs` exists in a split-repo scope, #2618). Ignoring it makes this a
- * SUPERSET of `blockerClearedOrders`' own population, never a narrower one: an already-resumed row pays
- * for a `closings` read it turns out not to need, exactly as `unstaged first ask` already tolerates for a
- * refused one.
- */
-export function anyBlockerClearingCandidate(rows: any[], today: string = todayIso(), nowMs: number = Date.now()): boolean {
-  return (rows ?? []).some((row) => sessionOf(row) && labelsOf(row).includes(CLAIM_LABEL)
-    && declaredBlockers(row) !== null && !holderWaitingOn(row, today, nowMs));
-}
-
-/**
- * a11ign#5169 (the wiring of #5128): THE TICK HOLDS THE GRAPHQL BUDGET AND SAYS WHAT IT SPENT. `gate.restConditional` is the marker file
- * (`restConditionalOn`); off, nothing here runs and the gate's reads are the ones it has always made.
- *
- * A CAUSE OVER ITS SHARE IS CUT BACK FIRST. The cap is one number for the whole tick, so without more one cause's runaway (a `pr list` per repository, say)
- * would spend what the others needed and the refusals would land on whoever asked last. A cause that already holds more than `CAUSE_SHARE` of the cap is
- * refused once the tick has spent `CUT_BACK_FROM` of it, so the last quarter is for causes still under their share; below that line nobody is refused for
- * the share, and at the cap everybody is (`budgetOf`).
- */
-export const CAUSE_SHARE = 0.5;
-export const CUT_BACK_FROM = 0.75;
-
-export function cutBackFirst(budget: Budget): Budget {
-  return {
-    ...budget,
-    spend(cause: string, points: number): boolean {
-      const { total, cap, byCause } = budget.summary();
-      const overShare = (byCause[cause] ?? 0) > cap * CAUSE_SHARE;
-      if (overShare && total + points > cap * CUT_BACK_FROM) return false;
-      return budget.spend(cause, points);
-    },
-  };
-}
-
-/** The two lines the tick leaves for the live hour (#5169): the GraphQL spend by cause, and how many of the REST reads came back `304`. */
-export function tickReadingLines(budget: Budget, rest: { asked: number; notModified: number; }): string[] {
-  return [budgetLine(budget.summary()), `gate-rest: ${rest.notModified} of ${rest.asked} conditional reads answered 304`];
-}
-
-/**
- * THE ENUMERATION: what one scope's two lanes answered. `readPrs` and `readOpenRows` (and the Ready, backlog and chairman
- * reads beside them) were the reads that assumed one repository; here each is asked of the scope's own, through `run`, which
- * is handed the repository as a second argument. EACH LANE IS `null` WHEN ITS READ WAS REFUSED and `[]` when the scope has no
- * such repository, so "could not ask" and "nothing there" never share a value (#1286), and a refusal in one scope
- * is visible beside another scope's answer instead of taking it down.
- */
-export function readLanes(scope: Scope, run: (args: string[], repo?: string) => string = defaultRun) {
-  const codeRepo = aimOf(scope, scope.code);
-  const trackerRepo = aimOf(scope, scope.tracker);
-  const aimed = (repo: string | undefined): (args: string[]) => string => standingFor(run, (args: string[]) => run(args, repo));
-  // #5169: a `run` that is not the gate's own stands for `gh` (a test's), and is never given a REST read it did not make.
-  const conditional = (repo: string | undefined) => (isGhRun(run) ? conditionalFor(repo) : null);
-  const lane = (part: ScopeRepository | null, read: (run: (args: string[]) => string) => any[] | null) => (part === null ? [] : tagged(read(aimed(aimOf(scope, part))), scope.key, aimOf(scope, part)));
-  return {
-    prs: lane(scope.code, (aim) => readPrs(aim, conditional(codeRepo))),
-    readyRows: lane(scope.tracker, (aim) => readReadyRows(aim)),
-    promotableRows: lane(scope.tracker, (aim) => readPromotableRows(aim)),
-    chairmanBlocked: lane(scope.tracker, (aim) => readChairmanBlocked(aim)),
-    openRows: lane(scope.tracker, (aim) => readOpenRows(aim, conditional(trackerRepo))),
-    codeRepo, trackerRepo,
-  };
-}
-
 /**
  * The words that tell an agent WHICH repository a keyed order is about, appended to its prompt. A prompt names `gh` commands with
  * a bare number (`gh issue edit 7 ...`), and the session that runs one in the primary's checkout would edit the PRIMARY's row 7.
@@ -615,140 +749,6 @@ function repositoryNote(scope: Scope) {
   const repos = [scope.code && `code \`${scope.code.repo}\``, scope.tracker && `rows \`${scope.tracker.repo}\``].filter(Boolean).join(", ");
   return `\n\nREPOSITORY \`${scope.key}\` (${repos}). A number in this order belongs to THAT repository, not the primary's: put `
     + "`--repo <owner/name>` on every `gh` command that names one, and read its name as `<key>#<n>`.";
-}
-
-/**
- * The orders and readings of ONE NON-PRIMARY SCOPE, made from its own lanes. The primary project's tick is `main`'s own, and
- * stays where it is, so one declared project makes the calls it made before and the orders it made before.
- *
- * WHAT IT DOES NOT ASK, and why (each is the primary project's, or a later row's): the local git reads (`rowBranches`, claim
- * stalls) look at THIS checkout and its worktrees; `hostDrift`, the disk and the reviewer's credentials are
- * facts about the host; the scope's OWN `main` is asked (`codeReadings`' `trunkRed`, #3079) and the primary's is not; and Project-1 membership names a board, which 3d and 3f make a
- * declaration's. Each is passed as `undefined`, which `decide` reads as "not asked", so nothing here invents a reading.
- *
- * @param [read] the lanes, when the caller has already asked. #3095: `siblingPrs` are the
- *   open pull requests of the OTHER declared code repositories (already read, so the comparison costs no call), which B4 compares a row with too
- * @param [readings] the per-tick reads beyond the lanes; a test hands stubs, so no `gh` is spawned
- * #4386: `home` is the PRIMARY tracker's open rows and repository, which a scope with NO tracker of its own (agent-org's) takes its pull requests' owners from.
- * @returns `defects`: the pull requests the ladder could not own though they name a live claimant; `trunkRed`: the scope's `main` as read, for the failure ledger (#4475), and `repo`: the code repository it is the `main` of (agent-org#674: a green reading carries no repository of its own, and the ledger ends a standing red by it)
- */
-export function scopeTick(scope: Scope, { drain }: { drain: boolean; }, read: ReturnType<typeof readLanes> & { siblingPrs?: any[]; home?: HomeRows; } = readLanes(scope), readings: { code: typeof codeReadings; tracker: (lists: { allOpen: any[]; rows: any[]; }) => Omit<ReturnType<typeof trackerReadings>, "chairmanRows"> & { chairmanRows?: Set<number>; }; } = { code: codeReadings, tracker: trackerReadings }, identities?: DeclaredIdentities, { ownerlessAsk }: { ownerlessAsk?: boolean; } = {}): { orders: any[]; blocked: any[]; refused: string[]; defects: ResolverDefect[]; trunkRed: ReturnType<typeof readScopeTrunkRed>; repo: string | undefined; } {
-  const { prs, readyRows, promotableRows, chairmanBlocked, openRows } = read;
-  const refused = [
-    ...(prs === null ? [`the pull-request list of ${scope.code?.repo}`] : []),
-    ...(readyRows === null ? [`the Ready rows of ${scope.tracker?.repo}`] : []),
-  ];
-  const openPrs = prs ?? [];
-  const rows = readyRows ?? [];
-  const allOpen = openRows ?? [];
-  const code = inRepo(read.codeRepo, () => readings.code(openPrs, scope));
-  const tracker = scope.tracker === null ? NO_TRACKER_READINGS : inRepo(read.trackerRepo, () => readings.tracker({ allOpen, rows }));
-  const prFiles = comparablePrFiles([...openPrs, ...(read.siblingPrs ?? [])], { trackerRepo: scope.tracker?.repo });
-  // WHAT THE TRACKER READINGS RETURN IS TAGGED HERE, not inside them: an epic or a closed row that carried no key would make `epic-7` and
-  // `answer-owed/row-7` the primary's, whatever the reading that produced it.
-  const mark = (list: any[] | null) => tagged(list, scope.key, read.trackerRepo) ?? [];
-  const owned = ownedPrsOf(scope, code.prs, { own: allOpen, home: read.home });
-  const orders = decide({ prs: owned.prs, readyRows: rows, promotableRows: promotableRows ?? [],
-    chairmanBlocked: chairmanBlocked ?? [], prFiles, drain, required: code.required, baseTip: code.baseTip,
-    epics: mark(tracker.epics), answerOwed: rowsOwingAnswers({ openRows: allOpen, openPrs, closedRows: mark(tracker.closedRows) }),
-    openRows: allOpen, claimedComments: tracker.claimedComments, unarmed: code.unarmed, closings: tracker.closings, trunkRed: code.trunkRed,
-    // #1085: a keyed tracker's chairman rows are offered first, as a home row's are (#4524); a scope with no tracker has none to ask about
-    offerHierarchy: tracker.chairmanRows === undefined ? undefined : { chairmanRows: tracker.chairmanRows },
-    key: scope.key, repo: scope.code?.repo ?? scope.tracker?.repo, identities, ownerlessAsk });
-  return { orders: orders.map((order) => ({ ...order, prompt: `${order.prompt}${repositoryNote(scope)}` })),
-    blocked: partitionUnclaimed(rows, prFiles, { rowBranches: null, openRows: allOpen }).blocked, refused, defects: owned.defects, trunkRed: code.trunkRed, repo: scope.code?.repo };
-}
-
-/** The rows a scope without a tracker finds its pull requests' owners in: the primary tracker's, with the repository they live in and where the session labels' ending is read. */
-export type HomeRows = { rows: any[]; repo: string; io?: Parameters<typeof withScopedPrOwners>[2]["io"]; };
-
-/**
- * #4386: THE OWNER OF EACH PULL REQUEST OF A NON-PRIMARY SCOPE, by the ladder the primary's use -- the scope's own label, the row it names
- * (GitHub's resolution or a `Closes`/`Row:` line written `<owner/repo>#<n>`), then the row its branch number names. Before this `codeReadings`
- * never ran it, so every agent-org pull request ended at `ceo` ("NOBODY COULD BE NAMED") however plainly its branch named a live worker.
- *
- * THE ROWS ARE THE SCOPE'S OWN TRACKER'S when it declares one, else the primary's (`home`). With neither, the pull requests are returned as they were:
- * nothing is invented from rows nobody read. `defects` are the pull requests that still ended at `ceo` while naming a live claimant.
- */
-function ownedPrsOf(scope: Scope, prs: any[], { own, home }: { own: any[]; home?: HomeRows }): { prs: any[]; defects: ResolverDefect[] } {
-  const rows = scope.tracker === null ? home : { rows: own, repo: scope.tracker.repo, io: home?.io };
-  if (rows === undefined) return { prs, defects: [] };
-  const owned = withWaitingEdges(withScopedPrOwners(prs, rows.rows, { rowsRepo: rows.repo, io: rows.io }), rows.rows, { rowsRepo: rows.repo, dir: REVIEWER_STATE_DIR }); // #4606: a wait on an open edge, at the head it began at
-  return { prs: owned, defects: resolverDefectsOf(owned, rows.rows, rows.repo) };
-}
-
-/** The primary tracker's open rows, handed to the scopes that have none of their own; `undefined` when the declaration names no primary tracker. */
-export function homeRowsOf(rows: any[]): HomeRows | undefined {
-  const repo = homeProjectDeclaration().tracker.find((entry) => entry.key === "")?.repo;
-  return repo === undefined ? undefined : { rows, repo, io: { agents: liveWorkspaceLabels, ended: endedSessionLabels } };
-}
-
-/**
- * #4450 (move 1a of #4437): the tick's failure events go to `failure-ledger` (`failure-recorders.ts`). #4475: a keyed scope's `main` is recorded too, from the reading `scopeTick` already holds
- * (`keyedTrunkReds`, one per scope, each with the repository it is of: `red` is `undefined` for a scope with no code repository or a `main` that could not be read, `null` for a green one) -- no second ask of GitHub.
- */
-export function recordTickFailures({ trunkRed, prs, keyedTrunkReds = [], stateDir = REVIEWER_STATE_DIR, now = Date.now() }: { trunkRed: ReturnType<typeof readTrunkRed>; prs: any[]; keyedTrunkReds?: { repo: string | undefined; red: ReturnType<typeof readScopeTrunkRed>; }[]; stateDir?: string; now?: number; }): void {
-  recordFailuresOf({ trunkRed, keyedTrunkReds, prs, stateDir, now, ownerOf: ownerOfPr, homeRepo: REPO });
-}
-
-/**
- * The reads about a scope's PULL REQUESTS that are made per tick beyond the list itself, and about its `main` (#3079). Run inside `inRepo` for the code repository.
- * `trunkRed` is `undefined` for a scope with no code repository or a `main` that could not be read, and `null` for a green one: neither emits an order, but only a `null` ends a standing red in the failure ledger (agent-org#674).
- *   @param [trunkRed] the scope's `main`, when the caller has already asked
- */
-function codeReadings(openPrs: any[], scope: Scope, trunkRed: ReturnType<typeof readScopeTrunkRed> = readScopeTrunkRed(scope)) {
-  const required = requiredWhenNeeded(openPrs);
-  const split = readArmingOf(openPrs, required);
-  return { prs: withStaleRefusals(withVerifyStamps(withEjections(withEvidenceLabelAges(withPatchIds(withCheckMarkers(openPrs, defaultRun, required), defaultRun, required)), split?.ejections), { checkout: verifyCheckoutOf(scope.key) }), required), required, baseTip: baseTipWhenRed(openPrs),
-    unarmed: split === null ? null : split.unarmed,
-    trunkRed };
-}
-
-/**
- * Whether a scope's own `main` is red, as `readTrunkRed` says it -- `undefined` for a scope with no code repository, which has no `main` to ask.
- */
-export function readScopeTrunkRed(scope: Scope, run?: (args: string[]) => string) {
-  return scope.code === null ? undefined : readTrunkRed(run, trunkOfCodeRepository(scope.key, scope.code.repo));
-}
-
-/**
- * #3019: STAMP `ejection` ON THE PULL REQUESTS THE QUEUE EJECTED, so `stallReasonOf` -- which reads only the pull request --
- * can classify them. Absent is not `null`: a pull request nobody read stays unstamped and is never accused.
- */
-export function withEjections(prs: any[], ejections: Map<number, unknown> | undefined) {
-  if (!ejections || ejections.size === 0) return prs;
-  return prs.map((pr) => (ejections.has(Number(pr?.number)) ? { ...pr, ejection: ejections.get(Number(pr.number)) } : pr));
-}
-
-/**
- * What a scope with NO tracker of its own reads from a tracker: nothing, in the shapes an empty tracker returns. `inRepo(undefined)` means the
- * AMBIENT repository, which is the primary's, so asking would hand the primary's closed rows to a scope that has no such rows, and each would
- * come back as an `answer-owed` order naming a repository where the row does not exist (#3493).
- */
-const NO_TRACKER_READINGS = { claimedComments: [], epics: [], closedRows: [], closings: null, chairmanRows: undefined };
-
-/**
- * #3095: THE OPEN PULL REQUESTS OF EVERY DECLARED CODE REPOSITORY BUT ONE -- the one `skip` names (the primary's own, `undefined`, or a
- * scope's key) -- each tagged with the repository it came from. B4 at the claim compares a row with ALL of them (`lookupOpenPrFiles`, #2617),
- * so a gate that compares with fewer offers every tick what the claim refuses every tick. A lane that could not be read contributes nothing:
- * THE GATE FAILS OPEN and the claim stays the authority, and `scopeTick`'s `refused` names the repository (`unreadLanes`).
- *  @param [skip] the key of the scope whose own list is not a sibling
- */
-export function pullRequestsOfOthers(others: { scope: Scope; read: ReturnType<typeof readLanes>; }[], skip?: string): any[] {
-  return others.filter(({ scope }) => scope.key !== skip).flatMap(({ read }) => read.prs ?? []);
-}
-
-/**
- * Every NON-PRIMARY scope, ticked from lanes already read. Each is told the pull requests of every OTHER declared code repository -- the
- * primary's (`primaryPrs`) and its peers' -- for B4 (#3095).
- *
- * @param [home] #4386: the primary tracker's rows, which a scope without a tracker names its pull requests' owners from
- */
-export function otherScopeTicks({ drain }: { drain: boolean; }, others: { scope: Scope; read: ReturnType<typeof readLanes>; }[], primaryPrs: any[], home?: HomeRows) {
-  // (#3566, slice 2) Each repository's `main` is asked ONCE here, together, and handed to its tick: seven `ci.yml` reads were 3.5 s of waiting in a row.
-  const trunkReds = readWithFirstWaveTogether((through) => others.map(({ scope }) => readScopeTrunkRed(scope, through)));
-  return others.map(({ scope, read }, at) => scopeTick(scope, { drain }, { ...read, siblingPrs: [...primaryPrs, ...pullRequestsOfOthers(others, scope.key)], home },
-    { code: (openPrs, ticked) => codeReadings(openPrs, ticked, trunkReds[at]), tracker: trackerReadings }));
 }
 
 /**
@@ -761,33 +761,12 @@ export function unreadLanes({ prs, readyRows, others }: { prs: any[] | null; rea
 }
 
 /**
- * How many of THIS TICK's OWN reads GitHub refused. `readPrs`, `readReadyRows`, `readPromotableRows`,
- * `readChairmanBlocked`, `readOpenRows`, the claimed-row comments and the board read each make their OWN
- * call, sharing no socket and no endpoint with the others -- so one going quiet is that endpoint's own
- * trouble, needing no shared story. Counted here rather than asked per read, because the question this
- * answers is not "was THIS read refused" (every read already fails open at its own site: `promotableRows
- * ?? []`, `offBoard`'s "emits nothing") but "how many were, in the SAME tick" (#2685).
- */
-export function refusedReadCount(reads: (any[] | null)[]): number {
-  return reads.filter((read) => read === null).length;
-}
-
-/**
  * TWO, chosen and not measured, and deliberately no higher. `deliver`'s own shared-resource shape
  * (#2256) put ELEVEN causes at the cap over ONE session's unavailability -- the session was the only
  * thing all eleven had in common, and nothing waited for a third before treating it as one outage. A bar
  * set any higher here would miss the same shape for this shared resource.
  */
 export const SHARED_OUTAGE_READS = 2;
-
-/**
- * Did GitHub itself refuse THIS TICK's reads -- as opposed to one lane's own trouble? Neither `outageOf`
- * (a causeKey's own addressed SESSION being unavailable, #2256) nor #2031's pool-exhaustion guard asks
- * this: both ask about a SESSION or a POOL, never about the reads a tick itself just made.
- */
-export function sharedReadOutage(refusedCount: number): boolean {
-  return refusedCount >= SHARED_OUTAGE_READS;
-}
 
 /**
  * Mark every order this tick emits with `outageNow` when this tick's own reads carry the shared-outage
@@ -813,6 +792,27 @@ export function outageThisTick({ prs, readyRows, promotableRows, chairmanBlocked
   const primaryLanes = primaryRead ? [promotableRows, chairmanBlocked, openRows] : [];
   return sharedReadOutage(refusedReadCount([prs, readyRows, ...primaryLanes, claimedComments, offBoard])
     + others.reduce((n, tick) => n + tick.refused.length, 0));
+}
+
+/**
+ * Did GitHub itself refuse THIS TICK's reads -- as opposed to one lane's own trouble? Neither `outageOf`
+ * (a causeKey's own addressed SESSION being unavailable, #2256) nor #2031's pool-exhaustion guard asks
+ * this: both ask about a SESSION or a POOL, never about the reads a tick itself just made.
+ */
+export function sharedReadOutage(refusedCount: number): boolean {
+  return refusedCount >= SHARED_OUTAGE_READS;
+}
+
+/**
+ * How many of THIS TICK's OWN reads GitHub refused. `readPrs`, `readReadyRows`, `readPromotableRows`,
+ * `readChairmanBlocked`, `readOpenRows`, the claimed-row comments and the board read each make their OWN
+ * call, sharing no socket and no endpoint with the others -- so one going quiet is that endpoint's own
+ * trouble, needing no shared story. Counted here rather than asked per read, because the question this
+ * answers is not "was THIS read refused" (every read already fails open at its own site: `promotableRows
+ * ?? []`, `offBoard`'s "emits nothing") but "how many were, in the SAME tick" (#2685).
+ */
+export function refusedReadCount(reads: (any[] | null)[]): number {
+  return reads.filter((read) => read === null).length;
 }
 
 /**
@@ -845,6 +845,60 @@ export function promotedWhenUnblocked(rows: any[]): any[] {
 
 /** agent-org#488: where the switch for `settleUnarmedPrs` is read; `off` restores the order as it was. */
 export const GREEN_UNARMED_SWITCH_ENV = "A11IGN_PR_GREEN_UNARMED_BY_GATE";
+
+/**
+ * The arming port of the repository `scope` names. `armMerge` runs `arm-pr`'s own command (`runArmPr`, which is what the order has always told a manager to run:
+ * the hold, authorship, ejection and blocker checks and the session label are all its) with the gate's `defaultRun`, so the identity and the call census are the
+ * gate's. `runArmPr` reports an exit code, and an exit code is not "armed" (#1022), so a zero is READ BACK from the pull request's own state. Anything but a zero throws
+ * with the command's own last line. `postDecision` is the ticket adapter's: a pull request is an item of the tracker whose comment endpoint is the issue's.
+ */
+const armingPortOf = (scope: string): ArmingPort => {
+  const tickets = githubTicketAdapter({ run: defaultRun, scope });
+  return {
+    postDecision: (ref, decision) => tickets.postDecision(ref, decision),
+    armMerge(ref: ChangeRef) {
+      const [repo, number] = ref.id.split("#");
+      const said: string[] = [];
+      const code = runArmPr({ argv: [`--pr=${number}`, `--repo=${repo}`], env: {}, run: defaultRun, sleep: () => "ok", log: (line) => said.push(line), error: (line) => said.push(line) });
+      if (code !== ARM_EXIT.DONE) throw new Error(`arm-pr exited ${code}: ${said.filter((line) => line.trim() !== "").at(-1) ?? "it said nothing"}`);
+      return armedAlready({ number, repo, run: defaultRun, error: () => {} }) !== null;
+    },
+  };
+};
+
+/**
+ * agent-org#488: THE ARMING READ OF ONE TICK, ITS EJECTIONS AND WHAT THE GATE DID ABOUT THE UNARMED ONES -- `readEjections(readUnarmed(...))` as it was, with
+ * `settleUnarmedPrs` between that and the order. `null` is a refused read, as before. The revert is the `unarmed:` line below.
+ */
+export function readArmingOf(openPrs: any[], required: string[] | null, { scope = repoNow(), run = defaultRun, portFor = armingPortOf, env = process.env, log, state, now = Date.now(), refusals = {} }: {
+  scope?: string; run?: (args: string[]) => string; portFor?: (scope: string) => ArmingPort; env?: Record<string, string | undefined>; log?: (line: string) => void; state?: CanaryState; now?: number;
+  /** agent-org#1578: the seams of the shadow pass (`on`, `stateDir`, `switchesPath`, `verdictOf`), for a test that runs the tick's own chain; the tick passes none. */
+  refusals?: Partial<Parameters<typeof settleOutsideRefusals>[1]>;
+} = {}) {
+  const say = log ?? ((line: string) => process.stderr.write(line));
+  // agent-org#1573: THE OUTSIDE HOME OF ARMING, FIRST: behind `outside.arm` in the project's `decisions.json` (absent = off, and then nothing is read or written). What it arms leaves the unarmed list below.
+  settleOutsideArm(openPrs, { scope, run, log: say });
+  // agent-org#1578: THE OUTSIDE HOME OF THE DELIBERATE REFUSALS, behind `outside.refusals` (absent = off). SHADOW: it records beside the project's job and returns nothing this function acts on.
+  settleOutsideRefusals(openPrs, { scope, run, log: say, stateDir: REVIEWER_STATE_DIR, ...refusals });
+  const candidates = shouldBeMerging(openPrs, required);
+  const reading = readArming(candidates, run);
+  const split = readEjections(reading === null ? null : reading.unarmed, run);
+  if (reading === null || split === null) return null;
+  // a11ign#5125: BEFORE the orders -- an ejection that was not the PR's own is armed here and leaves `ejections`, so no owner is woken for it; the rest are today's `ejected` orders.
+  const requeued = requeueEjected(split.ejections, { prs: openPrs, scope, run, portFor, state: state ?? readReenqueueState(), now, log: say, evidence: split.evidence });
+  // agent-org#1502: the org-side acceptance verdict decides WHICH of the unarmed the gate may arm; the ones it withholds are named in the order, never armed.
+  const gated = gateUnarmedOnAcceptance(split.unarmed, { openPrs, scope, env, ...(log === undefined ? {} : { log }) });
+  const settled = settleUnarmedPrs(gated.armable, { armed: reading.armed.length, of: candidates.length, portFor, scope, env, ...(log === undefined ? {} : { log }) });
+  const unarmed = gated.withheld.length === 0 ? settled : withWithheld(settled, gated.withheld, { armed: reading.armed.length, of: candidates.length });
+  return { unarmed, ejections: requeued.remaining, stranded: requeued.stranded, networkNotRequeued: requeued.networkNotRequeued };
+}
+
+/** agent-org#1502: the unarmed list `settleUnarmedPrs` returned, with the ones acceptance withheld added back as `withheld` so the order names them. */
+function withWithheld(settled: number[] | UnarmedFacts, withheld: { number: number; why: string; }[], counts: { armed: number; of: number; }): UnarmedFacts {
+  const facts: UnarmedFacts = Array.isArray(settled) ? { numbers: settled, ...counts } : settled;
+  const numbers = [...facts.numbers, ...withheld.map((w) => w.number)].sort((a, b) => a - b);
+  return { ...facts, numbers, withheld };
+}
 
 /**
  * agent-org#488 (Phase 1 of a11ign/a11ign#4505): A LONE UNARMED PULL REQUEST IS ARMED BY THE GATE, AND A MANAGER IS WOKEN ONLY WHEN EVERY CANDIDATE IS UNARMED.
@@ -906,60 +960,6 @@ function armOne(number: number, scope: string, portFor: (scope: string) => Armin
   }
   log(`pr-green-unarmed: armed #${number}${recorded} -- no order.\n`);
   return null;
-}
-
-/**
- * The arming port of the repository `scope` names. `armMerge` runs `arm-pr`'s own command (`runArmPr`, which is what the order has always told a manager to run:
- * the hold, authorship, ejection and blocker checks and the session label are all its) with the gate's `defaultRun`, so the identity and the call census are the
- * gate's. `runArmPr` reports an exit code, and an exit code is not "armed" (#1022), so a zero is READ BACK from the pull request's own state. Anything but a zero throws
- * with the command's own last line. `postDecision` is the ticket adapter's: a pull request is an item of the tracker whose comment endpoint is the issue's.
- */
-const armingPortOf = (scope: string): ArmingPort => {
-  const tickets = githubTicketAdapter({ run: defaultRun, scope });
-  return {
-    postDecision: (ref, decision) => tickets.postDecision(ref, decision),
-    armMerge(ref: ChangeRef) {
-      const [repo, number] = ref.id.split("#");
-      const said: string[] = [];
-      const code = runArmPr({ argv: [`--pr=${number}`, `--repo=${repo}`], env: {}, run: defaultRun, sleep: () => "ok", log: (line) => said.push(line), error: (line) => said.push(line) });
-      if (code !== ARM_EXIT.DONE) throw new Error(`arm-pr exited ${code}: ${said.filter((line) => line.trim() !== "").at(-1) ?? "it said nothing"}`);
-      return armedAlready({ number, repo, run: defaultRun, error: () => {} }) !== null;
-    },
-  };
-};
-
-/** agent-org#1502: the unarmed list `settleUnarmedPrs` returned, with the ones acceptance withheld added back as `withheld` so the order names them. */
-function withWithheld(settled: number[] | UnarmedFacts, withheld: { number: number; why: string; }[], counts: { armed: number; of: number; }): UnarmedFacts {
-  const facts: UnarmedFacts = Array.isArray(settled) ? { numbers: settled, ...counts } : settled;
-  const numbers = [...facts.numbers, ...withheld.map((w) => w.number)].sort((a, b) => a - b);
-  return { ...facts, numbers, withheld };
-}
-
-/**
- * agent-org#488: THE ARMING READ OF ONE TICK, ITS EJECTIONS AND WHAT THE GATE DID ABOUT THE UNARMED ONES -- `readEjections(readUnarmed(...))` as it was, with
- * `settleUnarmedPrs` between that and the order. `null` is a refused read, as before. The revert is the `unarmed:` line below.
- */
-export function readArmingOf(openPrs: any[], required: string[] | null, { scope = repoNow(), run = defaultRun, portFor = armingPortOf, env = process.env, log, state, now = Date.now(), refusals = {} }: {
-  scope?: string; run?: (args: string[]) => string; portFor?: (scope: string) => ArmingPort; env?: Record<string, string | undefined>; log?: (line: string) => void; state?: CanaryState; now?: number;
-  /** agent-org#1578: the seams of the shadow pass (`on`, `stateDir`, `switchesPath`, `verdictOf`), for a test that runs the tick's own chain; the tick passes none. */
-  refusals?: Partial<Parameters<typeof settleOutsideRefusals>[1]>;
-} = {}) {
-  const say = log ?? ((line: string) => process.stderr.write(line));
-  // agent-org#1573: THE OUTSIDE HOME OF ARMING, FIRST: behind `outside.arm` in the project's `decisions.json` (absent = off, and then nothing is read or written). What it arms leaves the unarmed list below.
-  settleOutsideArm(openPrs, { scope, run, log: say });
-  // agent-org#1578: THE OUTSIDE HOME OF THE DELIBERATE REFUSALS, behind `outside.refusals` (absent = off). SHADOW: it records beside the project's job and returns nothing this function acts on.
-  settleOutsideRefusals(openPrs, { scope, run, log: say, stateDir: REVIEWER_STATE_DIR, ...refusals });
-  const candidates = shouldBeMerging(openPrs, required);
-  const reading = readArming(candidates, run);
-  const split = readEjections(reading === null ? null : reading.unarmed, run);
-  if (reading === null || split === null) return null;
-  // a11ign#5125: BEFORE the orders -- an ejection that was not the PR's own is armed here and leaves `ejections`, so no owner is woken for it; the rest are today's `ejected` orders.
-  const requeued = requeueEjected(split.ejections, { prs: openPrs, scope, run, portFor, state: state ?? readReenqueueState(), now, log: say, evidence: split.evidence });
-  // agent-org#1502: the org-side acceptance verdict decides WHICH of the unarmed the gate may arm; the ones it withholds are named in the order, never armed.
-  const gated = gateUnarmedOnAcceptance(split.unarmed, { openPrs, scope, env, ...(log === undefined ? {} : { log }) });
-  const settled = settleUnarmedPrs(gated.armable, { armed: reading.armed.length, of: candidates.length, portFor, scope, env, ...(log === undefined ? {} : { log }) });
-  const unarmed = gated.withheld.length === 0 ? settled : withWithheld(settled, gated.withheld, { armed: reading.armed.length, of: candidates.length });
-  return { unarmed, ejections: requeued.remaining, stranded: requeued.stranded, networkNotRequeued: requeued.networkNotRequeued };
 }
 
 /** agent-org#1580: the switches of the project this tool serves; absent or unusable is `{}`, which is every flag off. */
@@ -1070,28 +1070,6 @@ export type StaleRefusalPort = Pick<TicketPort, "postDecision">;
 /** The token a record carries, so the next tick's read of the pull request's own comments finds it and says nothing twice. */
 const staleRefusalMarker = (oid: string) => `stale-refusal: ${oid}`;
 
-/**
- * PURE. agent-org#489: THE COMMIT A PULL REQUEST'S REFUSAL WAS POSTED AT WHEN NO REFUSAL ON IT STANDS AT THE HEAD IT HAS NOW, or `null` when that cannot be said.
- *
- * STALE ONLY WHEN EVERY `CHANGES_REQUESTED` ON IT IS POSITIVELY OLDER, which is the row's "only blocking review". Each one that fails the test below keeps the
- * pull request in the order, as today (EVERY DOUBT IS A WAKE, as #488 and #490 did it):
- *  - a refusal at the current head is live, whoever else refused earlier;
- *  - a refusal whose commit the payload does not name is not a comparison anybody made;
- *  - a refusal whose PATCH is the head's (#3045: a rebase, an update-branch) is the same work refused, so the rework is still owed. Only a patch KNOWN to be
- *    equal keeps it: a patch that could not be read (`patchUnchangedSince`'s `null`, a refused `withPatchIds` read) leaves the comparison to the commits, which is
- *    the row's own, and the reviewer seat is asked either way (`draftOrder` finds no verdict at a head it has not been written at).
- * `reviewStateOf` must say REFUSED too: GitHub's `reviewDecision` is what holds the pull request, and a list of reviews alone is not a decision.
- */
-export function staleRefusalOf(pr: any): string | null {
-  if (reviewStateOf(pr).code !== REVIEW_STATE.REFUSED) return null;
-  const head = String(pr?.headRefOid ?? "");
-  if (head === "" || !Array.isArray(pr?.reviews)) return null;
-  const refusals = pr.reviews.filter((r: any) => r?.state === "CHANGES_REQUESTED").map((r: any) => String(r?.commit?.oid ?? ""));
-  const hasNoLiveRefusal = refusals.length === 0 || refusals.some((oid: string) => oid === "" || oid === head || patchUnchangedSince(pr, oid) === true);
-  if (hasNoLiveRefusal) return null;
-  return refusalCommitOf(pr);
-}
-
 /** Whether the pull request's own comments already carry the record for this refusal. */
 const staleRefusalRecorded = (pr: any, oid: string): boolean =>
   Array.isArray(pr?.comments) && pr.comments.some((c: any) => String(c?.body ?? "").includes(staleRefusalMarker(oid)));
@@ -1149,4 +1127,26 @@ export function withStaleRefusals(prs: any[], required: string[] | null, { portF
     stamped.set(number, oid);
   }
   return stamped.size === 0 ? prs : prs.map((pr) => (stamped.has(Number(pr?.number)) ? { ...pr, staleRefusal: stamped.get(Number(pr.number)) } : pr));
+}
+
+/**
+ * PURE. agent-org#489: THE COMMIT A PULL REQUEST'S REFUSAL WAS POSTED AT WHEN NO REFUSAL ON IT STANDS AT THE HEAD IT HAS NOW, or `null` when that cannot be said.
+ *
+ * STALE ONLY WHEN EVERY `CHANGES_REQUESTED` ON IT IS POSITIVELY OLDER, which is the row's "only blocking review". Each one that fails the test below keeps the
+ * pull request in the order, as today (EVERY DOUBT IS A WAKE, as #488 and #490 did it):
+ *  - a refusal at the current head is live, whoever else refused earlier;
+ *  - a refusal whose commit the payload does not name is not a comparison anybody made;
+ *  - a refusal whose PATCH is the head's (#3045: a rebase, an update-branch) is the same work refused, so the rework is still owed. Only a patch KNOWN to be
+ *    equal keeps it: a patch that could not be read (`patchUnchangedSince`'s `null`, a refused `withPatchIds` read) leaves the comparison to the commits, which is
+ *    the row's own, and the reviewer seat is asked either way (`draftOrder` finds no verdict at a head it has not been written at).
+ * `reviewStateOf` must say REFUSED too: GitHub's `reviewDecision` is what holds the pull request, and a list of reviews alone is not a decision.
+ */
+export function staleRefusalOf(pr: any): string | null {
+  if (reviewStateOf(pr).code !== REVIEW_STATE.REFUSED) return null;
+  const head = String(pr?.headRefOid ?? "");
+  if (head === "" || !Array.isArray(pr?.reviews)) return null;
+  const refusals = pr.reviews.filter((r: any) => r?.state === "CHANGES_REQUESTED").map((r: any) => String(r?.commit?.oid ?? ""));
+  const hasNoLiveRefusal = refusals.length === 0 || refusals.some((oid: string) => oid === "" || oid === head || patchUnchangedSince(pr, oid) === true);
+  if (hasNoLiveRefusal) return null;
+  return refusalCommitOf(pr);
 }

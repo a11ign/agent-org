@@ -55,7 +55,7 @@ function plant(reviewerBin: string, text: string): string {
   return target;
 }
 
-// --- 1. a drifted installed door is REPORTED -------------------------------------------------------------------------
+// --- 1. a drifted installed door is REPORTED
 
 test("the positive control IS the incident: the pre-#3030 door is 7,227 bytes and the shipped one is not", () => {
   assert.equal(Buffer.byteLength(PRE_3030), INCIDENT_BYTES);
@@ -99,7 +99,7 @@ test("1. `host:check` is WIRED to it: hostUnitDrift carries the door finding, an
   });
 });
 
-// --- 2. no order prints a spelling that does not resolve -------------------------------------------------------------
+// --- 2. no order prints a spelling that does not resolve
 
 test("the spelling orders print is the installer's default, read from the script", () => {
   assert.equal(installerDefault(), "$HOME/reviewer/bin/pr-review-verdict");
@@ -136,7 +136,7 @@ test("2. every order in wake.ts and pr-orders.ts that tells a reviewer to post n
   }
 });
 
-// --- 3. the install is reachable -------------------------------------------------------------------------------------
+// --- 3. the install is reachable
 
 test("3. host:install's door step leaves a byte-identical, executable door at the declared path, and keeps what it replaced", () => {
   inTemporaryBin((reviewerBin) => {

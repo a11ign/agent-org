@@ -68,7 +68,7 @@ test("the real tree: the text is `src/work-gate.ts` and then each non-test file 
   for (const file of tests) assert.ok(!text.includes(readFileSync(join(SRC, "work-gate", file), "utf8")), `work-gate/${file} is a test, not source`);
 });
 
-// --- no test reads the gate's entry directly ----------------------------------------------------------------------------------------
+// --- no test reads the gate's entry directly
 
 /** The guard's own file, excluded in code: it reads `src/work-gate.ts` on purpose (above), to prove the helper returns it, and a guard that listed itself would be writing its own exemption. */
 const SELF = fileURLToPath(import.meta.url);

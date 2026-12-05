@@ -19,7 +19,6 @@ import {
   neverScheduledVerdict, neverScheduledLine, DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS, headCommittedAt } from "../queue-stalled.ts";
 import { newestConclusion } from "../newest-check-run.ts";
 
-// ---------------------------------------------------------------------------------------------------
 // #1100: THIS FILE'S SUBJECT HAS A SECOND VOCABULARY, and it arrived through a shared function.
 //
 // `newestConclusion` lives in `newest-check-run.ts` and normalises `gh`'s two spellings of the same
@@ -29,7 +28,6 @@ import { newestConclusion } from "../newest-check-run.ts";
 //
 // A fix applied at one call site when the behaviour reaches several: this repository's most expensive
 // recurring shape, and the fix for a vocabulary split walked straight into it.
-// ---------------------------------------------------------------------------------------------------
 
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { queueEjectionOf, ejectionQueryArgs, armedFromApi } from "../pr-armed-state.ts";
@@ -489,12 +487,10 @@ test("#1623, #1631's review: the report's per-PR examination does not name an un
   }
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #3019: A PR THE QUEUE EJECTED FOR A RED QUEUE RUN IS NOT "UNARMED".
 //
 // The fixture is `a11ign/agent-org#16`'s real timeline, read 2026-10-02 from `timelineItems(last:10, ...)`: five commits, then
 // ADDED 13:01:28Z, REMOVED failed_checks 13:03:59Z, ADDED 13:09:38Z, REMOVED failed_checks 13:15:05Z, `mergeQueueEntry` null.
-// ---------------------------------------------------------------------------------------------------
 
 const commit = (committedDate: string) => ({ __typename: "PullRequestCommit", commit: { committedDate } });
 const added = (createdAt: string) => ({ __typename: "AddedToMergeQueueEvent", createdAt });

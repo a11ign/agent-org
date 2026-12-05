@@ -59,20 +59,36 @@ const squeeze = (lines: readonly string[], chars: number): string => lines.join(
  */
 type Block = { lines: string[]; ruled: boolean };
 
-/** The lines above the question in blocks, nearest the question last. */
-function blocksOf(above: readonly string[]): Block[] {
-  const blocks: Block[] = [{ lines: [], ruled: false }];
-  /** The block a dashed rule here would close: the last one with lines, while at most one blank line has followed it. */
-  let open: Block | undefined;
-  let blanks = 0;
-  for (const line of above) {
-    if (RULE.test(line) && open !== undefined && blanks <= 1) open.ruled = true;
-    if (line === "" || isFrame(line) || RULE.test(line)) blocks.push({ lines: [], ruled: false });
-    else blocks[blocks.length - 1].lines.push(line);
-    blanks = line === "" ? blanks + 1 : 0;
-    if (line !== "") open = blocks[blocks.length - 1].lines.length > 0 ? blocks[blocks.length - 1] : undefined;
+/** The lines of a dialog wrapped in more than four paragraph lines are not all in its paragraph: they are the lines above it, back to the rule Claude Code draws on top of a dialog. */
+const BOX_LINES = 12;
+
+/** The sentence the card shows for a trust prompt (A11-468). PURE. */
+export const trustSentence = (dir: string | null): string => `Claude Code is asking to trust ${dir ?? "a directory"}: answer it in the terminal`;
+
+/**
+ * What a running agent's pane shows, or null when it shows no dialog (or could not be read). PURE. @param {string | null} pane
+ */
+export function readSafetyPrompt(pane: string | null): PanePrompt | null {
+  const read = readDialogLines(pane);
+  if (read === null) return null;
+  const { dialog, paragraph, above } = read;
+  const firstLine = paragraph[0].slice(0, FIRST_LINE_CHARS);
+  const asked = paragraph.findIndex((line) => QUESTION.test(line));
+  if (asked >= 0) {
+    const { boxed, ...what } = whatIsAsked(above, paragraph.slice(0, asked));
+    const declinable = dialog.choices.some((choice) => NO_CHOICE_ESC.test(choice)) || (boxed && dialog.choices.some((choice) => NO_CHOICE.test(choice)));
+    if (declinable) return { kind: "safety", ...what, firstLine };
   }
-  return blocks.filter((block) => block.lines.length > 0);
+  return trustPrompt([...dialogBox(above), ...paragraph]) ?? { kind: "unrecognised", firstLine };
+}
+
+/**
+ * The dialog's own lines above its paragraph: those under the last frame line, or the last {@link BOX_LINES} when none is on screen. Never the agent's output above the dialog, which may
+ * quote any question. PURE.
+ */
+function dialogBox(above: readonly string[]): readonly string[] {
+  const top = above.findLastIndex((line) => isFrame(line));
+  return top < 0 ? above.slice(-BOX_LINES) : above.slice(top + 1);
 }
 
 /**
@@ -95,6 +111,29 @@ function whatIsAsked(above: readonly string[], preface: readonly string[]): { co
   return { command: squeeze(command, COMMAND_CHARS), warning: squeeze(warned, COMMAND_CHARS), boxed: blocks[heading].ruled, ...(agent === undefined ? {} : { agent }) };
 }
 
+/** The lines above the question in blocks, nearest the question last. */
+function blocksOf(above: readonly string[]): Block[] {
+  const blocks: Block[] = [{ lines: [], ruled: false }];
+  /** The block a dashed rule here would close: the last one with lines, while at most one blank line has followed it. */
+  let open: Block | undefined;
+  let blanks = 0;
+  for (const line of above) {
+    if (RULE.test(line) && open !== undefined && blanks <= 1) open.ruled = true;
+    if (line === "" || isFrame(line) || RULE.test(line)) blocks.push({ lines: [], ruled: false });
+    else blocks[blocks.length - 1].lines.push(line);
+    blanks = line === "" ? blanks + 1 : 0;
+    if (line !== "") open = blocks[blocks.length - 1].lines.length > 0 ? blocks[blocks.length - 1] : undefined;
+  }
+  return blocks.filter((block) => block.lines.length > 0);
+}
+
+/** A trust prompt, when the dialog's own lines ask Claude Code's trust question, with the directory they name. Null for any other dialog. PURE. */
+function trustPrompt(box: readonly string[]): PanePrompt | null {
+  if (!box.some((line) => TRUST_QUESTION.test(line))) return null;
+  const dir = askedDir(box);
+  return { kind: "trust", dir, firstLine: trustSentence(dir) };
+}
+
 /**
  * The directory a trust dialog names: the text after its heading, or the lines under it, joined, since a pane wraps a long path. A path holds no space here, so the first line that does
  * (the question) ends it, as does a blank line after it. Null when the pane shows no heading or nothing under it. PURE.
@@ -113,69 +152,14 @@ function askedDir(lines: readonly string[]): string | null {
   return parts.length === 0 ? null : parts.join("");
 }
 
-/** The lines of a dialog wrapped in more than four paragraph lines are not all in its paragraph: they are the lines above it, back to the rule Claude Code draws on top of a dialog. */
-const BOX_LINES = 12;
-
-/**
- * The dialog's own lines above its paragraph: those under the last frame line, or the last {@link BOX_LINES} when none is on screen. Never the agent's output above the dialog, which may
- * quote any question. PURE.
- */
-function dialogBox(above: readonly string[]): readonly string[] {
-  const top = above.findLastIndex((line) => isFrame(line));
-  return top < 0 ? above.slice(-BOX_LINES) : above.slice(top + 1);
-}
-
-/** The sentence the card shows for a trust prompt (A11-468). PURE. */
-export const trustSentence = (dir: string | null): string => `Claude Code is asking to trust ${dir ?? "a directory"}: answer it in the terminal`;
-
-/**
- * What a running agent's pane shows, or null when it shows no dialog (or could not be read). PURE. @param {string | null} pane
- */
-export function readSafetyPrompt(pane: string | null): PanePrompt | null {
-  const read = readDialogLines(pane);
-  if (read === null) return null;
-  const { dialog, paragraph, above } = read;
-  const firstLine = paragraph[0].slice(0, FIRST_LINE_CHARS);
-  const asked = paragraph.findIndex((line) => QUESTION.test(line));
-  if (asked >= 0) {
-    const { boxed, ...what } = whatIsAsked(above, paragraph.slice(0, asked));
-    const declinable = dialog.choices.some((choice) => NO_CHOICE_ESC.test(choice)) || (boxed && dialog.choices.some((choice) => NO_CHOICE.test(choice)));
-    if (declinable) return { kind: "safety", ...what, firstLine };
-  }
-  return trustPrompt([...dialogBox(above), ...paragraph]) ?? { kind: "unrecognised", firstLine };
-}
-
-/** A trust prompt, when the dialog's own lines ask Claude Code's trust question, with the directory they name. Null for any other dialog. PURE. */
-function trustPrompt(box: readonly string[]): PanePrompt | null {
-  if (!box.some((line) => TRUST_QUESTION.test(line))) return null;
-  const dir = askedDir(box);
-  return { kind: "trust", dir, firstLine: trustSentence(dir) };
-}
-
 const GUARD_ADVICE = 'Guard variable paths with ${VAR:?}, for example rm -rf "${DIR:?}/x", run it again that way, and carry on.';
 const EXPLICIT_PATH_ADVICE = 'Name an explicit path guarded with ${VAR:?}, for example rm -rf "${S:?}/x", never a bare * after cd, run it again that way, and carry on.';
 const PARSE_ADVICE = "Claude Code could not parse the command, so rewrite it in plain bash that zsh also reads, with no zsh-only syntax such as `${(f)…}`, `${=…}`, `*(.)` or `=(…)`: "
   + "read a file list with `xargs -d '\\n' cmd < file` or a `while IFS= read -r` loop, run it again that way, and carry on.";
 const SUBAGENT_ADVICE = "Subagents follow the same rules on an unattended run: tell your subagent, or run the command yourself, guarded.";
 
-/**
- * The advice for the warning: rewrite in plain bash a command that could not be parsed, guard a path that could be empty, name an explicit path where one cannot be resolved, and "another
- * way" for any other prompt. PURE.
- */
-function adviceFor(warning: string): string {
-  if (PARSE_WARNING.test(warning)) return PARSE_ADVICE;
-  if (EMPTY_VARIABLE_WARNING.test(warning)) return GUARD_ADVICE;
-  return UNRESOLVABLE_TARGET_WARNING.test(warning) ? EXPLICIT_PATH_ADVICE : "Do it another way that raises no prompt, and carry on.";
-}
-
 /** How the message names the main agent's own command. PURE. */
 const ownCommand = (command: string): string => (command === "" ? "your last command" : `your command \`${command}\``);
-
-/** How the message names a command one of the main agent's subagents ran. PURE. */
-function subagentCommand(command: string, agent: string): string {
-  const ranBy = `your \`${agent}\` subagent ran`;
-  return command === "" ? `the last command ${ranBy}` : `the command \`${command}\` that ${ranBy}`;
-}
 
 /**
  * The one message that tells the agent what was refused and why. A rewrite in plain bash for the parse warning, guard advice for the empty-variable warning, an explicit guarded path for the unresolvable-target one, and "another way"
@@ -185,4 +169,20 @@ export function declineMessage({ command, warning, agent }: { command: string; w
   const named = agent === undefined ? ownCommand(command) : subagentCommand(command, agent);
   const why = warning === "" ? "." : `: "${warning}".`;
   return `The board answered No to a Claude Code safety prompt on ${named}${why} Nobody answers prompts on an unattended run. ${adviceFor(warning)}${agent === undefined ? "" : ` ${SUBAGENT_ADVICE}`}`;
+}
+
+/** How the message names a command one of the main agent's subagents ran. PURE. */
+function subagentCommand(command: string, agent: string): string {
+  const ranBy = `your \`${agent}\` subagent ran`;
+  return command === "" ? `the last command ${ranBy}` : `the command \`${command}\` that ${ranBy}`;
+}
+
+/**
+ * The advice for the warning: rewrite in plain bash a command that could not be parsed, guard a path that could be empty, name an explicit path where one cannot be resolved, and "another
+ * way" for any other prompt. PURE.
+ */
+function adviceFor(warning: string): string {
+  if (PARSE_WARNING.test(warning)) return PARSE_ADVICE;
+  if (EMPTY_VARIABLE_WARNING.test(warning)) return GUARD_ADVICE;
+  return UNRESOLVABLE_TARGET_WARNING.test(warning) ? EXPLICIT_PATH_ADVICE : "Do it another way that raises no prompt, and carry on.";
 }

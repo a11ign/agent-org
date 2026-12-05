@@ -26,18 +26,7 @@ export function readsRowsByLabel(args: readonly string[]): { label: string; stat
   return state === undefined || label === undefined ? null : { label, state: state as "OPEN" | "CLOSED" };
 }
 
-/** The connection's answer for `rows`, one page unless `hasNextPage` says there is another. */
-export function connectionOf(rows: readonly FakeRow[], { hasNextPage = false }: { hasNextPage?: boolean; } = {}): string {
-  const named = (label: { name: string; } | string): { name: string; } => (typeof label === "string" ? { name: label } : label);
-  return JSON.stringify({ data: { repository: { issues: {
-    pageInfo: { hasNextPage, endCursor: hasNextPage ? "cursor" : null },
-    nodes: rows.map((row) => ({ ...row, labels: { nodes: (row.labels ?? []).map(named) }, blockedBy: row.blockedBy ?? { nodes: [] },
-      ...(Array.isArray(row.comments) ? { comments: { nodes: row.comments } } : {}),
-      ...(Array.isArray(row.closedByPullRequestsReferences) ? { closedByPullRequestsReferences: { nodes: row.closedByPullRequestsReferences } } : {}) })),
-  } } } });
-}
-
-// --- #5050: THE GATE'S OTHER TWO LIST READS, in the same two halves ----------------------------------------------------------------------------
+// --- #5050: THE GATE'S OTHER TWO LIST READS, in the same two halves
 
 /**
  * What a `gh api graphql` argv asked of the gate's CLOSED ANSWER READ (`closedRowsCarrying` in `work-gate.ts`): the connection it asked of (`issues`, or
@@ -67,7 +56,18 @@ export function recentlyClosedConnection(rows: readonly object[]): string {
   return JSON.stringify({ data: { repository: { issues: { nodes: rows } } } });
 }
 
-// --- #5050: THE ANSWER A SERVER GIVES IS ONLY THE FIELDS THE QUERY SELECTED --------------------------------------------------------------------
+// --- #5050: THE ANSWER A SERVER GIVES IS ONLY THE FIELDS THE QUERY SELECTED
+
+/**
+ * `connectionOf`, with each node cut to the fields the read SELECTED, as GitHub answers: a connection never returns a field the query did not ask for. A fake that
+ * answers whole rows would make a row read for its labels differ from the same row made from the open list, which carries only the fields it was asked.
+ */
+export function connectionOfSelected(rows: readonly FakeRow[], args: readonly string[], options: { hasNextPage?: boolean; } = {}): string {
+  const fields = selectedFieldsOf(args);
+  const answer = JSON.parse(connectionOf(rows, options));
+  if (fields !== null) answer.data.repository.issues.nodes = answer.data.repository.issues.nodes.map((node: Record<string, unknown>) => Object.fromEntries(fields.map((field) => [field, node[field]])));
+  return JSON.stringify(answer);
+}
 
 /** The names a by-label read selected of each row (`number labels(first:50){nodes{name}} body` is `number`, `labels`, `body`), or `null` when the argv is not that read. */
 export function selectedFieldsOf(args: readonly string[]): string[] | null {
@@ -87,40 +87,21 @@ export function selectedFieldsOf(args: readonly string[]): string[] | null {
   return names;
 }
 
-/**
- * `connectionOf`, with each node cut to the fields the read SELECTED, as GitHub answers: a connection never returns a field the query did not ask for. A fake that
- * answers whole rows would make a row read for its labels differ from the same row made from the open list, which carries only the fields it was asked.
- */
-export function connectionOfSelected(rows: readonly FakeRow[], args: readonly string[], options: { hasNextPage?: boolean; } = {}): string {
-  const fields = selectedFieldsOf(args);
-  const answer = JSON.parse(connectionOf(rows, options));
-  if (fields !== null) answer.data.repository.issues.nodes = answer.data.repository.issues.nodes.map((node: Record<string, unknown>) => Object.fromEntries(fields.map((field) => [field, node[field]])));
-  return JSON.stringify(answer);
+/** The connection's answer for `rows`, one page unless `hasNextPage` says there is another. */
+export function connectionOf(rows: readonly FakeRow[], { hasNextPage = false }: { hasNextPage?: boolean; } = {}): string {
+  const named = (label: { name: string; } | string): { name: string; } => (typeof label === "string" ? { name: label } : label);
+  return JSON.stringify({ data: { repository: { issues: {
+    pageInfo: { hasNextPage, endCursor: hasNextPage ? "cursor" : null },
+    nodes: rows.map((row) => ({ ...row, labels: { nodes: (row.labels ?? []).map(named) }, blockedBy: row.blockedBy ?? { nodes: [] },
+      ...(Array.isArray(row.comments) ? { comments: { nodes: row.comments } } : {}),
+      ...(Array.isArray(row.closedByPullRequestsReferences) ? { closedByPullRequestsReferences: { nodes: row.closedByPullRequestsReferences } } : {}) })),
+  } } } });
 }
 
-// --- #5076: THE FAKE'S HALF OF `ticket-port/rows-since.ts` ---------------------------------------------------------------------------------------
+// --- #5076: THE FAKE'S HALF OF `ticket-port/rows-since.ts`
 // A merged or closed list is no longer `gh pr list --search merged:>=T` / `issue list --search closed:...`: it is `repository.pullRequests(states:)` or
 // `repository.issues(states:)`, a connection ordered newest first, paged 100 at a time. A fake writes its rows as it always did (`labels: [{ name }]`,
 // `files: [{ path }]`, `mergeCommit: { oid }`, scalars) and these two say what a request asked and answer it in the connection's shape.
-
-/** What a `gh api graphql` argv asked of a rows-since read, or `null` when it is some other call. `after` is the page cursor, `null` for the first page. */
-export function readsRowsSince(args: readonly string[]): {
-  kind: "issues" | "pullRequests"; states: string[]; orderBy: "CREATED_AT" | "UPDATED_AT"; label: string | null; repo: string; after: string | null;
-} | null {
-  if (args[0] !== "api" || args[1] !== "graphql") return null;
-  const query = args.find((arg) => arg.startsWith("query=")) ?? "";
-  const asked = /(issues|pullRequests)\(states:\[([A-Z,]+)\],(?:labels:\[\$label\],)?first:\d+,after:\$after,orderBy:\{field:(CREATED_AT|UPDATED_AT),/.exec(query);
-  if (asked === null) return null;
-  const variable = (name: string): string | null => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
-  return { kind: asked[1] as "issues" | "pullRequests", states: asked[2].split(","), orderBy: asked[3] as "CREATED_AT" | "UPDATED_AT",
-    label: variable("label"), repo: `${variable("owner")}/${variable("name")}`, after: variable("after") };
-}
-
-/** A fake row's arrays become connections (`{ nodes }`), and a bare label name becomes `{ name }`, as the connection gives them. */
-function asNodes(row: FakeRow): Record<string, unknown> {
-  const named = (item: unknown): unknown => (typeof item === "string" ? { name: item } : item);
-  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Array.isArray(value) ? { nodes: value.map(named) } : value]));
-}
 
 /**
  * The connection's answer for `args` over `rows`, already in the order the read asked (newest first): the page at `after` (a cursor this function made), 100 rows of it,
@@ -136,4 +117,23 @@ export function sinceAnswer(args: readonly string[], rows: readonly FakeRow[]): 
   return JSON.stringify({ data: { repository: { [asked.kind]: {
     pageInfo: { hasNextPage: more, endCursor: more ? `c${from + PAGE}` : null }, nodes: page.map(asNodes),
   } } } });
+}
+
+/** A fake row's arrays become connections (`{ nodes }`), and a bare label name becomes `{ name }`, as the connection gives them. */
+function asNodes(row: FakeRow): Record<string, unknown> {
+  const named = (item: unknown): unknown => (typeof item === "string" ? { name: item } : item);
+  return Object.fromEntries(Object.entries(row).map(([key, value]) => [key, Array.isArray(value) ? { nodes: value.map(named) } : value]));
+}
+
+/** What a `gh api graphql` argv asked of a rows-since read, or `null` when it is some other call. `after` is the page cursor, `null` for the first page. */
+export function readsRowsSince(args: readonly string[]): {
+  kind: "issues" | "pullRequests"; states: string[]; orderBy: "CREATED_AT" | "UPDATED_AT"; label: string | null; repo: string; after: string | null;
+} | null {
+  if (args[0] !== "api" || args[1] !== "graphql") return null;
+  const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+  const asked = /(issues|pullRequests)\(states:\[([A-Z,]+)\],(?:labels:\[\$label\],)?first:\d+,after:\$after,orderBy:\{field:(CREATED_AT|UPDATED_AT),/.exec(query);
+  if (asked === null) return null;
+  const variable = (name: string): string | null => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? null;
+  return { kind: asked[1] as "issues" | "pullRequests", states: asked[2].split(","), orderBy: asked[3] as "CREATED_AT" | "UPDATED_AT",
+    label: variable("label"), repo: `${variable("owner")}/${variable("name")}`, after: variable("after") };
 }

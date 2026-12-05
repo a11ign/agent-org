@@ -21,63 +21,10 @@ const BAD_GATEWAY = 502;
 const UNAUTHORIZED = 401;
 const LOCALHOST = "127.0.0.1";
 
-/** The instance in `remote-info`'s stdout, `{ port, key, terminal }`. THROWS, without echoing the text (it holds the key), when it is not that. */
-export function parseRemoteInfo(stdout: string): Instance {
-  let info: unknown;
-  try {
-    info = JSON.parse(stdout);
-  } catch {
-    throw new Error("ticket:remote-info answered with something that is not JSON");
-  }
-  const { port, key } = (typeof info === "object" && info !== null ? info : {}) as { port?: unknown; key?: unknown };
-  if (!isPort(port) || !isKey(key)) throw new Error("ticket:remote-info did not answer with a port and a key");
-  return { port, key };
-}
-
 const isPort = (port: unknown): port is number => typeof port === "number" && Number.isInteger(port) && port >= 1;
 const isKey = (key: unknown): key is string => typeof key === "string" && key !== "";
 
-/** The headers an instance is sent: its own host, its key, and the body's type and length. Nothing of the browser's. */
-export function instanceHeaders(instance: Instance, incoming: IncomingMessage["headers"], body: Buffer): Record<string, string> {
-  const contentType = incoming["content-type"];
-  return {
-    host: `${LOCALHOST}:${instance.port}`,
-    "x-ticket-token": instance.key,
-    accept: "application/json",
-    ...(body.length === 0 || contentType === undefined ? {} : { "content-type": contentType, "content-length": String(body.length) }),
-  };
-}
-
-function readBody(req: IncomingMessage): Promise<Buffer> {
-  return new Promise((done, fail) => {
-    const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer) => chunks.push(chunk));
-    req.on("end", () => done(Buffer.concat(chunks)));
-    req.on("error", fail);
-  });
-}
-
 type Answer = Readonly<{ status: number; contentType: string; body: Buffer }>;
-
-function send(instance: Instance, req: IncomingMessage, body: Buffer): Promise<Answer> {
-  const options = { host: LOCALHOST, port: instance.port, method: req.method, path: req.url, headers: instanceHeaders(instance, req.headers, body), timeout: FORWARD_MS };
-  return new Promise((done, fail) => {
-    const outgoing = request(options, (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => done({ status: response.statusCode ?? BAD_GATEWAY, contentType: response.headers["content-type"] ?? "application/json", body: Buffer.concat(chunks) }));
-      response.on("error", fail);
-    });
-    outgoing.on("timeout", () => outgoing.destroy(new Error(`no answer within ${FORWARD_MS / MS_PER_SECOND} seconds`)));
-    outgoing.on("error", fail);
-    outgoing.end(body);
-  });
-}
-
-function answerJson(res: ServerResponse, status: number, value: unknown): void {
-  res.writeHead(status, { "content-type": "application/json" });
-  res.end(JSON.stringify(value));
-}
 
 /** Whether a request is one of the instance's: a path of `/api/`. */
 export const isApiCall = (url: string | undefined): boolean => url?.startsWith("/api/") === true;
@@ -122,6 +69,59 @@ export function instanceProxy(readRemoteInfo: ReadRemoteInfo): InstanceProxy {
     handle: (req, res, next) => (isApiCall(req.url) ? void pass(req, res) : next()),
     warm: () => { const used = instance(); used.catch(() => forget(used)); },
   };
+}
+
+function answerJson(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(value));
+}
+
+function send(instance: Instance, req: IncomingMessage, body: Buffer): Promise<Answer> {
+  const options = { host: LOCALHOST, port: instance.port, method: req.method, path: req.url, headers: instanceHeaders(instance, req.headers, body), timeout: FORWARD_MS };
+  return new Promise((done, fail) => {
+    const outgoing = request(options, (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => done({ status: response.statusCode ?? BAD_GATEWAY, contentType: response.headers["content-type"] ?? "application/json", body: Buffer.concat(chunks) }));
+      response.on("error", fail);
+    });
+    outgoing.on("timeout", () => outgoing.destroy(new Error(`no answer within ${FORWARD_MS / MS_PER_SECOND} seconds`)));
+    outgoing.on("error", fail);
+    outgoing.end(body);
+  });
+}
+
+/** The headers an instance is sent: its own host, its key, and the body's type and length. Nothing of the browser's. */
+export function instanceHeaders(instance: Instance, incoming: IncomingMessage["headers"], body: Buffer): Record<string, string> {
+  const contentType = incoming["content-type"];
+  return {
+    host: `${LOCALHOST}:${instance.port}`,
+    "x-ticket-token": instance.key,
+    accept: "application/json",
+    ...(body.length === 0 || contentType === undefined ? {} : { "content-type": contentType, "content-length": String(body.length) }),
+  };
+}
+
+function readBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((done, fail) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => done(Buffer.concat(chunks)));
+    req.on("error", fail);
+  });
+}
+
+/** The instance in `remote-info`'s stdout, `{ port, key, terminal }`. THROWS, without echoing the text (it holds the key), when it is not that. */
+export function parseRemoteInfo(stdout: string): Instance {
+  let info: unknown;
+  try {
+    info = JSON.parse(stdout);
+  } catch {
+    throw new Error("ticket:remote-info answered with something that is not JSON");
+  }
+  const { port, key } = (typeof info === "object" && info !== null ? info : {}) as { port?: unknown; key?: unknown };
+  if (!isPort(port) || !isKey(key)) throw new Error("ticket:remote-info did not answer with a port and a key");
+  return { port, key };
 }
 
 /** Runs `node <checkout>/src/ticket-mode/remote-info-command.ts`, with the environment as it is, so `$AGENT_ORG_HOST` reaches it. Its stderr is the rejection. */

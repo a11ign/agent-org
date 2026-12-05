@@ -29,29 +29,14 @@ import { reasonKind } from "./reason-kind.ts";
 
 const EXIT = { READY: 0, CANNOT_ASK: 2 };
 
-/**
- * Never a silent no-op: a write failure is the exact defect this mechanism exists to avoid.
- *
- * Exported (#226) so a second log -- `row-claim`'s check/conflict log -- reuses this rather than
- * re-deriving "append one JSON line, fail loud" a second time in this repo.
- */
-export function appendJsonl(path: string, entry: object) {
-  try {
-    appendFileSync(path, `${JSON.stringify(entry)}\n`);
-  } catch (error) {
-    throw new Error(`could not write the log at ${path}: ${(error as Error).message}`,
-      { cause: error });
-  }
+export function verdictLogPath() {
+  return `${gitCommonDir()}/merge-guard-log.jsonl`;
 }
 
 /** @returns the `.git` directory shared by the primary checkout and every worktree. */
 export function gitCommonDir(): string {
   return execFileSync("git", ["rev-parse", "--git-common-dir"],
     { encoding: "utf8", env: sandboxGitEnv() }).trim();
-}
-
-export function verdictLogPath() {
-  return `${gitCommonDir()}/merge-guard-log.jsonl`;
 }
 
 export function agreementLogPath() {
@@ -67,6 +52,21 @@ export function recordVerdict(logPath: string, prNumber: number, verdict: { code
     code: verdict.code,
     reasonKinds: verdict.reasons.map(reasonKind),
   });
+}
+
+/**
+ * Never a silent no-op: a write failure is the exact defect this mechanism exists to avoid.
+ *
+ * Exported (#226) so a second log -- `row-claim`'s check/conflict log -- reuses this rather than
+ * re-deriving "append one JSON line, fail loud" a second time in this repo.
+ */
+export function appendJsonl(path: string, entry: object) {
+  try {
+    appendFileSync(path, `${JSON.stringify(entry)}\n`);
+  } catch (error) {
+    throw new Error(`could not write the log at ${path}: ${(error as Error).message}`,
+      { cause: error });
+  }
 }
 
 /**

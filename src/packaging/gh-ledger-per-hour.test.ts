@@ -227,7 +227,7 @@ test("#4148: api-pool-low names its spender, and says UNREADABLE rather than not
   assert.equal(named.discriminator, poolLowReading({ pools, spenderOf: () => null }).discriminator, "the spender is in the detail only: one spent window is still one signal");
 });
 
-// --- agent-org#1395: THE LEDGER ACCOUNTS FOR THE POOL, BY ITS OWN COUNTER ---------------------------------------------------------------------------------------------------
+// --- agent-org#1395: THE LEDGER ACCOUNTS FOR THE POOL, BY ITS OWN COUNTER
 //
 // MEASURED 2026-10-13 (`a11ign-scheduler[bot]`, window 19:08:25Z..20:08:25Z): the pool went from full to 5 of 5000, and the ledger held 1,557 graphql lines for it, NOT ONE
 // with a `cost` (`awk -F'\t' '$4 != ""' gh-calls.tsv | wc -l` was 0 over the whole file), so every line read as the one-point floor: 1,557 of ~5,000, 30%. A response names its

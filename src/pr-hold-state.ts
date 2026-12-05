@@ -43,21 +43,6 @@ export type RefFact = import("./wait-condition.ts").RefFact;
 export { HOLD_PREFIX, holdersOf } from "./hold-label.ts";
 
 /**
- * WHY IS THIS PR HELD, AS THE HOLD SAID AT THE TIME? `{ reason: "until", waits }` when it names a condition (`pr:hold --until
- * "closed #2867"`, or a `Waiting-for:` line in the body), `"manual"` when it said so out loud, `"none"` when it said nothing --
- * every hold taken before #2996 is `none`. `since` is when the marker comment was posted, the only date a hold carries.
- * `holdersOf` is unchanged: WHETHER a PR is held is the label's, WHY it is held is this.
- * @param {{ body?: string, comments?: any[], labels?: any[] }} pr
- * @returns {{ reason: "until" | "manual" | "none", waits: Wait[], since: number | null }}
- */
-export function holdReasonOf(pr: { body?: string; comments?: any[]; labels?: any[]; }): { reason: "until" | "manual" | "none"; waits: Wait[]; since: number | null; } {
-  const { waits, markedAt } = declaredWaitsOf(waitItemOf(pr, "pr"));
-  if (waits.some((w) => w.state === "manual")) return { reason: "manual", waits, since: markedAt };
-  if (waits.some((w) => w.state !== "unreadable")) return { reason: "until", waits, since: markedAt };
-  return { reason: "none", waits, since: markedAt };
-}
-
-/**
  * IS THIS HELD PR STILL EXCUSED? THE LABEL ALONE NO LONGER SAYS SO (#2996): `red-pr.ts`, `org-health.ts` and the claim treated
  * `hold:*` as proof of health and a freeze that ended stood for four hours. A hold is excused while a condition it names is
  * UNRESOLVED OR UNKNOWN, while a `manual` hold is younger than `MANUAL_WAIT_HOURS`, and while a hold with NO reason has been quiet
@@ -77,6 +62,21 @@ export function holdExcused(pr: { body?: string; comments?: any[]; labels?: any[
   return quietSince === null || hoursSince(quietSince, now) < MANUAL_WAIT_HOURS;
 }
 
+/**
+ * WHY IS THIS PR HELD, AS THE HOLD SAID AT THE TIME? `{ reason: "until", waits }` when it names a condition (`pr:hold --until
+ * "closed #2867"`, or a `Waiting-for:` line in the body), `"manual"` when it said so out loud, `"none"` when it said nothing --
+ * every hold taken before #2996 is `none`. `since` is when the marker comment was posted, the only date a hold carries.
+ * `holdersOf` is unchanged: WHETHER a PR is held is the label's, WHY it is held is this.
+ * @param {{ body?: string, comments?: any[], labels?: any[] }} pr
+ * @returns {{ reason: "until" | "manual" | "none", waits: Wait[], since: number | null }}
+ */
+export function holdReasonOf(pr: { body?: string; comments?: any[]; labels?: any[]; }): { reason: "until" | "manual" | "none"; waits: Wait[]; since: number | null; } {
+  const { waits, markedAt } = declaredWaitsOf(waitItemOf(pr, "pr"));
+  if (waits.some((w) => w.state === "manual")) return { reason: "manual", waits, since: markedAt };
+  if (waits.some((w) => w.state !== "unreadable")) return { reason: "until", waits, since: markedAt };
+  return { reason: "none", waits, since: markedAt };
+}
+
 /** The class a hold on a row nobody is working is recorded under (chairman, 2026-10-09, #4661). */
 export const IDLE_HOLD_CLASS = "hold-on-idle-row";
 
@@ -93,29 +93,6 @@ export type PullRequestRef = { number: number, repo: string };
  * target's state, labels and last change. `fact` is `wait-condition.ts`'s own `RefFact`, so the gate's reading and the take-time reading are one shape.
  */
 export type HoldTarget = { wait: Wait, fact: RefFact };
-
-/**
- * IS THE ROW THIS HOLD WAITS FOR ONE NOBODY IS WORKING? A REASON when it is, `null` when it is not or when the question does not apply (#4661).
- *
- * agent-org#550 was green and approved and held `--until closed #4524` under "the chairman row lands first". #4524 was `ready` and unclaimed with no pull request,
- * so the condition could not come true: no session was on it and nothing would ever close it. **A hold that waits for a row nobody is working never ends.**
- *
- * The question applies only to a `closed` wait on an OPEN row. A `merged`, `labelled` or `unlabelled` condition, `manual`, or a target already closed is not
- * "waiting for a claimant", and a refusal there would be a rule about something else. CLAIMED is the claim vocabulary's own: `in-progress`, or any `session:` label
- * (a claim recorded before its owner is named has the first and not the second, and is still a claim). `openPullRequests` are the pull requests that close the
- * target: a row with one is in flight whoever claimed it.
- * @param {HoldTarget} target
- * @param {{ openPullRequests: PullRequestRef[] }} facts what the caller read; this calls nothing
- * @returns {string | null}
- */
-export function holdTargetIdleReason(target: HoldTarget, { openPullRequests }: { openPullRequests: PullRequestRef[]; }): string | null {
-  const { wait, fact } = target;
-  if (wait.state !== "closed" || fact.state !== "open") return null;
-  if (fact.labels.some((label) => label === CLAIM_LABEL || label.startsWith(SESSION_PREFIX))) return null;
-  if (openPullRequests.length > 0) return null;
-  return `${wait.key} is OPEN, nobody holds it (no \`${CLAIM_LABEL}\` and no \`${SESSION_PREFIX}*\` label) and no open pull request closes it, so the condition cannot come true `
-    + "while it stays so: the held pull request would sit green until somebody happens to claim the row";
-}
 
 /** A hold already in force on a target nobody is working. `key` is stable for one hold, so a detector that sees it twice files it once. */
 export type IdleHoldIncident = { class: typeof IDLE_HOLD_CLASS, key: string, pr: PullRequestRef, target: string, minutes: number, reason: string };
@@ -150,7 +127,30 @@ export function idleHoldIncident(hold: { pr: PullRequestRef; labels: string[]; s
   };
 }
 
-// --- A HOLD OUTLIVES ITS HOLDER (#4970, chairman, 2026-10-11) -------------------------------------------------------------------------------------------------------------
+/**
+ * IS THE ROW THIS HOLD WAITS FOR ONE NOBODY IS WORKING? A REASON when it is, `null` when it is not or when the question does not apply (#4661).
+ *
+ * agent-org#550 was green and approved and held `--until closed #4524` under "the chairman row lands first". #4524 was `ready` and unclaimed with no pull request,
+ * so the condition could not come true: no session was on it and nothing would ever close it. **A hold that waits for a row nobody is working never ends.**
+ *
+ * The question applies only to a `closed` wait on an OPEN row. A `merged`, `labelled` or `unlabelled` condition, `manual`, or a target already closed is not
+ * "waiting for a claimant", and a refusal there would be a rule about something else. CLAIMED is the claim vocabulary's own: `in-progress`, or any `session:` label
+ * (a claim recorded before its owner is named has the first and not the second, and is still a claim). `openPullRequests` are the pull requests that close the
+ * target: a row with one is in flight whoever claimed it.
+ * @param {HoldTarget} target
+ * @param {{ openPullRequests: PullRequestRef[] }} facts what the caller read; this calls nothing
+ * @returns {string | null}
+ */
+export function holdTargetIdleReason(target: HoldTarget, { openPullRequests }: { openPullRequests: PullRequestRef[]; }): string | null {
+  const { wait, fact } = target;
+  if (wait.state !== "closed" || fact.state !== "open") return null;
+  if (fact.labels.some((label) => label === CLAIM_LABEL || label.startsWith(SESSION_PREFIX))) return null;
+  if (openPullRequests.length > 0) return null;
+  return `${wait.key} is OPEN, nobody holds it (no \`${CLAIM_LABEL}\` and no \`${SESSION_PREFIX}*\` label) and no open pull request closes it, so the condition cannot come true `
+    + "while it stays so: the held pull request would sit green until somebody happens to claim the row";
+}
+
+// --- A HOLD OUTLIVES ITS HOLDER (#4970, chairman, 2026-10-11)
 
 /** The cause of both orders below: the wake to the holder and the decision asked of the escalation seat. Declared in `cause-declaration.ts`. */
 export const HOLD_HOLDER_CAUSE = "hold-holder-idle";
@@ -179,35 +179,166 @@ export type HolderDeclaration = { state: string; at: number; pr?: { number: numb
 /** A held pull request as the reading needs it: `since` is the hold marker's date (`holdReasonOf`'s), `approved` is GitHub's own `reviewDecision`. */
 export type HeldPr = { number: number; repoKey?: string; since: number | null; approved: boolean };
 
-/**
- * THE KEY OF ONE HOLD, STABLE FOR ITS LIFE: the pull request, who holds it and the date it was taken. A hold re-taken is a new hold and starts its clocks again;
- * a hold seen on every tick is one key, which is what makes the wake once and the decision once. A hold with no date is `undated`, one key per (pull request, holder).
- */
-export function holdHolderKey({ pr, holder }: { pr: HeldPr; holder: string }): string {
-  return `${subjectRef(pr.repoKey, pr.number)}:${holder}:${pr.since ?? "undated"}`;
-}
-
-/**
- * DOES THIS DECLARATION EXCUSE AN IDLE HOLDER OF THIS HOLD? (#4970) A declaration is the one place a worker says what its turn ended on, and the gate reads it instead of the pane
- * (`worker-state.ts`). What it excuses is narrower than "something was declared", because a worker that declared `done` and still holds a pull request is the case this exists for:
- *   - made BEFORE the hold was taken, it describes an earlier thing and does not speak to this hold; a hold with no date cannot be compared, and is excused (an unknown is not "stale");
- *   - `blocked <row>` is the worker asking for an answer, which the org reads as a label and routes: excused;
- *   - `done` is not: the work it names is finished and the hold stands;
- *   - `waiting-ci <pr>` and `waiting-review <pr>` excuse only when they name THIS pull request, and `waiting-review` not when it is already approved (what it waits for has happened,
- *     and a held approved pull request is waiting on the hold, which is the holder's to lift).
- */
-export function declarationExcusesHold(declaration: HolderDeclaration | undefined, pr: HeldPr): boolean {
-  if (declaration === undefined) return false;
-  if (pr.since !== null && declaration.at < pr.since) return false;
-  if (declaration.state === "blocked") return true;
-  if (declaration.state === "done" || declaration.pr === undefined) return false;
-  const names = declaration.pr.number === pr.number && (declaration.pr.repoKey === undefined || declaration.pr.repoKey === pr.repoKey);
-  return names && !(declaration.state === "waiting-review" && pr.approved);
-}
-
 export type HolderStep = { step: "none" | "wake" | "escalate"; gone: boolean; idleMinutes: number; memory: HolderMemory | null };
 
 const MS_PER_HOLDER_MINUTE = 60_000;
+
+/** One order of the gate: the shape `wake` reads. `fallback*` is `routeWithFallback`'s, for a recipient that no workspace carries. */
+export type HolderOrder = { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string;
+  fallback?: string; fallbackOnlyIfAbsent?: boolean; fallbackPrompt?: string };
+
+// --- A HOLD-REMINDER ORDER QUOTES THE MANAGER'S DIRECTION ON THE PULL REQUEST (agent-org#1397)
+
+/**
+ * The managers App's logins and the leads' account: `ROLE_LOGIN.ceo` in `lane-ownership.ts`. Copied, not imported: that module loads the project's declaration
+ * when it is imported, and this module is loaded by every project's wake, so the import broke a project whose declaration names no roles. Keep the two in step by hand.
+ */
+export const MANAGER_LOGINS: readonly string[] = Object.freeze(["a11ign-ai-leads", "a11ign-managers[bot]", "a11ign-managers", "app/a11ign-managers"]);
+
+/** How many manager directions a hold-reminder order quotes: the newest, and no more. The rest are named, so the holder knows there is more to read. */
+export const DIRECTIONS_QUOTED = 3;
+
+/** How much of one direction is quoted. A longer one is cut and the order says so: the pull request has the rest. */
+export const DIRECTION_CHARS = 1200;
+
+/** A manager's comment on a held pull request, posted after its hold was taken. */
+export type ManagerDirection = { seat: string; author: string; body: string; at: number };
+
+/** What is said about the hold itself: who, since when and why, in the words the hold recorded, and the manager directions posted on it since. */
+export type HoldFacts = { pr: HeldPr; holder: string; reason: string; directions: ManagerDirection[] };
+
+const releaseCommand = ({ pr, holder }: { pr: HeldPr; holder: string }): string =>
+  `agent-org pr:release ${pr.repoKey === undefined || pr.repoKey === "" ? "" : `--repo-key=${pr.repoKey} `}${pr.number} --session=${holder}`;
+
+type OpenPr = { number: number; repoKey?: string; labels?: unknown[]; body?: string; comments?: unknown[]; reviewDecision?: string | null };
+
+/**
+ * EVERY HOLD'S STEP FOR ONE TICK, AS ORDERS AND AS THE MEMORY THE NEXT TICK STARTS FROM (#4970). `prs` is every open pull request the tick read (a refused list is the
+ * CALLER's silence and never reaches here); `memory` is keyed by {@link holdHolderKey} and comes back holding only the holds that exist now, so a released hold forgets itself.
+ * Two holders of one pull request are two holds. A hold whose holder is idle and declared nothing is woken at {@link HOLDER_IDLE_MINUTES}; the decision is asked
+ * {@link HOLDER_ESCALATE_MINUTES} later; and a gone holder's wake IS the decision, so it asks once (`holderStep`).
+ */
+export function holderOrdersOf({ prs, agents, declarations, memory, now }: { prs: OpenPr[]; agents: { label: string; status: string }[] | null;
+  declarations: Map<string, HolderDeclaration>; memory: Record<string, HolderMemory>; now: number }): { orders: HolderOrder[]; memory: Record<string, HolderMemory> } {
+  const orders: HolderOrder[] = [];
+  const next: Record<string, HolderMemory> = {};
+  for (const open of prs) {
+    const labels = (open.labels ?? []).map((l) => String((l as { name?: unknown } | null)?.name ?? l));
+    const holders = holdersOf(labels).map((label) => label.slice(HOLD_PREFIX.length));
+    if (holders.length === 0) continue;
+    const marker = holdReasonOf(open);
+    const pr: HeldPr = { number: Number(open.number), repoKey: open.repoKey, since: marker.since, approved: open.reviewDecision === "APPROVED" };
+    for (const holder of holders) {
+      const key = holdHolderKey({ pr, holder });
+      const step = holderStep({ holder, pr, agents, declaration: declarations.get(holder) }, { memory: memory[key], now });
+      if (step.memory !== null) next[key] = step.memory;
+      const hold = { pr, holder, reason: holdReasonText(marker), directions: managerDirectionsAfter(open.comments ?? [], marker.since) };
+      if (step.step === "wake") orders.push(holderWakeOrder(hold, step));
+      if (step.step === "escalate") orders.push(holderDecisionOrder(hold, step));
+    }
+  }
+  return { orders, memory: next };
+}
+
+/** The hold's own reason, in the words it recorded: the condition it waits for, `manual`, or nothing said. */
+function holdReasonText(hold: ReturnType<typeof holdReasonOf>): string {
+  if (hold.reason === "until") return `it waits for ${hold.waits.map((wait) => wait.text).join(" and ")}`;
+  return hold.reason === "manual" ? "it was taken `--until=manual`, a wait nobody can read" : "it recorded no reason";
+}
+
+/** THE DECISION ORDER (#4970), to {@link HOLD_ESCALATION_SEAT}, or to `ceo` when that seat is the holder. Once per hold: the key is the hold's own. */
+export function holderDecisionOrder(hold: HoldFacts, { idleMinutes }: { idleMinutes: number }): HolderOrder {
+  const { pr, holder } = hold;
+  const ref = subjectRef(pr.repoKey, pr.number);
+  const seat = escalationSeatFor(holder);
+  const stage = `decide-${pr.since ?? "undated"}`;
+  return { session: seat, cause: "hold-holder-idle", subject: `pr-${ref}`, discriminator: stage, prompt: decisionPrompt(hold, { idleMinutes, gone: false }),
+    causeKey: `${seat}/${HOLD_HOLDER_CAUSE}/pr-${ref}/${stage}` };
+}
+
+/** THE DECISION ASKED OF THE ESCALATION SEAT: the pull request, the hold, what was done so far and the two ways out. */
+function decisionPrompt(hold: HoldFacts, { idleMinutes, gone }: { idleMinutes: number; gone: boolean }): string {
+  const { pr, holder } = hold;
+  const mention = subjectMention(pr);
+  const state = gone
+    ? `\`${holder}\` NO LONGER EXISTS (no workspace carries that label), so it could not be woken`
+    : `\`${holder}\` was woken ${HOLDER_ESCALATE_MINUTES} minutes ago and is still idle (${idleMinutes} minutes idle in all) with no declared state`;
+  return `${mention} IS HELD BY A SESSION THAT HAS STOPPED${pr.approved ? ", AND IT IS APPROVED" : ""}: ${state}. The hold: ${hold.reason}.\n`
+    + directionsText(hold.directions)
+    + `DECIDE, AND WRITE THE REASON ON THE PULL REQUEST: release it (\`${releaseCommand(hold)}\`, which only the reason on the pull request makes safe to do for another session), or take the work over `
+    + "and say who now holds it. If the reason is still true, record where it ends as a field (`Waiting-for:`, `Not-before:`, `answer:<session>`).\n"
+    + "THE GATE DID NOT AND WILL NOT REMOVE THE LABEL: the decision is yours, and this order is asked once for this hold.";
+}
+
+/**
+ * THE DIRECTIONS AS THE ORDER QUOTES THEM: the newest {@link DIRECTIONS_QUOTED}, oldest first, each verbatim up to {@link DIRECTION_CHARS} and named by its seat and author.
+ * The rest are counted, not quoted. `""` for none, so a hold with no direction after it reads exactly as it did.
+ * @param {ManagerDirection[]} directions @returns {string}
+ */
+function directionsText(directions: ManagerDirection[]): string {
+  if (directions.length === 0) return "";
+  const quoted = directions.slice(-DIRECTIONS_QUOTED).map(({ seat, author, body }) => {
+    const shown = body.slice(0, DIRECTION_CHARS).trimEnd();
+    const cut = body.length > DIRECTION_CHARS ? `\n> [cut: ${body.length - DIRECTION_CHARS} characters more on the pull request]` : "";
+    return `MANAGER DIRECTION, \`${seat}\` (by \`${author}\`), POSTED ON THIS PULL REQUEST AFTER THE HOLD:\n${shown.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}${cut}\n`;
+  });
+  const earlier = directions.length - quoted.length;
+  return `A MANAGER HAS SAID SOMETHING ON THIS PULL REQUEST SINCE THE HOLD WAS TAKEN. READ IT BEFORE YOU DECIDE WHAT THE HOLD STILL SAYS.\n`
+    + (earlier > 0 ? `${earlier} earlier manager direction${earlier === 1 ? "" : "s"} not quoted: read the pull request for ${earlier === 1 ? "it" : "them"}.\n` : "")
+    + quoted.join("");
+}
+
+/**
+ * THE WAKE (#4970): the holder is told what it holds, why the org thinks it has stopped, and the three things it can do, each a command or a field the gate reads. For a GONE holder
+ * the same order carries `fallback`, so no workspace carrying the label sends it to the seat that decides, with the text of {@link decisionPrompt} and not this one.
+ */
+export function holderWakeOrder(hold: HoldFacts, { idleMinutes, gone }: { idleMinutes: number; gone: boolean }): HolderOrder {
+  const { pr, holder } = hold;
+  const escalateTo = escalationSeatFor(holder);
+  const ref = subjectRef(pr.repoKey, pr.number);
+  const mention = subjectMention(pr);
+  const stage = `wake-${pr.since ?? "undated"}`;
+  return {
+    session: holder, cause: "hold-holder-idle", // A LITERAL, which `worker-profile.test.ts` reads out of this file; `pr-hold.test.ts` pins it equal to HOLD_HOLDER_CAUSE
+    subject: `pr-${ref}`, discriminator: stage,
+    prompt: `YOU HOLD ${mention} (\`${HOLD_PREFIX}${holder}\`)${pr.approved ? ", WHICH IS APPROVED," : ""} AND YOU HAVE BEEN IDLE FOR ${idleMinutes} MINUTES with no declared state: ${hold.reason}. `
+      + "A hold stops the pull request being armed; the gate lifts one only when the condition it names is true, and nothing else lifts it but you.\n"
+      + directionsText(hold.directions)
+      + `IF ITS REASON IS OVER, RELEASE IT NOW: \`${releaseCommand(hold)}\`.\n`
+      + "IF IT STILL STANDS, SAY SO AS A FIELD, because the terminal is not one: `agent-org worker:state blocked <row> <reason>` (the answer you wait for) or "
+      + `\`agent-org worker:state waiting-review ${pr.number}\` / \`waiting-ci ${pr.number}\` (it is open and waits on that), or re-take the hold with \`pr:hold ${pr.number} --until "merged #<m>"\`, which the gate lifts itself.\n`
+      + `${HOLDER_ESCALATE_MINUTES} MINUTES AFTER THIS REACHES YOU, with the hold still on and you idle, \`${escalateTo}\` is asked to decide: release it with a reason written on the pull request, or take the work over. `
+      + "THE GATE NEVER REMOVES A HOLD ITSELF.",
+    causeKey: `${holder}/${HOLD_HOLDER_CAUSE}/pr-${ref}/${stage}`,
+    ...(gone ? { fallback: escalateTo, fallbackOnlyIfAbsent: true, fallbackPrompt: decisionPrompt(hold, { idleMinutes, gone: true }) } : {}),
+  };
+}
+
+/**
+ * THE MANAGER DIRECTIONS POSTED ON A HELD PULL REQUEST AFTER ITS HOLD (agent-org#1397). A holder woken with only the hold's own facts is told the old thing: a manager
+ * posts "drop your hold" after the hold, and the order does not carry it.
+ *
+ * A comment is a direction when a manager login posted it (one of {@link MANAGER_LOGINS}) AND its LAST `decided-by` marker names a manager seat.
+ * The seat is the marker's and not the login's, because one App serves all three seats. A manager comment with no marker names no seat and is not attributed to one:
+ * absence is not proof. A comment at or before the hold's marker is an earlier word and is not quoted.
+ * @param {unknown[]} comments the pull request's comments, as `gh pr list --json comments` gives them
+ * @param {number | null} since the hold marker's date (`holdReasonOf`'s); `null`, an undated hold, quotes nothing
+ * @returns {ManagerDirection[]} oldest first
+ */
+export function managerDirectionsAfter(comments: unknown[], since: number | null): ManagerDirection[] {
+  if (since === null) return [];
+  const directions: ManagerDirection[] = [];
+  for (const raw of comments) {
+    const { author, body, createdAt } = raw as { author?: { login?: unknown } | null; body?: unknown; createdAt?: unknown };
+    const at = Date.parse(String(createdAt ?? ""));
+    const seat = decidedBy(body);
+    const login = String(author?.login ?? "");
+    const isUnmanagedEntry = !(at > since) || seat === null || !MANAGER_SEATS.includes(seat) || !MANAGER_LOGINS.includes(login);
+    if (isUnmanagedEntry) continue;
+    directions.push({ seat, author: login, body: String(body), at });
+  }
+  return directions.sort((a, b) => a.at - b.at);
+}
 
 /**
  * WHAT THE GATE DOES THIS TICK FOR ONE HELD PULL REQUEST'S ONE HOLDER (#4970): nothing, wake it, or ask for the decision. PURE; the listing, the declaration and the memory are
@@ -242,161 +373,30 @@ export function holderStep({ holder, pr, agents, declaration }: { holder: string
   return { step: "escalate", ...result, memory: { ...kept, escalatedAt: now } };
 }
 
-/** One order of the gate: the shape `wake` reads. `fallback*` is `routeWithFallback`'s, for a recipient that no workspace carries. */
-export type HolderOrder = { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string;
-  fallback?: string; fallbackOnlyIfAbsent?: boolean; fallbackPrompt?: string };
-
-// --- A HOLD-REMINDER ORDER QUOTES THE MANAGER'S DIRECTION ON THE PULL REQUEST (agent-org#1397) ---------------------------------------------------------------------------
-
 /**
- * The managers App's logins and the leads' account: `ROLE_LOGIN.ceo` in `lane-ownership.ts`. Copied, not imported: that module loads the project's declaration
- * when it is imported, and this module is loaded by every project's wake, so the import broke a project whose declaration names no roles. Keep the two in step by hand.
+ * DOES THIS DECLARATION EXCUSE AN IDLE HOLDER OF THIS HOLD? (#4970) A declaration is the one place a worker says what its turn ended on, and the gate reads it instead of the pane
+ * (`worker-state.ts`). What it excuses is narrower than "something was declared", because a worker that declared `done` and still holds a pull request is the case this exists for:
+ *   - made BEFORE the hold was taken, it describes an earlier thing and does not speak to this hold; a hold with no date cannot be compared, and is excused (an unknown is not "stale");
+ *   - `blocked <row>` is the worker asking for an answer, which the org reads as a label and routes: excused;
+ *   - `done` is not: the work it names is finished and the hold stands;
+ *   - `waiting-ci <pr>` and `waiting-review <pr>` excuse only when they name THIS pull request, and `waiting-review` not when it is already approved (what it waits for has happened,
+ *     and a held approved pull request is waiting on the hold, which is the holder's to lift).
  */
-export const MANAGER_LOGINS: readonly string[] = Object.freeze(["a11ign-ai-leads", "a11ign-managers[bot]", "a11ign-managers", "app/a11ign-managers"]);
-
-/** How many manager directions a hold-reminder order quotes: the newest, and no more. The rest are named, so the holder knows there is more to read. */
-export const DIRECTIONS_QUOTED = 3;
-
-/** How much of one direction is quoted. A longer one is cut and the order says so: the pull request has the rest. */
-export const DIRECTION_CHARS = 1200;
-
-/** A manager's comment on a held pull request, posted after its hold was taken. */
-export type ManagerDirection = { seat: string; author: string; body: string; at: number };
-
-/**
- * THE MANAGER DIRECTIONS POSTED ON A HELD PULL REQUEST AFTER ITS HOLD (agent-org#1397). A holder woken with only the hold's own facts is told the old thing: a manager
- * posts "drop your hold" after the hold, and the order does not carry it.
- *
- * A comment is a direction when a manager login posted it (one of {@link MANAGER_LOGINS}) AND its LAST `decided-by` marker names a manager seat.
- * The seat is the marker's and not the login's, because one App serves all three seats. A manager comment with no marker names no seat and is not attributed to one:
- * absence is not proof. A comment at or before the hold's marker is an earlier word and is not quoted.
- * @param {unknown[]} comments the pull request's comments, as `gh pr list --json comments` gives them
- * @param {number | null} since the hold marker's date (`holdReasonOf`'s); `null`, an undated hold, quotes nothing
- * @returns {ManagerDirection[]} oldest first
- */
-export function managerDirectionsAfter(comments: unknown[], since: number | null): ManagerDirection[] {
-  if (since === null) return [];
-  const directions: ManagerDirection[] = [];
-  for (const raw of comments) {
-    const { author, body, createdAt } = raw as { author?: { login?: unknown } | null; body?: unknown; createdAt?: unknown };
-    const at = Date.parse(String(createdAt ?? ""));
-    const seat = decidedBy(body);
-    const login = String(author?.login ?? "");
-    const isUnmanagedEntry = !(at > since) || seat === null || !MANAGER_SEATS.includes(seat) || !MANAGER_LOGINS.includes(login);
-    if (isUnmanagedEntry) continue;
-    directions.push({ seat, author: login, body: String(body), at });
-  }
-  return directions.sort((a, b) => a.at - b.at);
+export function declarationExcusesHold(declaration: HolderDeclaration | undefined, pr: HeldPr): boolean {
+  if (declaration === undefined) return false;
+  if (pr.since !== null && declaration.at < pr.since) return false;
+  if (declaration.state === "blocked") return true;
+  if (declaration.state === "done" || declaration.pr === undefined) return false;
+  const names = declaration.pr.number === pr.number && (declaration.pr.repoKey === undefined || declaration.pr.repoKey === pr.repoKey);
+  return names && !(declaration.state === "waiting-review" && pr.approved);
 }
 
 /**
- * THE DIRECTIONS AS THE ORDER QUOTES THEM: the newest {@link DIRECTIONS_QUOTED}, oldest first, each verbatim up to {@link DIRECTION_CHARS} and named by its seat and author.
- * The rest are counted, not quoted. `""` for none, so a hold with no direction after it reads exactly as it did.
- * @param {ManagerDirection[]} directions @returns {string}
+ * THE KEY OF ONE HOLD, STABLE FOR ITS LIFE: the pull request, who holds it and the date it was taken. A hold re-taken is a new hold and starts its clocks again;
+ * a hold seen on every tick is one key, which is what makes the wake once and the decision once. A hold with no date is `undated`, one key per (pull request, holder).
  */
-function directionsText(directions: ManagerDirection[]): string {
-  if (directions.length === 0) return "";
-  const quoted = directions.slice(-DIRECTIONS_QUOTED).map(({ seat, author, body }) => {
-    const shown = body.slice(0, DIRECTION_CHARS).trimEnd();
-    const cut = body.length > DIRECTION_CHARS ? `\n> [cut: ${body.length - DIRECTION_CHARS} characters more on the pull request]` : "";
-    return `MANAGER DIRECTION, \`${seat}\` (by \`${author}\`), POSTED ON THIS PULL REQUEST AFTER THE HOLD:\n${shown.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n")}${cut}\n`;
-  });
-  const earlier = directions.length - quoted.length;
-  return `A MANAGER HAS SAID SOMETHING ON THIS PULL REQUEST SINCE THE HOLD WAS TAKEN. READ IT BEFORE YOU DECIDE WHAT THE HOLD STILL SAYS.\n`
-    + (earlier > 0 ? `${earlier} earlier manager direction${earlier === 1 ? "" : "s"} not quoted: read the pull request for ${earlier === 1 ? "it" : "them"}.\n` : "")
-    + quoted.join("");
-}
-
-/** What is said about the hold itself: who, since when and why, in the words the hold recorded, and the manager directions posted on it since. */
-export type HoldFacts = { pr: HeldPr; holder: string; reason: string; directions: ManagerDirection[] };
-
-const releaseCommand = ({ pr, holder }: { pr: HeldPr; holder: string }): string =>
-  `agent-org pr:release ${pr.repoKey === undefined || pr.repoKey === "" ? "" : `--repo-key=${pr.repoKey} `}${pr.number} --session=${holder}`;
-
-/**
- * THE WAKE (#4970): the holder is told what it holds, why the org thinks it has stopped, and the three things it can do, each a command or a field the gate reads. For a GONE holder
- * the same order carries `fallback`, so no workspace carrying the label sends it to the seat that decides, with the text of {@link decisionPrompt} and not this one.
- */
-export function holderWakeOrder(hold: HoldFacts, { idleMinutes, gone }: { idleMinutes: number; gone: boolean }): HolderOrder {
-  const { pr, holder } = hold;
-  const escalateTo = escalationSeatFor(holder);
-  const ref = subjectRef(pr.repoKey, pr.number);
-  const mention = subjectMention(pr);
-  const stage = `wake-${pr.since ?? "undated"}`;
-  return {
-    session: holder, cause: "hold-holder-idle", // A LITERAL, which `worker-profile.test.ts` reads out of this file; `pr-hold.test.ts` pins it equal to HOLD_HOLDER_CAUSE
-    subject: `pr-${ref}`, discriminator: stage,
-    prompt: `YOU HOLD ${mention} (\`${HOLD_PREFIX}${holder}\`)${pr.approved ? ", WHICH IS APPROVED," : ""} AND YOU HAVE BEEN IDLE FOR ${idleMinutes} MINUTES with no declared state: ${hold.reason}. `
-      + "A hold stops the pull request being armed; the gate lifts one only when the condition it names is true, and nothing else lifts it but you.\n"
-      + directionsText(hold.directions)
-      + `IF ITS REASON IS OVER, RELEASE IT NOW: \`${releaseCommand(hold)}\`.\n`
-      + "IF IT STILL STANDS, SAY SO AS A FIELD, because the terminal is not one: `agent-org worker:state blocked <row> <reason>` (the answer you wait for) or "
-      + `\`agent-org worker:state waiting-review ${pr.number}\` / \`waiting-ci ${pr.number}\` (it is open and waits on that), or re-take the hold with \`pr:hold ${pr.number} --until "merged #<m>"\`, which the gate lifts itself.\n`
-      + `${HOLDER_ESCALATE_MINUTES} MINUTES AFTER THIS REACHES YOU, with the hold still on and you idle, \`${escalateTo}\` is asked to decide: release it with a reason written on the pull request, or take the work over. `
-      + "THE GATE NEVER REMOVES A HOLD ITSELF.",
-    causeKey: `${holder}/${HOLD_HOLDER_CAUSE}/pr-${ref}/${stage}`,
-    ...(gone ? { fallback: escalateTo, fallbackOnlyIfAbsent: true, fallbackPrompt: decisionPrompt(hold, { idleMinutes, gone: true }) } : {}),
-  };
-}
-
-/** THE DECISION ASKED OF THE ESCALATION SEAT: the pull request, the hold, what was done so far and the two ways out. */
-function decisionPrompt(hold: HoldFacts, { idleMinutes, gone }: { idleMinutes: number; gone: boolean }): string {
-  const { pr, holder } = hold;
-  const mention = subjectMention(pr);
-  const state = gone
-    ? `\`${holder}\` NO LONGER EXISTS (no workspace carries that label), so it could not be woken`
-    : `\`${holder}\` was woken ${HOLDER_ESCALATE_MINUTES} minutes ago and is still idle (${idleMinutes} minutes idle in all) with no declared state`;
-  return `${mention} IS HELD BY A SESSION THAT HAS STOPPED${pr.approved ? ", AND IT IS APPROVED" : ""}: ${state}. The hold: ${hold.reason}.\n`
-    + directionsText(hold.directions)
-    + `DECIDE, AND WRITE THE REASON ON THE PULL REQUEST: release it (\`${releaseCommand(hold)}\`, which only the reason on the pull request makes safe to do for another session), or take the work over `
-    + "and say who now holds it. If the reason is still true, record where it ends as a field (`Waiting-for:`, `Not-before:`, `answer:<session>`).\n"
-    + "THE GATE DID NOT AND WILL NOT REMOVE THE LABEL: the decision is yours, and this order is asked once for this hold.";
-}
-
-/** THE DECISION ORDER (#4970), to {@link HOLD_ESCALATION_SEAT}, or to `ceo` when that seat is the holder. Once per hold: the key is the hold's own. */
-export function holderDecisionOrder(hold: HoldFacts, { idleMinutes }: { idleMinutes: number }): HolderOrder {
-  const { pr, holder } = hold;
-  const ref = subjectRef(pr.repoKey, pr.number);
-  const seat = escalationSeatFor(holder);
-  const stage = `decide-${pr.since ?? "undated"}`;
-  return { session: seat, cause: "hold-holder-idle", subject: `pr-${ref}`, discriminator: stage, prompt: decisionPrompt(hold, { idleMinutes, gone: false }),
-    causeKey: `${seat}/${HOLD_HOLDER_CAUSE}/pr-${ref}/${stage}` };
-}
-
-/** The hold's own reason, in the words it recorded: the condition it waits for, `manual`, or nothing said. */
-function holdReasonText(hold: ReturnType<typeof holdReasonOf>): string {
-  if (hold.reason === "until") return `it waits for ${hold.waits.map((wait) => wait.text).join(" and ")}`;
-  return hold.reason === "manual" ? "it was taken `--until=manual`, a wait nobody can read" : "it recorded no reason";
-}
-
-type OpenPr = { number: number; repoKey?: string; labels?: unknown[]; body?: string; comments?: unknown[]; reviewDecision?: string | null };
-
-/**
- * EVERY HOLD'S STEP FOR ONE TICK, AS ORDERS AND AS THE MEMORY THE NEXT TICK STARTS FROM (#4970). `prs` is every open pull request the tick read (a refused list is the
- * CALLER's silence and never reaches here); `memory` is keyed by {@link holdHolderKey} and comes back holding only the holds that exist now, so a released hold forgets itself.
- * Two holders of one pull request are two holds. A hold whose holder is idle and declared nothing is woken at {@link HOLDER_IDLE_MINUTES}; the decision is asked
- * {@link HOLDER_ESCALATE_MINUTES} later; and a gone holder's wake IS the decision, so it asks once (`holderStep`).
- */
-export function holderOrdersOf({ prs, agents, declarations, memory, now }: { prs: OpenPr[]; agents: { label: string; status: string }[] | null;
-  declarations: Map<string, HolderDeclaration>; memory: Record<string, HolderMemory>; now: number }): { orders: HolderOrder[]; memory: Record<string, HolderMemory> } {
-  const orders: HolderOrder[] = [];
-  const next: Record<string, HolderMemory> = {};
-  for (const open of prs) {
-    const labels = (open.labels ?? []).map((l) => String((l as { name?: unknown } | null)?.name ?? l));
-    const holders = holdersOf(labels).map((label) => label.slice(HOLD_PREFIX.length));
-    if (holders.length === 0) continue;
-    const marker = holdReasonOf(open);
-    const pr: HeldPr = { number: Number(open.number), repoKey: open.repoKey, since: marker.since, approved: open.reviewDecision === "APPROVED" };
-    for (const holder of holders) {
-      const key = holdHolderKey({ pr, holder });
-      const step = holderStep({ holder, pr, agents, declaration: declarations.get(holder) }, { memory: memory[key], now });
-      if (step.memory !== null) next[key] = step.memory;
-      const hold = { pr, holder, reason: holdReasonText(marker), directions: managerDirectionsAfter(open.comments ?? [], marker.since) };
-      if (step.step === "wake") orders.push(holderWakeOrder(hold, step));
-      if (step.step === "escalate") orders.push(holderDecisionOrder(hold, step));
-    }
-  }
-  return { orders, memory: next };
+export function holdHolderKey({ pr, holder }: { pr: HeldPr; holder: string }): string {
+  return `${subjectRef(pr.repoKey, pr.number)}:${holder}:${pr.since ?? "undated"}`;
 }
 
 /**
@@ -437,21 +437,6 @@ export function armabilityOf({ labels, holdReason = null }: { labels: string[]; 
 export const REARM_LABEL = "rearm-on-release";
 
 /**
- * HAS THIS PR ALREADY MERGED? Both verdicts need it, and neither could see it before 2026-09-09.
- *
- * `state` comes back `MERGED` from `gh pr view --json state` and `closed` from REST's `pulls/N`, which is
- * why both spellings are checked and why REST's `merged` boolean is preferred when present: `closed`
- * alone does not distinguish a merged PR from one somebody shut.
- *
- * @param {{ state?: unknown, merged?: unknown } | null | undefined} pr
- * @returns {boolean}
- */
-function isMerged(pr: { state?: unknown; merged?: unknown; } | null | undefined): boolean {
-  if (pr?.merged === true) return true;
-  return String(pr?.state ?? "").toUpperCase() === "MERGED";
-}
-
-/**
  * ARM IS VERIFIED FROM THE STATE, NEVER THE EXIT CODE -- the mirror of `disarmVerdict` below, and it
  * exists because arming has the SAME asymmetry pointed the other way.
  *
@@ -482,6 +467,21 @@ export function armVerdict(prAfterArm: { autoMergeRequest?: unknown; state?: unk
       + "that outlived its reason, and invisible, which is the pair this file exists to prevent. Re-arm "
       + "by hand with `gh pr merge --auto --merge <n>` and read `autoMergeRequest` back.",
   };
+}
+
+/**
+ * HAS THIS PR ALREADY MERGED? Both verdicts need it, and neither could see it before 2026-09-09.
+ *
+ * `state` comes back `MERGED` from `gh pr view --json state` and `closed` from REST's `pulls/N`, which is
+ * why both spellings are checked and why REST's `merged` boolean is preferred when present: `closed`
+ * alone does not distinguish a merged PR from one somebody shut.
+ *
+ * @param {{ state?: unknown, merged?: unknown } | null | undefined} pr
+ * @returns {boolean}
+ */
+function isMerged(pr: { state?: unknown; merged?: unknown; } | null | undefined): boolean {
+  if (pr?.merged === true) return true;
+  return String(pr?.state ?? "").toUpperCase() === "MERGED";
 }
 
 /**

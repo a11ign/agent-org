@@ -55,14 +55,6 @@ export function defaultScope(pickDefault: string, viewer: Viewer): string {
   return pickDefault === "you" && viewer !== null ? YOU : ANYONE;
 }
 
-/** Whether the ticket is in the chosen scope. A scope of the signed-in person matches nothing when the person is not known. */
-export function inScope(ticket: Owned, scope: string, viewer: Viewer): boolean {
-  if (scope === ANYONE) return true;
-  if (scope === UNASSIGNED) return !ticket.assignee;
-  if (scope === YOU) return viewer !== null && ticket.assignee?.id === viewer.id;
-  return ticket.assignee?.id === scope;
-}
-
 /**
  * The chips of the Assignee row, in order: the signed-in person (with "(you)", when known), Anyone, Unassigned, then each other person with an open
  * ticket, by most tickets and then by name. Counts are over every listed ticket, as the Projects counts are. The chosen person keeps a chip at 0 when
@@ -93,6 +85,14 @@ export function scopeChips(tickets: readonly Owned[], scope: string, viewer: Vie
     chip(UNASSIGNED, "Unassigned", held === null ? count(UNASSIGNED) : held.unassigned),
     ...others,
   ];
+}
+
+/** Whether the ticket is in the chosen scope. A scope of the signed-in person matches nothing when the person is not known. */
+export function inScope(ticket: Owned, scope: string, viewer: Viewer): boolean {
+  if (scope === ANYONE) return true;
+  if (scope === UNASSIGNED) return !ticket.assignee;
+  if (scope === YOU) return viewer !== null && ticket.assignee?.id === viewer.id;
+  return ticket.assignee?.id === scope;
 }
 
 /**

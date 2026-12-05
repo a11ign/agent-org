@@ -65,6 +65,17 @@ const ticket = (key: string) => ({ key, title: key, description: "", url: `https
 const fake = createFakeTracker();
 const source: TicketSource = { assigned: fake.assigned, read: fake.read, download: fake.download, keywords: fake.keywords };
 
+/** A pool over `queue` whose herdr takes the person's Stop for `key` while a start is in flight, so the Stop lands during the start. */
+function stopDuringStart(queue: Queue, key: string, deps: Omit<Parameters<typeof createPool>[1], "herdr" | "herdrAsync">) {
+  let current = queue;
+  const store = { get: () => current, set: (next: Queue) => { current = next; } };
+  const h = herdr(new Map());
+  let pool: ReturnType<typeof createPool>;
+  const herdrAsync = async (args: string[]) => { if (args[2] === "agent" && args[3] === "start") pool.stop(key); return h.run(args); };
+  pool = createSettledPool(store, { ...deps, herdr: h.run, herdrAsync });
+  return { pool, store, h };
+}
+
 /** A herdr that opens workspaces and starts agents, and reports each label's status from `status`. A verb in `refused` fails as herdr does. */
 function herdr(status: Map<string, string>, screen: { text: string } = { text: "" }) {
   const calls: string[][] = [];
@@ -100,65 +111,6 @@ function herdr(status: Map<string, string>, screen: { text: string } = { text: "
     return JSON.stringify({ type: "ok" });
   };
   return { run, calls, refused, reasons, refusals, extra };
-}
-
-/** `parents` gives a ticket its parent's key. A ticket without one is shaped as a run queued before tickets carried a parent. */
-function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<string, unknown> = {},
-  { source: tracker = source, parents = {}, planFirst = [], batch = false, pluginRecord, gh, codeHost, reviewerPort, preflight, now = () => 100, clones, wait, queueWritten, trustDirs }:
-    { source?: TicketSource; parents?: Record<string, string>; planFirst?: string[]; batch?: boolean; pluginRecord?: string; gh?: World; codeHost?: ReturnType<typeof createFakeCodeHost>;
-      reviewerPort?: ReviewerPort; preflight?: PreflightExec; now?: () => number; clones?: Record<string, string>; wait?: (ms: number) => Promise<void>; queueWritten?: PoolDeps["queueWritten"];
-      trustDirs?: PoolDeps["trustDirs"] } = {}) {
-  const root = tmpDir("ticket-pool-");
-  const settings = parseTicketSettings({ clones: clones ?? { "nbl-ui-netbox": "/repos/nbl-ui-netbox", "nbl-ui-platform-libs": "/repos/libs" }, stateDir: join(root, "state"), tickets });
-  const queued = keys.map((key) => (key in parents ? { ...ticket(key), parent: parents[key] } : ticket(key)));
-  const plan = planFirst.length === 0 ? null : { keys: new Set(planFirst), choice: { model: "opus", effort: "max" }, batch };
-  let queue: Queue = resumeQueue(enqueue(emptyQueue(max), queued, { model: "sonnet", effort: "high" }, 0, plan));
-  const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
-  const status = new Map<string, string>();
-  const screen = { text: "" };
-  const h = herdr(status, screen);
-  /** Each pre-trust of a run's folders (A11-468), with how many herdr calls had been made when it came: the real `~/.claude.json` is never written. */
-  const trusted: { dirs: string[]; at: number }[] = [];
-  const recordTrust = (dirs: readonly string[]) => { trusted.push({ dirs: [...dirs], at: h.calls.length }); };
-  const deps = { trustDirs: trustDirs ?? recordTrust, settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
-    pluginRecord: pluginRecord ?? join(root, "no-plugin-record.json"), codeHost: gh?.codeHost ?? codeHost ?? createFakeCodeHost(), ...(reviewerPort ? { reviewer: reviewerOver(reviewerPort) } : {}),
-    // The publisher plugin, as the fake: what the host file names as its connectors, model and effort (A11-161).
-    ...(settings.publish === null ? {} : { publisher: createFakePublisher(settings.publish.connectors, { model: settings.publish.model, effort: settings.publish.effort }) }), ...(preflight ? { preflight } : {}), ...(wait ? { wait } : {}), ...(queueWritten ? { queueWritten } : {}) };
-  const pool = createSettledPool(store, deps);
-  const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
-  /** A pool started over the same queue and state directory, as the board's pool is after a restart. */
-  const restart = () => createSettledPool(store, deps);
-  return { settings, pool, restart, status, h, entry, store, root, screen, trusted };
-}
-
-/** A pool over `queue` whose herdr takes the person's Stop for `key` while a start is in flight, so the Stop lands during the start. */
-function stopDuringStart(queue: Queue, key: string, deps: Omit<Parameters<typeof createPool>[1], "herdr" | "herdrAsync">) {
-  let current = queue;
-  const store = { get: () => current, set: (next: Queue) => { current = next; } };
-  const h = herdr(new Map());
-  let pool: ReturnType<typeof createPool>;
-  const herdrAsync = async (args: string[]) => { if (args[2] === "agent" && args[3] === "start") pool.stop(key); return h.run(args); };
-  pool = createSettledPool(store, { ...deps, herdr: h.run, herdrAsync });
-  return { pool, store, h };
-}
-
-/** `setup` on NBF-1 alone, then one tick: the run is started, and `dir` is its ticket folder. */
-async function startedRun(tickets: Record<string, unknown> = {}, options: NonNullable<Parameters<typeof setup>[3]> = {}) {
-  const made = setup(1, ["NBF-1"], tickets, options);
-  await made.pool.tick();
-  return { ...made, dir: ticketDir(made.settings, "NBF-1") };
-}
-
-/** The agent under `name` goes to `state`, and the pool's next tick reads it. */
-async function agentIs(run: Pick<ReturnType<typeof setup>, "pool" | "status">, name: string, state: string) {
-  run.status.set(name, state);
-  await run.pool.tick();
-}
-
-/** The run's worker writes `outcome` in `dir`, goes idle under `name`, and the pool's next tick reads it. */
-async function endWith(run: Pick<ReturnType<typeof setup>, "pool" | "status">, dir: string, name: string, outcome: Record<string, unknown>) {
-  writeFileSync(join(dir, "outcome.json"), JSON.stringify(outcome));
-  await agentIs(run, name, "idle");
 }
 
 test("a tick starts as many as `max` allows, each in ticket mode's own herdr session, prompt first and the tool list last", async () => {
@@ -347,27 +299,6 @@ const SWEPT_REPO = "a11ign/nbl-ui-netbox";
 const sweptPr = `https://github.com/${SWEPT_REPO}/pull/1`;
 const SWEPT_REPO_PULL_2 = `https://github.com/${SWEPT_REPO}/pull/2`;
 const SWEPT_REPO_PULL_3 = `https://github.com/${SWEPT_REPO}/pull/3`;
-
-/** A pool whose one run, NBF-1, ended with a draft pull request in a session herdr called `session-t-nbf-1`, then was approved. */
-async function approvedRun(tickets: Record<string, unknown> = {},
-  { transcript = true, gh, reviewerPort, tracker, now }: { transcript?: boolean; gh?: World; reviewerPort?: ReviewerPort; tracker?: TicketSource; now?: () => number } = {}) {
-  const ctx = setup(1, ["NBF-1"], tickets, { gh, reviewerPort, source: tracker, now });
-  const { pool, status, settings, root, store } = ctx;
-  await pool.tick();
-  status.set(herdrName("NBF-1"), "idle");
-  writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "draft-pr", prs: [approvedPr] }));
-  if (transcript) {
-    mkdirSync(join(root, "transcripts", "-Users-me-work"), { recursive: true });
-    writeFileSync(join(root, "transcripts", "-Users-me-work", "session-t-nbf-1.jsonl"), "{}\n");
-  }
-  await pool.tick();
-  status.delete(herdrName("NBF-1"));
-  store.set(approve(store.get(), "NBF-1", 200));
-  ctx.h.calls.length = 0;
-  await pool.tick();
-  const start = ctx.h.calls.find((args) => args.includes("start"))!;
-  return { ...ctx, tail: start.slice(start.indexOf("--") + 1), dir: ticketDir(settings, "NBF-1") };
-}
 
 test("an approved run starts a review run that resumes the worker's own session, told it was approved, with the machine's review notes", async () => {
   const notes = join(tmpDir("ticket-review-notes-"), "review.md");
@@ -613,15 +544,6 @@ test("a run showing a start dialog for its worktree is answered with down-enter 
   assert.equal(entry("NBF-1").waiting, true);
 });
 
-/** NBF-1 started, with its agent blocked on a screen showing `pane`: the next pass reads it (A11-174). */
-async function blockedOn(pane: string) {
-  const made = setup(1, ["NBF-1"]);
-  await made.pool.tick();
-  made.status.set(herdrName("NBF-1"), "blocked");
-  made.screen.text = pane;
-  return made;
-}
-
 /** NBF-1 worked, then blocked on the dangerous-rm prompt, which one pass declined: herdr refused the message as the agent read blocked, so it is untold (A11-174). */
 async function declinedButUntold() {
   const made = await startedRun();
@@ -632,6 +554,48 @@ async function declinedButUntold() {
   made.h.reasons.set("prompt", "agent_blocked");
   await made.pool.tick();
   return made;
+}
+
+/** The agent under `name` goes to `state`, and the pool's next tick reads it. */
+async function agentIs(run: Pick<ReturnType<typeof setup>, "pool" | "status">, name: string, state: string) {
+  run.status.set(name, state);
+  await run.pool.tick();
+}
+
+/** `parents` gives a ticket its parent's key. A ticket without one is shaped as a run queued before tickets carried a parent. */
+function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<string, unknown> = {},
+  { source: tracker = source, parents = {}, planFirst = [], batch = false, pluginRecord, gh, codeHost, reviewerPort, preflight, now = () => 100, clones, wait, queueWritten, trustDirs }:
+    { source?: TicketSource; parents?: Record<string, string>; planFirst?: string[]; batch?: boolean; pluginRecord?: string; gh?: World; codeHost?: ReturnType<typeof createFakeCodeHost>;
+      reviewerPort?: ReviewerPort; preflight?: PreflightExec; now?: () => number; clones?: Record<string, string>; wait?: (ms: number) => Promise<void>; queueWritten?: PoolDeps["queueWritten"];
+      trustDirs?: PoolDeps["trustDirs"] } = {}) {
+  const root = tmpDir("ticket-pool-");
+  const settings = parseTicketSettings({ clones: clones ?? { "nbl-ui-netbox": "/repos/nbl-ui-netbox", "nbl-ui-platform-libs": "/repos/libs" }, stateDir: join(root, "state"), tickets });
+  const queued = keys.map((key) => (key in parents ? { ...ticket(key), parent: parents[key] } : ticket(key)));
+  const plan = planFirst.length === 0 ? null : { keys: new Set(planFirst), choice: { model: "opus", effort: "max" }, batch };
+  let queue: Queue = resumeQueue(enqueue(emptyQueue(max), queued, { model: "sonnet", effort: "high" }, 0, plan));
+  const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
+  const status = new Map<string, string>();
+  const screen = { text: "" };
+  const h = herdr(status, screen);
+  /** Each pre-trust of a run's folders (A11-468), with how many herdr calls had been made when it came: the real `~/.claude.json` is never written. */
+  const trusted: { dirs: string[]; at: number }[] = [];
+  const recordTrust = (dirs: readonly string[]) => { trusted.push({ dirs: [...dirs], at: h.calls.length }); };
+  const deps = { trustDirs: trustDirs ?? recordTrust, settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
+    pluginRecord: pluginRecord ?? join(root, "no-plugin-record.json"), codeHost: gh?.codeHost ?? codeHost ?? createFakeCodeHost(), ...(reviewerPort ? { reviewer: reviewerOver(reviewerPort) } : {}),
+    // The publisher plugin, as the fake: what the host file names as its connectors, model and effort (A11-161).
+    ...(settings.publish === null ? {} : { publisher: createFakePublisher(settings.publish.connectors, { model: settings.publish.model, effort: settings.publish.effort }) }), ...(preflight ? { preflight } : {}), ...(wait ? { wait } : {}), ...(queueWritten ? { queueWritten } : {}) };
+  const pool = createSettledPool(store, deps);
+  const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
+  /** A pool started over the same queue and state directory, as the board's pool is after a restart. */
+  const restart = () => createSettledPool(store, deps);
+  return { settings, pool, restart, status, h, entry, store, root, screen, trusted };
+}
+
+/** `setup` on NBF-1 alone, then one tick: the run is started, and `dir` is its ticket folder. */
+async function startedRun(tickets: Record<string, unknown> = {}, options: NonNullable<Parameters<typeof setup>[3]> = {}) {
+  const made = setup(1, ["NBF-1"], tickets, options);
+  await made.pool.tick();
+  return { ...made, dir: ticketDir(made.settings, "NBF-1") };
 }
 
 const SEND_KEYS = (name: string, ...keys: string[]) => ["--session", "tickets", "agent", "send-keys", name, ...keys];
@@ -666,6 +630,15 @@ async function declinedOn(pane: string) {
   assert.deepEqual(keysSent(made.h.calls), [SEND_KEYS("w1:p1", "esc")], "the one key is esc, as for the main agent");
   assert.equal(promptsSent(made.h.calls).length, 1, "one message");
   return { entry: made.entry, message: promptsSent(made.h.calls)[0][5] };
+}
+
+/** NBF-1 started, with its agent blocked on a screen showing `pane`: the next pass reads it (A11-174). */
+async function blockedOn(pane: string) {
+  const made = setup(1, ["NBF-1"]);
+  await made.pool.tick();
+  made.status.set(herdrName("NBF-1"), "blocked");
+  made.screen.text = pane;
+  return made;
 }
 
 test("A11-209: a run on a general-purpose subagent's prompt is answered esc, told once which subagent ran which command and to name a guarded path, and the card says the subagent", async () => {
@@ -1106,6 +1079,15 @@ test("a source that cannot read states never marks a run completed", async () =>
   assert.equal(queue.entries[0].trackerState, undefined);
 });
 
+const closes = (h: { calls: string[][] }, workspace: string) => h.calls.filter((args) => args.includes("close") && args.includes(workspace)).length;
+
+/** A run that asked a person a question and parked, on a machine that moves its ticket to In Progress; its workspace is closed and a retry is queued. */
+async function retriedParked(tracker: TicketSource) {
+  const parked = await endedOn({ kind: "needs-human", reason: "which colour?" }, 1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
+  await parked.pool.close("NBF-1");
+  parked.store.set(retry(parked.store.get(), "NBF-1", 200));
+  return parked;
+}
 /** Run NBF-1 until it ends on `outcome` (null for none), and return the setup. */
 async function endedOn(outcome: Record<string, unknown> | null, max = 1, keys = ["NBF-1"], tickets: Record<string, unknown> = {}, options: NonNullable<Parameters<typeof setup>[3]> = {}) {
   const made = setup(max, keys, tickets, options);
@@ -1116,15 +1098,6 @@ async function endedOn(outcome: Record<string, unknown> | null, max = 1, keys = 
   made.status.set(herdrName("NBF-1"), "idle");
   await made.pool.tick();
   return made;
-}
-const closes = (h: { calls: string[][] }, workspace: string) => h.calls.filter((args) => args.includes("close") && args.includes(workspace)).length;
-
-/** A run that asked a person a question and parked, on a machine that moves its ticket to In Progress; its workspace is closed and a retry is queued. */
-async function retriedParked(tracker: TicketSource) {
-  const parked = await endedOn({ kind: "needs-human", reason: "which colour?" }, 1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
-  await parked.pool.close("NBF-1");
-  parked.store.set(retry(parked.store.get(), "NBF-1", 200));
-  return parked;
 }
 
 test("a run that hands its ticket back is parked: its workspace and pane stay, and it holds no slot", async () => {
@@ -1194,28 +1167,6 @@ test("after a restart, a parked run herdr no longer lists is unparked", async ()
 });
 
 const PLANNER = { plan: "-plan-[^/]*\\.md$", planner: { run: "Run the planner with: unattended: plan {key} into {dir}", state: "Planned" } };
-/** A tracker that records each plan it is asked to attach, and refuses with `refusal` when one is given. */
-function planTracker(refusal: string | null = null) {
-  const attached: { key: string; files: string[]; state: string | null }[] = [];
-  const tracker: TicketSource = { ...source, attachPlan: async (key, files, state) => {
-    if (refusal !== null) throw new Error(refusal);
-    attached.push({ key, files: [...files], state });
-    return null;
-  } };
-  return { tracker, attached };
-}
-/** Run `act` with the board's log captured, and return the lines it wrote. */
-async function captureStderr(act: () => Promise<void>): Promise<string[]> {
-  const written: string[] = [];
-  const write = process.stderr.write;
-  process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
-  try {
-    await act();
-  } finally {
-    process.stderr.write = write;
-  }
-  return written;
-}
 
 /** Let the pool's attaching, which a tick starts and does not wait for, finish. */
 const settled = async () => {
@@ -1233,6 +1184,19 @@ async function startingOn(tracker: TicketSource) {
     await settled();
   });
   return { ...made, written };
+}
+
+/** Run `act` with the board's log captured, and return the lines it wrote. */
+async function captureStderr(act: () => Promise<void>): Promise<string[]> {
+  const written: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  try {
+    await act();
+  } finally {
+    process.stderr.write = write;
+  }
+  return written;
 }
 
 test("a ticket queued to be planned first starts a planning run: it plans and changes no code, on the planning model, with the planning refusals added", async () => {
@@ -1336,6 +1300,22 @@ test("a planning run starts with an empty plan folder, so an earlier attempt's f
   assert.deepEqual(attached.map((a) => a.files), [[join(planDir, "NBF-1-0001-plan-new.md")]]);
 });
 
+/** A planning run of NBF-1 that has written its plan and `planned`, its attach held by `heldTracker` until the test lets it go. */
+async function heldPlanning() {
+  const { tracker, held } = heldTracker();
+  const made = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
+  await plannedRun(made);
+  return { ...made, held };
+}
+
+/** Start NBF-1's planning run and have it write a plan and `planned`, then tick so its attach begins. */
+async function plannedRun(made: ReturnType<typeof setup>) {
+  await made.pool.tick();
+  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
+  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "planned" }));
+  made.status.set(herdrName("NBF-1"), "idle");
+  await made.pool.tick();
+}
 /** A tracker whose attach waits until the test lets it go, then succeeds or fails. */
 function heldTracker() {
   const held: { release: () => void; fail: (err: Error) => void } = { release: () => {}, fail: () => {} };
@@ -1345,22 +1325,6 @@ function heldTracker() {
     return new Promise<string | null>((resolve, reject) => { held.release = () => resolve(null); held.fail = reject; });
   } };
   return { tracker, held, calls };
-}
-/** Start NBF-1's planning run and have it write a plan and `planned`, then tick so its attach begins. */
-async function plannedRun(made: ReturnType<typeof setup>) {
-  await made.pool.tick();
-  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
-  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "planned" }));
-  made.status.set(herdrName("NBF-1"), "idle");
-  await made.pool.tick();
-}
-
-/** A planning run of NBF-1 that has written its plan and `planned`, its attach held by `heldTracker` until the test lets it go. */
-async function heldPlanning() {
-  const { tracker, held } = heldTracker();
-  const made = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
-  await plannedRun(made);
-  return { ...made, held };
 }
 
 test("a run stopped and retried while its plan was attached is a new run, which the old attach leaves alone", async () => {
@@ -1467,30 +1431,6 @@ function startTracker(note: string | null = null, failure: string | null = null)
     return { moved: note === null ? { from: "Todo", to: state } : null, note };
   } };
   return { tracker, moved };
-}
-
-/**
- * A tracker that keeps each ticket's state by name, as Linear does: a ticket still in Todo moves to the working state, and a restore moves it back
- * only while it is still there. `control.refuseRestore` is the message a restore is refused with, while it is set, and `control.hold` keeps a restore
- * waiting until it resolves.
- */
-function stateTracker() {
-  const current = new Map([["NBF-1", "Todo"]]);
-  const control = { refuseRestore: null as string | null, hold: null as Promise<void> | null };
-  const tracker: TicketSource = { ...source,
-    moveToWorkingState: async (key, state) => {
-      const from = current.get(key) ?? "Todo";
-      if (from !== "Todo") return { moved: null, note: null };
-      current.set(key, state);
-      return { moved: { from, to: state }, note: null };
-    },
-    restoreState: async (key, move) => {
-      if (control.hold !== null) await control.hold;
-      if (control.refuseRestore !== null) throw new Error(control.refuseRestore);
-      if (current.get(key) === move.to) current.set(key, move.from);
-      return null;
-    } };
-  return { tracker, current, control };
 }
 
 test("a ticket moves to the working state as its worker starts, and a planning run moves nothing", async () => {
@@ -1716,18 +1656,6 @@ test("a restore that comes before the move has resolved waits for it, and puts t
 const BATCH_PLANNER = { plan:"-plan-[^/]*\\.md$", planner: { run: "Run the planner with: unattended: plan {keys} into {dir}", state: "Planned" } };
 /** The batch `setup` queues its tickets in: `enqueue`'s first batch at the time 0. */
 const BATCH = "b0-0";
-/** A tracker that takes plans and records the blockers the board adds, reading them back as Linear would. */
-function batchTracker(base: TicketSource = source) {
-  const attached: string[] = [];
-  const relations = new Map<string, string[]>();
-  const tracker: TicketSource = {
-    ...base,
-    attachPlan: async (key) => { attached.push(key); return null; },
-    addBlockers: async (key, blockerKeys) => { relations.set(key, [...(relations.get(key) ?? []), ...blockerKeys]); },
-    blockers: async (keys) => new Map(keys.map((key) => [key, (relations.get(key) ?? []).map((blocker) => ({ key: blocker, state: "unstarted", status: "Planned", pulls: {} }))])),
-  };
-  return { tracker, attached, relations };
-}
 /** Write a file, making its folder. */
 const put = (path: string, text: string) => {
   mkdirSync(join(path, ".."), { recursive: true });
@@ -2150,18 +2078,6 @@ const gitIn = (cwd: string, args: string[]) => execFileSync("git", args, { cwd, 
 /** The committer the real-repository tests commit as. */
 const identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
 
-/** A bare `origin` with `main` pushed, and a clone of it: the real repositories a stacked run is rebased in. */
-function originAndClone(prefix: string): { root: string; origin: string; clone: string } {
-  const root = tmpDir(prefix);
-  const origin = join(root, "origin.git");
-  const clone = join(root, "nbl-ui-netbox");
-  gitIn(root, ["init", "-q", "--bare", "-b", "main", origin]);
-  gitIn(root, ["clone", "-q", origin, clone]);
-  gitIn(clone, [...identity, "commit", "-q", "--allow-empty", "-m", "main"]);
-  gitIn(clone, ["push", "-q", "origin", "HEAD:main"]);
-  return { root, origin, clone };
-}
-
 test("A11-116: a ticket in a project that names a repository is planned for it, and starts on its blocker's branch once that branch is pushed, with no pull request", async () => {
   // The blocker's branch lives in a clone of this machine's `nbl-ui-netbox`, pushed to a bare origin, and is not pushed until the second pass.
   const { clone } = originAndClone("ticket-pool-stacked-branch-");
@@ -2224,6 +2140,18 @@ function stackedRun(prefix: string) {
     return head;
   };
   return { ...made, clone, worktree, branchedAt, setRun, moveBlocker };
+}
+
+/** A bare `origin` with `main` pushed, and a clone of it: the real repositories a stacked run is rebased in. */
+function originAndClone(prefix: string): { root: string; origin: string; clone: string } {
+  const root = tmpDir(prefix);
+  const origin = join(root, "origin.git");
+  const clone = join(root, "nbl-ui-netbox");
+  gitIn(root, ["init", "-q", "--bare", "-b", "main", origin]);
+  gitIn(root, ["clone", "-q", origin, clone]);
+  gitIn(clone, [...identity, "commit", "-q", "--allow-empty", "-m", "main"]);
+  gitIn(clone, ["push", "-q", "origin", "HEAD:main"]);
+  return { root, origin, clone };
 }
 
 test("A11-150: a stacked run's blocker branch that moved is merged in by agent-org once its worker has stopped, and only noted while it runs", async () => {
@@ -2391,6 +2319,27 @@ async function parkedReview() {
   return ctx;
 }
 
+/** A pool whose one run, NBF-1, ended with a draft pull request in a session herdr called `session-t-nbf-1`, then was approved. */
+async function approvedRun(tickets: Record<string, unknown> = {},
+  { transcript = true, gh, reviewerPort, tracker, now }: { transcript?: boolean; gh?: World; reviewerPort?: ReviewerPort; tracker?: TicketSource; now?: () => number } = {}) {
+  const ctx = setup(1, ["NBF-1"], tickets, { gh, reviewerPort, source: tracker, now });
+  const { pool, status, settings, root, store } = ctx;
+  await pool.tick();
+  status.set(herdrName("NBF-1"), "idle");
+  writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "draft-pr", prs: [approvedPr] }));
+  if (transcript) {
+    mkdirSync(join(root, "transcripts", "-Users-me-work"), { recursive: true });
+    writeFileSync(join(root, "transcripts", "-Users-me-work", "session-t-nbf-1.jsonl"), "{}\n");
+  }
+  await pool.tick();
+  status.delete(herdrName("NBF-1"));
+  store.set(approve(store.get(), "NBF-1", 200));
+  ctx.h.calls.length = 0;
+  await pool.tick();
+  const start = ctx.h.calls.find((args) => args.includes("start"))!;
+  return { ...ctx, tail: start.slice(start.indexOf("--") + 1), dir: ticketDir(settings, "NBF-1") };
+}
+
 test("a parked review run whose worker wrote reviewed between two looks, never seen working, settles Ready to merge and closes its workspace", async () => {
   const { pool, entry, dir, h, status } = await parkedReview();
   await endWith({ pool, status }, dir, herdrName("NBF-1"), { kind: "reviewed" });
@@ -2504,36 +2453,6 @@ type Described = { body?: string; reviewDecision?: PullFeedback["reviewDecision"
   files: { pageInfo: { hasNextPage: boolean }; nodes: { path: string }[] }; reviews: { nodes: Node[] }; comments: { nodes: Node[] };
   commits: { nodes: { commit: { statusCheckRollup: { contexts: { nodes: Record<string, any>[] } } } }[] } };
 
-/** The files a described page lists, and whether it is all of them: a page that is missing or of another shape lists none and is not complete, as the plugin reads one. */
-function filesOfDescribed(page: Partial<Described["files"]> | null | undefined): Pick<PullFeedback, "files" | "filesComplete"> {
-  const valid = page !== null && typeof page === "object" && Array.isArray(page.nodes) && page.nodes.every((file) => typeof file?.path === "string") && typeof page.pageInfo?.hasNextPage === "boolean";
-  return valid ? { files: page.nodes!.map(({ path }) => path), filesComplete: !page.pageInfo!.hasNextPage } : { files: [], filesComplete: false };
-}
-
-/** The feedback on a described pull request that is not `self`'s and not `ignored`'s: what the plugin reads of GitHub's answer. */
-function feedbackOfDescribed(pull: Described, self: string, ignored: readonly string[]): Partial<PullFeedback> {
-  const others = (author: Node["author"]) => author?.login !== undefined && author.login !== self && !ignored.includes(author.login);
-  const items = [
-    ...pull.reviews.nodes.filter((r) => ["COMMENTED", "CHANGES_REQUESTED"].includes(String(r.state)) && others(r.author)).map((r) => ({ at: Date.parse(r.submittedAt ?? ""), author: r.author!.login! })),
-    ...pull.comments.nodes.filter((c) => others(c.author)).map((c) => ({ at: Date.parse(c.createdAt ?? ""), author: c.author!.login! })),
-  ];
-  const contexts = pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
-  const required = new Set(contexts.filter((check) => check.isRequired === true).map((check) => String(check.name)));
-  const red = corePolicy().redChecksOf({ rollup: contexts, labels: [] }).map(({ name, failedAt }) => ({ name, at: Number.isNaN(failedAt) ? null : failedAt,
-    detailsUrl: (contexts.filter((check) => check.name === name).at(-1)?.detailsUrl ?? null) as string | null, counted: required.size === 0 || required.has(name) }));
-  const failing = red.filter(({ counted }) => counted);
-  const newest = (times: (number | null)[]) => times.reduce<number | null>((max, at) => (at !== null && (max === null || at > max) ? at : max), null);
-  return {
-    feedbackAt: newest(items.map(({ at }) => at)), authors: [...new Set(items.sort((x, y) => y.at - x.at).map(({ author }) => author))],
-    failing: failing.map(({ name }) => name), failures: red.map(({ name, detailsUrl }) => ({ name, detailsUrl })), failedAt: newest(failing.map(({ at }) => at)),
-    conflicting: pull.mergeable === "CONFLICTING" || pull.mergeStateStatus === "DIRTY", mergeable: pull.mergeable === "MERGEABLE",
-    // The required checks that have not concluded, and GitHub's decision on the reviews when the description gives one (A11-179).
-    pendingRequired: contexts.filter((check) => check.isRequired === true && (check.conclusion === null || check.conclusion === undefined)).map((check) => String(check.name)),
-    ...(pull.reviewDecision === undefined ? {} : { reviewDecision: pull.reviewDecision }),
-    ...filesOfDescribed(pull.files),
-  };
-}
-
 function ghFor(pulls: Record<number, unknown>): World {
   const host = createFakeCodeHost("worker-bot");
   const described = (url: string) => pulls[Number(/\/pull\/(\d+)/.exec(url)?.[1])] as Described | undefined;
@@ -2573,6 +2492,36 @@ function ghFor(pulls: Record<number, unknown>): World {
   };
   return { codeHost, host };
 }
+
+/** The feedback on a described pull request that is not `self`'s and not `ignored`'s: what the plugin reads of GitHub's answer. */
+function feedbackOfDescribed(pull: Described, self: string, ignored: readonly string[]): Partial<PullFeedback> {
+  const others = (author: Node["author"]) => author?.login !== undefined && author.login !== self && !ignored.includes(author.login);
+  const items = [
+    ...pull.reviews.nodes.filter((r) => ["COMMENTED", "CHANGES_REQUESTED"].includes(String(r.state)) && others(r.author)).map((r) => ({ at: Date.parse(r.submittedAt ?? ""), author: r.author!.login! })),
+    ...pull.comments.nodes.filter((c) => others(c.author)).map((c) => ({ at: Date.parse(c.createdAt ?? ""), author: c.author!.login! })),
+  ];
+  const contexts = pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes;
+  const required = new Set(contexts.filter((check) => check.isRequired === true).map((check) => String(check.name)));
+  const red = corePolicy().redChecksOf({ rollup: contexts, labels: [] }).map(({ name, failedAt }) => ({ name, at: Number.isNaN(failedAt) ? null : failedAt,
+    detailsUrl: (contexts.filter((check) => check.name === name).at(-1)?.detailsUrl ?? null) as string | null, counted: required.size === 0 || required.has(name) }));
+  const failing = red.filter(({ counted }) => counted);
+  const newest = (times: (number | null)[]) => times.reduce<number | null>((max, at) => (at !== null && (max === null || at > max) ? at : max), null);
+  return {
+    feedbackAt: newest(items.map(({ at }) => at)), authors: [...new Set(items.sort((x, y) => y.at - x.at).map(({ author }) => author))],
+    failing: failing.map(({ name }) => name), failures: red.map(({ name, detailsUrl }) => ({ name, detailsUrl })), failedAt: newest(failing.map(({ at }) => at)),
+    conflicting: pull.mergeable === "CONFLICTING" || pull.mergeStateStatus === "DIRTY", mergeable: pull.mergeable === "MERGEABLE",
+    // The required checks that have not concluded, and GitHub's decision on the reviews when the description gives one (A11-179).
+    pendingRequired: contexts.filter((check) => check.isRequired === true && (check.conclusion === null || check.conclusion === undefined)).map((check) => String(check.name)),
+    ...(pull.reviewDecision === undefined ? {} : { reviewDecision: pull.reviewDecision }),
+    ...filesOfDescribed(pull.files),
+  };
+}
+
+/** The files a described page lists, and whether it is all of them: a page that is missing or of another shape lists none and is not complete, as the plugin reads one. */
+function filesOfDescribed(page: Partial<Described["files"]> | null | undefined): Pick<PullFeedback, "files" | "filesComplete"> {
+  const valid = page !== null && typeof page === "object" && Array.isArray(page.nodes) && page.nodes.every((file) => typeof file?.path === "string") && typeof page.pageInfo?.hasNextPage === "boolean";
+  return valid ? { files: page.nodes!.map(({ path }) => path), filesComplete: !page.pageInfo!.hasNextPage } : { files: [], filesComplete: false };
+}
 const at = (ms: number) => new Date(ms).toISOString();
 const feedbackPull = ({ state = "OPEN", head = "h1", reviews = [] as unknown[], comments = [] as unknown[], checks = [] as unknown[], mergeable = "MERGEABLE",
   mergeStateStatus = "CLEAN", base = "main", files = [] as string[], more = false, body = undefined as string | undefined, reviewDecision = undefined as PullFeedback["reviewDecision"] } = {}) =>
@@ -2582,34 +2531,23 @@ const feedbackPull = ({ state = "OPEN", head = "h1", reviews = [] as unknown[], 
 /** The gate's check on a head, green: a reviewer starts only where the checks have settled green. */
 const GATE_GREEN = { name: "gate", status: "COMPLETED", conclusion: "SUCCESS" };
 
-/** NBF-1 Ready to merge at 100, its review run ended, watched with `gh`. */
-async function readyRun(gh: World, tickets: Record<string, unknown> = {}, reviewerPort?: ReviewerPort, now: () => number = () => 100) {
-  await loadReviewerGate();
-  const ctx = await approvedRun(tickets, { gh, reviewerPort, now });
-  ctx.status.set(herdrName("NBF-1"), "idle");
-  writeFileSync(join(ctx.dir, "outcome.json"), JSON.stringify({ kind: "reviewed" }));
-  await ctx.pool.tick();
-  ctx.status.delete(herdrName("NBF-1"));
-  // The round ended `reviewed`; whether GitHub would merge is what a watch reads next (A11-179), so until then the run waits on a read of its pull requests.
-  assert.deepEqual([ctx.entry("NBF-1").outcome?.kind, runStatus(ctx.entry("NBF-1")), ctx.entry("NBF-1").finishedAt], ["reviewed", "awaiting-review", now()]);
-  return ctx;
-}
 /** The pull request read as ready to merge at its head (A11-179): approved there, with no required check red or running, as a watch of a green, approved one records it. */
 const READY_HEAD = { head: "1a2b3c4d", approved: true, review: "approved", red: [], pending: [] } as const;
 /** `queue` with NBF-1's pull request recorded as ready to merge, so that Publish may tick it. */
 const readRatherReady = (queue: Queue): Queue => recordPullHeads(queue, "NBF-1", { [approvedPr.url]: READY_HEAD });
 /** Let the tick that a feedback round wakes, which `watchFeedback` does not wait for, start the round. */
 const roundStarted = async () => { for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
-/** Watches for feedback once, then waits for the round it starts. */
-async function watchRound(pool: ReturnType<typeof createPool>) {
-  await pool.watchFeedback();
-  await roundStarted();
-}
 
 /** A red check is rerun before a worker is asked (A11-300): the first watch reruns it, and the next, which reads it red again, starts the round. */
 async function rerunThenRound(pool: ReturnType<typeof createPool>) {
   await watchRound(pool);
   await watchRound(pool);
+}
+
+/** Watches for feedback once, then waits for the round it starts. */
+async function watchRound(pool: ReturnType<typeof createPool>) {
+  await pool.watchFeedback();
+  await roundStarted();
 }
 /** A round's brief without the line that tells the worker how to say a failure is not its change's (A11-300). */
 const briefWithoutAdvice = (feedback: string | undefined): string => (feedback ?? "").split("\n").filter((line) => !line.startsWith("If a check above failed for a reason that is not your change")).join("\n");
@@ -2702,6 +2640,13 @@ function planFiles(paths: Record<string, string[]>, refuse: (key: string) => voi
   } };
 }
 
+/** NBF-1 finished with a draft pull request, watched with `gh` and not approved: a draft is read for its footprint, and never woken. */
+async function draftRun(gh: World) {
+  const ctx = await endedWithPulls(gh, {}, "draft-pr");
+  assert.equal(runStatus(ctx.entry("NBF-1")), "awaiting-review");
+  return ctx;
+}
+
 /** NBF-1 started on `tickets`, then ended on pull requests of `kind` (draft or ready), watched with `gh` and not approved. */
 async function endedWithPulls(gh: World, tickets: Record<string, unknown>, kind: "draft-pr" | "ready-pr") {
   const ctx = setup(1, ["NBF-1"], tickets, { gh });
@@ -2710,13 +2655,6 @@ async function endedWithPulls(gh: World, tickets: Record<string, unknown>, kind:
   writeFileSync(join(ticketDir(ctx.settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind, prs: [approvedPr] }));
   await ctx.pool.tick();
   ctx.status.delete(herdrName("NBF-1"));
-  return ctx;
-}
-
-/** NBF-1 finished with a draft pull request, watched with `gh` and not approved: a draft is read for its footprint, and never woken. */
-async function draftRun(gh: World) {
-  const ctx = await endedWithPulls(gh, {}, "draft-pr");
-  assert.equal(runStatus(ctx.entry("NBF-1")), "awaiting-review");
   return ctx;
 }
 
@@ -2777,22 +2715,6 @@ test("A11-82: a merged pull request that reads conflicting gets no round, and a 
   await capped.pool.tick();
   assert.deepEqual([capped.entry("NBF-1").phase, capped.entry("NBF-1").rounds, capped.entry("NBF-1").asked], ["running", undefined, true], "Respond to review starts the count again");
 });
-
-/**
- * NBF-1, a review run that asked a person a question and parked: its worker wrote `needs-human` with its workspace still open, as a review run
- * whose checks did not start does. The worker's session is the one the review run resumed (`session-t-nbf-1`).
- */
-async function parkedOnQuestion(gh: World, tracker?: TicketSource) {
-  const ctx = await approvedRun({}, { gh, tracker });
-  ctx.status.set(herdrName("NBF-1"), "working");
-  await ctx.pool.tick();
-  writeFileSync(join(ctx.dir, "outcome.json"), JSON.stringify({ kind: "needs-human", reason: "which colour?", escalation: "reserved" }));
-  ctx.status.set(herdrName("NBF-1"), "idle");
-  await ctx.pool.tick();
-  await settled();
-  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").outcome?.kind, ctx.entry("NBF-1").workspace], ["finished", "needs-human", "w2"], "parked on a question");
-  return ctx;
-}
 
 test("A11-89: a parked run whose pull request conflicts is resumed: its workspace is closed once, the same worker resumes once with the conflict named, and its brief merges the base in", async () => {
   const { pool, entry, dir, h } = await parkedOnQuestion(ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }));
@@ -3053,6 +2975,18 @@ async function publishing() {
   await pool.tick();
   const publish = store.get().publish!;
   return { ...ctx, publish, name: herdrName(`publish-${publish.id}`), pdir: publishDir(settings, publish.id) };
+}
+/** NBF-1 Ready to merge at 100, its review run ended, watched with `gh`. */
+async function readyRun(gh: World, tickets: Record<string, unknown> = {}, reviewerPort?: ReviewerPort, now: () => number = () => 100) {
+  await loadReviewerGate();
+  const ctx = await approvedRun(tickets, { gh, reviewerPort, now });
+  ctx.status.set(herdrName("NBF-1"), "idle");
+  writeFileSync(join(ctx.dir, "outcome.json"), JSON.stringify({ kind: "reviewed" }));
+  await ctx.pool.tick();
+  ctx.status.delete(herdrName("NBF-1"));
+  // The round ended `reviewed`; whether GitHub would merge is what a watch reads next (A11-179), so until then the run waits on a read of its pull requests.
+  assert.deepEqual([ctx.entry("NBF-1").outcome?.kind, runStatus(ctx.entry("NBF-1")), ctx.entry("NBF-1").finishedAt], ["reviewed", "awaiting-review", now()]);
+  return ctx;
 }
 
 test("Publish starts one publish run in a folder of its own, on haiku at low effort, with the hook's mark naming the connectors only it may call", async () => {
@@ -3377,6 +3311,10 @@ test("a parked run whose worker then writes checked or planned has its workspace
   // A planning run's `planned` closes its workspace too: "a planning run that writes planned has its plan attached ..." above asserts it.
 });
 
+/** The run of NBF-1 ended on `outcome`, with its ticket held In Progress as the board holds a worked ticket. */
+const doneRun = (outcome: Record<string, unknown>, made: ReturnType<typeof doneTracker>, extra: Record<string, unknown> = {}) =>
+  endedOn(outcome, 1, ["NBF-1"], { workingState: "In Progress" }, { source: made.tracker, ...extra });
+
 /**
  * A tracker that holds NBF-1 in `In Progress` and completes it, updates its text and reads it back, recording each call. `control` holds, refuses or
  * answers each call: `hold` keeps `complete` open, `refuse` throws from it, and `note` is the tracker's answer when it cannot complete the ticket.
@@ -3403,9 +3341,29 @@ function doneTracker(title = "Old title") {
   return { tracker, current, calls, control };
 }
 
-/** The run of NBF-1 ended on `outcome`, with its ticket held In Progress as the board holds a worked ticket. */
-const doneRun = (outcome: Record<string, unknown>, made: ReturnType<typeof doneTracker>, extra: Record<string, unknown> = {}) =>
-  endedOn(outcome, 1, ["NBF-1"], { workingState: "In Progress" }, { source: made.tracker, ...extra });
+/**
+ * A tracker that keeps each ticket's state by name, as Linear does: a ticket still in Todo moves to the working state, and a restore moves it back
+ * only while it is still there. `control.refuseRestore` is the message a restore is refused with, while it is set, and `control.hold` keeps a restore
+ * waiting until it resolves.
+ */
+function stateTracker() {
+  const current = new Map([["NBF-1", "Todo"]]);
+  const control = { refuseRestore: null as string | null, hold: null as Promise<void> | null };
+  const tracker: TicketSource = { ...source,
+    moveToWorkingState: async (key, state) => {
+      const from = current.get(key) ?? "Todo";
+      if (from !== "Todo") return { moved: null, note: null };
+      current.set(key, state);
+      return { moved: { from, to: state }, note: null };
+    },
+    restoreState: async (key, move) => {
+      if (control.hold !== null) await control.hold;
+      if (control.refuseRestore !== null) throw new Error(control.refuseRestore);
+      if (current.get(key) === move.to) current.set(key, move.from);
+      return null;
+    } };
+  return { tracker, current, control };
+}
 
 test("A11-91: a done outcome is read with its reason and evidence, and a bare or evidence-less done is needs-human naming what it lacks", () => {
   const evidence = ["npm test: 12 pass", "the toast shows on refresh (read src/toast.ts:40)"];
@@ -3452,18 +3410,6 @@ const withOpenChildren = (made: ReturnType<typeof setup>, children: string[]) =>
   const queue = made.store.get();
   made.store.set({ ...queue, entries: queue.entries.map((e) => (e.ticket.key === "NBF-1" ? { ...e, ticket: { ...e.ticket, children } } : e)) });
 };
-
-/** NBF-1 is running, then its worker writes `outcome`, and the run ends. */
-async function finishRunning(made: ReturnType<typeof setup>, outcome: Record<string, unknown>) {
-  await made.pool.tick();
-  made.status.set(herdrName("NBF-1"), "working");
-  await made.pool.tick();
-  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify(outcome));
-  made.status.set(herdrName("NBF-1"), "idle");
-  await made.pool.tick();
-  await settled();
-  return made;
-}
 
 test("A11-91: a done is refused as needs-human, and the ticket left alone, for a parent with open sub-issues and a planning run", async () => {
   const parent = doneTracker();
@@ -4479,12 +4425,6 @@ test("a verdict the door refuses for good is said at once, and is not posted aga
   assert.equal(made.posts.length, 1, "a refusal the door would repeat is not asked again");
 });
 
-/** One watch of the run's pull requests and the round it queues. */
-async function watched(ctx: { pool: { watchFeedback(): Promise<unknown> } }): Promise<void> {
-  await ctx.pool.watchFeedback();
-  await roundStarted();
-}
-
 test("a reviewer that ended with no verdict file is prompted once, then a fresh one is started once, and only a fresh one that also ends with no file says so on the run", async () => {
   const made = unpostedReviewer({ file: null });
   const ctx = await reviewedRun(made.port, { 1: feedbackPull() });
@@ -4539,6 +4479,12 @@ async function gaveUp(port: ReviewerPort, starts: readonly ReviewerRef[], clock:
   for (let watch = 0; watch < 4; watch += 1) await watched(ctx);
   assert.equal(starts.length, 2, "the first reviewer and its one fresh reviewer (A11-459)");
   return ctx;
+}
+
+/** One watch of the run's pull requests and the round it queues. */
+async function watched(ctx: { pool: { watchFeedback(): Promise<unknown> } }): Promise<void> {
+  await ctx.pool.watchFeedback();
+  await roundStarted();
 }
 
 test("A11-485: a head whose fresh reviewer also ended with no verdict file gets another fresh reviewer fifteen minutes later, and the run says when until then", async () => {
@@ -4771,11 +4717,6 @@ function leaveOutcome(dir: string, outcome: Record<string, unknown>): void {
 /** Let the reads a finished writer run makes (each filed ticket read back from the tracker) settle. */
 async function writerSettled(): Promise<void> {
   for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
-}
-
-/** A tracker that holds the given tickets, read back by key. A ticket it does not hold is not in the tracker. */
-function trackerOf(tickets: Record<string, Partial<Ticket>> = {}): TicketSource {
-  return { ...source, read: async (key) => (tickets[key] === undefined ? null : { ...ticketOf(key), ...tickets[key] }) as Ticket };
 }
 
 /** A ticket as the tracker holds it, for the tracker's reads. */
@@ -5431,6 +5372,22 @@ async function plannedWith(plan: string, ticket: Partial<Ticket> = {}) {
   await settled();
   return { attached, entry: made.entry, dir };
 }
+/** A tracker that records each plan it is asked to attach, and refuses with `refusal` when one is given. */
+function planTracker(refusal: string | null = null) {
+  const attached: { key: string; files: string[]; state: string | null }[] = [];
+  const tracker: TicketSource = { ...source, attachPlan: async (key, files, state) => {
+    if (refusal !== null) throw new Error(refusal);
+    attached.push({ key, files: [...files], state });
+    return null;
+  } };
+  return { tracker, attached };
+}
+
+/** The run's worker writes `outcome` in `dir`, goes idle under `name`, and the pool's next tick reads it. */
+async function endWith(run: Pick<ReturnType<typeof setup>, "pool" | "status">, dir: string, name: string, outcome: Record<string, unknown>) {
+  writeFileSync(join(dir, "outcome.json"), JSON.stringify(outcome));
+  await agentIs(run, name, "idle");
+}
 
 test("A11-257: a plan that records a product decision as made without a person is attached as any plan is: a Product: bullet is no longer a defect", async () => {
   const { attached } = await plannedWith("# Fit\n\n## Decisions made without a person\n\n- Technical: the phrase list.\n- Product: the empty state says none. Reason: the board's other lists do.\n");
@@ -5448,14 +5405,6 @@ test("A11-257: the plan of a screen ticket with no grilled behaviour is refused 
   assert.deepEqual(settled.attached.map(({ key }) => key), ["NBF-1"]);
 });
 
-/** A Grill run on NBF-1 whose ticket says `current` now and held `startedFrom` when the Grill started, on a tracker that records each write (A11-134). */
-function grilling(current: string, startedFrom: string = current) {
-  const written: { key: string; text: { title?: string; description?: string } }[] = [];
-  const tracker: TicketSource = { ...trackerOf({ "NBF-1": { description: current } }), updateTicketText: async (key, text) => { written.push({ key, text }); } };
-  const fixture = writing({ id: "g1", request: "Grill NBF-1", mode: "grill", form: {}, ticket: "NBF-1", startedFrom }, WRITER, tracker);
-  return { ...fixture, written };
-}
-
 /** A Grill run's agent works, leaves its answers and its outcome, and goes idle: the run's outcome is read (A11-134). */
 async function grillEnds(fixture: ReturnType<typeof grilling>, outcome: Record<string, unknown>, answers?: string): Promise<void> {
   await fixture.pool.tick();
@@ -5464,6 +5413,19 @@ async function grillEnds(fixture: ReturnType<typeof grilling>, outcome: Record<s
   leaveOutcome(fixture.dir, outcome);
   await agentIs(fixture, fixture.name, "idle");
   await writerSettled();
+}
+
+/** A Grill run on NBF-1 whose ticket says `current` now and held `startedFrom` when the Grill started, on a tracker that records each write (A11-134). */
+function grilling(current: string, startedFrom: string = current) {
+  const written: { key: string; text: { title?: string; description?: string } }[] = [];
+  const tracker: TicketSource = { ...trackerOf({ "NBF-1": { description: current } }), updateTicketText: async (key, text) => { written.push({ key, text }); } };
+  const fixture = writing({ id: "g1", request: "Grill NBF-1", mode: "grill", form: {}, ticket: "NBF-1", startedFrom }, WRITER, tracker);
+  return { ...fixture, written };
+}
+
+/** A tracker that holds the given tickets, read back by key. A ticket it does not hold is not in the tracker. */
+function trackerOf(tickets: Record<string, Partial<Ticket>> = {}): TicketSource {
+  return { ...source, read: async (key) => (tickets[key] === undefined ? null : { ...ticketOf(key), ...tickets[key] }) as Ticket };
 }
 
 const GRILLED_TEXT = "## Acceptance\n\n- Decide whether the list sorts.\n";
@@ -5748,6 +5710,13 @@ const RUNNER_LOST = stamped(["Run npm test", "##[error]The hosted runner lost co
 const BAD_GATEWAY = stamped(["Run gh api repos/x/y", "gh: HTTP 502: Server Error", "##[error]Process completed with exit code 1."]);
 const NETWORK_DOWN = stamped(["Run npm ci", "npm error code ECONNRESET", "npm error network aborted", "##[error]Process completed with exit code 1."]);
 
+/** A run made by `make` over a gh that serves one pull request at `head` with `checks` failing and the logs of `logs` by job id; `pulls` is changed to change what it serves later. */
+async function redRun(checks: unknown[], logs: Record<number, string>, make: (gh: World) => ReturnType<typeof readyRun> = readyRun) {
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks }) };
+  const ci = withCi(ghFor(pulls), logs);
+  return { pulls, ci, ctx: await make(ci) };
+}
+
 /** A world whose code host holds the log of an Actions job from `logs` (by job id; any other job's log cannot be read), and records each read of a log (`logReads`, by job id) and each rerun it was asked for (`reruns`, the pages of the checks), which `rerunRefusal` makes the code host refuse. */
 function withCi(base: World, logs: Record<number, string>, rerunRefusal: string | null = null): World & { reruns: string[][]; logReads: number[] } {
   for (const [id, text] of Object.entries(logs)) base.host.checksAndClaims.logs.set(jobPage(Number(id)), text);
@@ -5758,22 +5727,6 @@ function withCi(base: World, logs: Record<number, string>, rerunRefusal: string 
     get reruns() { return checksAndClaims.reruns; },
     get logReads() { return calls.flatMap((call) => { const job = /^readCheckLog .*\/job\/(\d+)$/.exec(call); return job === null ? [] : [Number(job[1])]; }); },
   };
-}
-
-/** A run made by `make` over a gh that serves one pull request at `head` with `checks` failing and the logs of `logs` by job id; `pulls` is changed to change what it serves later. */
-async function redRun(checks: unknown[], logs: Record<number, string>, make: (gh: World) => ReturnType<typeof readyRun> = readyRun) {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks }) };
-  const ci = withCi(ghFor(pulls), logs);
-  return { pulls, ci, ctx: await make(ci) };
-}
-
-/** NBF-1 ended needs-human after a round, with its pull request open and its workspace closed: the run of the incident (A11-145). */
-async function needsHumanRun(gh: World) {
-  const ctx = await parkedOnQuestion(gh);
-  await ctx.pool.close("NBF-1");
-  ctx.status.delete(herdrName("NBF-1"));
-  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").outcome?.kind, ctx.entry("NBF-1").workspace], ["finished", "needs-human", undefined]);
-  return ctx;
 }
 
 test("A11-154: a red check at the current head starts one fix round for a run Ready to merge, one that ended needs-human and one parked, naming the check and its log lines", async () => {
@@ -6079,6 +6032,31 @@ async function needsHumanRunHeldOnMain() {
   const ctx = await needsHumanRun(ci);
   await watchRound(ctx.pool);
   return { pulls, ci, ctx };
+}
+
+/** NBF-1 ended needs-human after a round, with its pull request open and its workspace closed: the run of the incident (A11-145). */
+async function needsHumanRun(gh: World) {
+  const ctx = await parkedOnQuestion(gh);
+  await ctx.pool.close("NBF-1");
+  ctx.status.delete(herdrName("NBF-1"));
+  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").outcome?.kind, ctx.entry("NBF-1").workspace], ["finished", "needs-human", undefined]);
+  return ctx;
+}
+
+/**
+ * NBF-1, a review run that asked a person a question and parked: its worker wrote `needs-human` with its workspace still open, as a review run
+ * whose checks did not start does. The worker's session is the one the review run resumed (`session-t-nbf-1`).
+ */
+async function parkedOnQuestion(gh: World, tracker?: TicketSource) {
+  const ctx = await approvedRun({}, { gh, tracker });
+  ctx.status.set(herdrName("NBF-1"), "working");
+  await ctx.pool.tick();
+  writeFileSync(join(ctx.dir, "outcome.json"), JSON.stringify({ kind: "needs-human", reason: "which colour?", escalation: "reserved" }));
+  ctx.status.set(herdrName("NBF-1"), "idle");
+  await ctx.pool.tick();
+  await settled();
+  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").outcome?.kind, ctx.entry("NBF-1").workspace], ["finished", "needs-human", "w2"], "parked on a question");
+  return ctx;
 }
 
 /** Two finished runs, each Awaiting review on a pull request whose `ui` is red, held by a first watch because `ui` is red on main. */
@@ -6484,14 +6462,25 @@ test("A11-161: a run Ready to merge waits through the publisher being off, and e
   assert.equal(runStatus(off.entry("NBF-1")), "ready-to-merge", "the run is as it was: a person's Publish is what publishes");
 });
 
-/** The tracker of the A11-168 tests: the contract's fake with every read and write a multi-step ticket's sweep and start use, and none of the optional reads that run on in the background. */
-function stepsTracker() {
-  const tracker = createFakeTracker([ticket("NBF-1")]);
-  const { assigned, read, download, keywords, stateTypes, pullStates, claim, claims, complete, undoAutomaticCompletion } = tracker;
-  return { tracker, source: { assigned, read, download, keywords, stateTypes, pullStates, claim, claims, complete, undoAutomaticCompletion } as TicketSource };
-}
 const STEP_1_PR = "https://github.com/netboxlabs/nbl-ui-platform-libs/pull/811";
 const STEP_2_PR = "https://github.com/netboxlabs/nbl-ui-platform-libs/pull/812";
+
+/** Step 1's pull request merges and the board queues step 2, whose run starts and ends on `outcome` with its own pull request merged: the pool as it is once step 2 is settled. */
+async function throughStepTwo(made: Awaited<ReturnType<typeof finishedOn>>, tracker: ReturnType<typeof stepsTracker>["tracker"], outcome: Record<string, unknown>) {
+  const { pool, status, settings } = made;
+  tracker.linkPull("NBF-1", STEP_1_PR, "merged");
+  await pool.refreshTracker();
+  await pool.tick();
+  status.set(herdrName("NBF-1"), "working");
+  await pool.tick();
+  const stepTwo = { kind: "ready-pr", prs: [{ repo: "nbl-ui-platform-libs", url: STEP_2_PR }], ...outcome };
+  mergedWith(stepTwo, made.codeHost);
+  writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify(stepTwo));
+  status.set(herdrName("NBF-1"), "idle");
+  await pool.tick();
+  tracker.linkPull("NBF-1", STEP_2_PR, "merged");
+  await pool.refreshTracker();
+}
 
 /**
  * The merged pull requests of `outcome` (its `prs`), each held by `host` with the body its worker writes for that outcome: `Refs` and the same `Partial:` words when the outcome says `partial`, `Closes` when it does
@@ -6511,22 +6500,11 @@ async function finishedOn(outcome: Record<string, unknown>, tracker: TicketSourc
   const codeHost = mergedWith(outcome);
   return { ...(await endedOn(outcome, 1, ["NBF-1"], {}, { source: tracker, codeHost })), codeHost };
 }
-
-/** Step 1's pull request merges and the board queues step 2, whose run starts and ends on `outcome` with its own pull request merged: the pool as it is once step 2 is settled. */
-async function throughStepTwo(made: Awaited<ReturnType<typeof finishedOn>>, tracker: ReturnType<typeof stepsTracker>["tracker"], outcome: Record<string, unknown>) {
-  const { pool, status, settings } = made;
-  tracker.linkPull("NBF-1", STEP_1_PR, "merged");
-  await pool.refreshTracker();
-  await pool.tick();
-  status.set(herdrName("NBF-1"), "working");
-  await pool.tick();
-  const stepTwo = { kind: "ready-pr", prs: [{ repo: "nbl-ui-platform-libs", url: STEP_2_PR }], ...outcome };
-  mergedWith(stepTwo, made.codeHost);
-  writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify(stepTwo));
-  status.set(herdrName("NBF-1"), "idle");
-  await pool.tick();
-  tracker.linkPull("NBF-1", STEP_2_PR, "merged");
-  await pool.refreshTracker();
+/** The tracker of the A11-168 tests: the contract's fake with every read and write a multi-step ticket's sweep and start use, and none of the optional reads that run on in the background. */
+function stepsTracker() {
+  const tracker = createFakeTracker([ticket("NBF-1")]);
+  const { assigned, read, download, keywords, stateTypes, pullStates, claim, claims, complete, undoAutomaticCompletion } = tracker;
+  return { tracker, source: { assigned, read, download, keywords, stateTypes, pullStates, claim, claims, complete, undoAutomaticCompletion } as TicketSource };
 }
 
 test("A11-168: a two-step ticket whose first pull request merges Partial starts its second step with no person", async () => {
@@ -6645,6 +6623,15 @@ const T11 = "2026-10-21T11:00:00.000Z";
 const PLAN_NAME = (key: string) => `${key}-0001-plan-fit.md`;
 const PLAN_BODY = "# Fit\n\n## Approach\n\nFit it.\n\n## Paths\n\n- `nbl-ui-netbox:src/a.ts`\n";
 
+/** NBF-2 queued behind NBF-1 with a plan stamped for `FIT`, whose ticket is then edited to `FIT_AND_REPLAY`; the tracker is not asked about it yet. */
+async function editedBehind() {
+  const world = followed(["NBF-1", "NBF-2"]);
+  attachStamped(world, "NBF-2", FIT);
+  const made = await queuedBehind(world);
+  world.edit("NBF-2", FIT_AND_REPLAY);
+  return { world, made };
+}
+
 /**
  * A tracker that holds each ticket's text, its updatedAt and its attached files as Linear does: `read` gives them, `texts` gives the text of many keys in one call, `attachPlan` and
  * `detachPlan` keep the files, and `download` writes them out. `blocked` gives the blockers of a key. A test changes a ticket with `edit`.
@@ -6671,14 +6658,6 @@ function followed(keys: string[], description = FIT) {
     edit(key: string, next: string, updatedAt = T11) { text.set(key, { description: next, updatedAt }); } };
 }
 
-/** A queued ticket's plan, attached by the board as a planning run's would be: stamped with `description` as it was when the plan was written. */
-function attachStamped(world: ReturnType<typeof followed>, key: string, description: string, extra: Record<string, string> = {}) {
-  const adr = `${key}-adr-0001-zoom.md`;
-  world.files.get(key)!.set(PLAN_NAME(key), stampedPlan(PLAN_BODY, { updatedAt: T09, hash: descriptionHash(description), files: [PLAN_NAME(key), adr], description }));
-  world.files.get(key)!.set(adr, "# ADR\n");
-  for (const [name, body] of Object.entries(extra)) world.files.get(key)!.set(name, body);
-}
-
 /** NBF-1 holds the one slot; NBF-2, behind it, is queued with `plan` attached, its plan paths and stamp read. */
 async function queuedBehind(world: ReturnType<typeof followed>, options: NonNullable<Parameters<typeof setup>[3]> = {}) {
   const made = setup(1, ["NBF-1", "NBF-2"], PLANNER, { source: world.tracker, ...options });
@@ -6687,13 +6666,12 @@ async function queuedBehind(world: ReturnType<typeof followed>, options: NonNull
   return made;
 }
 
-/** NBF-2 queued behind NBF-1 with a plan stamped for `FIT`, whose ticket is then edited to `FIT_AND_REPLAY`; the tracker is not asked about it yet. */
-async function editedBehind() {
-  const world = followed(["NBF-1", "NBF-2"]);
-  attachStamped(world, "NBF-2", FIT);
-  const made = await queuedBehind(world);
-  world.edit("NBF-2", FIT_AND_REPLAY);
-  return { world, made };
+/** A queued ticket's plan, attached by the board as a planning run's would be: stamped with `description` as it was when the plan was written. */
+function attachStamped(world: ReturnType<typeof followed>, key: string, description: string, extra: Record<string, string> = {}) {
+  const adr = `${key}-adr-0001-zoom.md`;
+  world.files.get(key)!.set(PLAN_NAME(key), stampedPlan(PLAN_BODY, { updatedAt: T09, hash: descriptionHash(description), files: [PLAN_NAME(key), adr], description }));
+  world.files.get(key)!.set(adr, "# ADR\n");
+  for (const [name, body] of Object.entries(extra)) world.files.get(key)!.set(name, body);
 }
 
 /** NBF-1, the run that holds the slot, ends, so the queued run behind it starts on the next tick. */
@@ -6906,17 +6884,6 @@ test("a planning run is not prompted when its ticket changes: its plan is stampe
 const ANNOUNCEMENT_PULL = "https://github.com/a11ign/announcement-emulator/pull/3";
 const FINDINGS = { title: "feat: scripted replay", number: 3, body: "## What it found\n\nCookie dialogs drop pages.", sections: [{ file: "docs/announcement-emulator-spike.md", heading: "### Scripted replay", text: "Handle the cookie dialog before the replay." }] };
 
-/** The reason a run that needs a person gave, or "" for any other outcome. */
-
-/** The tracker of a ticket whose blocker A11-165 is done, with the pull request it merged, and a code host that holds that pull request's findings. */
-function blockedByMerged(keys: string[], blockerPulls: Record<string, "open" | "merged"> = { [ANNOUNCEMENT_PULL]: "merged" }) {
-  const world = followed(keys);
-  for (const key of keys) world.blocked.set(key, [blocks("A11-165", "completed", "Done", blockerPulls)]);
-  const host = createFakeCodeHost();
-  host.seedPull("a11ign/announcement-emulator", 3, { state: "merged", findings: FINDINGS });
-  return { world, gh: { run: () => "", calls: [], codeHost: host, host } as World };
-}
-
 test("a blocker's merged findings appear in the dependent's planning brief, and its queued run says what it learns from", async () => {
   const { world, gh } = blockedByMerged(["NBF-1"]);
   const made = setup(1, ["NBF-1"], PLANNER, { source: world.tracker, planFirst: ["NBF-1"], gh });
@@ -7004,6 +6971,15 @@ async function plannedWithFindings(section: string, blockers?: Blocker[]) {
     await settled();
   };
   return { made, world, dir, plan, end };
+}
+
+/** The tracker of a ticket whose blocker A11-165 is done, with the pull request it merged, and a code host that holds that pull request's findings. */
+function blockedByMerged(keys: string[], blockerPulls: Record<string, "open" | "merged"> = { [ANNOUNCEMENT_PULL]: "merged" }) {
+  const world = followed(keys);
+  for (const key of keys) world.blocked.set(key, [blocks("A11-165", "completed", "Done", blockerPulls)]);
+  const host = createFakeCodeHost();
+  host.seedPull("a11ign/announcement-emulator", 3, { state: "merged", findings: FINDINGS });
+  return { world, gh: { run: () => "", calls: [], codeHost: host, host } as World };
 }
 /** The planner writing its outcome again after the hook's retry, as the refusal tells it to: a file newer than the stale mark the retry left. */
 function plannerWritesAgain(dir: string): void {
@@ -7336,36 +7312,6 @@ const TERMINAL_TEMPLATE = "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&vie
 const linkOf = (run: Parameters<typeof terminalLink>[1]) => terminalLink(TERMINAL_TEMPLATE, run);
 const BATCH_KEYS = ["NBF-1", "NBF-2", "NBF-3", "NBF-4"];
 
-/**
- * A batch of NBF-1..NBF-4 planned together whose run wrote `planned`: NBF-1 and NBF-2 have plans, and NBF-3 and NBF-4 each a QUESTION.md. The clock is real, so the pool
- * can tell what a person writes after the run parks from what it parked on. Returns the setup, with the tracker's log of what it attached and the order it recorded.
- */
-async function batchWithQuestions(max = 1) {
-  const tracker = batchTracker();
-  const made = setup(max, BATCH_KEYS, BATCH_PLANNER, { source: tracker.tracker, planFirst: BATCH_KEYS, batch: true, now: Date.now });
-  await made.pool.tick();
-  const dir = batchDir(made.settings, BATCH);
-  const plan = join(dir, "plan");
-  put(join(plan, "NBF-1", "NBF-1-0001-plan-libs.md"), "# Libs\n");
-  put(join(plan, "NBF-2", "NBF-2-0001-plan-netbox.md"), "# Netbox\n");
-  put(join(plan, "NBF-3", "QUESTION.md"), "Which layout does the design mean?");
-  put(join(plan, "NBF-4", "QUESTION.md"), "Which of the two repositories?");
-  put(join(plan, "order.json"), JSON.stringify({ "NBF-1": { repo: "nbl-ui-platform-libs", after: [] }, "NBF-2": { repo: "nbl-ui-netbox", after: ["NBF-1"] }, "NBF-3": { repo: null, after: [] }, "NBF-4": { repo: null, after: [] } }));
-  writeFileSync(join(dir, "outcome.json"), JSON.stringify({ kind: "planned" }));
-  made.status.set(herdrName(BATCH), "idle");
-  await made.pool.tick();
-  await settled();
-  return { ...made, ...tracker, dir, plan };
-}
-
-/** Writes the transcript of the batch's session, where Claude Code files a session that ran in the batch's folder, so a talk session can resume it. */
-function saveBatchSession(made: { root: string; settings: ReturnType<typeof setup>["settings"] }, id = "session-batch") {
-  const folder = batchFolder(made.settings, BATCH);
-  const project = join(made.root, "transcripts", folder.replace(/[^A-Za-z0-9]/g, "-"));
-  mkdirSync(project, { recursive: true });
-  writeFileSync(join(project, `${id}.jsonl`), `{"cwd":${JSON.stringify(folder)}}\n`);
-}
-
 test("a single planner that ends needs-human keeps its pane, and its card links to it", async () => {
   const made = await endedOn({ kind: "needs-human", reason: "which colour?" }, 1, ["NBF-1"], BATCH_PLANNER, { planFirst: ["NBF-1"] });
   assert.deepEqual([made.entry("NBF-1").phase, made.entry("NBF-1").workspace, made.entry("NBF-1").pane, isParked(made.entry("NBF-1"))], ["finished", "w1", "w1:p1", true]);
@@ -7407,6 +7353,40 @@ async function answerNbf3(made: Awaited<ReturnType<typeof batchWithQuestions>>, 
   status.set(herdrName(BATCH), "idle");
   await pool.tick();
   await settled();
+}
+
+/**
+ * A batch of NBF-1..NBF-4 planned together whose run wrote `planned`: NBF-1 and NBF-2 have plans, and NBF-3 and NBF-4 each a QUESTION.md. The clock is real, so the pool
+ * can tell what a person writes after the run parks from what it parked on. Returns the setup, with the tracker's log of what it attached and the order it recorded.
+ */
+async function batchWithQuestions(max = 1) {
+  const tracker = batchTracker();
+  const made = setup(max, BATCH_KEYS, BATCH_PLANNER, { source: tracker.tracker, planFirst: BATCH_KEYS, batch: true, now: Date.now });
+  await made.pool.tick();
+  const dir = batchDir(made.settings, BATCH);
+  const plan = join(dir, "plan");
+  put(join(plan, "NBF-1", "NBF-1-0001-plan-libs.md"), "# Libs\n");
+  put(join(plan, "NBF-2", "NBF-2-0001-plan-netbox.md"), "# Netbox\n");
+  put(join(plan, "NBF-3", "QUESTION.md"), "Which layout does the design mean?");
+  put(join(plan, "NBF-4", "QUESTION.md"), "Which of the two repositories?");
+  put(join(plan, "order.json"), JSON.stringify({ "NBF-1": { repo: "nbl-ui-platform-libs", after: [] }, "NBF-2": { repo: "nbl-ui-netbox", after: ["NBF-1"] }, "NBF-3": { repo: null, after: [] }, "NBF-4": { repo: null, after: [] } }));
+  writeFileSync(join(dir, "outcome.json"), JSON.stringify({ kind: "planned" }));
+  made.status.set(herdrName(BATCH), "idle");
+  await made.pool.tick();
+  await settled();
+  return { ...made, ...tracker, dir, plan };
+}
+/** A tracker that takes plans and records the blockers the board adds, reading them back as Linear would. */
+function batchTracker(base: TicketSource = source) {
+  const attached: string[] = [];
+  const relations = new Map<string, string[]>();
+  const tracker: TicketSource = {
+    ...base,
+    attachPlan: async (key) => { attached.push(key); return null; },
+    addBlockers: async (key, blockerKeys) => { relations.set(key, [...(relations.get(key) ?? []), ...blockerKeys]); },
+    blockers: async (keys) => new Map(keys.map((key) => [key, (relations.get(key) ?? []).map((blocker) => ({ key: blocker, state: "unstarted", status: "Planned", pulls: {} }))])),
+  };
+  return { tracker, attached, relations };
 }
 
 test("a parked batch answered in its terminal settles its remaining tickets, reading the order against every ticket it planned", async () => {
@@ -7467,6 +7447,14 @@ async function batchToTalkTo() {
   return made;
 }
 
+/** Writes the transcript of the batch's session, where Claude Code files a session that ran in the batch's folder, so a talk session can resume it. */
+function saveBatchSession(made: { root: string; settings: ReturnType<typeof setup>["settings"] }, id = "session-batch") {
+  const folder = batchFolder(made.settings, BATCH);
+  const project = join(made.root, "transcripts", folder.replace(/[^A-Za-z0-9]/g, "-"));
+  mkdirSync(project, { recursive: true });
+  writeFileSync(join(project, `${id}.jsonl`), `{"cwd":${JSON.stringify(folder)}}\n`);
+}
+
 test("Talk on two tickets of one batch opens one pane for both", async () => {
   const made = await batchToTalkTo();
   const { pool, h, entry } = made;
@@ -7486,6 +7474,14 @@ test("Talk on two tickets of one batch opens one pane for both", async () => {
   assert.equal(linkOf(entry("NBF-3")), linkOf(entry("NBF-4")), "both cards link the one pane");
 });
 
+/** Talk to the planner `plannerToTalkTo` made, run `whileRunning` once its session runs, then have its agent wait for the person in the terminal, as the Talk prompt tells it to. */
+async function talkUntilWaiting(made: Awaited<ReturnType<typeof plannerToTalkTo>>, whileRunning: () => void = () => {}) {
+  made.pool.talk("NBF-1");
+  await made.pool.tick();
+  whileRunning();
+  await endWith(made, ticketDir(made.settings, "NBF-1"), herdrName("NBF-1"), { kind: "needs-human", reason: "waiting for the person in the terminal" });
+}
+
 /** A planner whose question parked it, its pane then closed by the person, with its saved session on disk: a run Talk can open. */
 async function plannerToTalkTo() {
   const made = await endedOn({ kind: "needs-human", reason: "which colour?" }, 1, ["NBF-1"], BATCH_PLANNER, { planFirst: ["NBF-1"] });
@@ -7496,14 +7492,6 @@ async function plannerToTalkTo() {
   writeFileSync(join(made.root, "transcripts", "-Users-me-work", "session-t-nbf-1.jsonl"), "{}\n");
   made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((e) => ({ ...e, session: "session-t-nbf-1" })) });
   return made;
-}
-
-/** Talk to the planner `plannerToTalkTo` made, run `whileRunning` once its session runs, then have its agent wait for the person in the terminal, as the Talk prompt tells it to. */
-async function talkUntilWaiting(made: Awaited<ReturnType<typeof plannerToTalkTo>>, whileRunning: () => void = () => {}) {
-  made.pool.talk("NBF-1");
-  await made.pool.tick();
-  whileRunning();
-  await endWith(made, ticketDir(made.settings, "NBF-1"), herdrName("NBF-1"), { kind: "needs-human", reason: "waiting for the person in the terminal" });
 }
 
 test("a talk session shows talking, never planning, while it runs and while it waits for the person", async () => {
@@ -7582,6 +7570,18 @@ async function reviewRoundDone(states: Record<string, PullState>, outcome: Recor
   run.store.set({ ...queue, entries: queue.entries.map((e) => ({ ...e, review: [{ repo: "agent-org", url: REVIEWED_PR }], partial })) });
   await finishRunning(run, outcome);
   return { ...made, run };
+}
+
+/** NBF-1 is running, then its worker writes `outcome`, and the run ends. */
+async function finishRunning(made: ReturnType<typeof setup>, outcome: Record<string, unknown>) {
+  await made.pool.tick();
+  made.status.set(herdrName("NBF-1"), "working");
+  await made.pool.tick();
+  writeFileSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), JSON.stringify(outcome));
+  made.status.set(herdrName("NBF-1"), "idle");
+  await made.pool.tick();
+  await settled();
+  return made;
 }
 
 const WORKER_DONE = { kind: "done", reason: "PR #1804 is merged", evidence: ["gh pr view 1804: MERGED"] };

@@ -22,13 +22,6 @@ afterEach(() => { while (cleanups.length > 0) cleanups.pop()?.(); });
 
 const tempDir = (prefix: string): string => tmpDir(prefix);
 
-/** A fake world for a program: `calls` are the argument lists it was given, in order, and `answer` is what each call gets (a string, or an error to throw). */
-function recording(answer: (args: string[], calls: string[][]) => string) {
-  const calls: string[][] = [];
-  const step = (args: string[]): string => { calls.push(args); return answer(args, calls); };
-  return { calls, sync: (_cmd: string, args: string[]) => step(args), later: async (_cmd: string, args: string[]) => step(args) };
-}
-
 /** The same recording runner under `herdr`'s one-argument shape. */
 function herdrRecording(answer: (args: string[]) => string) {
   const calls: string[][] = [];
@@ -56,6 +49,13 @@ function gitWorld({ present = false, head = "abc12345abc12345", at = head, keeps
     return "";
   });
   return { ...world, exists: () => exists, records, record: (line: object) => { records.push(line); } };
+}
+
+/** A fake world for a program: `calls` are the argument lists it was given, in order, and `answer` is what each call gets (a string, or an error to throw). */
+function recording(answer: (args: string[], calls: string[][]) => string) {
+  const calls: string[][] = [];
+  const step = (args: string[]): string => { calls.push(args); return answer(args, calls); };
+  return { calls, sync: (_cmd: string, args: string[]) => step(args), later: async (_cmd: string, args: string[]) => step(args) };
 }
 
 const COMMON = { pr: 12, session: "reviewer-12", root: "/reviews", repoRoot: "/repo" };

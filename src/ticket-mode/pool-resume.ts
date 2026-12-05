@@ -80,67 +80,7 @@ async function readHerdrStart(): Promise<string | null> {
 /** The machine's own reads: the kernel's boot id and the service manager's record of herdr's start. Both only read. */
 export const LIVE_RESTART_READS: RestartReads = { bootId: readBootId, herdrStart: readHerdrStart };
 
-/** What `restarts.json` held, or nothing when there is no readable record yet. */
-function readRestartRecord(path: string): RestartRecord | null {
-  try {
-    const held = JSON.parse(readFileSync(path, "utf8")) as Partial<RestartRecord>;
-    return { bootId: held.bootId ?? null, herdrStartedAt: held.herdrStartedAt ?? null };
-  } catch {
-    return null;
-  }
-}
-
-/** Which restart a change in the record says, or null for none: a new boot id first, since a boot starts herdr too. A value that cannot be read now says nothing. PURE. */
-function restartBetween(before: RestartRecord | null, now: RestartRecord): Restart | null {
-  if (before === null) return null;
-  if (now.bootId !== null && now.bootId !== before.bootId) return "boot";
-  return now.herdrStartedAt !== null && now.herdrStartedAt !== before.herdrStartedAt ? "herdr" : null;
-}
-
-/**
- * Whether this pass comes after a restart, and which: the boot id or herdr's start differs from the record, or this is the instance's first pass. The record is written whenever it changes, so each
- * restart is seen once. A value that cannot be read this pass (the service manager timed out) keeps the one on record, so the next good read is no restart. A record that cannot be written is said, and the
- * next pass reads the restart again.
- */
-export function readRestart(ctx: PoolContext): Restart | null | Promise<Restart | null> {
-  const reads = ctx.deps.restartReads ?? LIVE_RESTART_READS;
-  const path = join(ctx.settings.stateDir, "tickets", RESTARTS_FILE);
-  const before = readRestartRecord(path);
-  const bootId = reads.bootId();
-  const herdrStartedAt = reads.herdrStart();
-  // A read that answers at once (the kernel's boot id, a test's) is worked on in this turn, as it was before the service manager was asked beside the loop: the pass adds no turn for it (A11-282).
-  if (!isPromise(bootId) && !isPromise(herdrStartedAt)) return recordRestart(ctx, path, before, bootId, herdrStartedAt);
-  return Promise.all([bootId, herdrStartedAt]).then(([boot, herdr]) => recordRestart(ctx, path, before, boot, herdr));
-}
-
 const isPromise = <T>(value: T | Promise<T>): value is Promise<T> => value instanceof Promise;
-
-/** The restart `bootId` and `herdrStartedAt` say against the record `before`, written as the new record when it changed. */
-function recordRestart(ctx: PoolContext, path: string, before: RestartRecord | null, bootId: string | null, herdrStartedAt: string | null): Restart | null {
-  const now: RestartRecord = { bootId: bootId ?? before?.bootId ?? null, herdrStartedAt: herdrStartedAt ?? before?.herdrStartedAt ?? null };
-  const first = !ctx.restart.read;
-  ctx.restart.read = true;
-  const seen = restartBetween(before, now) ?? (first ? "instance" : null);
-  if (JSON.stringify(before) !== JSON.stringify(now)) writeRestartRecord(path, now);
-  return seen;
-}
-
-/** Write `restarts.json`, saying so when it cannot be written. */
-function writeRestartRecord(path: string, record: RestartRecord): void {
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify(record)}\n`);
-  } catch (err) {
-    log(`${path} could not be written, so the next pass reads the same restart again (${err instanceof Error ? err.message : String(err)})`);
-  }
-}
-
-/** The root pane of the workspace herdr lists under `name`, or the refusal that says herdr lists none (a listing that failed lists none). PURE. */
-function rootPaneOfListed(agents: readonly ListedAgent[] | null, name: string): string {
-  const workspace = agents?.find((agent) => agent.label === name)?.workspace;
-  if (workspace === undefined) throw new Error(`herdr lists no workspace for ${name}, so its agent has no pane to reach`);
-  return rootPaneOf(workspace);
-}
 
 /** The arguments of the prompt that sends `text` to the agent at `target`, in the board's session. PURE. */
 const promptArgs = (ctx: PoolContext, target: string, text: string): string[] => ["--session", ctx.settings.herdrSession, "agent", "prompt", target, text];
@@ -148,62 +88,8 @@ const promptArgs = (ctx: PoolContext, target: string, text: string): string[] =>
 /** How long the board waits for herdr on a prompt or a listing it asks of a run's agent, in ms: the cut the synchronous call has always had. The wait holds no loop (A11-282). */
 const PROMPT_MS = 30_000;
 
-/**
- * The herdr target of a run's agent: its pane, or the root pane of the workspace herdr lists under the run's label, asked over `herdrCall` so the board thread's loop goes on while herdr answers (A11-282). Throws when
- * herdr lists no workspace for it, so a caller's refusal path says why. A run that has its pane asks herdr nothing. Never the agent's name: herdr 0.9.3 answers `agent_not_found` to it.
- */
-export async function agentTargetAsync(ctx: PoolContext, { name, pane }: Pick<RunPlace, "name" | "pane">): Promise<string> {
-  if (pane !== undefined) return pane;
-  return rootPaneOfListed(await readAgentsAsync((args) => ctx.herdrCall(args, PROMPT_MS), ctx.session), name);
-}
-
-/**
- * Send `text` to a run's agent by its pane: null when herdr took it, or why it could not be sent. A prompt held the board thread for as long as herdr took, 300 ms and more, every time a worker was told of a pull request,
- * a budget or a wake (A11-282); the board's other work goes on while herdr answers.
- */
-export async function sendToAgentAsync(ctx: PoolContext, place: Pick<RunPlace, "name" | "pane">, text: string): Promise<string | null> {
-  try {
-    await ctx.herdrCall(promptArgs(ctx, await agentTargetAsync(ctx, place), text), PROMPT_MS);
-    return null;
-  } catch (err) {
-    return herdrReason(err);
-  }
-}
-
-/** What a run's agent shows on screen now, or null when herdr cannot read it. */
-export async function readScreen(ctx: PoolContext, place: Pick<RunPlace, "name" | "pane">): Promise<string | null> {
-  try {
-    return await ctx.herdrCall(["--session", ctx.settings.herdrSession, "agent", "read", await agentTargetAsync(ctx, place), "--source", "visible"], PROMPT_MS);
-  } catch {
-    return null;
-  }
-}
-
 /** A time as the board's log and its stored reasons say it: `15:22Z`, UTC. PURE. */
 export const utcClock = (at: number): string => `${new Date(at).toISOString().slice(11, 16)}Z`;
-
-/** The resume prompt, with the declared wait a run's `working` note names, so a restart sends it to check that wait again before it declares it again. PURE. */
-export function resumePrompt(entry: Entry): string {
-  const note = entry.working;
-  const waits = note?.waits?.map(subjectOf).join(", ") ?? note?.waitingOn;
-  return waits === undefined ? RESUME_PROMPT : `${RESUME_PROMPT} You declared a wait on: ${waits}. Check each again before you declare it again.`;
-}
-
-/** Whether a run has written no outcome but a `working` note: no outcome file since it was last marked stale, or one that says `working`. */
-function awaitsOutcome(entry: Entry, dir: string): boolean {
-  if (!outcomeWritten(dir)) return true;
-  try {
-    return parseOutcome(readFileSync(join(dir, OUTCOME_FILE), "utf8"), { talk: entry.talk === true }).kind === "working";
-  } catch {
-    return false;
-  }
-}
-
-/** When the run's outcome file was last written, or null when it has none. */
-function outcomeWrittenAt(dir: string): number | null {
-  const path = join(dir, OUTCOME_FILE);
-  return existsSync(path) ? statSync(path).mtimeMs : null;
-}
 
 /** Record the board's resume of a run on every ticket of it, as `note`, and its idle clock as it was. PURE. */
 const recordResume = (queue: Queue, key: string, note: ResumeNote): Queue => replace(queue, key, (entry) => ({ ...entry, resume: note }));
@@ -228,6 +114,59 @@ export function resumeAfterRestart(ctx: PoolContext, status: ReadonlyMap<string,
   if (restart instanceof Promise) return restart.then((read) => (read === null ? new Set<string>() : promptAfter(ctx, status, read)));
   // No restart, which is nearly every pass: nothing is asked of herdr and the pass takes no turn of the event loop (A11-282).
   return restart === null ? new Set<string>() : promptAfter(ctx, status, restart);
+}
+
+/**
+ * Whether this pass comes after a restart, and which: the boot id or herdr's start differs from the record, or this is the instance's first pass. The record is written whenever it changes, so each
+ * restart is seen once. A value that cannot be read this pass (the service manager timed out) keeps the one on record, so the next good read is no restart. A record that cannot be written is said, and the
+ * next pass reads the restart again.
+ */
+export function readRestart(ctx: PoolContext): Restart | null | Promise<Restart | null> {
+  const reads = ctx.deps.restartReads ?? LIVE_RESTART_READS;
+  const path = join(ctx.settings.stateDir, "tickets", RESTARTS_FILE);
+  const before = readRestartRecord(path);
+  const bootId = reads.bootId();
+  const herdrStartedAt = reads.herdrStart();
+  // A read that answers at once (the kernel's boot id, a test's) is worked on in this turn, as it was before the service manager was asked beside the loop: the pass adds no turn for it (A11-282).
+  if (!isPromise(bootId) && !isPromise(herdrStartedAt)) return recordRestart(ctx, path, before, bootId, herdrStartedAt);
+  return Promise.all([bootId, herdrStartedAt]).then(([boot, herdr]) => recordRestart(ctx, path, before, boot, herdr));
+}
+
+/** The restart `bootId` and `herdrStartedAt` say against the record `before`, written as the new record when it changed. */
+function recordRestart(ctx: PoolContext, path: string, before: RestartRecord | null, bootId: string | null, herdrStartedAt: string | null): Restart | null {
+  const now: RestartRecord = { bootId: bootId ?? before?.bootId ?? null, herdrStartedAt: herdrStartedAt ?? before?.herdrStartedAt ?? null };
+  const first = !ctx.restart.read;
+  ctx.restart.read = true;
+  const seen = restartBetween(before, now) ?? (first ? "instance" : null);
+  if (JSON.stringify(before) !== JSON.stringify(now)) writeRestartRecord(path, now);
+  return seen;
+}
+
+/** Write `restarts.json`, saying so when it cannot be written. */
+function writeRestartRecord(path: string, record: RestartRecord): void {
+  try {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(record)}\n`);
+  } catch (err) {
+    log(`${path} could not be written, so the next pass reads the same restart again (${err instanceof Error ? err.message : String(err)})`);
+  }
+}
+
+/** Which restart a change in the record says, or null for none: a new boot id first, since a boot starts herdr too. A value that cannot be read now says nothing. PURE. */
+function restartBetween(before: RestartRecord | null, now: RestartRecord): Restart | null {
+  if (before === null) return null;
+  if (now.bootId !== null && now.bootId !== before.bootId) return "boot";
+  return now.herdrStartedAt !== null && now.herdrStartedAt !== before.herdrStartedAt ? "herdr" : null;
+}
+
+/** What `restarts.json` held, or nothing when there is no readable record yet. */
+function readRestartRecord(path: string): RestartRecord | null {
+  try {
+    const held = JSON.parse(readFileSync(path, "utf8")) as Partial<RestartRecord>;
+    return { bootId: held.bootId ?? null, herdrStartedAt: held.herdrStartedAt ?? null };
+  } catch {
+    return null;
+  }
 }
 
 async function promptAfter(ctx: PoolContext, status: ReadonlyMap<string, string>, restart: Restart): Promise<ReadonlySet<string>> {
@@ -255,6 +194,41 @@ async function promptAfter(ctx: PoolContext, status: ReadonlyMap<string, string>
   return prompted;
 }
 
+/** Whether a run has written no outcome but a `working` note: no outcome file since it was last marked stale, or one that says `working`. */
+function awaitsOutcome(entry: Entry, dir: string): boolean {
+  if (!outcomeWritten(dir)) return true;
+  try {
+    return parseOutcome(readFileSync(join(dir, OUTCOME_FILE), "utf8"), { talk: entry.talk === true }).kind === "working";
+  } catch {
+    return false;
+  }
+}
+
+/** What a run's agent shows on screen now, or null when herdr cannot read it. */
+export async function readScreen(ctx: PoolContext, place: Pick<RunPlace, "name" | "pane">): Promise<string | null> {
+  try {
+    return await ctx.herdrCall(["--session", ctx.settings.herdrSession, "agent", "read", await agentTargetAsync(ctx, place), "--source", "visible"], PROMPT_MS);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The herdr target of a run's agent: its pane, or the root pane of the workspace herdr lists under the run's label, asked over `herdrCall` so the board thread's loop goes on while herdr answers (A11-282). Throws when
+ * herdr lists no workspace for it, so a caller's refusal path says why. A run that has its pane asks herdr nothing. Never the agent's name: herdr 0.9.3 answers `agent_not_found` to it.
+ */
+export async function agentTargetAsync(ctx: PoolContext, { name, pane }: Pick<RunPlace, "name" | "pane">): Promise<string> {
+  if (pane !== undefined) return pane;
+  return rootPaneOfListed(await readAgentsAsync((args) => ctx.herdrCall(args, PROMPT_MS), ctx.session), name);
+}
+
+/** The root pane of the workspace herdr lists under `name`, or the refusal that says herdr lists none (a listing that failed lists none). PURE. */
+function rootPaneOfListed(agents: readonly ListedAgent[] | null, name: string): string {
+  const workspace = agents?.find((agent) => agent.label === name)?.workspace;
+  if (workspace === undefined) throw new Error(`herdr lists no workspace for ${name}, so its agent has no pane to reach`);
+  return rootPaneOf(workspace);
+}
+
 /** Whether a run an instance's restart did not interrupt is waiting, not stuck: on its wait ({@link onItsWait}), or on background work its pane shows. */
 const keptWaiting = (ctx: PoolContext, entry: Entry, screen: string | null): boolean => onItsWait(ctx, entry) || (screen !== null && showsBackground(screen));
 
@@ -274,6 +248,18 @@ const waitsInside = (ctx: PoolContext, entry: Entry): boolean => {
 const notIdle = (ctx: PoolContext, entry: Entry, dir: string, seen: string): boolean =>
   seen === "working" || !awaitsOutcome(entry, dir) || onItsWait(ctx, entry) || untoldDecline(ctx, entry);
 
+/** Whether a run noted as lacking its environment while it worked now sits at a prompt with nothing to tell it first: it is started again with the environment ({@link watchIdle}), unless its pane shows background work running, which a new Claude would end. */
+const lostEnvironmentAtPrompt = (ctx: PoolContext, entry: Entry, dir: string, seen: string): boolean =>
+  ctx.envLost.has(runPlace(ctx, entry).name) && (seen === "idle" || seen === "done") && awaitsOutcome(entry, dir) && !untoldDecline(ctx, entry);
+
+/** A run that is working after a restart and lacks its environment is noted, and started again when its agent first sits at a prompt ({@link watchIdle}): a working agent is not interrupted. */
+async function noteLostEnvironment(ctx: PoolContext, entry: Entry, place: RunPlace): Promise<void> {
+  const lost = await lostEnvironment(ctx, entry, place);
+  if (lost.length === 0) return;
+  ctx.envLost.set(place.name, lost);
+  log(`${entry.batch ?? entry.ticket.key} is working but its pane lost ${lost.join(", ")}; it is started again with them when its agent first sits at a prompt`);
+}
+
 /**
  * The keys of the run's environment that its pane's Claude process lacks or holds with another value, read now. None when the process holds them all, and none when the read fails (no Claude process herdr names, `/proc`
  * refuses it, no pane): a working agent is never started again on a failed read, and the log says it was not checked.
@@ -287,18 +273,6 @@ async function lostEnvironment(ctx: PoolContext, entry: Entry, place: RunPlace):
   }
   if (held === null) log(`${entry.batch ?? entry.ticket.key}: the environment of its Claude process could not be read, so it was not checked`);
   return held === null ? [] : lostKeys(runEnvOf(ctx, entry), held);
-}
-
-/** Whether a run noted as lacking its environment while it worked now sits at a prompt with nothing to tell it first: it is started again with the environment ({@link watchIdle}), unless its pane shows background work running, which a new Claude would end. */
-const lostEnvironmentAtPrompt = (ctx: PoolContext, entry: Entry, dir: string, seen: string): boolean =>
-  ctx.envLost.has(runPlace(ctx, entry).name) && (seen === "idle" || seen === "done") && awaitsOutcome(entry, dir) && !untoldDecline(ctx, entry);
-
-/** A run that is working after a restart and lacks its environment is noted, and started again when its agent first sits at a prompt ({@link watchIdle}): a working agent is not interrupted. */
-async function noteLostEnvironment(ctx: PoolContext, entry: Entry, place: RunPlace): Promise<void> {
-  const lost = await lostEnvironment(ctx, entry, place);
-  if (lost.length === 0) return;
-  ctx.envLost.set(place.name, lost);
-  log(`${entry.batch ?? entry.ticket.key} is working but its pane lost ${lost.join(", ")}; it is started again with them when its agent first sits at a prompt`);
 }
 
 /**
@@ -322,6 +296,26 @@ export async function resumeRun(ctx: PoolContext, entry: Entry, place: RunPlace,
   updateEach(ctx, runMembers(ctx, entry), (queue, key) => recordResume(queue, key, refused === null ? note : { ...note, refused }));
   const what = note.after === "restart" ? `after a restart at ${utcClock(note.at)}` : `idle since ${utcClock(note.idleSince ?? note.at)}, at ${utcClock(note.at)}`;
   log(refused === null ? `${who} was sent the resume prompt ${what}` : `${who} could not be prompted ${what}: ${refused}`);
+}
+
+/** The resume prompt, with the declared wait a run's `working` note names, so a restart sends it to check that wait again before it declares it again. PURE. */
+export function resumePrompt(entry: Entry): string {
+  const note = entry.working;
+  const waits = note?.waits?.map(subjectOf).join(", ") ?? note?.waitingOn;
+  return waits === undefined ? RESUME_PROMPT : `${RESUME_PROMPT} You declared a wait on: ${waits}. Check each again before you declare it again.`;
+}
+
+/**
+ * Send `text` to a run's agent by its pane: null when herdr took it, or why it could not be sent. A prompt held the board thread for as long as herdr took, 300 ms and more, every time a worker was told of a pull request,
+ * a budget or a wake (A11-282); the board's other work goes on while herdr answers.
+ */
+export async function sendToAgentAsync(ctx: PoolContext, place: Pick<RunPlace, "name" | "pane">, text: string): Promise<string | null> {
+  try {
+    await ctx.herdrCall(promptArgs(ctx, await agentTargetAsync(ctx, place), text), PROMPT_MS);
+    return null;
+  } catch (err) {
+    return herdrReason(err);
+  }
 }
 
 /** How long the board waits before it tries again a resume prompt herdr refused. */
@@ -369,6 +363,12 @@ function resumeOver(entry: Entry, dir: string, seen: string, now: number): boole
   if (entry.resume === undefined) return false;
   const written = outcomeWrittenAt(dir);
   return (written !== null && written > entry.resume.at) || (seen === "working" && now - entry.resume.at >= IDLE_RESUME_MS);
+}
+
+/** When the run's outcome file was last written, or null when it has none. */
+function outcomeWrittenAt(dir: string): number | null {
+  const path = join(dir, OUTCOME_FILE);
+  return existsSync(path) ? statSync(path).mtimeMs : null;
 }
 
 /** Whether a pane's status line counts background work running (a shell or a Monitor): the worker is waiting on it, not idle. PURE. */

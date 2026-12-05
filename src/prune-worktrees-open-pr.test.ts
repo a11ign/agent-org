@@ -66,50 +66,10 @@ const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd,
 const NOBODY_CLAIMS = () => ({ refused: false as const });
 type OpenPull = { number: number, headRefName: string, labels?: string[] };
 
-/**
- * The fake code host, installed, whose repository has these open pull requests (the head branch and the label names each carries), or cannot list them (`unread` is the reason it gives). `listed()` is how many
- * times the prune asked it for the listing, and `asked` is what it was asked: the repository, and the cap on the listing.
- */
-function openPullsOf(pulls: OpenPull[], unread: string | null = null) {
-  const host = createFakeCodeHost();
-  const world = host.rowsWorld;
-  for (const { number, headRefName, labels = [] } of pulls) fakePull(world, number, { headRefName, labels });
-  world.unreadOpenPulls = unread;
-  const asked: { repo: string, limit: number }[] = [];
-  const { rows } = host;
-  const read = rows!.readOpenPullHeads;
-  const watched = watchedRows({ ...host, rows: { ...rows!, readOpenPullHeads: (repo, run, limit) => { asked.push({ repo, limit }); return read(repo, run, limit); } } });
-  substituteCodeHost(watched.host);
-  return { asked, listed: () => watched.calls.filter((call) => call.op === "readOpenPullHeads").length };
-}
 /** Idle past the release age, standing in for time passing: a tree this new reads as active otherwise. */
 const IDLE_PAST_AGE = () => Date.now() + CLOSED_ROW_RELEASE_AGE_MS + 60_000;
 
 let counter = 0;
-/** A primary with `origin/main` at its one commit; the `.gitignore` is the real one's, so a stamp does not make a tree read dirty. */
-function buildPrimary() {
-  counter += 1;
-  const root = join(BASE, `primary-${counter}`);
-  mkdirSync(root);
-  git(root, "init", "--quiet", "-b", "main");
-  git(root, "config", "user.email", "t@example.invalid");
-  git(root, "config", "user.name", "Fixture");
-  writeFileSync(join(root, ".gitignore"), "node_modules\n.a11y-owner\n");
-  git(root, "add", ".gitignore");
-  git(root, "commit", "-q", "-m", "base");
-  const tip = git(root, "rev-parse", "HEAD").trim();
-  git(root, "update-ref", "refs/remotes/origin/main", tip);
-  return { root, tip };
-}
-
-/** A clean tree on its own branch at main's tip, pushed (the origin ref is made here), NOT stamped: the prune removes it today. */
-function pushedTree(primary: { root: string, tip: string }, name: string) {
-  const path = join(primary.root, name);
-  const branch = `agent/${name}`;
-  git(primary.root, "worktree", "add", "--quiet", "-b", branch, path, primary.tip);
-  git(primary.root, "update-ref", `refs/remotes/origin/${branch}`, primary.tip);
-  return { path, branch };
-}
 
 /** A STAMPED tree whose own commit is on main, so `heldByOwner` lets it go -- the case the session-label hold exists for. */
 function deliveredStampedTree(primary: { root: string, tip: string }, name: string, session: string) {
@@ -134,6 +94,47 @@ function pruneOfPushedTree(name: string, pulls: (branch: string) => OpenPull[], 
   const { listed } = openPullsOf(pulls(branch));
   const report = pruneWorktrees(primary.root, { now: IDLE_PAST_AGE(), claim: NOBODY_CLAIMS, ...(holdOpenPr === undefined ? {} : { holdOpenPr }) });
   return { path, branch, report, listed };
+}
+
+/** A clean tree on its own branch at main's tip, pushed (the origin ref is made here), NOT stamped: the prune removes it today. */
+function pushedTree(primary: { root: string, tip: string }, name: string) {
+  const path = join(primary.root, name);
+  const branch = `agent/${name}`;
+  git(primary.root, "worktree", "add", "--quiet", "-b", branch, path, primary.tip);
+  git(primary.root, "update-ref", `refs/remotes/origin/${branch}`, primary.tip);
+  return { path, branch };
+}
+
+/** A primary with `origin/main` at its one commit; the `.gitignore` is the real one's, so a stamp does not make a tree read dirty. */
+function buildPrimary() {
+  counter += 1;
+  const root = join(BASE, `primary-${counter}`);
+  mkdirSync(root);
+  git(root, "init", "--quiet", "-b", "main");
+  git(root, "config", "user.email", "t@example.invalid");
+  git(root, "config", "user.name", "Fixture");
+  writeFileSync(join(root, ".gitignore"), "node_modules\n.a11y-owner\n");
+  git(root, "add", ".gitignore");
+  git(root, "commit", "-q", "-m", "base");
+  const tip = git(root, "rev-parse", "HEAD").trim();
+  git(root, "update-ref", "refs/remotes/origin/main", tip);
+  return { root, tip };
+}
+/**
+ * The fake code host, installed, whose repository has these open pull requests (the head branch and the label names each carries), or cannot list them (`unread` is the reason it gives). `listed()` is how many
+ * times the prune asked it for the listing, and `asked` is what it was asked: the repository, and the cap on the listing.
+ */
+function openPullsOf(pulls: OpenPull[], unread: string | null = null) {
+  const host = createFakeCodeHost();
+  const world = host.rowsWorld;
+  for (const { number, headRefName, labels = [] } of pulls) fakePull(world, number, { headRefName, labels });
+  world.unreadOpenPulls = unread;
+  const asked: { repo: string, limit: number }[] = [];
+  const { rows } = host;
+  const read = rows!.readOpenPullHeads;
+  const watched = watchedRows({ ...host, rows: { ...rows!, readOpenPullHeads: (repo, run, limit) => { asked.push({ repo, limit }); return read(repo, run, limit); } } });
+  substituteCodeHost(watched.host);
+  return { asked, listed: () => watched.calls.filter((call) => call.op === "readOpenPullHeads").length };
 }
 
 test("#1167: with the flag ON, a clean pushed tree whose branch has an open PR is KEPT, and the report names the PR", () => {

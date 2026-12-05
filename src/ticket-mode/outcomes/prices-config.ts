@@ -26,6 +26,13 @@ const DEFAULT_PRICES: readonly PriceRow[] = PRICES.map(({ prefix, model, input, 
   ...(prefix === undefined ? {} : { prefix }), ...(model === undefined ? {} : { model }), input, output, cacheRead, ...(maxPrompt === undefined ? {} : { maxPrompt }),
 }));
 
+/** The price table `tickets.prices` names, or the trace's published table when it is absent. REFUSES naming the field when it is not a list of rows. */
+export function pricesOf(value: unknown): readonly PriceRow[] {
+  if (value === undefined) return DEFAULT_PRICES;
+  if (!Array.isArray(value)) throw new TicketSettingsRefusal(PRICES_KEY, `must be a list of { prefix or model, input, output, cacheRead, maxPrompt }, not ${JSON.stringify(value)}`);
+  return value.map((row, index) => priceRowOf(row, `${PRICES_KEY}[${index}]`));
+}
+
 /** One row of `tickets.prices`, checked: one of `prefix` or `model`, and the three rates as dollars per million tokens. REFUSES naming the field. */
 function priceRowOf(value: unknown, at: string): PriceRow {
   if (!isObject(value)) throw new TicketSettingsRefusal(at, `must be an object of { prefix or model, input, output, cacheRead }, not ${JSON.stringify(value)}`);
@@ -45,11 +52,4 @@ function priceRowOf(value: unknown, at: string): PriceRow {
     ...(prefix === undefined ? {} : { prefix: prefix as string }), ...(model === undefined ? {} : { model: model as string }),
     input: value.input as number, output: value.output as number, cacheRead: value.cacheRead as number, ...(maxPrompt === undefined ? {} : { maxPrompt }),
   };
-}
-
-/** The price table `tickets.prices` names, or the trace's published table when it is absent. REFUSES naming the field when it is not a list of rows. */
-export function pricesOf(value: unknown): readonly PriceRow[] {
-  if (value === undefined) return DEFAULT_PRICES;
-  if (!Array.isArray(value)) throw new TicketSettingsRefusal(PRICES_KEY, `must be a list of { prefix or model, input, output, cacheRead, maxPrompt }, not ${JSON.stringify(value)}`);
-  return value.map((row, index) => priceRowOf(row, `${PRICES_KEY}[${index}]`));
 }

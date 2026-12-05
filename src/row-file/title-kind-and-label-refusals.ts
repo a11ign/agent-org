@@ -32,15 +32,6 @@ export function duplicateTitleRefusal(argv: string[], tracker: Tracker, run: (cm
 }
 
 /**
- * Every `--kind` value given, in either spelling (`--kind X`, `--kind=X`); a `--kind` with nothing after it is the empty string.
- * @param {string[]} argv
- * @returns {string[]}
- */
-export function kindValuesFromArgv(argv: string[]): string[] {
-  return argv.flatMap((arg, i) => arg === KIND_FLAG ? [argv[i + 1] ?? ""] : arg.startsWith(`${KIND_FLAG}=`) ? [arg.slice(KIND_FLAG.length + 1)] : []);
-}
-
-/**
  * The refusal for a `--kind` this tool does not know, or null. Before anything is filed.
  * @param {string[]} argv
  * @returns {string | null}
@@ -50,6 +41,15 @@ export function kindRefusal(argv: string[]): string | null {
   if (unknown.length === 0) return null;
   return `row-file: REFUSING to file -- \`--kind ${unknown.join(", ")}\` is not a kind this tool knows (${Object.keys(KIND_LABELS).join(", ")}). `
     + "Nothing was filed (#4123).";
+}
+
+/**
+ * Every `--kind` value given, in either spelling (`--kind X`, `--kind=X`); a `--kind` with nothing after it is the empty string.
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
+export function kindValuesFromArgv(argv: string[]): string[] {
+  return argv.flatMap((arg, i) => arg === KIND_FLAG ? [argv[i + 1] ?? ""] : arg.startsWith(`${KIND_FLAG}=`) ? [arg.slice(KIND_FLAG.length + 1)] : []);
 }
 
 /**
@@ -241,23 +241,6 @@ export function milestoneRefusal(milestones: string[] | null, repo: string = REP
 }
 
 /**
- * #844: which label -- and which Project 2 Status option, by the SAME name -- this filing gets.
- * `backlog` unless `--ready` is explicitly given: a row filed with everything a claimant needs (Region,
- * Acceptance, Open-check already checked above) can go straight to the Ready lane; every other row
- * starts in Backlog, matching this repo's own convention that `ready` is a judgement about pickability
- * a filer states on purpose, never a default.
- * @param {string[]} argv
- * @returns {{ label: string, status: "Backlog" | "Ready" }}
- */
-export function boardingFor(argv: string[]): { label: string; status: "Backlog" | "Ready"; } {
-  // #1322: a filer who writes `--label=ready` means `--ready`. Read as anything else it came out `backlog`
-  // AND `ready` (#1315), a row saying "take me" and "not yet" at once.
-  const ready = argv.includes(READY_FLAG)
-    || labelValuesFromArgv(argv).some((label) => sameLabel(label, READY_LABEL));
-  return ready ? { label: READY_LABEL, status: "Ready" } : { label: BACKLOG_LABEL, status: "Backlog" };
-}
-
-/**
  * #1322 review (worker-capture): `gh` resolves a `--label` name CASE-INSENSITIVELY (`strings.EqualFold`,
  * api/queries_repo.go at v2.100.0), so `--label=Ready` IS the `ready` label. Every comparison here folds case,
  * or `Ready` boards Backlog and `Lane:Orchestrator` files unrefused.
@@ -285,6 +268,16 @@ export const BOARD_LABELS = Object.freeze([BACKLOG_LABEL, READY_LABEL]);
 const splitLabels = (value: string) => value.split(",").map((label) => label.trim()).filter(Boolean);
 
 /**
+ * #1322: EVERY LABEL THE FILER GAVE, in any spelling. `row-file` composed its own labels beside these without
+ * reading them, so every filer who said what they meant got both meanings.
+ * @param {string[]} argv
+ * @returns {string[]}
+ */
+export function labelValuesFromArgv(argv: string[]): string[] {
+  return labelOccurrences(argv).flatMap((occurrence) => occurrence.values);
+}
+
+/**
  * Where each `--label` sits in argv, in every spelling `gh issue create` takes: `--label X`, `--label=X`,
  * `-l X`, `-l=X`. `span` is how many argv entries the occurrence occupies.
  * @param {string[]} argv
@@ -302,16 +295,6 @@ function labelOccurrences(argv: string[]): { start: number; span: 1 | 2; values:
     }
   }
   return found;
-}
-
-/**
- * #1322: EVERY LABEL THE FILER GAVE, in any spelling. `row-file` composed its own labels beside these without
- * reading them, so every filer who said what they meant got both meanings.
- * @param {string[]} argv
- * @returns {string[]}
- */
-export function labelValuesFromArgv(argv: string[]): string[] {
-  return labelOccurrences(argv).flatMap((occurrence) => occurrence.values);
 }
 
 /**
@@ -366,6 +349,23 @@ export function labelRefusal(argv: string[], laneLabels: readonly string[]): str
 }
 
 /**
+ * #844: which label -- and which Project 2 Status option, by the SAME name -- this filing gets.
+ * `backlog` unless `--ready` is explicitly given: a row filed with everything a claimant needs (Region,
+ * Acceptance, Open-check already checked above) can go straight to the Ready lane; every other row
+ * starts in Backlog, matching this repo's own convention that `ready` is a judgement about pickability
+ * a filer states on purpose, never a default.
+ * @param {string[]} argv
+ * @returns {{ label: string, status: "Backlog" | "Ready" }}
+ */
+export function boardingFor(argv: string[]): { label: string; status: "Backlog" | "Ready"; } {
+  // #1322: a filer who writes `--label=ready` means `--ready`. Read as anything else it came out `backlog`
+  // AND `ready` (#1315), a row saying "take me" and "not yet" at once.
+  const ready = argv.includes(READY_FLAG)
+    || labelValuesFromArgv(argv).some((label) => sameLabel(label, READY_LABEL));
+  return ready ? { label: READY_LABEL, status: "Ready" } : { label: BACKLOG_LABEL, status: "Backlog" };
+}
+
+/**
  * #3942: A FILING GETS EXACTLY ONE STATE LABEL, and `boardingFor` already gives it `backlog` or `ready`, so a `--label` naming ANOTHER of
  * `STATE_LABELS` (`parked`, `epic`, `blocked`, `in-progress`) is a second one: eight open rows carry `backlog` beside `parked` or `epic`
  * that way. A state that is not the board label is set by the act that means it (a claim, a hold, a parking) once the row exists.
@@ -378,17 +378,6 @@ function secondStateRefusal(argv: string[], given: string[]): string | null {
   if (second.length === 0) return null;
   return `row-file: REFUSING to file -- --label ${second.join(", ")} would give this row a SECOND state label beside \`${boarding}\`, which the filing writes itself. `
     + `A row is in exactly one of ${STATE_LABELS.join(", ")}; \`parked\` and \`epic\` REPLACE \`${BACKLOG_LABEL}\`, and the state that means it is set once the row exists. Drop the --label. Nothing was filed.`;
-}
-
-/**
- * #941: a Region DIRECTORY (`.github/`) touches a lane whose paths lie inside it, or that it lies inside
- * (`.github/workflows/nested/`). Read as a file, `.github/` is in no lane's prefix, and a row declaring the
- * whole directory would have been labelled `lane:any` by omission. An `except` names a file, so it cannot
- * cover a directory.
- * @param {string} directory ends in `/` @param {string[]} paths the lane's own prefixes and files
- */
-function directoryTouchesLane(directory: string, paths: string[]) {
-  return paths.some((path) => path.startsWith(directory) || (path.endsWith("/") && directory.startsWith(path)));
 }
 
 /**
@@ -421,6 +410,17 @@ export function laneLabelsFor(regionFiles: string[], lanes: { lanes: import("../
       : inLane(f, lane.paths) && !inLane(f, lane.except ?? []))))
     .map((lane) => lane.owner);
   return owners.length > 0 ? owners.map((owner) => `${LANE_PREFIX}${owner}`) : [LANE_ANY_LABEL];
+}
+
+/**
+ * #941: a Region DIRECTORY (`.github/`) touches a lane whose paths lie inside it, or that it lies inside
+ * (`.github/workflows/nested/`). Read as a file, `.github/` is in no lane's prefix, and a row declaring the
+ * whole directory would have been labelled `lane:any` by omission. An `except` names a file, so it cannot
+ * cover a directory.
+ * @param {string} directory ends in `/` @param {string[]} paths the lane's own prefixes and files
+ */
+function directoryTouchesLane(directory: string, paths: string[]) {
+  return paths.some((path) => path.startsWith(directory) || (path.endsWith("/") && directory.startsWith(path)));
 }
 
 /**

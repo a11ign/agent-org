@@ -27,14 +27,7 @@ const entriesOf = (world: FakeRowsWorld): readonly QueueEntry[] => {
 
 const entryOf = (world: FakeRowsWorld, number: number): QueueEntry | undefined => (world.queue.entries instanceof Error ? undefined : world.queue.entries.find((entry) => entry.pull === number));
 
-/** The armed rule's node for a pull request: merged, auto-merge requested, or sitting in the queue. */
-function armedNodeOf(world: FakeRowsWorld, number: number | string): NonNullable<ArmedNode> & { number: number; isDraft: boolean } {
-  const pull = pullOf(world, number);
-  const entry = entryOf(world, pull.number);
-  return { number: pull.number, isDraft: pull.isDraft, merged: pull.merged, autoMergeRequest: pull.armed ? { enabledAt: "2026-01-01T00:00:00Z" } : null, mergeQueueEntry: entry === undefined ? null : { state: entry.state } };
-}
-
-// --- the rules, as the code host holds them --------------------------------------------------------------------------------------------------
+// --- the rules, as the code host holds them
 
 const armedFromApi = (node: ArmedNode): boolean => (node ? node.merged === true || node.autoMergeRequest != null || node.mergeQueueEntry != null : false);
 
@@ -69,21 +62,7 @@ const openBlockersOf = (row: { blockedBy?: { nodes?: unknown; totalCount?: unkno
 
 const settledReason = (state: string | null): string | null => (state === "MERGED" || state === "CLOSED" ? `it is already ${state.toLowerCase()}` : null);
 
-// --- the world's reads ------------------------------------------------------------------------------------------------------------------------
-
-/** A row of `repo`: the world's own, or another repository's by `owner/name#number`. */
-function rowOf(world: FakeRowsWorld, repo: string, number: number): FakeRow {
-  const row = repo === world.repo ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
-  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
-  return row;
-}
-
-/** The pull request as the guard's readiness check reads it, with its state spelled by `spell`: GraphQL's `OPEN`, or the REST pull's `open`. */
-function guardRead(world: FakeRowsWorld, number: number, spell: (state: string) => string): GuardPullRead {
-  const pull = pullOf(world, number);
-  return { pr: { number: pull.number, state: spell(stateOf(pull)), baseRefName: pull.baseRefName ?? "main", headRefOid: pull.headRefOid ?? `head-${pull.number}`, headRefName: pull.headRefName },
-    prLabels: [...pull.labels], body: pull.body, author: pull.author ?? null };
-}
+// --- the world's reads
 
 const queuePullOf = (pull: FakeRowPull): QueuePull => ({ number: pull.number, title: pull.title ?? `Pull ${pull.number}`, headRefName: pull.headRefName, mergeable: pull.mergeable ?? "MERGEABLE",
   mergeStateStatus: pull.mergeStateStatus ?? "CLEAN", isDraft: pull.isDraft, statusCheckRollup: pull.rollup ?? [] });
@@ -104,31 +83,6 @@ export function mergeOperations(world: FakeRowsWorld): Armed & Sweep & Guard & D
 }
 
 const callOf = (world: FakeRowsWorld) => (line: string): void => { world.calls.push(line); };
-
-/** The write that requests auto-merge: refused when the pull request says so, refused for a pull request that is not open, and a no-op when the pull request says it does not take. */
-function armPullAutoOf(world: FakeRowsWorld): CodeHostRows["armPullAuto"] {
-  return ({ repo, number }) => {
-    callOf(world)(`armPullAuto ${repo}#${number}`);
-    const pull = pullOf(world, number);
-    if (pull.armRefusal != null) throw new Error(pull.armRefusal);
-    if (stateOf(pull) !== "OPEN") throw new Error(`GraphQL: Pull request is ${stateOf(pull).toLowerCase()}`);
-    if (pull.armTakes !== false) pull.armed = true;
-  };
-}
-
-/** The comments and labels of a pull request, which the arming path reads and writes. */
-function pullThreadOperations(world: FakeRowsWorld): Pick<CodeHostRows, "readPullComments" | "commentOnPull" | "addLabelsToPull"> {
-  const call = callOf(world);
-  return {
-    readPullComments: ({ number }) => pullOf(world, number).comments.map((body) => ({ body })),
-    commentOnPull: ({ repo, number, body }) => { call(`commentOnPull ${repo}#${number}`); pullOf(world, number).comments.push(body); },
-    addLabelsToPull: ({ repo, number, labels }) => {
-      call(`addLabelsToPull ${repo}#${number} ${labels.join(",")}`);
-      const pull = pullOf(world, number);
-      for (const label of labels) if (!pull.labels.includes(label)) pull.labels.push(label);
-    },
-  };
-}
 
 /** What arming a pull request asks: its labels, the blockers of the rows it closes, the arm and its read-back, the queue's seat and the jump, and the pool a refused read names. */
 function armingOperations(world: FakeRowsWorld): Armed {
@@ -199,6 +153,45 @@ function armingOperations(world: FakeRowsWorld): Armed {
   };
 }
 
+/** The comments and labels of a pull request, which the arming path reads and writes. */
+function pullThreadOperations(world: FakeRowsWorld): Pick<CodeHostRows, "readPullComments" | "commentOnPull" | "addLabelsToPull"> {
+  const call = callOf(world);
+  return {
+    readPullComments: ({ number }) => pullOf(world, number).comments.map((body) => ({ body })),
+    commentOnPull: ({ repo, number, body }) => { call(`commentOnPull ${repo}#${number}`); pullOf(world, number).comments.push(body); },
+    addLabelsToPull: ({ repo, number, labels }) => {
+      call(`addLabelsToPull ${repo}#${number} ${labels.join(",")}`);
+      const pull = pullOf(world, number);
+      for (const label of labels) if (!pull.labels.includes(label)) pull.labels.push(label);
+    },
+  };
+}
+
+/** The write that requests auto-merge: refused when the pull request says so, refused for a pull request that is not open, and a no-op when the pull request says it does not take. */
+function armPullAutoOf(world: FakeRowsWorld): CodeHostRows["armPullAuto"] {
+  return ({ repo, number }) => {
+    callOf(world)(`armPullAuto ${repo}#${number}`);
+    const pull = pullOf(world, number);
+    if (pull.armRefusal != null) throw new Error(pull.armRefusal);
+    if (stateOf(pull) !== "OPEN") throw new Error(`GraphQL: Pull request is ${stateOf(pull).toLowerCase()}`);
+    if (pull.armTakes !== false) pull.armed = true;
+  };
+}
+
+/** A row of `repo`: the world's own, or another repository's by `owner/name#number`. */
+function rowOf(world: FakeRowsWorld, repo: string, number: number): FakeRow {
+  const row = repo === world.repo ? world.rows.get(number) : world.foreignRows.get(`${repo}#${number}`);
+  if (row === undefined) throw new Error(`the fake holds no row ${repo}#${number}`);
+  return row;
+}
+
+/** The armed rule's node for a pull request: merged, auto-merge requested, or sitting in the queue. */
+function armedNodeOf(world: FakeRowsWorld, number: number | string): NonNullable<ArmedNode> & { number: number; isDraft: boolean } {
+  const pull = pullOf(world, number);
+  const entry = entryOf(world, pull.number);
+  return { number: pull.number, isDraft: pull.isDraft, merged: pull.merged, autoMergeRequest: pull.armed ? { enabledAt: "2026-01-01T00:00:00Z" } : null, mergeQueueEntry: entry === undefined ? null : { state: entry.state } };
+}
+
 /** What the sweep asks: the open pull requests as nodes of the armed rule, the facts of a candidate, whether it merged or is armed, and the outside home's list. */
 function sweepOperations(world: FakeRowsWorld): Sweep {
   const call = callOf(world);
@@ -237,6 +230,13 @@ function guardOperations(world: FakeRowsWorld): Guard {
     openPullsOfBranch: ({ branch }) => openPulls(world).filter((pull) => pull.headRefName === branch)
       .map((pull): BranchPull => ({ number: pull.number, armed: pull.armed, headRefOid: pull.headRefOid ?? `head-${pull.number}`, reviewDecision: pull.reviewDecision === undefined ? null : (pull.reviewDecision ?? "") })),
   };
+}
+
+/** The pull request as the guard's readiness check reads it, with its state spelled by `spell`: GraphQL's `OPEN`, or the REST pull's `open`. */
+function guardRead(world: FakeRowsWorld, number: number, spell: (state: string) => string): GuardPullRead {
+  const pull = pullOf(world, number);
+  return { pr: { number: pull.number, state: spell(stateOf(pull)), baseRefName: pull.baseRefName ?? "main", headRefOid: pull.headRefOid ?? `head-${pull.number}`, headRefName: pull.headRefName },
+    prLabels: [...pull.labels], body: pull.body, author: pull.author ?? null };
 }
 
 /** What the merge queue's dispatcher asks: the open pull requests, the merge, the comparison with `main` and the deletion of a branch. */

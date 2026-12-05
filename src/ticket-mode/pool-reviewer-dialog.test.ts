@@ -20,15 +20,10 @@ const STUCK = "Trust this folder? Codex can read, edit, and run files here. Trus
 const NOW = 1_000_000;
 const NOTE = `the reviewer of ${REPO} #1 stopped on a dialog it cannot answer: "${STUCK}": a person answers it in herdr`;
 
-/** A finished run NBF-1 holding pull request 1 of `REPO`, over a pool whose reviewer is `reviewerOf`'s: the fixture, the code host and the pull request's url. */
-function finishedRun(reviewerOf: Reviewer) {
-  const fixture = poolFixture({ keys: ["NBF-1"], tickets: { reviewer: "atomic", drafts: false }, now: () => NOW });
-  const host = createFakeCodeHost("worker-bot");
-  const { url } = host.seedPull(REPO, 1, { head: HEAD, settled: true, trust: "inside" });
-  const queue = fixture.store.get();
-  const outcome = { kind: "ready-pr", prs: [{ repo: "nbl-ui-netbox", url }] } as Outcome;
-  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: NOW / 2, outcome }] });
-  return { fixture, host, url, pool: fixture.restart({ codeHost: host, reviewer: reviewerOf }) };
+/** The reviewer shows the dialog the port cannot answer, the pool looks at it and watches the run, and the run carries the note. */
+async function stopAndWatch(made: Pick<Awaited<ReturnType<typeof reviewedRun>>, "reviewer" | "pool" | "ref" | "entry">): Promise<void> {
+  await lookAt(made, { stuck: STUCK });
+  assert.equal(made.entry().handedBack, NOTE);
 }
 
 /** The run with the fake reviewer, which the first sweep started for `HEAD`. */
@@ -42,10 +37,15 @@ async function reviewedRun() {
   return { fixture, host, reviewer, pool, ref: { pr: url, head: HEAD }, url, entry: () => fixture.store.get().entries[0] };
 }
 
-/** The reviewer shows the dialog the port cannot answer, the pool looks at it and watches the run, and the run carries the note. */
-async function stopAndWatch(made: Pick<Awaited<ReturnType<typeof reviewedRun>>, "reviewer" | "pool" | "ref" | "entry">): Promise<void> {
-  await lookAt(made, { stuck: STUCK });
-  assert.equal(made.entry().handedBack, NOTE);
+/** A finished run NBF-1 holding pull request 1 of `REPO`, over a pool whose reviewer is `reviewerOf`'s: the fixture, the code host and the pull request's url. */
+function finishedRun(reviewerOf: Reviewer) {
+  const fixture = poolFixture({ keys: ["NBF-1"], tickets: { reviewer: "atomic", drafts: false }, now: () => NOW });
+  const host = createFakeCodeHost("worker-bot");
+  const { url } = host.seedPull(REPO, 1, { head: HEAD, settled: true, trust: "inside" });
+  const queue = fixture.store.get();
+  const outcome = { kind: "ready-pr", prs: [{ repo: "nbl-ui-netbox", url }] } as Outcome;
+  fixture.store.set({ ...queue, entries: [{ ...queue.entries[0], phase: "finished", finishedAt: NOW / 2, outcome }] });
+  return { fixture, host, url, pool: fixture.restart({ codeHost: host, reviewer: reviewerOf }) };
 }
 
 /** The reviewer shows `dialog`, and the pool looks at the pull request and watches the run. */

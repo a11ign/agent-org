@@ -81,41 +81,92 @@ const FAILED_FIELDS = ["at", "failed", "hash"] as const;
 /** Whether `value` is a finite number from 0 to {@link MAX_SCORE}. PURE. */
 const isScore = (value: unknown): boolean => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_SCORE;
 
-/**
- * What is wrong with `record` as the board writes a {@link ReadinessRecord}, as the field at fault, or null when nothing is: a plain object with a non-empty string `hash`, a finite `at`, and
- * either a `score` from 0 to {@link MAX_SCORE} with `reasons` a list of strings, or a string `failed`; and no other field. PURE.
- */
-export function recordFault(record: unknown): string | null {
-  if (!isPlainObject(record)) return "the record is not an object";
-  const fields = Object.keys(record).sort().join(",");
-  if (fields !== SCORED_FIELDS.join(",") && fields !== FAILED_FIELDS.join(",")) return `its fields are {${fields}}, not {${SCORED_FIELDS.join(",")}} or {${FAILED_FIELDS.join(",")}}`;
-  if (typeof record.hash !== "string" || record.hash === "") return "hash is not a non-empty string";
-  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return "at is not a finite number";
-  if ("failed" in record) return typeof record.failed === "string" ? null : "failed is not a string";
-  if (!isScore(record.score)) return `score is not a number from 0 to ${MAX_SCORE}`;
-  if (!Array.isArray(record.reasons)) return "reasons is not a list";
-  return record.reasons.every((reason) => typeof reason === "string") ? null : "reasons holds something that is not a string";
+/** The first line of what a failed run said, for its kept reason. PURE. */
+const failureOf = (answer: ExecResult): string => `the model's answer could not be read (exit ${String(answer.status)}): ${(answer.stderr || answer.stdout).trim().split("\n")[0] ?? ""}`.slice(0, REASON_CHARS);
+
+export type Readiness = ReturnType<typeof createReadiness>;
+
+/** The instance's scorer over `stateDir`: the cheap model asked through `realExecAsync`, unless `ask` is given (a test's), and a failure said on stderr. */
+export function instanceReadiness(stateDir: string, ask: ReadinessDeps["ask"] = askHeadless(realExecAsync, stateDir, READINESS_BOUNDS)): Readiness {
+  return createReadiness({ stateDir, ask, now: Date.now, log: (line) => process.stderr.write(`ticket:serve: ${line}\n`) });
 }
 
-/**
- * The kept scores, by ticket key. A missing file is none: nothing has been scored yet. A file that is there but cannot be read, does not hold `{ scores: {...} }` (see {@link holdsScores}), or holds
- * one record that is not a {@link ReadinessRecord} (see {@link recordFault}), FAILS CLOSED: it is answered `unreadable`, naming the key and the field at fault, so the scorer neither asks the model
- * again for scores it may already hold nor writes over the file (A11-443 review of #2062). The whole file is checked to every depth, not only the record a page asks for.
- */
-function readRecords(stateDir: string): KeptRecords {
-  const path = readinessPath(stateDir);
-  if (!existsSync(path)) return { records: new Map() };
-  try {
-    const kept = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    if (!holdsScores(kept)) return { unreadable: `${path} does not hold { "scores": { ... } }` };
-    for (const [key, record] of Object.entries(kept.scores)) {
-      const fault = recordFault(record);
-      if (fault !== null) return { unreadable: `bad record for ${key}, ${fault}, in ${path}`.slice(0, REASON_CHARS) };
+/** The scorer the board keeps for its life: what it has kept, read once from the file, and the calls under way. */
+export function createReadiness(deps: ReadinessDeps) {
+  const store = keptScores(deps);
+  const kept = store.loaded;
+  /** The calls under way and waiting, each by `<key> <hash>`, so one description is never asked twice at once. */
+  const asked = new Set<string>();
+  /** The hash of each ticket's latest description asked for: an answer for an older one, which ends after the newer one's, is dropped rather than kept over it. */
+  const latest = new Map<string, string>();
+  const waiting: Ticket[] = [];
+  const settling = new Set<Promise<void>>();
+  let running = 0;
+
+  /**
+   * `ticket`'s readiness now: its kept score when its description is the one scored, or pending, with its call started when none is under way. A ticket with no description is scored 0 with
+   * no call. While the kept scores cannot be read, every ticket is failed with that reason, and no call starts.
+   */
+  function readinessOf(ticket: Ticket): ReadinessView {
+    const read = store.load();
+    if ("unreadable" in read) return { state: "failed", reason: `The kept scores cannot be read: ${read.unreadable}`.slice(0, REASON_CHARS) };
+    const hash = descriptionHash(ticket.description);
+    const record = read.records.get(ticket.key);
+    if (record?.hash === hash) return viewOf(record);
+    if (ticket.description.trim() === "") {
+      const empty: ReadinessRecord = { hash, at: deps.now(), score: 0, reasons: ["The ticket has no description."] };
+      keep(ticket.key, empty);
+      return viewOf(empty);
     }
-    return { records: new Map(Object.entries(kept.scores as Record<string, ReadinessRecord>)) };
-  } catch (error) {
-    return { unreadable: `${path} cannot be read: ${(error as Error).message}`.slice(0, REASON_CHARS) };
+    latest.set(ticket.key, hash);
+    if (!asked.has(`${ticket.key} ${hash}`)) {
+      asked.add(`${ticket.key} ${hash}`);
+      waiting.push(ticket);
+      drain();
+    }
+    return { state: "pending" };
   }
+
+  function keep(key: string, record: ReadinessRecord): void {
+    kept().set(key, record);
+    writeRecords(deps.stateDir, kept());
+  }
+
+  /** Start the waiting calls while fewer than {@link READINESS_PARALLEL} run. */
+  function drain(): void {
+    while (running < READINESS_PARALLEL && waiting.length > 0) {
+      const ticket = waiting.shift()!;
+      const hash = descriptionHash(ticket.description);
+      running += 1;
+      const call = score(ticket, hash).catch((error: unknown) => deps.log(`the readiness of ${ticket.key} could not be kept: ${(error as Error).message}`)).finally(() => {
+        running -= 1;
+        asked.delete(`${ticket.key} ${hash}`);
+        settling.delete(call);
+        drain();
+      });
+      settling.add(call);
+    }
+  }
+
+  async function score(ticket: Ticket, hash: string): Promise<void> {
+    let answer: ExecResult;
+    try {
+      answer = await deps.ask(readinessPrompt(ticket));
+    } catch (error) {
+      answer = { status: null, stdout: "", stderr: (error as Error).message };
+    }
+    const scored = answerOf(answer);
+    if (latest.get(ticket.key) !== hash) return;
+    if ("failed" in scored) deps.log(`the readiness of ${ticket.key} could not be scored: ${scored.failed}`);
+    keep(ticket.key, { hash, at: deps.now(), ...scored });
+  }
+
+  /** Settles once every call under way and waiting has ended: a test's way to wait for the background, never the board's. A call that ends starts the next waiting one before it settles. */
+  async function idle(): Promise<void> {
+    while (settling.size > 0) await Promise.all([...settling]);
+  }
+
+  return { readinessOf, idle };
 }
 
 function writeRecords(stateDir: string, records: ReadonlyMap<string, ReadinessRecord>): void {
@@ -142,9 +193,16 @@ export function readinessPrompt(ticket: Pick<Ticket, "key" | "title" | "project"
   ].join("\n");
 }
 
-/** Whether the model's answer is an object with a finite number for its score. PURE. */
-function holdsScore(answer: { score?: unknown; reasons?: unknown } | null): answer is { score: number; reasons?: unknown } {
-  return answer !== null && typeof answer === "object" && typeof answer.score === "number" && Number.isFinite(answer.score);
+/** A kept record as the page is told it. PURE. */
+function viewOf(record: ReadinessRecord): ReadinessView {
+  if ("failed" in record) return { state: "failed", reason: record.failed };
+  return { state: "scored", score: record.score, reasons: record.reasons, low: record.score < LOW_READINESS };
+}
+
+/** What a headless run's `answer` comes to: the score and reasons its reply holds, or why it holds none. The board's scorer and the offline check (`scripts/check-readiness.ts`) both read it so. PURE. */
+export function answerOf(answer: ExecResult): { score: number; reasons: string[] } | { failed: string } {
+  const reply = answer.status === 0 ? replyOf(answer.stdout) : null;
+  return (reply === null ? null : scoreOf(reply)) ?? { failed: failureOf(answer) };
 }
 
 /** The score and reasons in the model's `reply`, checked: a whole number from 0 to 100, and at most {@link MAX_REASONS} reasons, each on one line. Null when the reply holds no score. PURE. */
@@ -157,19 +215,9 @@ export function scoreOf(reply: string): { score: number; reasons: string[] } | n
   return { score, reasons: reasons.slice(0, MAX_REASONS) };
 }
 
-/** A kept record as the page is told it. PURE. */
-function viewOf(record: ReadinessRecord): ReadinessView {
-  if ("failed" in record) return { state: "failed", reason: record.failed };
-  return { state: "scored", score: record.score, reasons: record.reasons, low: record.score < LOW_READINESS };
-}
-
-/** The first line of what a failed run said, for its kept reason. PURE. */
-const failureOf = (answer: ExecResult): string => `the model's answer could not be read (exit ${String(answer.status)}): ${(answer.stderr || answer.stdout).trim().split("\n")[0] ?? ""}`.slice(0, REASON_CHARS);
-
-/** What a headless run's `answer` comes to: the score and reasons its reply holds, or why it holds none. The board's scorer and the offline check (`scripts/check-readiness.ts`) both read it so. PURE. */
-export function answerOf(answer: ExecResult): { score: number; reasons: string[] } | { failed: string } {
-  const reply = answer.status === 0 ? replyOf(answer.stdout) : null;
-  return (reply === null ? null : scoreOf(reply)) ?? { failed: failureOf(answer) };
+/** Whether the model's answer is an object with a finite number for its score. PURE. */
+function holdsScore(answer: { score?: unknown; reasons?: unknown } | null): answer is { score: number; reasons?: unknown } {
+  return answer !== null && typeof answer === "object" && typeof answer.score === "number" && Number.isFinite(answer.score);
 }
 
 /**
@@ -197,89 +245,41 @@ function keptScores(deps: Pick<ReadinessDeps, "stateDir" | "log">) {
   return { load, loaded };
 }
 
-/** The scorer the board keeps for its life: what it has kept, read once from the file, and the calls under way. */
-export function createReadiness(deps: ReadinessDeps) {
-  const store = keptScores(deps);
-  const kept = store.loaded;
-  /** The calls under way and waiting, each by `<key> <hash>`, so one description is never asked twice at once. */
-  const asked = new Set<string>();
-  /** The hash of each ticket's latest description asked for: an answer for an older one, which ends after the newer one's, is dropped rather than kept over it. */
-  const latest = new Map<string, string>();
-  const waiting: Ticket[] = [];
-  const settling = new Set<Promise<void>>();
-  let running = 0;
-
-  function keep(key: string, record: ReadinessRecord): void {
-    kept().set(key, record);
-    writeRecords(deps.stateDir, kept());
-  }
-
-  async function score(ticket: Ticket, hash: string): Promise<void> {
-    let answer: ExecResult;
-    try {
-      answer = await deps.ask(readinessPrompt(ticket));
-    } catch (error) {
-      answer = { status: null, stdout: "", stderr: (error as Error).message };
+/**
+ * The kept scores, by ticket key. A missing file is none: nothing has been scored yet. A file that is there but cannot be read, does not hold `{ scores: {...} }` (see {@link holdsScores}), or holds
+ * one record that is not a {@link ReadinessRecord} (see {@link recordFault}), FAILS CLOSED: it is answered `unreadable`, naming the key and the field at fault, so the scorer neither asks the model
+ * again for scores it may already hold nor writes over the file (A11-443 review of #2062). The whole file is checked to every depth, not only the record a page asks for.
+ */
+function readRecords(stateDir: string): KeptRecords {
+  const path = readinessPath(stateDir);
+  if (!existsSync(path)) return { records: new Map() };
+  try {
+    const kept = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    if (!holdsScores(kept)) return { unreadable: `${path} does not hold { "scores": { ... } }` };
+    for (const [key, record] of Object.entries(kept.scores)) {
+      const fault = recordFault(record);
+      if (fault !== null) return { unreadable: `bad record for ${key}, ${fault}, in ${path}`.slice(0, REASON_CHARS) };
     }
-    const scored = answerOf(answer);
-    if (latest.get(ticket.key) !== hash) return;
-    if ("failed" in scored) deps.log(`the readiness of ${ticket.key} could not be scored: ${scored.failed}`);
-    keep(ticket.key, { hash, at: deps.now(), ...scored });
+    return { records: new Map(Object.entries(kept.scores as Record<string, ReadinessRecord>)) };
+  } catch (error) {
+    return { unreadable: `${path} cannot be read: ${(error as Error).message}`.slice(0, REASON_CHARS) };
   }
-
-  /** Start the waiting calls while fewer than {@link READINESS_PARALLEL} run. */
-  function drain(): void {
-    while (running < READINESS_PARALLEL && waiting.length > 0) {
-      const ticket = waiting.shift()!;
-      const hash = descriptionHash(ticket.description);
-      running += 1;
-      const call = score(ticket, hash).catch((error: unknown) => deps.log(`the readiness of ${ticket.key} could not be kept: ${(error as Error).message}`)).finally(() => {
-        running -= 1;
-        asked.delete(`${ticket.key} ${hash}`);
-        settling.delete(call);
-        drain();
-      });
-      settling.add(call);
-    }
-  }
-
-  /**
-   * `ticket`'s readiness now: its kept score when its description is the one scored, or pending, with its call started when none is under way. A ticket with no description is scored 0 with
-   * no call. While the kept scores cannot be read, every ticket is failed with that reason, and no call starts.
-   */
-  function readinessOf(ticket: Ticket): ReadinessView {
-    const read = store.load();
-    if ("unreadable" in read) return { state: "failed", reason: `The kept scores cannot be read: ${read.unreadable}`.slice(0, REASON_CHARS) };
-    const hash = descriptionHash(ticket.description);
-    const record = read.records.get(ticket.key);
-    if (record?.hash === hash) return viewOf(record);
-    if (ticket.description.trim() === "") {
-      const empty: ReadinessRecord = { hash, at: deps.now(), score: 0, reasons: ["The ticket has no description."] };
-      keep(ticket.key, empty);
-      return viewOf(empty);
-    }
-    latest.set(ticket.key, hash);
-    if (!asked.has(`${ticket.key} ${hash}`)) {
-      asked.add(`${ticket.key} ${hash}`);
-      waiting.push(ticket);
-      drain();
-    }
-    return { state: "pending" };
-  }
-
-  /** Settles once every call under way and waiting has ended: a test's way to wait for the background, never the board's. A call that ends starts the next waiting one before it settles. */
-  async function idle(): Promise<void> {
-    while (settling.size > 0) await Promise.all([...settling]);
-  }
-
-  return { readinessOf, idle };
 }
 
-export type Readiness = ReturnType<typeof createReadiness>;
-
-/** The instance's scorer over `stateDir`: the cheap model asked through `realExecAsync`, unless `ask` is given (a test's), and a failure said on stderr. */
-export function instanceReadiness(stateDir: string, ask: ReadinessDeps["ask"] = askHeadless(realExecAsync, stateDir, READINESS_BOUNDS)): Readiness {
-  return createReadiness({ stateDir, ask, now: Date.now, log: (line) => process.stderr.write(`ticket:serve: ${line}\n`) });
+/**
+ * What is wrong with `record` as the board writes a {@link ReadinessRecord}, as the field at fault, or null when nothing is: a plain object with a non-empty string `hash`, a finite `at`, and
+ * either a `score` from 0 to {@link MAX_SCORE} with `reasons` a list of strings, or a string `failed`; and no other field. PURE.
+ */
+export function recordFault(record: unknown): string | null {
+  if (!isPlainObject(record)) return "the record is not an object";
+  const fields = Object.keys(record).sort().join(",");
+  if (fields !== SCORED_FIELDS.join(",") && fields !== FAILED_FIELDS.join(",")) return `its fields are {${fields}}, not {${SCORED_FIELDS.join(",")}} or {${FAILED_FIELDS.join(",")}}`;
+  if (typeof record.hash !== "string" || record.hash === "") return "hash is not a non-empty string";
+  if (typeof record.at !== "number" || !Number.isFinite(record.at)) return "at is not a finite number";
+  if ("failed" in record) return typeof record.failed === "string" ? null : "failed is not a string";
+  if (!isScore(record.score)) return `score is not a number from 0 to ${MAX_SCORE}`;
+  if (!Array.isArray(record.reasons)) return "reasons is not a list";
+  return record.reasons.every((reason) => typeof reason === "string") ? null : "reasons holds something that is not a string";
 }
 
 /** The most tickets one request may name. */

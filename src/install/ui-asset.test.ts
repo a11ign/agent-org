@@ -19,14 +19,6 @@ function distOf(root: string, label: string): string {
   return dist;
 }
 
-/** A version folder as `buildVersion` has it: a `package.json` that declares a UI build or not. */
-function versionFolder(root: string, name: string, shipsUiBuild: boolean): string {
-  const folder = join(root, "versions", name);
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", ...(shipsUiBuild ? { agentOrg: { shipsUiBuild: true } } : {}) })}\n`);
-  return folder;
-}
-
 const serve = (root: string): Promise<ReleaseServer> => startReleaseServer(join(root, "releases"));
 
 const from = (server: ReleaseServer): UiSource => ({ releases: () => server.url, exec: execFileSync });
@@ -36,6 +28,14 @@ async function setUp(name: string, shipsUiBuild = true) {
   const root = tmpDir("ui-asset-");
   const server = await serve(root);
   return { root, server, folder: versionFolder(root, name, shipsUiBuild) };
+}
+
+/** A version folder as `buildVersion` has it: a `package.json` that declares a UI build or not. */
+function versionFolder(root: string, name: string, shipsUiBuild: boolean): string {
+  const folder = join(root, "versions", name);
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", ...(shipsUiBuild ? { agentOrg: { shipsUiBuild: true } } : {}) })}\n`);
+  return folder;
 }
 
 test("the asset's name is the one scripts/ui-asset.ts packs and release.yml uploads", () => {

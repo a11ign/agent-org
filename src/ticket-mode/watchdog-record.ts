@@ -50,24 +50,6 @@ const isRecord = (value: unknown): value is Pick<WatchdogRecord, "count" | "rest
   return typeof count === "number" && Array.isArray(restarts) && restarts.every(isRestart);
 };
 
-/** The record on disk, or an empty one when there is no file. A file that cannot be read THROWS: reading it as empty would forget the restarts and the hour a defect was asked for. */
-export function readRecord(path: string): WatchdogRecord {
-  if (!existsSync(path)) return emptyRecord();
-  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  if (!isRecord(parsed)) throw new Error(`${path} is not a watchdog record`);
-  return { count: parsed.count, restarts: parsed.restarts, unansweredSince: typeof parsed.unansweredSince === "number" ? parsed.unansweredSince : null };
-}
-
-/** Why the record at `path` cannot be read (the first line of the reader's refusal), or null when it can be, or is not there yet. */
-export function recordProblem(path: string): string | null {
-  try {
-    readRecord(path);
-    return null;
-  } catch (err) {
-    return String((err as Error)?.message ?? err).split("\n")[0] ?? "it cannot be read";
-  }
-}
-
 /**
  * Sets an unreadable record aside, beside itself as `<path>.unreadable-<stamp>`, so the watchdog starts a record of its own without writing over the one it could not read (a person can look at it, and what it held is kept).
  * Answers where it went, or null when it could not be moved.
@@ -106,20 +88,6 @@ export type WatchdogView = Readonly<{ restartsLastHour: number; restartsLastDay:
   /** Why the record cannot be read, when it cannot: its restarts are then not counted, and the header and `doctor` say so instead of showing none. */
   unreadable?: string }>;
 
-/** The view of a record at `now`. PURE. */
-export function watchdogView(record: WatchdogRecord, now: number): WatchdogView {
-  const within = (ms: number) => record.restarts.filter(({ at }) => at > now - ms).length;
-  return { restartsLastHour: within(HOUR_MS), restartsLastDay: within(DAY_MS), restartsTotal: record.count, last: record.restarts[record.restarts.length - 1] ?? null };
-}
-
-/** The view of the record at `path` at `now`: none when the watchdog has restarted nothing, and a view that says it cannot be read when the file is there and is not a record. */
-export function viewOfFile(path: string, now: number): WatchdogView | null {
-  const unreadable = recordProblem(path);
-  if (unreadable !== null) return { restartsLastHour: 0, restartsLastDay: 0, restartsTotal: 0, last: null, unreadable };
-  const record = readRecord(path);
-  return record.count === 0 ? null : watchdogView(record, now);
-}
-
 /** How long the page's thread keeps the view it read, in ms: the record changes a few times a day, and `/api/health` is read every few seconds. */
 export const VIEW_CACHE_MS = 5_000;
 
@@ -133,4 +101,36 @@ export function cachedWatchdogView(path: string, now: () => number = Date.now): 
     }
     return kept.view;
   };
+}
+
+/** The view of the record at `path` at `now`: none when the watchdog has restarted nothing, and a view that says it cannot be read when the file is there and is not a record. */
+export function viewOfFile(path: string, now: number): WatchdogView | null {
+  const unreadable = recordProblem(path);
+  if (unreadable !== null) return { restartsLastHour: 0, restartsLastDay: 0, restartsTotal: 0, last: null, unreadable };
+  const record = readRecord(path);
+  return record.count === 0 ? null : watchdogView(record, now);
+}
+
+/** The record on disk, or an empty one when there is no file. A file that cannot be read THROWS: reading it as empty would forget the restarts and the hour a defect was asked for. */
+export function readRecord(path: string): WatchdogRecord {
+  if (!existsSync(path)) return emptyRecord();
+  const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (!isRecord(parsed)) throw new Error(`${path} is not a watchdog record`);
+  return { count: parsed.count, restarts: parsed.restarts, unansweredSince: typeof parsed.unansweredSince === "number" ? parsed.unansweredSince : null };
+}
+
+/** Why the record at `path` cannot be read (the first line of the reader's refusal), or null when it can be, or is not there yet. */
+export function recordProblem(path: string): string | null {
+  try {
+    readRecord(path);
+    return null;
+  } catch (err) {
+    return String((err as Error)?.message ?? err).split("\n")[0] ?? "it cannot be read";
+  }
+}
+
+/** The view of a record at `now`. PURE. */
+export function watchdogView(record: WatchdogRecord, now: number): WatchdogView {
+  const within = (ms: number) => record.restarts.filter(({ at }) => at > now - ms).length;
+  return { restartsLastHour: within(HOUR_MS), restartsLastDay: within(DAY_MS), restartsTotal: record.count, last: record.restarts[record.restarts.length - 1] ?? null };
 }

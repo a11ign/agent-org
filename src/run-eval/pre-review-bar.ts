@@ -38,36 +38,54 @@ export type Bar = Readonly<{
   roundsSaved: number; savedTokens: number; reviews: number; reviewed: number; reviewerTokens: number | null; affordable: boolean; met: boolean;
 }>;
 
-/** Why two runs cannot be set against the bar, or null when they can: the off run and the on run of the key, at one committed sha. PURE. */
-function refusal(off: StoredRun, on: StoredRun): string | null {
-  const setting = (run: StoredRun) => (run.key?.name === PRE_REVIEW_KEY ? run.key.on : null);
-  if (setting(off) !== false || setting(on) !== true) return `the bar needs a run with ${PRE_REVIEW_KEY}=off, then one with ${PRE_REVIEW_KEY}=on`;
-  if (off.sha !== on.sha) return `the two runs are at different shas (${off.sha.slice(0, 7)} and ${on.sha.slice(0, 7)}): the bar compares the key alone, at one sha`;
-  if (off.dirty || on.dirty) return "a run with uncommitted changes is not named by its sha: run both from a commit";
-  if (off.model !== on.model || off.effort !== on.effort) return `the two runs used different workers (${off.model} at ${off.effort}, ${on.model} at ${on.effort}): the bar compares the key alone`;
-  return null;
-}
-
 const convinced = (result: TicketResult): boolean => result.scores.verdict === "convinced";
 
 /** A ticket both runs have: its result with the key off and with it on. */
 type Pair = Readonly<{ off: TicketResult; on: TicketResult }>;
 
+const withCommas = (value: number): string => value.toLocaleString("en-US");
+const signed = (value: number): string => `${value >= 0 ? "+" : ""}${withCommas(value)}`;
+
+/** The bar as the command prints it, and whether it was met. THROWS as `preReviewBar` does. PURE. */
+export function barText(off: StoredRun, on: StoredRun, round: RoundCost): { text: string; met: boolean } {
+  const bar = preReviewBar(off, on, round);
+  const lines = [
+    `pre-PR review bar (${PRE_REVIEW_KEY}), ${on.set} at ${on.sha.slice(0, 7)}: off → on (${on.model}, effort ${on.effort})`,
+    ...[off, on].filter(({ stopped }) => stopped !== null).map(({ key, stopped }) => `the ${key?.on === true ? "on" : "off"} run was stopped by the token cap after ${stopped?.ran} of ${stopped?.of} tickets: the bar is over the tickets both ran`),
+    "", ...ticketRows(pairsOf(off, on)), "",
+    verdictLine(bar),
+    `feedback rounds saved: ${bar.roundsSaved}, at ${withCommas(round.tokens)} tokens a round (the median of ${round.rounds} rounds after a run's first in the outcome log) = ${withCommas(bar.savedTokens)} tokens`,
+    tokensLine(bar),
+    bar.met ? `BAR MET: ${PRE_REVIEW_KEY} turns on by default` : `BAR MISSED: ${PRE_REVIEW_KEY} stays off`,
+  ];
+  return { text: `${lines.join("\n")}\n`, met: bar.met };
+}
+
+/** One row per ticket both runs have: its verdict off and on, the pre-PR reviews and their tokens, and the worker's tokens off and on. PURE. */
+function ticketRows(pairs: readonly Pair[]): string[] {
+  const known = (tokens: number | null | undefined): string => (tokens === null || tokens === undefined ? "?" : withCommas(tokens));
+  const rows = pairs.map(({ off, on }) => [on.entry.ticket, `${off.scores.verdict ?? "?"} → ${on.scores.verdict ?? "?"}`, String(on.scores.localReviews?.count ?? "?"),
+    known(on.scores.localReviews?.tokens), `${known(off.scores.tokens)} → ${known(on.scores.tokens)}`]);
+  return layOut([["ticket", "verdict off → on", "reviews", "reviewer tokens", "worker tokens off → on"], ...rows]);
+}
+
+/** The tokens line: within the rounds saved, or by how much it is over, or unknown. PURE. */
+function tokensLine({ reviewerTokens, savedTokens, reviews, reviewed, tickets }: Bar): string {
+  const spent = `reviewer tokens of the pre-PR reviews: ${reviewerTokens === null ? "unknown (a review's tokens could not be read)" : withCommas(reviewerTokens)} in ${reviews} reviews on ${reviewed} of ${tickets} tickets`;
+  if (reviewerTokens === null) return `${spent}: NOT shown to be within the rounds saved`;
+  return reviewerTokens <= savedTokens ? `${spent}: within the ${withCommas(savedTokens)} of the rounds saved` : `${spent}: ${withCommas(reviewerTokens - savedTokens)} MORE than the ${withCommas(savedTokens)} of the rounds saved`;
+}
+
+/** The verdict line: better, or by how much it is not. PURE. */
+function verdictLine({ tickets, convincedOff, convincedOn, better }: Bar): string {
+  const change = `${convincedOff} → ${convincedOn} convinced of ${tickets} (${signed(convincedOn - convincedOff)})`;
+  return better ? `first-pass verdict: ${change}: better` : `first-pass verdict: ${change}: NOT better, ${convincedOff + 1 - convincedOn} more convinced needed`;
+}
+
 /** The tickets both runs have, in the on run's order. PURE. */
 function pairsOf(off: StoredRun, on: StoredRun): Pair[] {
   const offOf = new Map(off.results.map((result) => [result.entry.ticket, result]));
   return on.results.filter(({ entry }) => offOf.has(entry.ticket)).map((result) => ({ on: result, off: offOf.get(result.entry.ticket) as TicketResult }));
-}
-
-/** The pre-PR reviews' tokens added up over `pairs`, or null when any ticket's are unknown or were not kept. PURE. */
-function reviewerTokensOf(pairs: readonly Pair[]): number | null {
-  let total = 0;
-  for (const { on } of pairs) {
-    const tokens = on.scores.localReviews?.tokens;
-    if (tokens === null || tokens === undefined) return null;
-    total += tokens;
-  }
-  return total;
 }
 
 /** The bar, over the tickets both runs have. THROWS naming why when the runs are not the off and on runs of the key at one committed sha. PURE. */
@@ -87,41 +105,23 @@ export function preReviewBar(off: StoredRun, on: StoredRun, round: RoundCost): B
     reviewed: counts.filter((count) => count > 0).length, reviewerTokens, affordable, met: better && affordable };
 }
 
-const withCommas = (value: number): string => value.toLocaleString("en-US");
-const signed = (value: number): string => `${value >= 0 ? "+" : ""}${withCommas(value)}`;
-
-/** The verdict line: better, or by how much it is not. PURE. */
-function verdictLine({ tickets, convincedOff, convincedOn, better }: Bar): string {
-  const change = `${convincedOff} → ${convincedOn} convinced of ${tickets} (${signed(convincedOn - convincedOff)})`;
-  return better ? `first-pass verdict: ${change}: better` : `first-pass verdict: ${change}: NOT better, ${convincedOff + 1 - convincedOn} more convinced needed`;
+/** Why two runs cannot be set against the bar, or null when they can: the off run and the on run of the key, at one committed sha. PURE. */
+function refusal(off: StoredRun, on: StoredRun): string | null {
+  const setting = (run: StoredRun) => (run.key?.name === PRE_REVIEW_KEY ? run.key.on : null);
+  if (setting(off) !== false || setting(on) !== true) return `the bar needs a run with ${PRE_REVIEW_KEY}=off, then one with ${PRE_REVIEW_KEY}=on`;
+  if (off.sha !== on.sha) return `the two runs are at different shas (${off.sha.slice(0, 7)} and ${on.sha.slice(0, 7)}): the bar compares the key alone, at one sha`;
+  if (off.dirty || on.dirty) return "a run with uncommitted changes is not named by its sha: run both from a commit";
+  if (off.model !== on.model || off.effort !== on.effort) return `the two runs used different workers (${off.model} at ${off.effort}, ${on.model} at ${on.effort}): the bar compares the key alone`;
+  return null;
 }
 
-/** The tokens line: within the rounds saved, or by how much it is over, or unknown. PURE. */
-function tokensLine({ reviewerTokens, savedTokens, reviews, reviewed, tickets }: Bar): string {
-  const spent = `reviewer tokens of the pre-PR reviews: ${reviewerTokens === null ? "unknown (a review's tokens could not be read)" : withCommas(reviewerTokens)} in ${reviews} reviews on ${reviewed} of ${tickets} tickets`;
-  if (reviewerTokens === null) return `${spent}: NOT shown to be within the rounds saved`;
-  return reviewerTokens <= savedTokens ? `${spent}: within the ${withCommas(savedTokens)} of the rounds saved` : `${spent}: ${withCommas(reviewerTokens - savedTokens)} MORE than the ${withCommas(savedTokens)} of the rounds saved`;
-}
-
-/** One row per ticket both runs have: its verdict off and on, the pre-PR reviews and their tokens, and the worker's tokens off and on. PURE. */
-function ticketRows(pairs: readonly Pair[]): string[] {
-  const known = (tokens: number | null | undefined): string => (tokens === null || tokens === undefined ? "?" : withCommas(tokens));
-  const rows = pairs.map(({ off, on }) => [on.entry.ticket, `${off.scores.verdict ?? "?"} → ${on.scores.verdict ?? "?"}`, String(on.scores.localReviews?.count ?? "?"),
-    known(on.scores.localReviews?.tokens), `${known(off.scores.tokens)} → ${known(on.scores.tokens)}`]);
-  return layOut([["ticket", "verdict off → on", "reviews", "reviewer tokens", "worker tokens off → on"], ...rows]);
-}
-
-/** The bar as the command prints it, and whether it was met. THROWS as `preReviewBar` does. PURE. */
-export function barText(off: StoredRun, on: StoredRun, round: RoundCost): { text: string; met: boolean } {
-  const bar = preReviewBar(off, on, round);
-  const lines = [
-    `pre-PR review bar (${PRE_REVIEW_KEY}), ${on.set} at ${on.sha.slice(0, 7)}: off → on (${on.model}, effort ${on.effort})`,
-    ...[off, on].filter(({ stopped }) => stopped !== null).map(({ key, stopped }) => `the ${key?.on === true ? "on" : "off"} run was stopped by the token cap after ${stopped?.ran} of ${stopped?.of} tickets: the bar is over the tickets both ran`),
-    "", ...ticketRows(pairsOf(off, on)), "",
-    verdictLine(bar),
-    `feedback rounds saved: ${bar.roundsSaved}, at ${withCommas(round.tokens)} tokens a round (the median of ${round.rounds} rounds after a run's first in the outcome log) = ${withCommas(bar.savedTokens)} tokens`,
-    tokensLine(bar),
-    bar.met ? `BAR MET: ${PRE_REVIEW_KEY} turns on by default` : `BAR MISSED: ${PRE_REVIEW_KEY} stays off`,
-  ];
-  return { text: `${lines.join("\n")}\n`, met: bar.met };
+/** The pre-PR reviews' tokens added up over `pairs`, or null when any ticket's are unknown or were not kept. PURE. */
+function reviewerTokensOf(pairs: readonly Pair[]): number | null {
+  let total = 0;
+  for (const { on } of pairs) {
+    const tokens = on.scores.localReviews?.tokens;
+    if (tokens === null || tokens === undefined) return null;
+    total += tokens;
+  }
+  return total;
 }

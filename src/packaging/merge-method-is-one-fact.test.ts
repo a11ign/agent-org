@@ -39,11 +39,6 @@ const GH_PR_MERGE = /(?:gh|run)\(\s*\[\s*"pr"\s*,\s*"merge"\s*,([^\]]*)\]/g;
 
 type Site = { file: string; args: string };
 
-/** Every `gh pr merge` call site in `sources`, swept -- never a hand-written list. */
-function mergeCallSitesIn(sources: ToolFile[]): Site[] {
-  return sources.flatMap(({ path, text }) => [...text.matchAll(GH_PR_MERGE)].map((m) => ({ file: path, args: m[1] })));
-}
-
 const describe = (site: Site) => `${site.file}: ${site.args.trim()}`;
 const isDisarm = (site: Site) => /"--disable-auto"/.test(site.args);
 
@@ -55,6 +50,11 @@ const methodUnnamed = (sites: Site[]) => sites.filter((s) => !isDisarm(s) && !/"
 
 /** THE CALLS MOVED INTO THE GITHUB PLUGIN (A11-160), so the population is the tool's source and the plugins'. */
 const realSites = () => mergeCallSitesIn([...toolSources(), ...pluginSources()]);
+
+/** Every `gh pr merge` call site in `sources`, swept -- never a hand-written list. */
+function mergeCallSitesIn(sources: ToolFile[]): Site[] {
+  return sources.flatMap(({ path, text }) => [...text.matchAll(GH_PR_MERGE)].map((m) => ({ file: path, args: m[1] })));
+}
 
 test("the sweep FINDS the call sites -- a floor, because an empty population passes every assertion below", () => {
   const sites = realSites();
@@ -88,7 +88,7 @@ test("--disable-auto is exempt, and deliberately so -- it names no method becaus
     "a disarm takes no merge method; requiring one here would be the guard firing on the honest use");
 });
 
-// ---- POSITIVE CONTROL: a planted fixture through the SAME sweep and predicates the real tree goes through -------------------------
+// ---- POSITIVE CONTROL: a planted fixture through the SAME sweep and predicates the real tree goes through
 
 const PLANTED = [
   { path: "src/arm-pr.ts", text: 'gh(["pr", "merge", "--auto", "--merge", number, "--repo", repo], run);' },

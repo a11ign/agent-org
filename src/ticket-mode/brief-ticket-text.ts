@@ -26,53 +26,11 @@ export function readLine(read: TicketRead | undefined): string {
   return `Read from the tracker at ${new Date(read.readAt).toISOString()}; ${updated}.\n\n`;
 }
 
-/**
- * The lines that differ between two descriptions, as a fenced `diff` block: removed lines with `-`, added with `+`, and two lines of what stays around each change, with `...` where more stays. A
- * change in the ticket is read from it, without comparing two long texts by eye (A11-167). PURE.
- */
-export function diffText(from: string, to: string): string {
-  const lines = diffLines(from, to);
-  const near = (index: number): boolean => lines.slice(Math.max(0, index - 2), index + 3).some(({ kind }) => kind !== "same");
-  const shown: string[] = [];
-  let gap = false;
-  lines.forEach(({ kind, text }, index) => {
-    if (kind === "same" && !near(index)) {
-      gap = true;
-      return;
-    }
-    if (gap) shown.push("...");
-    gap = false;
-    shown.push(`${kind === "removed" ? "-" : kind === "added" ? "+" : " "} ${text}`);
-  });
-  if (gap) shown.push("...");
-  return `\`\`\`diff\n${shown.join("\n")}\n\`\`\``;
-}
-
 /** What a pull request of a blocker is listed as when the tracker gave no title and the board has not read its findings. */
 const NO_TITLE = "title not given by the tracker";
 
 /** One blocker as the planner's section lists it: its pull requests with their state and title, and for each the findings the board read, when it did. */
 type Listed = Readonly<{ key: string; status: string; pulls: readonly Readonly<{ url: string; state: PullState; title: string; finding?: Finding }>[] }>;
-
-/**
- * Every blocker in `blockers`, with every pull request of each. A merged pull request the board read the findings of carries them: only those are the check's list (`blocker-findings-check.ts`). A
- * pull request the board read that its blocker no longer links, such as a blocker taken off the ticket since, is listed under its ticket's key so the check's list is whole. PURE.
- */
-function listed(blockers: readonly Blocker[], findings: readonly Finding[]): Listed[] {
-  const byUrl = new Map(findings.map((finding) => [finding.url, finding]));
-  const rows = blockers.map(({ key, status, pulls, titles }): Listed => ({ key, status,
-    pulls: Object.entries(pulls).map(([url, state]) => ({ url, state, title: titles?.[url] ?? byUrl.get(url)?.title ?? NO_TITLE, ...(byUrl.has(url) ? { finding: byUrl.get(url)! } : {}) })) }));
-  const shown = new Set(rows.flatMap(({ pulls }) => pulls.map(({ url }) => url)));
-  const unlinked = findings.filter(({ url }) => !shown.has(url));
-  return [...rows, ...unlinked.map((finding): Listed => ({ key: finding.key, status: "no longer linked by the tracker", pulls: [{ url: finding.url, state: "merged", title: finding.title, finding }] }))];
-}
-
-/** One pull request line of the planner's section: its state, title and address, and whether the plan needs a line for it. PURE. */
-function pullLine({ url, state, title, finding }: Listed["pulls"][number]): string {
-  const verdict = finding !== undefined ? `needs a line. What it found is in \`${finding.file}\`.`
-    : state === "merged" ? "needs no line: the board has not read what it found yet." : "needs no line.";
-  return `  - ${state}, "${title}", ${url}: ${verdict}`;
-}
 
 /**
  * The section of a planning brief that lists a ticket's blockers (A11-207, A11-167): every blocker with its status and every pull request of each, with its state, title and address, and for each
@@ -101,6 +59,26 @@ ${rule}
 `;
 }
 
+/** One pull request line of the planner's section: its state, title and address, and whether the plan needs a line for it. PURE. */
+function pullLine({ url, state, title, finding }: Listed["pulls"][number]): string {
+  const verdict = finding !== undefined ? `needs a line. What it found is in \`${finding.file}\`.`
+    : state === "merged" ? "needs no line: the board has not read what it found yet." : "needs no line.";
+  return `  - ${state}, "${title}", ${url}: ${verdict}`;
+}
+
+/**
+ * Every blocker in `blockers`, with every pull request of each. A merged pull request the board read the findings of carries them: only those are the check's list (`blocker-findings-check.ts`). A
+ * pull request the board read that its blocker no longer links, such as a blocker taken off the ticket since, is listed under its ticket's key so the check's list is whole. PURE.
+ */
+function listed(blockers: readonly Blocker[], findings: readonly Finding[]): Listed[] {
+  const byUrl = new Map(findings.map((finding) => [finding.url, finding]));
+  const rows = blockers.map(({ key, status, pulls, titles }): Listed => ({ key, status,
+    pulls: Object.entries(pulls).map(([url, state]) => ({ url, state, title: titles?.[url] ?? byUrl.get(url)?.title ?? NO_TITLE, ...(byUrl.has(url) ? { finding: byUrl.get(url)! } : {}) })) }));
+  const shown = new Set(rows.flatMap(({ pulls }) => pulls.map(({ url }) => url)));
+  const unlinked = findings.filter(({ url }) => !shown.has(url));
+  return [...rows, ...unlinked.map((finding): Listed => ({ key: finding.key, status: "no longer linked by the tracker", pulls: [{ url: finding.url, state: "merged", title: finding.title, finding }] }))];
+}
+
 /** Why a re-plan is asked when the board refused the earlier plan (A11-487): its words, quoted as they were written, and that the new plan must not be refused for them. PURE. */
 const refusedText = (refusal: string): string =>
   `An earlier planning run of this ticket wrote a plan the board refused, and it was never attached. The board's words:\n\n> ${refusal.replace(/\s+/g, " ").trim()}\n\nWrite the plan again so that the board does not refuse it for this.`;
@@ -123,6 +101,28 @@ Plan from the ticket's text above, which is the latest. Keep what still holds fr
 }
 
 /**
+ * The lines that differ between two descriptions, as a fenced `diff` block: removed lines with `-`, added with `+`, and two lines of what stays around each change, with `...` where more stays. A
+ * change in the ticket is read from it, without comparing two long texts by eye (A11-167). PURE.
+ */
+export function diffText(from: string, to: string): string {
+  const lines = diffLines(from, to);
+  const near = (index: number): boolean => lines.slice(Math.max(0, index - 2), index + 3).some(({ kind }) => kind !== "same");
+  const shown: string[] = [];
+  let gap = false;
+  lines.forEach(({ kind, text }, index) => {
+    if (kind === "same" && !near(index)) {
+      gap = true;
+      return;
+    }
+    if (gap) shown.push("...");
+    gap = false;
+    shown.push(`${kind === "removed" ? "-" : kind === "added" ? "+" : " "} ${text}`);
+  });
+  if (gap) shown.push("...");
+  return `\`\`\`diff\n${shown.join("\n")}\n\`\`\``;
+}
+
+/**
  * A pull request the code host holds for the ticket (A11-240): its address, repository and state, and what the board could read of it. `head` and `failing` are read of an open one (null when they could not be), and `declared` is what its body says of the
  * ticket: the words of its `Partial:` line (`partial`), that it completes the ticket (`closes`), or nothing.
  */
@@ -130,15 +130,6 @@ export type OpenedPull = Readonly<{ url: string; repo: string; state: "open" | "
 
 /** The characters of a commit the brief shows. */
 const SHOWN_HEAD = 9;
-
-/** One pull request line of the section: its state and address, and for an open one its head and failing checks, and what its body declares. PURE. */
-function openedLine({ url, repo, state, head, failing, declared }: OpenedPull): string {
-  const parts = [state === "open" ? "open" : state];
-  if (state === "open" && head !== null) parts.push(`head ${head.slice(0, SHOWN_HEAD)}`);
-  if (state === "open") parts.push(failing.length > 0 ? `failing checks: ${failing.join(", ")}` : "no failing check read");
-  if (declared !== null) parts.push(declared.kind === "partial" ? `Partial: ${declared.remains}` : "completes the ticket");
-  return `- ${url} (${repo}): ${parts.join("; ")}`;
-}
 
 /**
  * The section a brief opens with when a restart lost the run's session and the board queued it again (A11-279): when, and that its worktree holds the earlier run's work to carry on from, not to start over. A run
@@ -166,4 +157,13 @@ An earlier run of this ticket opened these, and the board's record of this run d
 
 ${opened.map(openedLine).join("\n")}
 `;
+}
+
+/** One pull request line of the section: its state and address, and for an open one its head and failing checks, and what its body declares. PURE. */
+function openedLine({ url, repo, state, head, failing, declared }: OpenedPull): string {
+  const parts = [state === "open" ? "open" : state];
+  if (state === "open" && head !== null) parts.push(`head ${head.slice(0, SHOWN_HEAD)}`);
+  if (state === "open") parts.push(failing.length > 0 ? `failing checks: ${failing.join(", ")}` : "no failing check read");
+  if (declared !== null) parts.push(declared.kind === "partial" ? `Partial: ${declared.remains}` : "completes the ticket");
+  return `- ${url} (${repo}): ${parts.join("; ")}`;
 }

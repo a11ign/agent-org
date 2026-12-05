@@ -84,7 +84,6 @@ test("#749 MUTATION TARGET: without the build call the source moves and dist doe
 });
 
 
-// ---------------------------------------------------------------------------------------------------
 // THE LOCAL `main` BRANCH IS SHARED BY EVERY WORKTREE, AND NOTHING MOVED IT.
 //
 // The primary is detached at `origin/main` deliberately — that is what makes it read-only except
@@ -165,7 +164,6 @@ test("neither argv assertion carries its own copy of the list -- the fact is sta
 });
 
 
-// ---------------------------------------------------------------------------------------------------
 // #1384: A MERGE THAT MOVES THE LOCKFILE MUST INSTALL, OR EVERY WORKTREE'S PUSH FAILS.
 //
 // Every linked worktree resolves the primary's `node_modules`. Measured 2026-09-13: #1380 (`8fe2db08`)
@@ -298,7 +296,7 @@ test("#1384 lockfileMoved through the REAL changed-files helper: the root lockfi
   });
 });
 
-// --- #2781: a dirty primary is a SIGNAL ---------------------------------------------------------------------------------
+// --- #2781: a dirty primary is a SIGNAL
 //
 // `a11ign-work-tick.service` runs `primary:update` as `ExecStartPre=-`, so a failed update is invisible to systemd. On
 // 2026-09-28T12:01Z a tracked edit in the primary began refusing every checkout and the gate ran 22 hours on old code.
@@ -429,12 +427,6 @@ function primaryWithDist({ dist = true } = {}) {
   return root;
 }
 
-/** A `run` that answers `before` to the first `rev-parse HEAD` (the checkout before the move) and `SHA` to everything else. */
-function gitAnswering(before: string) {
-  let heads = 0;
-  return (args: string[]) => (args[0] === "rev-parse" && args[1] === "HEAD" && heads++ === 0 ? `${before}\n` : `${SHA}\n`);
-}
-
 /** One tick of `primary:update` at `root`, returning how many builds it ran and how many it was asked for. */
 function tick(root: string, { before = SHA, failBuild = false } = {}) {
   let builds = 0;
@@ -444,6 +436,12 @@ function tick(root: string, { before = SHA, failBuild = false } = {}) {
   if (failBuild) assert.throws(attempt, /primary moved, but `pnpm run build` failed/);
   else attempt();
   return builds;
+}
+
+/** A `run` that answers `before` to the first `rev-parse HEAD` (the checkout before the move) and `SHA` to everything else. */
+function gitAnswering(before: string) {
+  let heads = 0;
+  return (args: string[]) => (args[0] === "rev-parse" && args[1] === "HEAD" && heads++ === 0 ? `${before}\n` : `${SHA}\n`);
 }
 
 test("#3566 ACCEPTANCE: a second update at the SAME sha does not build again", () => {

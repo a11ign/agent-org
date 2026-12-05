@@ -51,12 +51,6 @@ export function storeRun(resultsDir: string, run: StoredRun): string {
   return path;
 }
 
-/** A ref or a stored file's name, read: a sha or its start, whether it is a dirty run, and the key setting after `@`, or null. Null when it is not that shape. PURE. */
-export function parseRef(ref: string): { sha: string; dirty: boolean; key: string | null } | null {
-  const found = /^([0-9a-f]{4,40})(-dirty)?(?:@([A-Za-z0-9_.]+=(?:on|off)))?$/.exec(ref.replace(/^[0-9A-F]+/i, (sha) => sha.toLowerCase()));
-  return found === null ? null : { sha: found[1], dirty: found[2] !== undefined, key: found[3] ?? null };
-}
-
 /** The stored run `ref` names in `set`'s results. THROWS naming the ref when it is malformed, or matches no stored run or more than one. */
 export function loadRun(resultsDir: string, set: string, ref: string): StoredRun {
   const parsed = parseRef(ref);
@@ -70,4 +64,10 @@ export function loadRun(resultsDir: string, set: string, ref: string): StoredRun
   if (matches.length === 0) throw new Error(`no stored run of ${setNameOf(set)} is ${ref} (stored: ${stored.length === 0 ? "none" : stored.map((file) => file.slice(0, -".json".length)).join(", ")})`);
   if (matches.length > 1) throw new Error(`${ref} names ${matches.length} stored runs of ${setNameOf(set)}: ${matches.join(", ")}; give more of the sha`);
   return JSON.parse(readFileSync(join(folder, matches[0]), "utf8")) as StoredRun;
+}
+
+/** A ref or a stored file's name, read: a sha or its start, whether it is a dirty run, and the key setting after `@`, or null. Null when it is not that shape. PURE. */
+export function parseRef(ref: string): { sha: string; dirty: boolean; key: string | null } | null {
+  const found = /^([0-9a-f]{4,40})(-dirty)?(?:@([A-Za-z0-9_.]+=(?:on|off)))?$/.exec(ref.replace(/^[0-9A-F]+/i, (sha) => sha.toLowerCase()));
+  return found === null ? null : { sha: found[1], dirty: found[2] !== undefined, key: found[3] ?? null };
 }

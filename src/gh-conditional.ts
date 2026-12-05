@@ -99,17 +99,6 @@ export const tickBudget: Budget = budgetOf();
  */
 export const POINTS_PER_GRAPHQL_READ = 1;
 
-/**
- * A read that spends GraphQL: `gh pr|issue list|view` and `gh api graphql` that is a QUERY. A mutation is not a read and is never refused
- * by the cap, because a refused write is a lost write (`pr merge`, `issue edit`, the graphql arm call).
- */
-export function graphqlReadOf(args: string[]): boolean {
-  const [head, verb] = args;
-  const isReadOnly = (head === "pr" || head === "issue") && (verb === "list" || verb === "view");
-  if (isReadOnly) return true;
-  return head === "api" && verb === "graphql" && !args.some((arg) => /^query=\s*mutation\b/.test(arg));
-}
-
 const causeOf = (args: string[]) => args.slice(0, 2).join(" ");
 
 const refusalOf = (args: string[], budget: Budget) => `gate-budget: refused \`gh ${causeOf(args)}\` at ${budget.summary().total}/${budget.summary().cap} points`;
@@ -125,6 +114,17 @@ export function meteredRun(run: (args: string[], repo?: string) => string, budge
     if (graphqlReadOf(args) && !budget.spend(causeOf(args), POINTS_PER_GRAPHQL_READ)) throw new Error(refusalOf(args, budget));
     return run(args, repo);
   };
+}
+
+/**
+ * A read that spends GraphQL: `gh pr|issue list|view` and `gh api graphql` that is a QUERY. A mutation is not a read and is never refused
+ * by the cap, because a refused write is a lost write (`pr merge`, `issue edit`, the graphql arm call).
+ */
+export function graphqlReadOf(args: string[]): boolean {
+  const [head, verb] = args;
+  const isReadOnly = (head === "pr" || head === "issue") && (verb === "list" || verb === "view");
+  if (isReadOnly) return true;
+  return head === "api" && verb === "graphql" && !args.some((arg) => /^query=\s*mutation\b/.test(arg));
 }
 
 /**

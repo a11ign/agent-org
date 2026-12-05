@@ -43,32 +43,23 @@ export const OWNER_FILE = ".a11y-owner";
 export const INTERACTIVE_SESSION = "interactive";
 
 /**
- * What a scratchpad worktree gets from its PATH, supplied for `wt-*` trees that get nothing.
- *
- * A scratchpad tree's path carries the owning session's uuid, which is why the transcript-mtime check
- * works there -- and why it covers none of this population: `/private/tmp/wt-1009` is named for the ROW,
- * not the session, which is exactly why it was reached for.
- *
- * @param {string} worktree @param {string} session @param {{ write?: typeof writeFileSync }} [deps]
+ * `pnpm run worktree:whose [-- <path>]` reads; `pnpm run worktree:stamp [-- <path>]` writes. Both default
+ * to the tree you are standing in.
  */
-export function stampWorktree(worktree: string, session: string, { write = writeFileSync }: { write?: typeof writeFileSync; } = {}) {
-  write(join(worktree, OWNER_FILE), `${session}\n`);
-}
-
-/**
- * The session that stamped `worktree`, or null when nobody did.
- *
- * NULL IS NOT "nobody is using it" -- it is "nobody said". Every tree made before this shipped answers
- * null, and a caller that reads that as "free" has made the same substitution this row is about.
- *
- * @param {string} worktree @param {{ exists?: typeof existsSync, read?: (path: string) => string }} [deps]
- * @returns {string | null}
- */
-export function worktreeOwner(worktree: string, { exists = existsSync, read = (p: string) => readFileSync(p, "utf8") }: { exists?: typeof existsSync; read?: (path: string) => string; } = {}): string | null {
-  const path = join(worktree, OWNER_FILE);
-  if (!exists(path)) return null;
-  const owner = String(read(path)).trim();
-  return owner === "" ? null : owner;
+function main() {
+  // ONE KNOWN FLAG, and the guard still runs for the reason #453 names: a typo'd `--stamp` falls through
+  // to the READ, which prints a perfectly good answer and writes nothing -- the mode most likely to be
+  // mistyped is the one that changes something.
+  refuseUnknownFlags(["--stamp"], { entry: import.meta.url, command: "pnpm run worktree:whose <path>" });
+  const args = process.argv.slice(2);
+  const target = args.find((a) => !a.startsWith("--")) ?? process.cwd();
+  const session = process.env.A11Y_SESSION;
+  if (args.includes("--stamp")) return stamp(target, session);
+  const asking = session ?? "(no A11Y_SESSION set)";
+  process.stdout.write(`${whoseWorktree(target, asking)}\n`);
+  // #2181: OWNERSHIP IS NOT THE WHOLE OF "SAFE TO WORK IN". A tree that is yours can still resolve its
+  // `@a11ign/*` to another checkout, so a suite run in it measures that checkout. Reported, never refused.
+  process.stdout.write(`${resolutionLine(target, worktreeResolution(target))}\n`);
 }
 
 /**
@@ -89,23 +80,19 @@ export function whoseWorktree(worktree: string, asking: string, { owner = worktr
 }
 
 /**
- * `pnpm run worktree:whose [-- <path>]` reads; `pnpm run worktree:stamp [-- <path>]` writes. Both default
- * to the tree you are standing in.
+ * The session that stamped `worktree`, or null when nobody did.
+ *
+ * NULL IS NOT "nobody is using it" -- it is "nobody said". Every tree made before this shipped answers
+ * null, and a caller that reads that as "free" has made the same substitution this row is about.
+ *
+ * @param {string} worktree @param {{ exists?: typeof existsSync, read?: (path: string) => string }} [deps]
+ * @returns {string | null}
  */
-function main() {
-  // ONE KNOWN FLAG, and the guard still runs for the reason #453 names: a typo'd `--stamp` falls through
-  // to the READ, which prints a perfectly good answer and writes nothing -- the mode most likely to be
-  // mistyped is the one that changes something.
-  refuseUnknownFlags(["--stamp"], { entry: import.meta.url, command: "pnpm run worktree:whose <path>" });
-  const args = process.argv.slice(2);
-  const target = args.find((a) => !a.startsWith("--")) ?? process.cwd();
-  const session = process.env.A11Y_SESSION;
-  if (args.includes("--stamp")) return stamp(target, session);
-  const asking = session ?? "(no A11Y_SESSION set)";
-  process.stdout.write(`${whoseWorktree(target, asking)}\n`);
-  // #2181: OWNERSHIP IS NOT THE WHOLE OF "SAFE TO WORK IN". A tree that is yours can still resolve its
-  // `@a11ign/*` to another checkout, so a suite run in it measures that checkout. Reported, never refused.
-  process.stdout.write(`${resolutionLine(target, worktreeResolution(target))}\n`);
+export function worktreeOwner(worktree: string, { exists = existsSync, read = (p: string) => readFileSync(p, "utf8") }: { exists?: typeof existsSync; read?: (path: string) => string; } = {}): string | null {
+  const path = join(worktree, OWNER_FILE);
+  if (!exists(path)) return null;
+  const owner = String(read(path)).trim();
+  return owner === "" ? null : owner;
 }
 
 /**
@@ -132,5 +119,18 @@ function stamp(target: string, session: string | undefined) {
   }
   stampWorktree(target, session);
   process.stdout.write(`${target}: stamped ${session}.\n`);
+}
+
+/**
+ * What a scratchpad worktree gets from its PATH, supplied for `wt-*` trees that get nothing.
+ *
+ * A scratchpad tree's path carries the owning session's uuid, which is why the transcript-mtime check
+ * works there -- and why it covers none of this population: `/private/tmp/wt-1009` is named for the ROW,
+ * not the session, which is exactly why it was reached for.
+ *
+ * @param {string} worktree @param {string} session @param {{ write?: typeof writeFileSync }} [deps]
+ */
+export function stampWorktree(worktree: string, session: string, { write = writeFileSync }: { write?: typeof writeFileSync; } = {}) {
+  write(join(worktree, OWNER_FILE), `${session}\n`);
 }
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

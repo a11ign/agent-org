@@ -18,7 +18,7 @@ import { GITHUB_ROLES, type GithubRole, homeHostConfig, roleIdentity, type HostC
 import { REVIEWER_GH_CONFIG_DIR } from "../../review-trust.ts";
 import { GITHUB_STATUS_URL } from "../github-status-url.ts";
 
-// ---- #3723: GITHUB'S OWN STATUS, READ ONCE A TICK, AND WHAT A RUNNER OUTAGE HOLDS ---------------------------------------------------------------
+// ---- #3723: GITHUB'S OWN STATUS, READ ONCE A TICK, AND WHAT A RUNNER OUTAGE HOLDS
 
 /** Where the gate asks (`../github-status-url.ts`, a leaf the test suite's offline `fetch` shares), and the bound it asks within: 3 s at most, started WITH the tick's first reads, failing open (`ceo`'s exception to #3566's freeze). */
 export { GITHUB_STATUS_URL };
@@ -58,6 +58,38 @@ fetch(url, { signal: AbortSignal.timeout(Number(timeoutMs)) })
 
 export type GithubIncident = { state: "incident", name: string, id: string | null, components: { name: string, status: string }[], wallMs?: number } | { state: "clear", wallMs?: number } | { state: "unknown", why: string, wallMs?: number };
 
+const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/**
+ * START THE ONE STATUS CALL and return the means of collecting it. STARTING costs a process spawn and nothing else, so the tick's first read is not
+ * delayed by it; `settle()` is called once the orders are decided and finds the answer already written. IT NEVER WAITS PAST THE BOUND: with no answer by
+ * `timeoutMs` plus the worker's boot it returns `unknown`, and a worker that could not be started is `unknown` at once. The call's own wall comes back as
+ * `wallMs` (the worker times itself), which `main` prints so the tick's cost can be read per call.
+ */
+export function startGithubStatus({ url = GITHUB_STATUS_URL, timeoutMs = GITHUB_STATUS_TIMEOUT_MS, file = join(REVIEWER_STATE_DIR, GITHUB_STATUS_FILE),
+  spawnWorker = spawn, nowMs = () => Date.now() }: { url?: string; timeoutMs?: number; file?: string; spawnWorker?: typeof spawn; nowMs?: () => number; } = {}): { settle: () => GithubIncident; } {
+  const token = randomUUID();
+  const began = nowMs();
+  try {
+    mkdirSync(dirname(file), { recursive: true });
+    const worker = spawnWorker(process.execPath, ["-e", GITHUB_STATUS_WORKER, url, String(timeoutMs), file, token], { stdio: "ignore" });
+    worker.on("error", () => {}); // an unspawnable worker is the missing file `settle` reads as unknown; the event must not be an uncaught throw
+    worker.unref();
+  } catch (err) {
+    return { settle: () => ({ state: "unknown", why: `the worker could not start (${err instanceof Error ? err.message : String(err)})` }) };
+  }
+  return { settle: () => collectGithubStatus({ file, token, deadline: began + timeoutMs + GITHUB_STATUS_GRACE_MS, nowMs }) };
+}
+
+function collectGithubStatus({ file, token, deadline, nowMs }: { file: string; token: string; deadline: number; nowMs: () => number; }): GithubIncident {
+  for (;;) {
+    const envelope = readJsonOrNull(file);
+    if (envelope?.token === token) return githubIncidentOf(envelope);
+    if (nowMs() >= deadline) return { state: "unknown", why: "no answer within the bound" };
+    sleepMs(GITHUB_STATUS_POLL_MS);
+  }
+}
+
 /**
  * PURE. What the status page's answer says about the three components, as `incident`, `clear` or `unknown`. UNKNOWN IS NEVER A HOLD: a fetch that failed, a
  * non-200, a body that is not JSON, one that names none of the three components, or a component status the gate has not seen all leave the gate exactly as it
@@ -95,51 +127,10 @@ function incidentNamed(summary: any, down: { name: string; status: string; }[]):
   return { name: String(touching?.name ?? `${down[0].name} is ${down[0].status}`), id: touching?.id ? String(touching.id) : null };
 }
 
-const sleepMs = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-
-/**
- * START THE ONE STATUS CALL and return the means of collecting it. STARTING costs a process spawn and nothing else, so the tick's first read is not
- * delayed by it; `settle()` is called once the orders are decided and finds the answer already written. IT NEVER WAITS PAST THE BOUND: with no answer by
- * `timeoutMs` plus the worker's boot it returns `unknown`, and a worker that could not be started is `unknown` at once. The call's own wall comes back as
- * `wallMs` (the worker times itself), which `main` prints so the tick's cost can be read per call.
- */
-export function startGithubStatus({ url = GITHUB_STATUS_URL, timeoutMs = GITHUB_STATUS_TIMEOUT_MS, file = join(REVIEWER_STATE_DIR, GITHUB_STATUS_FILE),
-  spawnWorker = spawn, nowMs = () => Date.now() }: { url?: string; timeoutMs?: number; file?: string; spawnWorker?: typeof spawn; nowMs?: () => number; } = {}): { settle: () => GithubIncident; } {
-  const token = randomUUID();
-  const began = nowMs();
-  try {
-    mkdirSync(dirname(file), { recursive: true });
-    const worker = spawnWorker(process.execPath, ["-e", GITHUB_STATUS_WORKER, url, String(timeoutMs), file, token], { stdio: "ignore" });
-    worker.on("error", () => {}); // an unspawnable worker is the missing file `settle` reads as unknown; the event must not be an uncaught throw
-    worker.unref();
-  } catch (err) {
-    return { settle: () => ({ state: "unknown", why: `the worker could not start (${err instanceof Error ? err.message : String(err)})` }) };
-  }
-  return { settle: () => collectGithubStatus({ file, token, deadline: began + timeoutMs + GITHUB_STATUS_GRACE_MS, nowMs }) };
-}
-
-function collectGithubStatus({ file, token, deadline, nowMs }: { file: string; token: string; deadline: number; nowMs: () => number; }): GithubIncident {
-  for (;;) {
-    const envelope = readJsonOrNull(file);
-    if (envelope?.token === token) return githubIncidentOf(envelope);
-    if (nowMs() >= deadline) return { state: "unknown", why: "no answer within the bound" };
-    sleepMs(GITHUB_STATUS_POLL_MS);
-  }
-}
-
 /** @returns the parsed file, or `null` when it is absent or not yet whole -- the caller asks again until its deadline */
 function readJsonOrNull(path: string): any {
   try {
     return JSON.parse(readFileSync(path, "utf8"));
-  } catch {
-    return null;
-  }
-}
-
-/** @returns what `read` answered, or `null` when GitHub refused or said something that is not JSON: UNCLASSIFIED, which is never held */
-function orNull<T>(read: () => T): T | null {
-  try {
-    return read();
   } catch {
     return null;
   }
@@ -151,6 +142,99 @@ const ACTIONS_JOB_URL = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/actions\/runs\/
 const neverStarted = (job: any) => job !== null && typeof job === "object" && job.steps === 0 && !job.runner_name;
 
 const NOT_FAILING_JOB_CONCLUSIONS = Object.freeze(["success", "skipped", "neutral"]);
+
+/**
+ * The tick's end of it: collect the reading, say it on stderr (its wall is the cost of the call, per tick), hold what a runner outage holds, and return the
+ * signal beside what remains. `required` is the primary's, so only a pull request of the primary's repository is read against it.
+ */
+export function holdForIncidentNow(status: { settle: () => GithubIncident; }, orders: any[], facts: { prs: any[]; required: string[] | null; }) {
+  const incident = status.settle();
+  const wall = incident.wallMs === undefined ? "wall not read" : `${incident.wallMs} ms`;
+  const { orders: runnerKept, held } = holdForGithubIncident(orders, incident, facts);
+  const kept = sharedFailuresNow(runnerKept, facts.prs); // a11ign#5008: a failure SHARED by open PRs is one incident row and no wake each; a merged fix refreshes them
+  if (incident.state === "unknown") process.stderr.write(`github-status: UNKNOWN (${incident.why}; ${wall}) -- nothing is held, the gate reads as it always did.\n`);
+  else if (incident.state === "clear") process.stderr.write(`github-status: operational (call ${wall}).\n`);
+  else process.stderr.write(`GITHUB INCIDENT: ${incident.name} (call ${wall}); holding ${held.length} runner-start order(s)${held.map((h) => ` ${h.subject}`).join("")}.\n`);
+  return { orders: kept, held, suppressions: incidentSuppressions(held, orders), signal: githubIncidentOrder(incident, held) };
+}
+
+/**
+ * `ci-failure-class.ts`'s `sharedFailureTick`, on this tick's open PRs. Never throws. #5098: exported with `run` and `nowMs` so a test reaches it from its real caller (a held order
+ * is released by a row's age and its closing, and neither can be driven without a clock).
+ */
+export function sharedFailuresNow(orders: any[], prs: any[], { run = defaultRun, nowMs }: { run?: typeof defaultRun; nowMs?: number } = {}): any[] {
+  return sharedFailureTick(orders, { prs: redPrsOf(prs), run, nowMs }).orders;
+}
+
+/** The open PRs with a red Actions check, in the shape `ci-failure-class.ts` reads: `ref` is the order's own subject. */
+function redPrsOf(prs: any[]): RedPr[] {
+  return prs.map((pr) => ({
+    ref: `pr-${subjectRef(pr.repoKey, pr.number)}`, repo: pr.repo ?? repoNow(), number: pr.number,
+    checks: newestPerName(pr.statusCheckRollup ?? []).filter((c: any) => ["FAILURE", "TIMED_OUT"].includes(String(c.conclusion).toUpperCase()) && ACTIONS_JOB_URL.test(String(c.detailsUrl ?? "")))
+      .map((c: any) => ({ name: String(c.name), detailsUrl: String(c.detailsUrl), completedAt: c.completedAt })),
+  })).filter((pr) => pr.checks.length > 0);
+}
+
+/**
+ * THE ONE SIGNAL, as an `org-health` order to `ceo` (no new order kind: an existing cause carries it), keyed on the incident so it is raised once and not once per held
+ * row. It NAMES the incident and what is held and why, which is how a hold is never silent. `[]` unless the reading is an incident.
+ */
+export function githubIncidentOrder(incident: GithubIncident, held: { subject: string; session: string; why: string; }[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
+  if (incident?.state !== "incident") return [];
+  const key = incident.id ?? incident.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
+  return [{
+    session: "ceo",
+    cause: "org-health",
+    subject: "github-incident",
+    discriminator: key,
+    prompt: `GITHUB REPORTS AN INCIDENT: "${incident.name}" (${incident.components.map((c) => `${c.name} ${c.status}`).join(", ")}; githubstatus.com). `
+      + `This is the gate's one signal for it, raised once. WHILE IT STANDS the gate withholds the orders whose failure is a runner start -- a job cancelled with no steps and `
+      + `no runner, a check queued past its bound, a merge-queue ejection whose jobs never got a runner -- so owners are not woken to re-run something that failed to START, `
+      + `which also deepens GitHub's queue. A red that RAN and failed a test still goes out. ${held.length === 0 ? "Nothing is held this tick." : `HELD THIS TICK (${held.length}): `
+      + held.map((h) => `${h.subject} (${h.session}: ${h.why})`).join("; ")}. IT CLEARS ITSELF: the first tick after GitHub reports Actions, API Requests and Git `
+      + "Operations operational delivers each held order to its owner, with no label to lift. Nothing is asked of you unless the incident outlasts the day.",
+    causeKey: `ceo/org-health/github-incident/${key}`,
+  }];
+}
+
+/**
+ * HOLD, DO NOT WAKE: while GitHub reports an incident, the `pr-checks-failing` orders -- a red, a hung check, a merge-queue ejection -- whose failure is a RUNNER START
+ * are withheld, and everything else goes out unchanged. NOTHING IS WRITTEN: a held order is simply not printed, so the tick after the incident clears sees the same
+ * PR in the same state and delivers the order whole, through the ledger as any new one. The reading that clears the hold is the next tick's own status read; no call,
+ * label or file stands between. A red that RAN, an order the gate cannot classify, and every other cause are untouched, and so is every order when the reading is not `incident`.
+ *
+ * @param facts `prs` of every repository, to find the pull request an order names
+ */
+export function holdForGithubIncident(orders: any[], incident: GithubIncident, { prs, required = null, run = defaultRun, nowMs = Date.now() }: { prs: any[]; required?: string[] | null; run?: (args: string[]) => string; nowMs?: number; }): { orders: any[]; held: { subject: string; session: string; why: string; }[]; } {
+  if (incident?.state !== "incident") return { orders, held: [] };
+  const byRef = new Map(prs.map((pr) => [`pr-${subjectRef(pr.repoKey, pr.number)}`, pr]));
+  const jobs: Map<string, any> = new Map(); // one read per job per tick, however many orders name it
+  const ejectionRuns = (repo: string) => orNull(() => rows().mergeGroupRunsOf({ repo, withConclusion: false, run }));
+  const jobsOfRun = (repo: string, runId: number) => orNull(() => rows().jobsOfMergeGroupRun({ repo, runId, run }));
+  const job = (url: unknown) => {
+    const found = ACTIONS_JOB_URL.exec(String(url ?? ""));
+    if (found === null) return null; // not an Actions job (a status context, a third party): nothing to read steps from
+    if (!jobs.has(found[0])) jobs.set(found[0], orNull(() => rows().actionsJobOf({ repo: found[1], jobId: found[2], run })));
+    return jobs.get(found[0]);
+  };
+  const held: { subject: string; session: string; why: string; }[] = [];
+  const kept = orders.filter((order) => {
+    const pr = order.cause === "pr-checks-failing" ? byRef.get(order.subject) : undefined;
+    const why = pr === undefined ? null : runnerStartOf(order, pr, { required: pr.repo === undefined ? required : null, nowMs, job, ejectionRuns, jobsOfRun });
+    if (why !== null) held.push({ subject: order.subject, session: order.session, why });
+    return why === null;
+  });
+  return { orders: kept, held };
+}
+
+/** @returns what `read` answered, or `null` when GitHub refused or said something that is not JSON: UNCLASSIFIED, which is never held */
+function orNull<T>(read: () => T): T | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
+}
 
 /**
  * PURE (given `run`). WHY AN ORDER IS A RUNNER-START FAILURE, or `null` for "it is not one, or the gate cannot tell". The three kinds of the row, all filed under
@@ -190,90 +274,6 @@ function ejectionNeverStarted(order: any, pr: any, { ejectionRuns, jobsOfRun }: 
 }
 
 /**
- * HOLD, DO NOT WAKE: while GitHub reports an incident, the `pr-checks-failing` orders -- a red, a hung check, a merge-queue ejection -- whose failure is a RUNNER START
- * are withheld, and everything else goes out unchanged. NOTHING IS WRITTEN: a held order is simply not printed, so the tick after the incident clears sees the same
- * PR in the same state and delivers the order whole, through the ledger as any new one. The reading that clears the hold is the next tick's own status read; no call,
- * label or file stands between. A red that RAN, an order the gate cannot classify, and every other cause are untouched, and so is every order when the reading is not `incident`.
- *
- * @param facts `prs` of every repository, to find the pull request an order names
- */
-export function holdForGithubIncident(orders: any[], incident: GithubIncident, { prs, required = null, run = defaultRun, nowMs = Date.now() }: { prs: any[]; required?: string[] | null; run?: (args: string[]) => string; nowMs?: number; }): { orders: any[]; held: { subject: string; session: string; why: string; }[]; } {
-  if (incident?.state !== "incident") return { orders, held: [] };
-  const byRef = new Map(prs.map((pr) => [`pr-${subjectRef(pr.repoKey, pr.number)}`, pr]));
-  const jobs: Map<string, any> = new Map(); // one read per job per tick, however many orders name it
-  const ejectionRuns = (repo: string) => orNull(() => rows().mergeGroupRunsOf({ repo, withConclusion: false, run }));
-  const jobsOfRun = (repo: string, runId: number) => orNull(() => rows().jobsOfMergeGroupRun({ repo, runId, run }));
-  const job = (url: unknown) => {
-    const found = ACTIONS_JOB_URL.exec(String(url ?? ""));
-    if (found === null) return null; // not an Actions job (a status context, a third party): nothing to read steps from
-    if (!jobs.has(found[0])) jobs.set(found[0], orNull(() => rows().actionsJobOf({ repo: found[1], jobId: found[2], run })));
-    return jobs.get(found[0]);
-  };
-  const held: { subject: string; session: string; why: string; }[] = [];
-  const kept = orders.filter((order) => {
-    const pr = order.cause === "pr-checks-failing" ? byRef.get(order.subject) : undefined;
-    const why = pr === undefined ? null : runnerStartOf(order, pr, { required: pr.repo === undefined ? required : null, nowMs, job, ejectionRuns, jobsOfRun });
-    if (why !== null) held.push({ subject: order.subject, session: order.session, why });
-    return why === null;
-  });
-  return { orders: kept, held };
-}
-
-/**
- * THE ONE SIGNAL, as an `org-health` order to `ceo` (no new order kind: an existing cause carries it), keyed on the incident so it is raised once and not once per held
- * row. It NAMES the incident and what is held and why, which is how a hold is never silent. `[]` unless the reading is an incident.
- */
-export function githubIncidentOrder(incident: GithubIncident, held: { subject: string; session: string; why: string; }[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
-  if (incident?.state !== "incident") return [];
-  const key = incident.id ?? incident.name.toLowerCase().replace(/[^a-z0-9]+/g, "-");
-  return [{
-    session: "ceo",
-    cause: "org-health",
-    subject: "github-incident",
-    discriminator: key,
-    prompt: `GITHUB REPORTS AN INCIDENT: "${incident.name}" (${incident.components.map((c) => `${c.name} ${c.status}`).join(", ")}; githubstatus.com). `
-      + `This is the gate's one signal for it, raised once. WHILE IT STANDS the gate withholds the orders whose failure is a runner start -- a job cancelled with no steps and `
-      + `no runner, a check queued past its bound, a merge-queue ejection whose jobs never got a runner -- so owners are not woken to re-run something that failed to START, `
-      + `which also deepens GitHub's queue. A red that RAN and failed a test still goes out. ${held.length === 0 ? "Nothing is held this tick." : `HELD THIS TICK (${held.length}): `
-      + held.map((h) => `${h.subject} (${h.session}: ${h.why})`).join("; ")}. IT CLEARS ITSELF: the first tick after GitHub reports Actions, API Requests and Git `
-      + "Operations operational delivers each held order to its owner, with no label to lift. Nothing is asked of you unless the incident outlasts the day.",
-    causeKey: `ceo/org-health/github-incident/${key}`,
-  }];
-}
-
-/** The open PRs with a red Actions check, in the shape `ci-failure-class.ts` reads: `ref` is the order's own subject. */
-function redPrsOf(prs: any[]): RedPr[] {
-  return prs.map((pr) => ({
-    ref: `pr-${subjectRef(pr.repoKey, pr.number)}`, repo: pr.repo ?? repoNow(), number: pr.number,
-    checks: newestPerName(pr.statusCheckRollup ?? []).filter((c: any) => ["FAILURE", "TIMED_OUT"].includes(String(c.conclusion).toUpperCase()) && ACTIONS_JOB_URL.test(String(c.detailsUrl ?? "")))
-      .map((c: any) => ({ name: String(c.name), detailsUrl: String(c.detailsUrl), completedAt: c.completedAt })),
-  })).filter((pr) => pr.checks.length > 0);
-}
-
-/**
- * `ci-failure-class.ts`'s `sharedFailureTick`, on this tick's open PRs. Never throws. #5098: exported with `run` and `nowMs` so a test reaches it from its real caller (a held order
- * is released by a row's age and its closing, and neither can be driven without a clock).
- */
-export function sharedFailuresNow(orders: any[], prs: any[], { run = defaultRun, nowMs }: { run?: typeof defaultRun; nowMs?: number } = {}): any[] {
-  return sharedFailureTick(orders, { prs: redPrsOf(prs), run, nowMs }).orders;
-}
-
-/**
- * The tick's end of it: collect the reading, say it on stderr (its wall is the cost of the call, per tick), hold what a runner outage holds, and return the
- * signal beside what remains. `required` is the primary's, so only a pull request of the primary's repository is read against it.
- */
-export function holdForIncidentNow(status: { settle: () => GithubIncident; }, orders: any[], facts: { prs: any[]; required: string[] | null; }) {
-  const incident = status.settle();
-  const wall = incident.wallMs === undefined ? "wall not read" : `${incident.wallMs} ms`;
-  const { orders: runnerKept, held } = holdForGithubIncident(orders, incident, facts);
-  const kept = sharedFailuresNow(runnerKept, facts.prs); // a11ign#5008: a failure SHARED by open PRs is one incident row and no wake each; a merged fix refreshes them
-  if (incident.state === "unknown") process.stderr.write(`github-status: UNKNOWN (${incident.why}; ${wall}) -- nothing is held, the gate reads as it always did.\n`);
-  else if (incident.state === "clear") process.stderr.write(`github-status: operational (call ${wall}).\n`);
-  else process.stderr.write(`GITHUB INCIDENT: ${incident.name} (call ${wall}); holding ${held.length} runner-start order(s)${held.map((h) => ` ${h.subject}`).join("")}.\n`);
-  return { orders: kept, held, suppressions: incidentSuppressions(held, orders), signal: githubIncidentOrder(incident, held) };
-}
-
-/**
  * a11ign#5100: THE RUNNER-OUTAGE HOLD, AS THE SUPPRESSION IT IS. `holdForGithubIncident` keeps a red PR's order from its owner while GitHub reports an incident and the failure is a runner that never started;
  * the canary's expiry hands that order back after `suppressionMinutes` (15), because an outage that outlasts the hold must not leave a PR unowned. No row can be "working" a GitHub incident, so none excuses it.
  */
@@ -282,15 +282,6 @@ export function incidentSuppressions(held: { subject: string; session: string; w
     const order = orders.find((candidate) => candidate.session === entry.session && candidate.subject === entry.subject && candidate.cause === "pr-checks-failing") ?? null;
     return { key: String(order?.causeKey ?? `${entry.session}/${entry.subject}`), kind: "hold", holder: entry.session, reason: `GitHub reports an incident and the failure is a runner that never started (${entry.why})`, order, claimedRow: null };
   });
-}
-
-/** The deferred wakes the waker left in `wake-deferred` (`<causeKey>\t<first deferred, ms>` a line); `null` is a file that is not there, which is not "none deferred". */
-export function deferredWakeCount(dir: string, read: (path: string) => string = (path) => readFileSync(path, "utf8")): number | null {
-  try {
-    return read(`${dir}/wake-deferred`).split("\n").filter((line) => line.trim() !== "").length;
-  } catch {
-    return null; // not written yet (or unreadable): the sample records the signal as unread, never as zero
-  }
 }
 
 /**
@@ -339,4 +330,13 @@ export function machineryCanaryNow({ unread, unarmed, releaseRuns, suppressions,
   const fileIncident = (title: string, body: string) => rows().fileLabelledRow({ title, label: "incident", body, run });
   return machineryCanaryTick({ now, dir, options, suppressed: suppressions, io: io ?? realCanaryIo({ fileIncident }),
     facts: { claimRefusals: readClaimRefusals(), unread, deferredWakes: deferredWakeCount(dir), unarmed: numbers, releaseRuns, ownerless: ownerless ?? null, authorFallbacks: authorFallbacks ?? null, ejectedNetwork: ejectedNetwork ?? null, verdictUndelivered, conflictingIdle, sessionPrOutside, boardTruthOffers } }); // agent-org#1648: a red chairman pull request no order reaches; agent-org#1666: the account's authoring calls
+}
+
+/** The deferred wakes the waker left in `wake-deferred` (`<causeKey>\t<first deferred, ms>` a line); `null` is a file that is not there, which is not "none deferred". */
+export function deferredWakeCount(dir: string, read: (path: string) => string = (path) => readFileSync(path, "utf8")): number | null {
+  try {
+    return read(`${dir}/wake-deferred`).split("\n").filter((line) => line.trim() !== "").length;
+  } catch {
+    return null; // not written yet (or unreadable): the sample records the signal as unread, never as zero
+  }
 }

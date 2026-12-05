@@ -41,12 +41,6 @@ export type ConsumerFileReader = (repo: string, path: string) => string | null;
 
 const NAMED_ROW = /(?:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#\d+/;
 
-/** The row the pull request's `Closes: none -- <reason>` names as the consumer's switch row, or `null`. A row in prose elsewhere in the body is not read. */
-function switchRowOf(body: string | null | undefined): string | null {
-  const line = (body ?? "").split(/\r?\n/).find((text) => /^\s*Closes:\s*none\b/i.test(text));
-  return line === undefined ? null : NAMED_ROW.exec(line)?.[0] ?? null;
-}
-
 /**
  * Every declared option of every merged pull request, read once per distinct consumer file.
  * INCIDENT: past `INERT_OPTION_MINUTES` of `mergedAt` (exactly at it is not), the key absent or holding another value, and the ref not in `recorded`. The ref is
@@ -99,6 +93,12 @@ export function inertOptionIncidents({ mergedPrs, readConsumerFile, now, recorde
     }
   }
   return result;
+}
+
+/** The row the pull request's `Closes: none -- <reason>` names as the consumer's switch row, or `null`. A row in prose elsewhere in the body is not read. */
+function switchRowOf(body: string | null | undefined): string | null {
+  const line = (body ?? "").split(/\r?\n/).find((text) => /^\s*Closes:\s*none\b/i.test(text));
+  return line === undefined ? null : NAMED_ROW.exec(line)?.[0] ?? null;
 }
 
 /** The ledger events: one per incident. `recordFailures` skips a (kind, ref) already logged, so the ref is what makes one episode one line. */

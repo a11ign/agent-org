@@ -46,12 +46,6 @@ export function parkCheck(file: ChecksFile, id: string, capability: string, why:
   return { checks: { ...file.checks, [id]: parked } };
 }
 
-/** Whether an open check is parked on a capability that no runner has and no ticket is filed for. */
-function needsATicket(check: CheckRecord, runners: readonly CheckRunner[]): boolean {
-  const needs = check.needs;
-  return check.state === "open" && needs !== undefined && needs.request === undefined && runnerWith(needs.capability, runners) === null;
-}
-
 /** The open checks parked on a capability no runner has, and no ticket is filed for, by capability, oldest first: the board files one ticket for each. PURE. */
 export function missingCapabilities(file: ChecksFile, runners: readonly CheckRunner[] = CHECK_RUNNERS): Map<string, CheckRecord[]> {
   const missing = new Map<string, CheckRecord[]>();
@@ -60,6 +54,12 @@ export function missingCapabilities(file: ChecksFile, runners: readonly CheckRun
     if (capability !== undefined && needsATicket(check, runners)) missing.set(capability, [...(missing.get(capability) ?? []), check]);
   }
   return missing;
+}
+
+/** Whether an open check is parked on a capability that no runner has and no ticket is filed for. */
+function needsATicket(check: CheckRecord, runners: readonly CheckRunner[]): boolean {
+  const needs = check.needs;
+  return check.state === "open" && needs !== undefined && needs.request === undefined && runnerWith(needs.capability, runners) === null;
 }
 
 /** The file with `request` (the writer run that was queued, or null for none) recorded on every open check parked on `capability`. PURE. */

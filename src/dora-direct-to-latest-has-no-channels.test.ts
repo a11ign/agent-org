@@ -40,6 +40,8 @@ const packageOf = (repository: Any): string => repository.release.package;
 const release = (id: string) => ({ id, publishedAt: "2026-10-06T00:00:00Z", commit: null, deprecated: false });
 
 type Options = { distTags?: unknown; promotions?: unknown; calls?: string[]; releases?: unknown[] };
+const fromRegistry = (repository: Any) => DIST_TAGS[packageOf(repository)];
+const measure = (repository: Any, options: Options) => measureRepository(repository, readersOf(options), NOW) as Any;
 function readersOf(options: Options) {
   return {
     releases: (repository: Any) => options.releases ?? [release(DIST_TAGS[packageOf(repository)]?.latest ?? "1.0.0")],
@@ -57,8 +59,6 @@ function readersOf(options: Options) {
     } }),
   } as Any;
 }
-const fromRegistry = (repository: Any) => DIST_TAGS[packageOf(repository)];
-const measure = (repository: Any, options: Options) => measureRepository(repository, readersOf(options), NOW) as Any;
 const WIDGETS = { repo: "acme/widgets", release: { kind: "npm", package: "widgets" }, releasablePaths: ["src/"] };
 
 /** #1650: these subtests read the npm population from the project's `dora` declaration (docs/project-tree-dependency.md, row 1650). The fixture declares `dora: []`, so there is no package to read, and a11ign's declaration carries the five npm repositories. */

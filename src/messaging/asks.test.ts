@@ -41,21 +41,6 @@ const BRIEF_LINES = [
   "Not the chairman's Claude session because: the switch is a button on a box in his house",
 ].join("\n");
 
-/** A labelled row, as the request source reads it, whose newest comment is a complete brief. */
-function labelled(number: number) {
-  const body = `**ceo — BRIEF for the chairman: decide row ${number}.**\n${BRIEF_LINES}`;
-  return {
-    number, title: `Row ${number} needs a decision`, url: `https://github.com/${REPO}/issues/${number}`,
-    comments: [{ body, createdAt: "2026-10-09T18:00:00Z", authorAssociation: "MEMBER" }],
-  };
-}
-
-/** A request whose row lost the label: what the core reads as the ask resolved. */
-function cleared(key: string, at: number) {
-  const { repo, number } = parseRequestKey(key) ?? { repo: REPO, number: 0 };
-  return { key, kind: "request", severity: "info", firstSeenAt: at, text: `${repo}#${number} no longer needs you`, links: [`https://github.com/${repo}/issues/${number}`], resolved: true };
-}
-
 /**
  * A world: a clock, a ledger file, a provider and a `tick(numbers)` that does what the watcher does for requests, so "removing the label" is
  * the row's number leaving the list and nothing else. `restart()` is a new process over the same ledger; `capabilities` may be changed between.
@@ -85,6 +70,21 @@ function world({ capabilities = {}, config }: { capabilities?: Record<string, un
     /** Events the source does not produce (a row-less request, a kind a test declares an ask): straight to the core. */
     tickEvents: (/** @type {unknown[]} */ events: unknown[]) => messenger.tick(events),
     asks: () => foldAsks(readLedgerLines(path), audienceOf),
+  };
+}
+
+/** A request whose row lost the label: what the core reads as the ask resolved. */
+function cleared(key: string, at: number) {
+  const { repo, number } = parseRequestKey(key) ?? { repo: REPO, number: 0 };
+  return { key, kind: "request", severity: "info", firstSeenAt: at, text: `${repo}#${number} no longer needs you`, links: [`https://github.com/${repo}/issues/${number}`], resolved: true };
+}
+
+/** A labelled row, as the request source reads it, whose newest comment is a complete brief. */
+function labelled(number: number) {
+  const body = `**ceo — BRIEF for the chairman: decide row ${number}.**\n${BRIEF_LINES}`;
+  return {
+    number, title: `Row ${number} needs a decision`, url: `https://github.com/${REPO}/issues/${number}`,
+    comments: [{ body, createdAt: "2026-10-09T18:00:00Z", authorAssociation: "MEMBER" }],
   };
 }
 

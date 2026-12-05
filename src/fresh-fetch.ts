@@ -27,50 +27,6 @@ const timedOut = (ms: number): Error => Object.assign(new Error(`no answer withi
 /** `fetch`'s own failure, as undici raises it: `TypeError("fetch failed")`, the reason in its cause, so the board's log says why (`fetch failed (ECONNRESET)`). */
 const failed = (cause: unknown): TypeError => Object.assign(new TypeError("fetch failed"), { cause });
 
-/** The headers of a call as the node client takes them, with `Connection: close` set last so no caller's header can ask for the connection to stay. */
-function headersOf(init: RequestInit | undefined): Record<string, string> {
-  const own: Record<string, string> = {};
-  new Headers(init?.headers).forEach((value, name) => { own[name] = value; });
-  return { ...own, connection: "close" };
-}
-
-/** The body of a call as bytes, or undefined for none. A string, bytes and nothing else are sent: the Linear client sends no other. */
-function bodyOf(init: RequestInit | undefined): Buffer | undefined {
-  const body = init?.body;
-  if (body === undefined || body === null) return undefined;
-  if (typeof body === "string") return Buffer.from(body);
-  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  throw new TypeError("freshFetch sends a string or bytes as a body");
-}
-
-/** One request on a connection of its own, answered whole. Rejects with `fetch failed` and the cause, or with the signal's reason. */
-function once(url: URL, init: RequestInit | undefined, timeoutMs: number): Promise<{ response: IncomingMessage; body: Buffer }> {
-  const bytes = bodyOf(init);
-  const send = url.protocol === "http:" ? httpRequest : httpsRequest;
-  return new Promise((resolve, reject) => {
-    const signal = init?.signal ?? undefined;
-    if (signal?.aborted) return reject(signal.reason);
-    const call = send(url, { method: init?.method ?? "GET", headers: { ...headersOf(init), ...(bytes === undefined ? {} : { "content-length": String(bytes.length) }) }, agent: false });
-    // Declared before they are used by each other: `stop` ends the call and lets go of the timer and the listener, as a call that ended by itself does.
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const onAbort = (): void => stop(signal?.reason);
-    const done = (): void => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); };
-    const stop = (error: unknown): void => { done(); call.destroy(); reject(error); };
-    signal?.addEventListener("abort", onAbort, { once: true });
-    // The deadline covers the whole call: a socket that accepted the request and then went silent is no more use than one that refused it.
-    timer = setTimeout(() => stop(failed(timedOut(timeoutMs))), timeoutMs);
-    call.on("error", (error) => { done(); reject(failed(error)); });
-    call.on("response", (response) => {
-      const chunks: Buffer[] = [];
-      response.on("data", (chunk: Buffer) => chunks.push(chunk));
-      response.on("end", () => { done(); resolve({ response, body: Buffer.concat(chunks) }); });
-      response.on("error", (error) => { done(); reject(failed(error)); });
-      response.on("aborted", () => { done(); reject(failed(Object.assign(new Error("the connection closed before the answer ended"), { code: "UND_ERR_SOCKET" }))); });
-    });
-    call.end(bytes);
-  });
-}
-
 /** Whether `next` is a different origin than `from`: a call redirected there no longer carries the `Authorization` it was made with. */
 const crossOrigin = (from: URL, next: URL): boolean => from.origin !== next.origin;
 
@@ -101,6 +57,50 @@ export function freshFetchWith(timeoutMs: number = FRESH_FETCH_TIMEOUT_MS): Fetc
       return new Response(NO_BODY.has(status) ? null : new Uint8Array(body), { status, statusText: response.statusMessage ?? "", headers });
     }
   };
+}
+
+/** One request on a connection of its own, answered whole. Rejects with `fetch failed` and the cause, or with the signal's reason. */
+function once(url: URL, init: RequestInit | undefined, timeoutMs: number): Promise<{ response: IncomingMessage; body: Buffer }> {
+  const bytes = bodyOf(init);
+  const send = url.protocol === "http:" ? httpRequest : httpsRequest;
+  return new Promise((resolve, reject) => {
+    const signal = init?.signal ?? undefined;
+    if (signal?.aborted) return reject(signal.reason);
+    const call = send(url, { method: init?.method ?? "GET", headers: { ...headersOf(init), ...(bytes === undefined ? {} : { "content-length": String(bytes.length) }) }, agent: false });
+    // Declared before they are used by each other: `stop` ends the call and lets go of the timer and the listener, as a call that ended by itself does.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const onAbort = (): void => stop(signal?.reason);
+    const done = (): void => { clearTimeout(timer); signal?.removeEventListener("abort", onAbort); };
+    const stop = (error: unknown): void => { done(); call.destroy(); reject(error); };
+    signal?.addEventListener("abort", onAbort, { once: true });
+    // The deadline covers the whole call: a socket that accepted the request and then went silent is no more use than one that refused it.
+    timer = setTimeout(() => stop(failed(timedOut(timeoutMs))), timeoutMs);
+    call.on("error", (error) => { done(); reject(failed(error)); });
+    call.on("response", (response) => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => { done(); resolve({ response, body: Buffer.concat(chunks) }); });
+      response.on("error", (error) => { done(); reject(failed(error)); });
+      response.on("aborted", () => { done(); reject(failed(Object.assign(new Error("the connection closed before the answer ended"), { code: "UND_ERR_SOCKET" }))); });
+    });
+    call.end(bytes);
+  });
+}
+
+/** The headers of a call as the node client takes them, with `Connection: close` set last so no caller's header can ask for the connection to stay. */
+function headersOf(init: RequestInit | undefined): Record<string, string> {
+  const own: Record<string, string> = {};
+  new Headers(init?.headers).forEach((value, name) => { own[name] = value; });
+  return { ...own, connection: "close" };
+}
+
+/** The body of a call as bytes, or undefined for none. A string, bytes and nothing else are sent: the Linear client sends no other. */
+function bodyOf(init: RequestInit | undefined): Buffer | undefined {
+  const body = init?.body;
+  if (body === undefined || body === null) return undefined;
+  if (typeof body === "string") return Buffer.from(body);
+  if (body instanceof Uint8Array) return Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  throw new TypeError("freshFetch sends a string or bytes as a body");
 }
 
 /** The `fetch` the board gives the tracker: a connection per call, and ten seconds for each. */

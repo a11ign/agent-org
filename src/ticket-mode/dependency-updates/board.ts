@@ -32,28 +32,8 @@ export type BoardDependencies = Readonly<{
   moreRequests?: NonNullable<DependencySweepDeps["requests"]>;
 }>;
 
-/** The key the clone of `repository` is listed under, or undefined when the reviewer gate is not loaded: the form then names the repository's own name, as it did before the gate was asked (A11-360). */
-function gateCloneKeyOf(clones: Readonly<Record<string, string>>, repository: string, remote: OriginReader): string | undefined {
-  try {
-    return cloneKeyForRepository(clones, repository, remote);
-  } catch (err) {
-    void err; // a host that cannot load the gate is told so by the sweep's own read of the repositories
-    return undefined;
-  }
-}
-
 /** The defect requests the watchdog's record at `path` calls for. A record that cannot be read asks for none, and the board says so (once for each reason): unknown history is not "no restarts" (A11-363). */
 const saidUnreadable = new Set<string>();
-export function defectRequestsOf(path: string, now: number): ReturnType<typeof defectRequests> {
-  try {
-    return defectRequests(readRecord(path), now);
-  } catch (err) {
-    const why = String((err as Error)?.message ?? err).split("\n")[0] ?? "it cannot be read";
-    if (!saidUnreadable.has(why)) process.stderr.write(`ticket:serve: the watchdog's record cannot be read (${why}), so no defect ticket is asked for from it until it can\n`);
-    saidUnreadable.add(why);
-    return [];
-  }
-}
 
 /** The sweep over the board's own collaborators. Its writer is `tickets.writer` on the model and effort the Settings page chose for it, and a ticket it queues runs on the saved choice. */
 export function boardDependencySweep(board: BoardDependencies): () => Promise<void> {
@@ -74,4 +54,25 @@ export function boardDependencySweep(board: BoardDependencies): () => Promise<vo
     remote = await warmOrigins(settings.clones);
     return sweep();
   };
+}
+
+export function defectRequestsOf(path: string, now: number): ReturnType<typeof defectRequests> {
+  try {
+    return defectRequests(readRecord(path), now);
+  } catch (err) {
+    const why = String((err as Error)?.message ?? err).split("\n")[0] ?? "it cannot be read";
+    if (!saidUnreadable.has(why)) process.stderr.write(`ticket:serve: the watchdog's record cannot be read (${why}), so no defect ticket is asked for from it until it can\n`);
+    saidUnreadable.add(why);
+    return [];
+  }
+}
+
+/** The key the clone of `repository` is listed under, or undefined when the reviewer gate is not loaded: the form then names the repository's own name, as it did before the gate was asked (A11-360). */
+function gateCloneKeyOf(clones: Readonly<Record<string, string>>, repository: string, remote: OriginReader): string | undefined {
+  try {
+    return cloneKeyForRepository(clones, repository, remote);
+  } catch (err) {
+    void err; // a host that cannot load the gate is told so by the sweep's own read of the repositories
+    return undefined;
+  }
 }

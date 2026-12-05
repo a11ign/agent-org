@@ -22,23 +22,6 @@ export type ReadResult = {
 const CHECK_EVENTS = ["check_suite", "check_run", "workflow_run"];
 const NEWLINE = 0x0a;
 
-/** The cursor, or 0 when there is none. A cursor that is not a whole number is a damaged file, and reading again from the start is harmless, so it is 0 and said. */
-function readCursor(cursorPath: string): number {
-  if (!existsSync(cursorPath)) return 0;
-  const text = readFileSync(cursorPath, "utf8").trim();
-  if (/^\d+$/.test(text)) return Number(text);
-  process.stderr.write(`event-queue: cursor ${cursorPath} holds ${JSON.stringify(text)}, not a byte offset; reading from the start\n`);
-  return 0;
-}
-
-function parseEvent(text: string): QueueLine | null {
-  let value: any;
-  try { value = JSON.parse(text); } catch { return null; }
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-  if (typeof value.deliveryId !== "string" || typeof value.event !== "string") return null;
-  return value as QueueLine;
-}
-
 /** The queue lines after the cursor. A last line with no newline is the receiver mid-append: not read, not counted, left for the next call. */
 export function readNewEvents({ queuePath, cursorPath }: { queuePath: string; cursorPath: string; }): ReadResult {
   const cursor = readCursor(cursorPath);
@@ -71,26 +54,29 @@ export function readNewEvents({ queuePath, cursorPath }: { queuePath: string; cu
   return { events, unreadable, through };
 }
 
+function parseEvent(text: string): QueueLine | null {
+  let value: any;
+  try { value = JSON.parse(text); } catch { return null; }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  if (typeof value.deliveryId !== "string" || typeof value.event !== "string") return null;
+  return value as QueueLine;
+}
+
+/** The cursor, or 0 when there is none. A cursor that is not a whole number is a damaged file, and reading again from the start is harmless, so it is 0 and said. */
+function readCursor(cursorPath: string): number {
+  if (!existsSync(cursorPath)) return 0;
+  const text = readFileSync(cursorPath, "utf8").trim();
+  if (/^\d+$/.test(text)) return Number(text);
+  process.stderr.write(`event-queue: cursor ${cursorPath} holds ${JSON.stringify(text)}, not a byte offset; reading from the start\n`);
+  return 0;
+}
+
 /** Moves the cursor to `through`, atomically (temp file, then rename). The only thing that moves it. */
 export function ackThrough({ cursorPath, through }: { cursorPath: string; through: number; }): void {
   if (!Number.isInteger(through) || through < 0) throw new Error(`event-queue: cannot ack through ${through}: not a byte offset`);
   const temporary = `${cursorPath}.tmp`;
   writeFileSync(temporary, `${through}\n`);
   renameSync(temporary, cursorPath);
-}
-
-/** What one event names, or null where it names nothing the gate can read (no repository, or no number and no commit). */
-function scopeOf(event: QueueLine): Scope | null {
-  const { repo, number, sha } = event;
-  if (typeof repo !== "string" || repo === "") return null;
-  if (event.event === "merge_group") return typeof sha === "string" && sha !== "" ? { repo, kind: "merge-group", sha } : null;
-  if (event.event === "issues" || event.event === "issue_comment") return Number.isInteger(number) ? { repo, kind: "issue", number: number as number } : null;
-  if (event.event === "pull_request" || event.event === "pull_request_review" || CHECK_EVENTS.includes(event.event)) {
-    // A check or workflow event with a pull request number is that pull request; with none it is the commit.
-    if (Number.isInteger(number)) return { repo, kind: "pr", number: number as number };
-    return typeof sha === "string" && sha !== "" ? { repo, kind: "sha", sha } : null;
-  }
-  return null;
 }
 
 /** The distinct things the events name, in first-seen order: two events for one pull request are one scope. */
@@ -106,6 +92,20 @@ export function scopesOf(events: QueueLine[]): Scope[] {
     scopes.push(scope);
   }
   return scopes;
+}
+
+/** What one event names, or null where it names nothing the gate can read (no repository, or no number and no commit). */
+function scopeOf(event: QueueLine): Scope | null {
+  const { repo, number, sha } = event;
+  if (typeof repo !== "string" || repo === "") return null;
+  if (event.event === "merge_group") return typeof sha === "string" && sha !== "" ? { repo, kind: "merge-group", sha } : null;
+  if (event.event === "issues" || event.event === "issue_comment") return Number.isInteger(number) ? { repo, kind: "issue", number: number as number } : null;
+  if (event.event === "pull_request" || event.event === "pull_request_review" || CHECK_EVENTS.includes(event.event)) {
+    // A check or workflow event with a pull request number is that pull request; with none it is the commit.
+    if (Number.isInteger(number)) return { repo, kind: "pr", number: number as number };
+    return typeof sha === "string" && sha !== "" ? { repo, kind: "sha", sha } : null;
+  }
+  return null;
 }
 
 /** The repositories with at least one event, each once, in first-seen order. */

@@ -343,7 +343,7 @@ test("agent-org#1353: with no facts given, a host that declares webhook applies 
   });
 });
 
-// ---- agent-org#1414: A LANE SKIPPED BY PACING IS NOT "COULD NOT BE READ" ----------------------------------------------------------------------
+// ---- agent-org#1414: A LANE SKIPPED BY PACING IS NOT "COULD NOT BE READ"
 
 /** What `exitPartial` wrote and the code it exited with, with `process.exit` and stderr stood in for. */
 function partialSaid(split: { refused: string[]; paced: string[]; }, delivered = 2) {

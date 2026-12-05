@@ -101,11 +101,6 @@ export class ConformanceError extends Error {
   }
 }
 
-/** @param {boolean} condition @param {string} message */
-function expect({ condition }: { condition: boolean; }, message: string) {
-  if (!condition) throw new Error(message);
-}
-
 /** @param {() => Promise<unknown>} action @returns {Promise<boolean>} whether it rejected */
 async function rejects(action: () => Promise<unknown>): Promise<boolean> {
   try {
@@ -122,6 +117,11 @@ async function sendOk(provider: any, message: Record<string, unknown>): Promise<
   expect({ condition: result !== null && typeof result === "object" }, "send returned no result object");
   expect({ condition: typeof result.messageRef === "string" && result.messageRef !== "" }, "send returned no messageRef");
   return result;
+}
+
+/** @param {boolean} condition @param {string} message */
+function expect({ condition }: { condition: boolean; }, message: string) {
+  if (!condition) throw new Error(message);
 }
 
 /** @type {Record<string, (provider: any) => Promise<void> | void>} */
@@ -275,17 +275,6 @@ async function checkPoll(provider: any) {
   if ("value" in outcome) expect({ condition: Array.isArray(outcome.value?.updates) }, "poll must resolve { updates: [...], cursor }");
 }
 
-/** @param {string} check @param {() => unknown} run @param {{check: string, message: string}[]} failures @returns {Promise<boolean>} */
-async function attempt(check: string, run: () => unknown, failures: { check: string; message: string; }[]): Promise<boolean> {
-  try {
-    await run();
-    return true;
-  } catch (error) {
-    failures.push({ check, message: error instanceof Error ? error.message : String(error) });
-    return false;
-  }
-}
-
 /**
  * Runs every check, so one run reports EVERY way a provider is wrong rather than the first.
  *
@@ -312,4 +301,15 @@ export async function runProviderConformance(provider: any): Promise<{ passed: s
   }
   if (failures.length > 0) throw new ConformanceError(failures, passed, skipped);
   return { passed, skipped };
+}
+
+/** @param {string} check @param {() => unknown} run @param {{check: string, message: string}[]} failures @returns {Promise<boolean>} */
+async function attempt(check: string, run: () => unknown, failures: { check: string; message: string; }[]): Promise<boolean> {
+  try {
+    await run();
+    return true;
+  } catch (error) {
+    failures.push({ check, message: error instanceof Error ? error.message : String(error) });
+    return false;
+  }
 }

@@ -54,11 +54,6 @@ const freshDirectory = (): string => {
   return path;
 };
 
-/** @param {number} id @param {Record<string, any>} [more] a message from the chairman in their own private chat */
-function update(id: number, more: Record<string, any> = {}) {
-  return { update_id: id, message: { message_id: id, from: { id: CHAIRMAN.userId }, chat: { id: CHAIRMAN.chatId, type: "private" }, text: `hello ${id}`, ...more } };
-}
-
 /** @param {number} id @param {{ from?: number, queryId?: string }} [who] a button press under one of the bot's messages */
 function press(id: number, { from = CHAIRMAN.userId, queryId = `q${id}` }: { from?: number; queryId?: string; } = {}) {
   return { update_id: id, callback_query: { id: queryId, from: { id: from }, data: "ans:A", message: { message_id: 5, chat: { id: CHAIRMAN.chatId, type: "private" } } } };
@@ -69,6 +64,15 @@ function press(id: number, { from = CHAIRMAN.userId, queryId = `q${id}` }: { fro
 
 /** @param {number} status @param {Record<string, any>} body */
 const reply = (status: number, body: Record<string, any>) => ({ ok: status >= 200 && status < 300, status, json: async () => body, headers: { get: () => null } });
+
+/** A fresh directory, a fake Telegram holding the update `id`, and a listener that has run once over them: the run before a restart. */
+async function firstRun(id: number) {
+  const telegram = fakeTelegram({ updates: [update(id)] });
+  const directory = freshDirectory();
+  const before = listener({ directory, telegram });
+  await before.run();
+  return { telegram, directory, before };
+}
 
 /**
  * Telegram as far as the listener can tell. `pending` is redelivered by every `getUpdates` until a later one's `offset` is past it.
@@ -138,13 +142,9 @@ function listener({ directory, telegram }: { directory: string; telegram: Return
   };
 }
 
-/** A fresh directory, a fake Telegram holding the update `id`, and a listener that has run once over them: the run before a restart. */
-async function firstRun(id: number) {
-  const telegram = fakeTelegram({ updates: [update(id)] });
-  const directory = freshDirectory();
-  const before = listener({ directory, telegram });
-  await before.run();
-  return { telegram, directory, before };
+/** @param {number} id @param {Record<string, any>} [more] a message from the chairman in their own private chat */
+function update(id: number, more: Record<string, any> = {}) {
+  return { update_id: id, message: { message_id: id, from: { id: CHAIRMAN.userId }, chat: { id: CHAIRMAN.chatId, type: "private" }, text: `hello ${id}`, ...more } };
 }
 
 /** @param {any} telegram @returns {(number | undefined)[]} the offset each `getUpdates` asked from */

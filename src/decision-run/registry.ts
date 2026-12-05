@@ -52,18 +52,6 @@ export class DecisionClassError extends Error {
 
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Why `value` is not a {@link DecisionClass}, naming the field and never its content, or `null` when it is one. */
-export function whyNotClass(value: unknown): string | null {
-  if (!isRecord(value)) return "the export is not an object";
-  if (typeof value.cause !== "string" || value.cause === "") return "`cause` is not a non-empty string";
-  if (!isRecord(value.schema)) return "`schema` is not an object";
-  if (!Array.isArray(value.allowed) || value.allowed.length === 0 || value.allowed.some((a) => typeof a !== "string")) return "`allowed` is not a non-empty array of strings";
-  if (typeof value.buildQuestion !== "function") return "`buildQuestion` is not a function";
-  if (value.tierQuestion !== undefined && typeof value.tierQuestion !== "function") return "`tierQuestion` is present and is not a function";
-  if (typeof value.actionsFor !== "function") return "`actionsFor` is not a function";
-  return null;
-}
-
 const isClassFile = (name: string): boolean => name.endsWith(".ts") && !name.endsWith(".test.ts") && !name.endsWith(".d.ts");
 
 /**
@@ -96,4 +84,16 @@ export async function loadClasses(dir: string): Promise<ReadonlyMap<string, Deci
     classes.set(cls.cause, cls);
   }
   return classes;
+}
+
+/** Why `value` is not a {@link DecisionClass}, naming the field and never its content, or `null` when it is one. */
+export function whyNotClass(value: unknown): string | null {
+  if (!isRecord(value)) return "the export is not an object";
+  if (typeof value.cause !== "string" || value.cause === "") return "`cause` is not a non-empty string";
+  if (!isRecord(value.schema)) return "`schema` is not an object";
+  if (!Array.isArray(value.allowed) || value.allowed.length === 0 || value.allowed.some((a) => typeof a !== "string")) return "`allowed` is not a non-empty array of strings";
+  if (typeof value.buildQuestion !== "function") return "`buildQuestion` is not a function";
+  if (value.tierQuestion !== undefined && typeof value.tierQuestion !== "function") return "`tierQuestion` is present and is not a function";
+  if (typeof value.actionsFor !== "function") return "`actionsFor` is not a function";
+  return null;
 }

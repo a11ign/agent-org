@@ -55,113 +55,6 @@ const reviewStateOf = (pull: FakePull | undefined): ReviewState | null => (pull 
 /** The seeded feedback without its review comment (contract 4.2): what a caller that names no review comments is answered, since a host says nothing of one it was not told how to find. */
 const withoutCommentReview = ({ commentReviewAtHead: _named, ...rest }: Partial<PullFeedback>): Partial<PullFeedback> => rest;
 
-/** The reads of pull requests: `null` for one the fake was never given, as a host does that cannot read it. */
-function readsOf(pulls: Pulls, repositories: Set<string>, defaultBranches: Map<string, DefaultBranchRed>, login: string | null, calls: string[]):
-  Pick<CodeHost, "readOwnLogin" | "readPullFeedback" | "readDefaultBranchRed" | "readReplies" | "readReviewState" | "peekReviewState" | "readPullState" | "readMergedFindings" | "openPullUrlsOf" | "pullsNaming" | "openDependencyPulls" | "readChange" | "refreshPull"> {
-  return {
-    refreshPull(url) {
-      calls.push(`refreshPull ${url}`);
-    },
-    async readOwnLogin() {
-      calls.push("readOwnLogin");
-      return login;
-    },
-    async readPullFeedback(url, self, alsoIgnore = [], reviewComments = []) {
-      calls.push(`readPullFeedback ${url}`);
-      const pull = pulls.get(url);
-      if (pull === undefined) return null;
-      // What `self` wrote, and what the accounts it is told to ignore wrote, is not feedback: it is left out, as the contract says.
-      const ignored = (author: string): boolean => author === self || alsoIgnore.includes(author);
-      const authors = (pull.feedback.authors ?? []).filter((author) => !ignored(author));
-      const approvedAtHead = pull.reviews.some((review) => review.commit === pull.head && review.state === "APPROVED" && !ignored(review.author));
-      return { state: pull.state, feedbackAt: null, failing: [], failures: [], failedAt: null, conflicting: false, mergeable: pull.merge.mergeable === true, head: pull.head, approvedAtHead,
-        base: pull.base, files: pull.files, filesComplete: true, reviewDecision: null, verdictAtHead: verdictAtHead(pull, self), pendingRequired: [], body: pull.body ?? "", ...(pull.queue === undefined ? {} : { queue: pull.queue }), ...(reviewComments.length === 0 ? withoutCommentReview(pull.feedback) : pull.feedback), authors };
-    },
-    async readDefaultBranchRed(repository) {
-      calls.push(`readDefaultBranchRed ${repository}`);
-      return defaultBranches.get(repository) ?? null;
-    },
-    async readReplies(url, { since, authors }) {
-      calls.push(`readReplies ${url}`);
-      const pull = pulls.get(url);
-      // Only the accounts the caller names, and only what was posted after the time: the contract's own filter, so a test seeds every reply and the fake keeps the right ones.
-      return pull === undefined ? null : pull.replies.filter((reply) => reply.at > since && authors.includes(reply.author)).sort((a, b) => a.at - b.at);
-    },
-    async readReviewState(url, options) {
-      calls.push(options?.fresh === true ? `readReviewState ${url} fresh` : `readReviewState ${url}`);
-      return reviewStateOf(pulls.get(url));
-    },
-    // What the host holds now, with no read recorded: a fake has no read to remember, and the reviewer's start asks for the state it was just handed.
-    peekReviewState: (url) => reviewStateOf(pulls.get(url)),
-    async readPullState(url) {
-      calls.push(`readPullState ${url}`);
-      return pulls.get(url)?.state.toUpperCase() ?? null;
-    },
-    async readMergedFindings(url) {
-      calls.push(`readMergedFindings ${url}`);
-      const pull = pulls.get(url);
-      return pull?.state === "merged" ? pull.findings ?? { title: `Pull request ${pull.number}`, number: pull.number, body: "", sections: [] } : null;
-    },
-    async openPullUrlsOf(repository) {
-      calls.push(`openPullUrlsOf ${repository}`);
-      const inRepository = [...pulls.entries()].filter(([, pull]) => pull.repository === repository);
-      // A repository the fake was given neither a pull request nor a `seedRepository` of is one it cannot ask about: null, never "none are open".
-      return inRepository.length === 0 && !repositories.has(repository) ? null : inRepository.filter(([, pull]) => pull.state === "open").map(([url]) => url);
-    },
-    async openDependencyPulls(repository) {
-      calls.push(`openDependencyPulls ${repository}`);
-      const inRepository = [...pulls.entries()].filter(([, pull]) => pull.repository === repository);
-      if (inRepository.length === 0 && !repositories.has(repository)) return null;
-      // The trust boundary: only a pull request the dependency bot authored, whatever its title says.
-      return inRepository.flatMap(([url, pull]) => (pull.state === "open" && pull.dependency?.author === DEPENDENCY_PULL_AUTHOR
-        ? [{ url, number: pull.number, title: pull.dependency.title, headRefName: pull.dependency.headRefName, headSha: pull.head, author: DEPENDENCY_PULL_AUTHOR, body: pull.body ?? "" }] : []));
-    },
-    async pullsNaming(key, repos) {
-      calls.push(`pullsNaming ${key} ${repos.join(",")}`);
-      // A repository the fake was given neither a pull request nor a `seedRepository` of is one it cannot ask about, as in `openPullUrlsOf`.
-      if (repos.some((repo) => ![...pulls.values()].some((pull) => pull.repository === repo) && !repositories.has(repo))) return null;
-      const names = new RegExp(`(?<![A-Za-z0-9])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "i");
-      return [...pulls.entries()].filter(([, pull]) => repos.includes(pull.repository) && names.test(pull.body ?? "")).map(([url, pull]) => ({ url, repo: pull.repository, state: pull.state, body: pull.body ?? "" }));
-    },
-    readChange(ref) {
-      const pull = pulls.get(ref.id);
-      if (ref.host !== HOST || pull === undefined) return null;
-      return { ref, head: pull.head, checks: [], reviews: [], merge: { state: pull.state, armed: pull.merge.armed, mergeable: pull.merge.mergeable } };
-    },
-  };
-}
-
-/** The read of whether a repository has a merge flow (contract 1.25) over what a test seeded: null for a repository it was never given, as a host answers one it cannot read. */
-function mergeFlowsOf(flows: Map<string, MergeFlow>, calls: string[]): Pick<CodeHost, "readMergeFlow"> {
-  return {
-    async readMergeFlow(repository) {
-      calls.push(`readMergeFlow ${repository}`);
-      return flows.get(repository) ?? null;
-    },
-  };
-}
-
-/** The read of what a closed pull request still held (contract 1.20) over what a test seeded: null for a pull request that is open, merged or never given, as the contract says. */
-function closedWorkOf(pulls: Pulls, calls: string[]): Pick<CodeHost, "readClosedWork"> {
-  return {
-    async readClosedWork(url) {
-      calls.push(`readClosedWork ${url}`);
-      const pull = pulls.get(url);
-      // An open or a merged pull request is not read: its work is not final, or it is on its base.
-      if (pull?.state !== "closed") return null;
-      const { branch = `branch-${pull.number}`, commits = [], files = [], filesComplete = true } = pull.closedWork ?? {};
-      return { number: pull.number, url, base: pull.base, branch, head: pull.head, commits, files, filesComplete };
-    },
-  };
-}
-
-/** What the newest review on the pull request's head that approves or requests changes says, by anyone but `self`: the reviewer's too. */
-function verdictAtHead(pull: FakePull, self: string): "approved" | "changes-requested" | null {
-  const rulings = pull.reviews.filter((review) => review.commit === pull.head && review.author !== self && (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED"));
-  const newest = rulings.reduce<ReviewState["reviews"][number] | null>((latest, review) => (latest === null || review.at >= latest.at ? review : latest), null);
-  return newest === null ? null : newest.state === "APPROVED" ? "approved" : "changes-requested";
-}
-
 /**
  * What the fake holds of checks and claims (contract 1.5), and what a test sets: the log behind a check's address (`logs`; an address with none is one the host cannot read), the runs `rerunFailedChecks`
  * was asked to rerun, why it refuses (`rerunRefusal`), the claim entries by `repository@head` (`claims`), the clock a claim is written at, why a claim cannot be read or written, and the claims written.
@@ -183,61 +76,11 @@ export type FakeChecksAndClaims = {
   claimWrites: { repository: string; head: string; description: string; environment: Readonly<Record<string, string>> }[];
 };
 
-/** The reads and writes of checks and review claims over what a test seeded. */
-function checksAndClaimsOf(state: FakeChecksAndClaims, calls: string[]): Pick<CodeHost, "readCheckLog" | "rerunFailedChecks" | "rerunRuns" | "runsInProgress" | "readReviewClaims" | "writeReviewClaim"> {
-  const keyOf = (repository: string, head: string): string => `${repository}@${head}`;
-  /** A rerun of the runs the addresses name: refused with `rerunRefusal` when a test set it, and recorded in `record` otherwise. */
-  const rerunning = (name: string, record: string[][]) => async (detailsUrls: readonly string[]): Promise<string | null> => {
-    calls.push(name);
-    if (state.rerunRefusal !== null) return state.rerunRefusal;
-    record.push([...detailsUrls]);
-    return null;
-  };
-  return {
-    async readCheckLog(detailsUrl) {
-      calls.push(`readCheckLog ${detailsUrl}`);
-      return state.logs.get(detailsUrl) ?? null;
-    },
-    rerunFailedChecks: rerunning("rerunFailedChecks", state.reruns),
-    rerunRuns: rerunning("rerunRuns", state.runReruns),
-    async runsInProgress(detailsUrls, head) {
-      calls.push("runsInProgress");
-      state.inProgressAsked.push({ detailsUrls: [...detailsUrls], head });
-      return state.runsInProgress;
-    },
-    async readReviewClaims(repository, head) {
-      calls.push(`readReviewClaims ${repository} ${head}`);
-      return state.claimReadRefusal === null ? { entries: [...(state.claims.get(keyOf(repository, head)) ?? [])] } : { unreadable: state.claimReadRefusal };
-    },
-    async writeReviewClaim({ repository, head, description, environment }) {
-      calls.push(`writeReviewClaim ${repository} ${head}`);
-      if (state.claimWriteRefusal !== null) return state.claimWriteRefusal;
-      state.claimWrites.push({ repository, head, description, environment });
-      const entries = state.claims.get(keyOf(repository, head)) ?? [];
-      entries.push({ id: entries.length + 1, description, created: state.now() });
-      state.claims.set(keyOf(repository, head), entries);
-      return null;
-    },
-  };
-}
-
 /**
  * What the fake does when asked to update a pull request's branch (contract 1.15), and what a test sets: the answer for each pull request (`answers`, by address; one it holds and was given none for is `updated`), and each update asked
  * for, in order (`asked`). A pull request the fake does not hold is refused, as a host refuses an address that is no pull request of its own.
  */
 export type FakeBranchUpdates = { answers: Map<string, UpdateBranchResult>; asked: { url: string; expectedHead: string }[] };
-
-/** The update of a pull request's branch over what a test seeded. */
-function branchUpdatesOf(state: FakeBranchUpdates, pulls: Pulls, calls: string[]): Pick<CodeHost, "updateBranch"> {
-  return {
-    async updateBranch(url, expectedHead) {
-      calls.push(`updateBranch ${url} ${expectedHead}`);
-      state.asked.push({ url, expectedHead });
-      if (!pulls.has(url)) return { kind: "refused", reason: `fake code host: no pull request ${url}` };
-      return state.answers.get(url) ?? { kind: "updated" };
-    },
-  };
-}
 
 /**
  * What the fake does when asked to close a pull request (contract 1.23), and what a test sets: why it refuses a pull request (`refusals`, by address), and each close, in order (`closed`). A close sets the pull request's state to closed, so it reads `CLOSED`; a pull request
@@ -245,42 +88,11 @@ function branchUpdatesOf(state: FakeBranchUpdates, pulls: Pulls, calls: string[]
  */
 export type FakeCloses = { refusals: Map<string, string>; closed: { url: string; comment: string }[] };
 
-/** The close of a pull request over what a test seeded. */
-function closesOf(state: FakeCloses, pulls: Pulls, calls: string[]): Pick<CodeHost, "closePull"> {
-  return {
-    async closePull(url, comment) {
-      calls.push(`closePull ${url}`);
-      const pull = pulls.get(url);
-      if (pull === undefined) throw new Error(`fake code host: no pull request ${url}`);
-      const refusal = state.refusals.get(url);
-      if (refusal !== undefined) throw new Error(refusal);
-      if (pull.state === "closed") return;
-      pull.state = "closed";
-      state.closed.push({ url, comment });
-    },
-  };
-}
-
 /**
  * What the fake does when asked to comment on a pull request (contract 1.26), and what a test sets: why it refuses a pull request (`refusals`, by address), and each comment posted, in order (`posted`). A pull request the fake does not hold throws, as a host
  * does for an address that is no pull request of its own.
  */
 export type FakeComments = { refusals: Map<string, string>; posted: { url: string; comment: string }[] };
-
-/** The comment on a pull request over what a test seeded. */
-function commentsOf(state: FakeComments, pulls: Pulls, calls: string[], login: string | null): Pick<CodeHost, "commentOnPull"> {
-  return {
-    async commentOnPull(url, comment) {
-      calls.push(`commentOnPull ${url}`);
-      const pull = pulls.get(url);
-      if (pull === undefined) throw new Error(`fake code host: no pull request ${url}`);
-      if (state.refusals.has(url)) throw new Error(state.refusals.get(url));
-      state.posted.push({ url, comment });
-      // The comment is the account's own, and reads back as a reply of it, as a conversation comment does.
-      if (login !== null) pull.replies = [...pull.replies, { author: login, at: Date.now(), url: `${url}#comment-${state.posted.length}`, text: comment }];
-    },
-  };
-}
 
 /**
  * What the fake holds of the stack merge (contract 1.16), and what a test sets: what a pull request is said to be in a stack (`facts`, by address; a pull request the fake holds and was given none for is not in a stack, based where it is, at its head, and `merged` once it has merged),
@@ -288,69 +100,10 @@ function commentsOf(state: FakeComments, pulls: Pulls, calls: string[], login: s
  */
 export type FakeStackMerges = { facts: Map<string, Partial<StackMergeFacts>>; requestRefusal: string | null; requests: StackMergeRequest[] };
 
-/** The stack merge's reads and its request over what a test seeded. A pull request the fake does not hold cannot be read, and is null. */
-function stackMergesOf(state: FakeStackMerges, pulls: Pulls, calls: string[]): Pick<CodeHost, "stackMergeFactsOf" | "requestStackMerge"> {
-  return {
-    async stackMergeFactsOf(url) {
-      calls.push(`stackMergeFactsOf ${url}`);
-      const pull = pulls.get(url);
-      if (pull === undefined) return null;
-      return { stacked: false, base: pull.base, defaultBranch: "main", head: pull.head, settled: pull.state === "merged" ? "merged" : null, refusal: null, ...state.facts.get(url) };
-    },
-    async requestStackMerge(request) {
-      calls.push(`requestStackMerge ${request.repo}#${request.number}`);
-      if (state.requestRefusal !== null) throw new Error(state.requestRefusal);
-      state.requests.push(request);
-    },
-  };
-}
-
-/**
- * The `reviewer` account's approval at an equal patch (contract 4.3) over what a test seeded: its newest verdict at a commit other than the head whose `patchIds` entry equals the head's, when it is APPROVED. "none" when the
- * reviewer's newest review that is not COMMENTED was DISMISSED, that verdict is a block, or no verdict's patch equals the head's; null for a pull request the fake does not hold or whose patches it was not given, and for a commit the map does not name.
- */
-export function equalPatchApprovalOf(url: string, pull: FakePull | undefined, head: string, reviewer: string): EqualPatchApproval | "none" | null {
-  if (pull?.patchIds === undefined) return null;
-  const own = pull.reviews.filter((review) => review.author === reviewer && review.state !== "COMMENTED").sort((a, b) => b.at - a.at);
-  if (own[0]?.state === "DISMISSED") return "none";
-  const headId = pull.patchIds[head];
-  if (headId === undefined) return null;
-  // The newest verdict at an equal patch decides: a block posted after the approval at the same patch carries nothing.
-  for (const review of own.filter(({ state, commit }) => (state === "APPROVED" || state === "CHANGES_REQUESTED") && commit !== head)) {
-    const id = pull.patchIds[review.commit];
-    if (id === undefined) return null;
-    if (id !== headId) continue;
-    return review.state === "APPROVED" ? { commit: review.commit, review: `${url}#review-${review.at}`, at: review.at } : "none";
-  }
-  return "none";
-}
-
-/** The read of an approval at an equal patch (contract 4.3) over what a test seeded. */
-function equalPatchesOf(pulls: Pulls, calls: string[]): Pick<CodeHost, "readEqualPatchApproval"> {
-  return {
-    async readEqualPatchApproval(url, head, reviewer) {
-      calls.push(`readEqualPatchApproval ${url} ${head}`);
-      return equalPatchApprovalOf(url, pulls.get(url), head, reviewer);
-    },
-  };
-}
-
 /**
  * What the fake holds of workflow runs (contract 1.17), and what a test sets: each run by `owner/name#runId`. A run the fake was given none for cannot be asked about, and is null. `asked` lists each run it was asked about, in order.
  */
 export type FakeCiRuns = { runs: Map<string, CiRun>; asked: string[] };
-
-/** The read of a workflow run over what a test seeded. */
-function ciRunsOf(state: FakeCiRuns, calls: string[]): Pick<CodeHost, "readCiRun"> {
-  return {
-    async readCiRun(repository, runId) {
-      const key = `${repository}#${runId}`;
-      calls.push(`readCiRun ${key}`);
-      state.asked.push(key);
-      return state.runs.get(key) ?? null;
-    },
-  };
-}
 
 /**
  * What the fake holds of the merge queue's reads and the hold (contract 1.21), and what a test sets: the failing run behind a removal (`failures`, by `<url>@<groupCommit>`; one it was given none for cannot be found, and is null), why a hold is refused (`holdRefusal`),
@@ -361,75 +114,8 @@ export type FakeQueues = { failures: Map<string, QueueFailure>; holdRefusal: str
 /** The key a removal's failing run is seeded under. */
 export const queueFailureKey = (url: string, groupCommit: string): string => `${url}@${groupCommit}`;
 
-/** The merge queue's failure read and the hold over what a test seeded. */
-function queuesOf(state: FakeQueues, pulls: Pulls, calls: string[]): Pick<CodeHost, "readQueueFailure" | "holdFromQueue"> {
-  return {
-    async readQueueFailure(url, groupCommit) {
-      calls.push(`readQueueFailure ${url} ${groupCommit}`);
-      return pulls.has(url) ? state.failures.get(queueFailureKey(url, groupCommit)) ?? null : null;
-    },
-    async holdFromQueue(url, on) {
-      calls.push(`holdFromQueue ${url} ${on}`);
-      if (!pulls.has(url)) throw new Error(`fake code host: no pull request ${url}`);
-      if (state.holdRefusal !== null) throw new Error(state.holdRefusal);
-      state.holds.push({ url, on });
-      if (on) state.held.add(url);
-      else state.held.delete(url);
-      return state.held.has(url) === on;
-    },
-  };
-}
-
 /** Whether a merged pull request of the repository was the head of `base`: the base the run stacked on has landed. */
 const baseMerged = (pulls: Pulls, pull: FakePull): boolean => [...pulls.values()].some((other) => other.repository === pull.repository && other.head === pull.base && other.state === "merged");
-
-/** The stack retarget sweep: a stacked pull request whose base merged is moved to the default branch, and a pull request it cannot read keeps its note. */
-function sweepOf(pulls: Pulls, retargets: { url: string; base: string }[]): CodeHost["sweepRetargets"] {
-  return async ({ urls, previous, stacked, defaults, log }: RetargetRequest) => {
-    const notes: Record<string, string> = {};
-    for (const url of urls) {
-      const pull = pulls.get(url);
-      if (pull === undefined) {
-        if (previous[url] !== undefined) notes[url] = previous[url];
-      } else if (pull.state === "open" && stacked.has(pull.base) && baseMerged(pulls, pull)) {
-        const fallback = defaults.get(pull.repository) ?? "main";
-        defaults.set(pull.repository, fallback);
-        pull.base = fallback;
-        retargets.push({ url, base: fallback });
-        log(`retargeted ${url} to ${fallback}`);
-      }
-    }
-    return notes;
-  };
-}
-
-/** The port's writes and its subscription. */
-function actionsOf(pulls: Pulls, subscribers: Subscriber[], record: { armed: string[]; reviewRequests: { ref: ChangeRef; reviewer: string }[] }): Pick<CodeHost, "requestReview" | "armMerge" | "subscribe"> {
-  const pullOf = (ref: ChangeRef): FakePull => {
-    const pull = pulls.get(ref.id);
-    if (pull === undefined) throw new RangeError(`fake code host: no change ${ref.id}`);
-    return pull;
-  };
-  return {
-    requestReview(ref, reviewer) {
-      pullOf(ref);
-      record.reviewRequests.push({ ref, reviewer });
-    },
-    armMerge(ref) {
-      pullOf(ref).merge.armed = true;
-      record.armed.push(ref.id);
-      return true;
-    },
-    subscribe(filter, handler) {
-      const entry = { filter, handler };
-      subscribers.push(entry);
-      return () => {
-        const at = subscribers.indexOf(entry);
-        if (at !== -1) subscribers.splice(at, 1);
-      };
-    },
-  };
-}
 
 /** What the fake's wrapper says of a role: the text carries the roles that are Apps, so a role that moves changes the text, and a test sets what the wrapper refuses and what cannot mint. */
 export type FakeWrapperState = { refusal: string | null; mintFailures: Record<string, string> };
@@ -438,21 +124,6 @@ export type FakeWrapperState = { refusal: string | null; mintFailures: Record<st
 const fakeWrapperText = (inputs: WrapperInputs): string => `#!/bin/sh\n# the fake code host's wrapper\nAPP_ROLES=${appRolesOf(inputs).join(" ")}\n`;
 
 const appRolesOf = (inputs: WrapperInputs): string[] => Object.entries(inputs.identity).filter(([, identity]) => identity.mode === "github-apps").map(([role]) => role);
-
-/**
- * The fake's routing wrapper (contract 1.3): the file is `<binDir>/gh` holding {@link fakeWrapperText}, it is stale when the installed text is not that text, and what it refuses and which App cannot
- * mint are the test's to say (`state`). Core's tests of installing, comparing and re-writing the wrapper run on it, so none renders GitHub's.
- */
-function wrapperOf(state: FakeWrapperState): CodeHostWrapper {
-  return {
-    file: (inputs) => ({ target: join(inputs.place.binDir, "gh"), mode: 0o755, expected: fakeWrapperText(inputs) }),
-    appRoles: appRolesOf,
-    refusal: () => state.refusal,
-    divergence: (inputs, { target, installed }) => installed === null ? `there is no gh wrapper at ${target}` : installed === fakeWrapperText(inputs) ? null : `${target} is not the fake's wrapper`,
-    identityStale: (inputs, installed) => installed !== fakeWrapperText(inputs),
-    mintFailure: (inputs, role) => (appRolesOf(inputs).includes(role) ? state.mintFailures[role] ?? null : null),
-  };
-}
 
 /**
  * What the fake holds of the repositories a person can pick (contract 1.14), and what a test sets: the owners (null: the host cannot be asked), the repositories of each owner by login (an owner with none seeded cannot be
@@ -466,45 +137,6 @@ export type FakeRepositories = {
 };
 
 const GITHUB_REMOTE = /^(?:(?:git\+)?(?:https?|ssh|git):\/\/(?:[^@/]+@)?github\.com(?::\d+)?\/|(?:[^@/\s]+@)?github\.com:)([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+?)(?:\.git)?\/?$/i;
-
-/** The fake's checkout: a directory whose `.git/config` names `fullName`'s GitHub address, which is all the scan of a folder reads. */
-function makeCheckout(fullName: string, path: string): void {
-  mkdirSync(join(path, ".git"), { recursive: true });
-  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/${fullName}.git\n`);
-}
-
-/** The group over what a test seeded. A clone makes the destination, so the folder it clones into holds a checkout the scan finds; it fails as the test says, and where the destination holds something already. */
-function repositoriesOf(state: FakeRepositories, calls: string[]): CodeHostRepositories {
-  return {
-    readOwners() {
-      calls.push("readOwners");
-      return state.owners;
-    },
-    readRepositories(owner) {
-      calls.push(`readRepositories ${owner.login}`);
-      return state.byOwner.get(owner.login) ?? null;
-    },
-    repositoryOfRemote(url) {
-      const match = GITHUB_REMOTE.exec(url.trim());
-      return match === null ? null : { name: match[2], fullName: `${match[1]}/${match[2]}` };
-    },
-    cloneCommand: (fullName, path) => `gh repo clone ${fullName} ${path}`,
-    cloneRepository(fullName, path) {
-      calls.push(`cloneRepository ${fullName} ${path}`);
-      const failure = state.cloneFailures.get(fullName);
-      if (failure !== undefined) return failure;
-      try {
-        if (readdirSync(path).length > 0) return `destination path '${path}' already exists and is not an empty directory.`;
-      } catch (error) {
-        void error; // no such directory: the clone makes it
-      }
-      mkdirSync(dirname(path), { recursive: true });
-      makeCheckout(fullName, path);
-      state.cloned.push({ fullName, path });
-      return null;
-    },
-  };
-}
 
 /** Whether an event is one the subscriber's filter names. */
 const wants = ({ filter }: Subscriber, event: CodeHostEvent): boolean => (filter.kinds?.includes(event.kind) ?? true) && (filter.ref === undefined || filter.ref.id === event.ref.id);
@@ -594,4 +226,372 @@ export function createFakeCodeHost(login: string | null = "fake-worker") {
     reviewRequests,
     retargets,
   });
+}
+
+/** The group over what a test seeded. A clone makes the destination, so the folder it clones into holds a checkout the scan finds; it fails as the test says, and where the destination holds something already. */
+function repositoriesOf(state: FakeRepositories, calls: string[]): CodeHostRepositories {
+  return {
+    readOwners() {
+      calls.push("readOwners");
+      return state.owners;
+    },
+    readRepositories(owner) {
+      calls.push(`readRepositories ${owner.login}`);
+      return state.byOwner.get(owner.login) ?? null;
+    },
+    repositoryOfRemote(url) {
+      const match = GITHUB_REMOTE.exec(url.trim());
+      return match === null ? null : { name: match[2], fullName: `${match[1]}/${match[2]}` };
+    },
+    cloneCommand: (fullName, path) => `gh repo clone ${fullName} ${path}`,
+    cloneRepository(fullName, path) {
+      calls.push(`cloneRepository ${fullName} ${path}`);
+      const failure = state.cloneFailures.get(fullName);
+      if (failure !== undefined) return failure;
+      try {
+        if (readdirSync(path).length > 0) return `destination path '${path}' already exists and is not an empty directory.`;
+      } catch (error) {
+        void error; // no such directory: the clone makes it
+      }
+      mkdirSync(dirname(path), { recursive: true });
+      makeCheckout(fullName, path);
+      state.cloned.push({ fullName, path });
+      return null;
+    },
+  };
+}
+
+/** The fake's checkout: a directory whose `.git/config` names `fullName`'s GitHub address, which is all the scan of a folder reads. */
+function makeCheckout(fullName: string, path: string): void {
+  mkdirSync(join(path, ".git"), { recursive: true });
+  writeFileSync(join(path, ".git", "config"), `[remote "origin"]\n\turl = https://github.com/${fullName}.git\n`);
+}
+
+/**
+ * The fake's routing wrapper (contract 1.3): the file is `<binDir>/gh` holding {@link fakeWrapperText}, it is stale when the installed text is not that text, and what it refuses and which App cannot
+ * mint are the test's to say (`state`). Core's tests of installing, comparing and re-writing the wrapper run on it, so none renders GitHub's.
+ */
+function wrapperOf(state: FakeWrapperState): CodeHostWrapper {
+  return {
+    file: (inputs) => ({ target: join(inputs.place.binDir, "gh"), mode: 0o755, expected: fakeWrapperText(inputs) }),
+    appRoles: appRolesOf,
+    refusal: () => state.refusal,
+    divergence: (inputs, { target, installed }) => installed === null ? `there is no gh wrapper at ${target}` : installed === fakeWrapperText(inputs) ? null : `${target} is not the fake's wrapper`,
+    identityStale: (inputs, installed) => installed !== fakeWrapperText(inputs),
+    mintFailure: (inputs, role) => (appRolesOf(inputs).includes(role) ? state.mintFailures[role] ?? null : null),
+  };
+}
+
+/** The port's writes and its subscription. */
+function actionsOf(pulls: Pulls, subscribers: Subscriber[], record: { armed: string[]; reviewRequests: { ref: ChangeRef; reviewer: string }[] }): Pick<CodeHost, "requestReview" | "armMerge" | "subscribe"> {
+  const pullOf = (ref: ChangeRef): FakePull => {
+    const pull = pulls.get(ref.id);
+    if (pull === undefined) throw new RangeError(`fake code host: no change ${ref.id}`);
+    return pull;
+  };
+  return {
+    requestReview(ref, reviewer) {
+      pullOf(ref);
+      record.reviewRequests.push({ ref, reviewer });
+    },
+    armMerge(ref) {
+      pullOf(ref).merge.armed = true;
+      record.armed.push(ref.id);
+      return true;
+    },
+    subscribe(filter, handler) {
+      const entry = { filter, handler };
+      subscribers.push(entry);
+      return () => {
+        const at = subscribers.indexOf(entry);
+        if (at !== -1) subscribers.splice(at, 1);
+      };
+    },
+  };
+}
+
+/** The stack retarget sweep: a stacked pull request whose base merged is moved to the default branch, and a pull request it cannot read keeps its note. */
+function sweepOf(pulls: Pulls, retargets: { url: string; base: string }[]): CodeHost["sweepRetargets"] {
+  return async ({ urls, previous, stacked, defaults, log }: RetargetRequest) => {
+    const notes: Record<string, string> = {};
+    for (const url of urls) {
+      const pull = pulls.get(url);
+      if (pull === undefined) {
+        if (previous[url] !== undefined) notes[url] = previous[url];
+      } else if (pull.state === "open" && stacked.has(pull.base) && baseMerged(pulls, pull)) {
+        const fallback = defaults.get(pull.repository) ?? "main";
+        defaults.set(pull.repository, fallback);
+        pull.base = fallback;
+        retargets.push({ url, base: fallback });
+        log(`retargeted ${url} to ${fallback}`);
+      }
+    }
+    return notes;
+  };
+}
+
+/** The merge queue's failure read and the hold over what a test seeded. */
+function queuesOf(state: FakeQueues, pulls: Pulls, calls: string[]): Pick<CodeHost, "readQueueFailure" | "holdFromQueue"> {
+  return {
+    async readQueueFailure(url, groupCommit) {
+      calls.push(`readQueueFailure ${url} ${groupCommit}`);
+      return pulls.has(url) ? state.failures.get(queueFailureKey(url, groupCommit)) ?? null : null;
+    },
+    async holdFromQueue(url, on) {
+      calls.push(`holdFromQueue ${url} ${on}`);
+      if (!pulls.has(url)) throw new Error(`fake code host: no pull request ${url}`);
+      if (state.holdRefusal !== null) throw new Error(state.holdRefusal);
+      state.holds.push({ url, on });
+      if (on) state.held.add(url);
+      else state.held.delete(url);
+      return state.held.has(url) === on;
+    },
+  };
+}
+
+/** The read of a workflow run over what a test seeded. */
+function ciRunsOf(state: FakeCiRuns, calls: string[]): Pick<CodeHost, "readCiRun"> {
+  return {
+    async readCiRun(repository, runId) {
+      const key = `${repository}#${runId}`;
+      calls.push(`readCiRun ${key}`);
+      state.asked.push(key);
+      return state.runs.get(key) ?? null;
+    },
+  };
+}
+
+/** The read of an approval at an equal patch (contract 4.3) over what a test seeded. */
+function equalPatchesOf(pulls: Pulls, calls: string[]): Pick<CodeHost, "readEqualPatchApproval"> {
+  return {
+    async readEqualPatchApproval(url, head, reviewer) {
+      calls.push(`readEqualPatchApproval ${url} ${head}`);
+      return equalPatchApprovalOf(url, pulls.get(url), head, reviewer);
+    },
+  };
+}
+
+/**
+ * The `reviewer` account's approval at an equal patch (contract 4.3) over what a test seeded: its newest verdict at a commit other than the head whose `patchIds` entry equals the head's, when it is APPROVED. "none" when the
+ * reviewer's newest review that is not COMMENTED was DISMISSED, that verdict is a block, or no verdict's patch equals the head's; null for a pull request the fake does not hold or whose patches it was not given, and for a commit the map does not name.
+ */
+export function equalPatchApprovalOf(url: string, pull: FakePull | undefined, head: string, reviewer: string): EqualPatchApproval | "none" | null {
+  if (pull?.patchIds === undefined) return null;
+  const own = pull.reviews.filter((review) => review.author === reviewer && review.state !== "COMMENTED").sort((a, b) => b.at - a.at);
+  if (own[0]?.state === "DISMISSED") return "none";
+  const headId = pull.patchIds[head];
+  if (headId === undefined) return null;
+  // The newest verdict at an equal patch decides: a block posted after the approval at the same patch carries nothing.
+  for (const review of own.filter(({ state, commit }) => (state === "APPROVED" || state === "CHANGES_REQUESTED") && commit !== head)) {
+    const id = pull.patchIds[review.commit];
+    if (id === undefined) return null;
+    if (id !== headId) continue;
+    return review.state === "APPROVED" ? { commit: review.commit, review: `${url}#review-${review.at}`, at: review.at } : "none";
+  }
+  return "none";
+}
+
+/** The stack merge's reads and its request over what a test seeded. A pull request the fake does not hold cannot be read, and is null. */
+function stackMergesOf(state: FakeStackMerges, pulls: Pulls, calls: string[]): Pick<CodeHost, "stackMergeFactsOf" | "requestStackMerge"> {
+  return {
+    async stackMergeFactsOf(url) {
+      calls.push(`stackMergeFactsOf ${url}`);
+      const pull = pulls.get(url);
+      if (pull === undefined) return null;
+      return { stacked: false, base: pull.base, defaultBranch: "main", head: pull.head, settled: pull.state === "merged" ? "merged" : null, refusal: null, ...state.facts.get(url) };
+    },
+    async requestStackMerge(request) {
+      calls.push(`requestStackMerge ${request.repo}#${request.number}`);
+      if (state.requestRefusal !== null) throw new Error(state.requestRefusal);
+      state.requests.push(request);
+    },
+  };
+}
+
+/** The comment on a pull request over what a test seeded. */
+function commentsOf(state: FakeComments, pulls: Pulls, calls: string[], login: string | null): Pick<CodeHost, "commentOnPull"> {
+  return {
+    async commentOnPull(url, comment) {
+      calls.push(`commentOnPull ${url}`);
+      const pull = pulls.get(url);
+      if (pull === undefined) throw new Error(`fake code host: no pull request ${url}`);
+      if (state.refusals.has(url)) throw new Error(state.refusals.get(url));
+      state.posted.push({ url, comment });
+      // The comment is the account's own, and reads back as a reply of it, as a conversation comment does.
+      if (login !== null) pull.replies = [...pull.replies, { author: login, at: Date.now(), url: `${url}#comment-${state.posted.length}`, text: comment }];
+    },
+  };
+}
+
+/** The close of a pull request over what a test seeded. */
+function closesOf(state: FakeCloses, pulls: Pulls, calls: string[]): Pick<CodeHost, "closePull"> {
+  return {
+    async closePull(url, comment) {
+      calls.push(`closePull ${url}`);
+      const pull = pulls.get(url);
+      if (pull === undefined) throw new Error(`fake code host: no pull request ${url}`);
+      const refusal = state.refusals.get(url);
+      if (refusal !== undefined) throw new Error(refusal);
+      if (pull.state === "closed") return;
+      pull.state = "closed";
+      state.closed.push({ url, comment });
+    },
+  };
+}
+
+/** The update of a pull request's branch over what a test seeded. */
+function branchUpdatesOf(state: FakeBranchUpdates, pulls: Pulls, calls: string[]): Pick<CodeHost, "updateBranch"> {
+  return {
+    async updateBranch(url, expectedHead) {
+      calls.push(`updateBranch ${url} ${expectedHead}`);
+      state.asked.push({ url, expectedHead });
+      if (!pulls.has(url)) return { kind: "refused", reason: `fake code host: no pull request ${url}` };
+      return state.answers.get(url) ?? { kind: "updated" };
+    },
+  };
+}
+
+/** The reads and writes of checks and review claims over what a test seeded. */
+function checksAndClaimsOf(state: FakeChecksAndClaims, calls: string[]): Pick<CodeHost, "readCheckLog" | "rerunFailedChecks" | "rerunRuns" | "runsInProgress" | "readReviewClaims" | "writeReviewClaim"> {
+  const keyOf = (repository: string, head: string): string => `${repository}@${head}`;
+  /** A rerun of the runs the addresses name: refused with `rerunRefusal` when a test set it, and recorded in `record` otherwise. */
+  const rerunning = (name: string, record: string[][]) => async (detailsUrls: readonly string[]): Promise<string | null> => {
+    calls.push(name);
+    if (state.rerunRefusal !== null) return state.rerunRefusal;
+    record.push([...detailsUrls]);
+    return null;
+  };
+  return {
+    async readCheckLog(detailsUrl) {
+      calls.push(`readCheckLog ${detailsUrl}`);
+      return state.logs.get(detailsUrl) ?? null;
+    },
+    rerunFailedChecks: rerunning("rerunFailedChecks", state.reruns),
+    rerunRuns: rerunning("rerunRuns", state.runReruns),
+    async runsInProgress(detailsUrls, head) {
+      calls.push("runsInProgress");
+      state.inProgressAsked.push({ detailsUrls: [...detailsUrls], head });
+      return state.runsInProgress;
+    },
+    async readReviewClaims(repository, head) {
+      calls.push(`readReviewClaims ${repository} ${head}`);
+      return state.claimReadRefusal === null ? { entries: [...(state.claims.get(keyOf(repository, head)) ?? [])] } : { unreadable: state.claimReadRefusal };
+    },
+    async writeReviewClaim({ repository, head, description, environment }) {
+      calls.push(`writeReviewClaim ${repository} ${head}`);
+      if (state.claimWriteRefusal !== null) return state.claimWriteRefusal;
+      state.claimWrites.push({ repository, head, description, environment });
+      const entries = state.claims.get(keyOf(repository, head)) ?? [];
+      entries.push({ id: entries.length + 1, description, created: state.now() });
+      state.claims.set(keyOf(repository, head), entries);
+      return null;
+    },
+  };
+}
+
+/** The read of what a closed pull request still held (contract 1.20) over what a test seeded: null for a pull request that is open, merged or never given, as the contract says. */
+function closedWorkOf(pulls: Pulls, calls: string[]): Pick<CodeHost, "readClosedWork"> {
+  return {
+    async readClosedWork(url) {
+      calls.push(`readClosedWork ${url}`);
+      const pull = pulls.get(url);
+      // An open or a merged pull request is not read: its work is not final, or it is on its base.
+      if (pull?.state !== "closed") return null;
+      const { branch = `branch-${pull.number}`, commits = [], files = [], filesComplete = true } = pull.closedWork ?? {};
+      return { number: pull.number, url, base: pull.base, branch, head: pull.head, commits, files, filesComplete };
+    },
+  };
+}
+
+/** The read of whether a repository has a merge flow (contract 1.25) over what a test seeded: null for a repository it was never given, as a host answers one it cannot read. */
+function mergeFlowsOf(flows: Map<string, MergeFlow>, calls: string[]): Pick<CodeHost, "readMergeFlow"> {
+  return {
+    async readMergeFlow(repository) {
+      calls.push(`readMergeFlow ${repository}`);
+      return flows.get(repository) ?? null;
+    },
+  };
+}
+
+/** The reads of pull requests: `null` for one the fake was never given, as a host does that cannot read it. */
+function readsOf(pulls: Pulls, repositories: Set<string>, defaultBranches: Map<string, DefaultBranchRed>, login: string | null, calls: string[]):
+  Pick<CodeHost, "readOwnLogin" | "readPullFeedback" | "readDefaultBranchRed" | "readReplies" | "readReviewState" | "peekReviewState" | "readPullState" | "readMergedFindings" | "openPullUrlsOf" | "pullsNaming" | "openDependencyPulls" | "readChange" | "refreshPull"> {
+  return {
+    refreshPull(url) {
+      calls.push(`refreshPull ${url}`);
+    },
+    async readOwnLogin() {
+      calls.push("readOwnLogin");
+      return login;
+    },
+    async readPullFeedback(url, self, alsoIgnore = [], reviewComments = []) {
+      calls.push(`readPullFeedback ${url}`);
+      const pull = pulls.get(url);
+      if (pull === undefined) return null;
+      // What `self` wrote, and what the accounts it is told to ignore wrote, is not feedback: it is left out, as the contract says.
+      const ignored = (author: string): boolean => author === self || alsoIgnore.includes(author);
+      const authors = (pull.feedback.authors ?? []).filter((author) => !ignored(author));
+      const approvedAtHead = pull.reviews.some((review) => review.commit === pull.head && review.state === "APPROVED" && !ignored(review.author));
+      return { state: pull.state, feedbackAt: null, failing: [], failures: [], failedAt: null, conflicting: false, mergeable: pull.merge.mergeable === true, head: pull.head, approvedAtHead,
+        base: pull.base, files: pull.files, filesComplete: true, reviewDecision: null, verdictAtHead: verdictAtHead(pull, self), pendingRequired: [], body: pull.body ?? "", ...(pull.queue === undefined ? {} : { queue: pull.queue }), ...(reviewComments.length === 0 ? withoutCommentReview(pull.feedback) : pull.feedback), authors };
+    },
+    async readDefaultBranchRed(repository) {
+      calls.push(`readDefaultBranchRed ${repository}`);
+      return defaultBranches.get(repository) ?? null;
+    },
+    async readReplies(url, { since, authors }) {
+      calls.push(`readReplies ${url}`);
+      const pull = pulls.get(url);
+      // Only the accounts the caller names, and only what was posted after the time: the contract's own filter, so a test seeds every reply and the fake keeps the right ones.
+      return pull === undefined ? null : pull.replies.filter((reply) => reply.at > since && authors.includes(reply.author)).sort((a, b) => a.at - b.at);
+    },
+    async readReviewState(url, options) {
+      calls.push(options?.fresh === true ? `readReviewState ${url} fresh` : `readReviewState ${url}`);
+      return reviewStateOf(pulls.get(url));
+    },
+    // What the host holds now, with no read recorded: a fake has no read to remember, and the reviewer's start asks for the state it was just handed.
+    peekReviewState: (url) => reviewStateOf(pulls.get(url)),
+    async readPullState(url) {
+      calls.push(`readPullState ${url}`);
+      return pulls.get(url)?.state.toUpperCase() ?? null;
+    },
+    async readMergedFindings(url) {
+      calls.push(`readMergedFindings ${url}`);
+      const pull = pulls.get(url);
+      return pull?.state === "merged" ? pull.findings ?? { title: `Pull request ${pull.number}`, number: pull.number, body: "", sections: [] } : null;
+    },
+    async openPullUrlsOf(repository) {
+      calls.push(`openPullUrlsOf ${repository}`);
+      const inRepository = [...pulls.entries()].filter(([, pull]) => pull.repository === repository);
+      // A repository the fake was given neither a pull request nor a `seedRepository` of is one it cannot ask about: null, never "none are open".
+      return inRepository.length === 0 && !repositories.has(repository) ? null : inRepository.filter(([, pull]) => pull.state === "open").map(([url]) => url);
+    },
+    async openDependencyPulls(repository) {
+      calls.push(`openDependencyPulls ${repository}`);
+      const inRepository = [...pulls.entries()].filter(([, pull]) => pull.repository === repository);
+      if (inRepository.length === 0 && !repositories.has(repository)) return null;
+      // The trust boundary: only a pull request the dependency bot authored, whatever its title says.
+      return inRepository.flatMap(([url, pull]) => (pull.state === "open" && pull.dependency?.author === DEPENDENCY_PULL_AUTHOR
+        ? [{ url, number: pull.number, title: pull.dependency.title, headRefName: pull.dependency.headRefName, headSha: pull.head, author: DEPENDENCY_PULL_AUTHOR, body: pull.body ?? "" }] : []));
+    },
+    async pullsNaming(key, repos) {
+      calls.push(`pullsNaming ${key} ${repos.join(",")}`);
+      // A repository the fake was given neither a pull request nor a `seedRepository` of is one it cannot ask about, as in `openPullUrlsOf`.
+      if (repos.some((repo) => ![...pulls.values()].some((pull) => pull.repository === repo) && !repositories.has(repo))) return null;
+      const names = new RegExp(`(?<![A-Za-z0-9])${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9])`, "i");
+      return [...pulls.entries()].filter(([, pull]) => repos.includes(pull.repository) && names.test(pull.body ?? "")).map(([url, pull]) => ({ url, repo: pull.repository, state: pull.state, body: pull.body ?? "" }));
+    },
+    readChange(ref) {
+      const pull = pulls.get(ref.id);
+      if (ref.host !== HOST || pull === undefined) return null;
+      return { ref, head: pull.head, checks: [], reviews: [], merge: { state: pull.state, armed: pull.merge.armed, mergeable: pull.merge.mergeable } };
+    },
+  };
+}
+
+/** What the newest review on the pull request's head that approves or requests changes says, by anyone but `self`: the reviewer's too. */
+function verdictAtHead(pull: FakePull, self: string): "approved" | "changes-requested" | null {
+  const rulings = pull.reviews.filter((review) => review.commit === pull.head && review.author !== self && (review.state === "APPROVED" || review.state === "CHANGES_REQUESTED"));
+  const newest = rulings.reduce<ReviewState["reviews"][number] | null>((latest, review) => (latest === null || review.at >= latest.at ? review : latest), null);
+  return newest === null ? null : newest.state === "APPROVED" ? "approved" : "changes-requested";
 }

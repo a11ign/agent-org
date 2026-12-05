@@ -19,13 +19,6 @@ export type NotEntered = Readonly<{ why: string }>;
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** The value a setting of a plugin holds in the block: a dotted name (`key.path`) is read inside the setting before the dot. A name with a `<placeholder>` is not one setting, so it has none. */
-export function heldValue(name: string, report: BlockReport): unknown {
-  if (name.includes("<")) return undefined;
-  const [first, ...inside] = name.split(".");
-  return inside.reduce<unknown>((value, part) => (isObject(value) ? value[part] : undefined), report.settings[first]?.value);
-}
-
 /** The place a command template names for a file that holds none: `x` of `{value|x}`, or null. */
 export const fallbackOf = (template: string | undefined): string | null => /\{value\|([^}]+)\}/.exec(template ?? "")?.[1] ?? null;
 
@@ -55,6 +48,13 @@ export function secretPlace(plugin: CatalogPlugin, setting: string, report: Bloc
   const fallback = fallbackOf(entry.setCommand);
   if (fallback === null) return { why: `${setting} of ${plugin.name} names no place for the secret${command}` };
   return { kind: entry.secret, place: fallback, held: false };
+}
+
+/** The value a setting of a plugin holds in the block: a dotted name (`key.path`) is read inside the setting before the dot. A name with a `<placeholder>` is not one setting, so it has none. */
+export function heldValue(name: string, report: BlockReport): unknown {
+  if (name.includes("<")) return undefined;
+  const [first, ...inside] = name.split(".");
+  return inside.reduce<unknown>((value, part) => (isObject(value) ? value[part] : undefined), report.settings[first]?.value);
 }
 
 /**

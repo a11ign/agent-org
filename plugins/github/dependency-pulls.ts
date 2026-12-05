@@ -21,13 +21,6 @@ const byTheBot = ({ author }: Listed): boolean => typeof author?.login === "stri
 /** The text of a field, or null when it is not text. */
 const textOf = (value: unknown): string | null => (typeof value === "string" ? value : null);
 
-/** One listed pull request as the contract has it, or null for one this cannot read. */
-function dependencyPullOf(listed: Listed): DependencyPull | null {
-  const fields = { url: textOf(listed.url), title: textOf(listed.title), headRefName: textOf(listed.headRefName), headSha: textOf(listed.headRefOid) };
-  if (typeof listed.number !== "number" || Object.values(fields).includes(null)) return null;
-  return { ...(fields as Record<keyof typeof fields, string>), number: listed.number, author: DEPENDENCY_PULL_AUTHOR, body: textOf(listed.body) ?? "" };
-}
-
 /**
  * THE OPEN PULL REQUESTS OF `repo` THE DEPENDENCY BOT OPENED, or `null` for "could not ask". A pull request by anyone else is left out, and one the bot opened that this cannot read fails the whole read: it is no reading of what is there.
  */
@@ -36,4 +29,11 @@ export async function openDependencyPulls(repo: string, snapshots: PullSnapshots
   if (snapshot === null || !snapshot.complete) return null;
   const pulls = [...snapshot.pulls.values()].filter((node: PullNode) => byTheBot(node)).map(dependencyPullOf);
   return pulls.includes(null) ? null : (pulls as DependencyPull[]);
+}
+
+/** One listed pull request as the contract has it, or null for one this cannot read. */
+function dependencyPullOf(listed: Listed): DependencyPull | null {
+  const fields = { url: textOf(listed.url), title: textOf(listed.title), headRefName: textOf(listed.headRefName), headSha: textOf(listed.headRefOid) };
+  if (typeof listed.number !== "number" || Object.values(fields).includes(null)) return null;
+  return { ...(fields as Record<keyof typeof fields, string>), number: listed.number, author: DEPENDENCY_PULL_AUTHOR, body: textOf(listed.body) ?? "" };
 }

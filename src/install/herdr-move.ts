@@ -31,10 +31,6 @@ const STEP = { register: 1, stop: 2, start: 3, answer: 4 } as const;
 
 const running = (live: number | null): string => (live === null ? "the queue cannot be read, so how many runs are live is not known" : `${live} ${live === 1 ? "run is" : "runs are"} live`);
 
-function whereOf(place: HerdrPlace): string {
-  return place.kind === "instance" || place.kind === "elsewhere" || place.kind === "unit" ? place.where : place.kind;
-}
-
 /**
  * Start herdr's service. REFUSES, naming the live runs, while a server runs outside the unit and `move` is not given. With `move` it runs four steps, each said through `say` as it finishes
  * (so a failure or a hang leaves the earlier steps on screen): the unit is registered, the server outside it is stopped, the unit is started, and the server is seen answering in it. Then a result
@@ -54,6 +50,10 @@ export async function startHerdr({ move }: { move: boolean }, deps: MoveDeps, sa
   }
   if (!move) return bounded(limitMs, "starting the herdr unit", startService("herdr", deps.services));
   return moveHerdr({ session, place, outside }, deps, say);
+}
+
+function whereOf(place: HerdrPlace): string {
+  return place.kind === "instance" || place.kind === "elsewhere" || place.kind === "unit" ? place.where : place.kind;
 }
 
 /** The move: the four steps and the result line, said through `say` as each finishes. */

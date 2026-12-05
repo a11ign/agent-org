@@ -52,17 +52,62 @@ export class MessagingConfigRefusal extends Error {
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+export type MessagingOff = { enabled: false };
+export type MessagingOn = { enabled: true; provider: string; tokenFile: string; chairmanFile: string; announcementsFile: string | null; summary: { at: string; timezone: string } | null; milestones: string | null };
+
+/**
+ * Read `<root>/.agent-org/project.json`'s `messaging` key. An unreadable or unparseable file is a refusal and not "off": the file
+ * that says whether to message the chairman being unreadable is not the same fact as its saying no.
+ */
+export function readMessagingConfig(root: string, { home, read = readFileSync }: { home?: string; read?: typeof readFileSync; } = {}): MessagingOff | MessagingOn {
+  const path = join(root, PROJECT_FILE);
+  let text: string;
+  try {
+    text = String(read(path, "utf8"));
+  } catch (cause) {
+    throw new MessagingConfigRefusal("(file)", "the declaration cannot be read", path, { cause });
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (cause) {
+    throw new MessagingConfigRefusal("(file)", "it is not valid JSON", path, { cause });
+  }
+  return parseMessagingConfig(parsed, { home, source: path, root });
+}
+
+/**
+ * PURE: a test drives every refusal with a plain object. `parsed` is the whole parsed `project.json`;
+ * `home` is where `~` and the secret directory are anchored, `root` where `milestones` is.
+ */
+export function parseMessagingConfig(parsed: unknown, { home = homedir(), source = PROJECT_FILE, root = process.cwd() }: { home?: string; source?: string; root?: string; } = {}): MessagingOff | MessagingOn {
+  if (!isObject(parsed)) throw new MessagingConfigRefusal("(file)", "it must be a JSON object", source);
+  const document = parsed;
+  if (!Object.hasOwn(document, "messaging")) return { enabled: false };
+  const key = document.messaging;
+  if (!isObject(key)) throw new MessagingConfigRefusal("messaging", `it must be an object, not ${describe(key)}`, source);
+  const holder = key;
+  refuseUnknownKeys(holder, ALLOWED_KEYS, "messaging", source);
+  if (holder.enabled !== undefined && typeof holder.enabled !== "boolean") {
+    throw new MessagingConfigRefusal("messaging.enabled", `it must be true or false, not ${describe(holder.enabled)}`, source);
+  }
+  // A key that is switched off is read in full first, so a malformed one is still refused by name, and the plugin's settings are kept for `enable`.
+  const config: MessagingOn = {
+    enabled: true,
+    provider: readProvider(holder.provider, source),
+    tokenFile: readSecretReference(holder.tokenFile, "messaging.tokenFile", home, source),
+    chairmanFile: readSecretReference(holder.chairmanFile, "messaging.chairmanFile", home, source),
+    announcementsFile: readOptionalSecretReference(holder.announcementsFile, "messaging.announcementsFile", home, source),
+    summary: readSummary(holder.summary, source),
+    milestones: readMilestonesPath(holder.milestones, root, source),
+  };
+  return holder.enabled === false ? { enabled: false } : config;
+}
+
 /** A name for the type, for a message that must say what it found instead. */
 function describe(value: unknown): string {
   if (value === null) return "null";
   return Array.isArray(value) ? "an array" : typeof value;
-}
-
-function refuseUnknownKeys(holder: Record<string, unknown>, allowed: Set<string>, where: string, source: string) {
-  for (const key of Object.keys(holder)) {
-    if (key.startsWith("_") || allowed.has(key)) continue;
-    throw new MessagingConfigRefusal(`${where}.${key}`, `unknown key (known: ${[...allowed].join(", ")})`, source);
-  }
 }
 
 function readProvider(provider: unknown, source: string): string {
@@ -96,24 +141,11 @@ function readOptionalSecretReference(value: unknown, field: string, home: string
   return value === undefined ? null : readSecretReference(value, field, home, source);
 }
 
-function readSummaryTime(at: unknown, source: string): string {
-  if (typeof at !== "string" || !TIME_OF_DAY.test(at)) {
-    throw new MessagingConfigRefusal("messaging.summary.at", `${JSON.stringify(at)} is not a 24-hour HH:MM time`, source);
+function refuseUnknownKeys(holder: Record<string, unknown>, allowed: Set<string>, where: string, source: string) {
+  for (const key of Object.keys(holder)) {
+    if (key.startsWith("_") || allowed.has(key)) continue;
+    throw new MessagingConfigRefusal(`${where}.${key}`, `unknown key (known: ${[...allowed].join(", ")})`, source);
   }
-  return at;
-}
-
-/** `Intl` is the one authority on which zones exist, and it is the one the summary's own date arithmetic will use. */
-function readTimezone(timezone: unknown, source: string) {
-  if (typeof timezone !== "string" || timezone === "") {
-    throw new MessagingConfigRefusal("messaging.summary.timezone", `it must be a non-empty string, not ${describe(timezone)}`, source);
-  }
-  try {
-    new Intl.DateTimeFormat("en-GB", { timeZone: timezone });
-  } catch (cause) {
-    throw new MessagingConfigRefusal("messaging.summary.timezone", `\`${timezone}\` is not a timezone this runtime knows`, source, { cause });
-  }
-  return timezone;
 }
 
 /**
@@ -132,6 +164,26 @@ function readSummary(summary: unknown, source: string): { at: string; timezone: 
   };
 }
 
+/** `Intl` is the one authority on which zones exist, and it is the one the summary's own date arithmetic will use. */
+function readTimezone(timezone: unknown, source: string) {
+  if (typeof timezone !== "string" || timezone === "") {
+    throw new MessagingConfigRefusal("messaging.summary.timezone", `it must be a non-empty string, not ${describe(timezone)}`, source);
+  }
+  try {
+    new Intl.DateTimeFormat("en-GB", { timeZone: timezone });
+  } catch (cause) {
+    throw new MessagingConfigRefusal("messaging.summary.timezone", `\`${timezone}\` is not a timezone this runtime knows`, source, { cause });
+  }
+  return timezone;
+}
+
+function readSummaryTime(at: unknown, source: string): string {
+  if (typeof at !== "string" || !TIME_OF_DAY.test(at)) {
+    throw new MessagingConfigRefusal("messaging.summary.at", `${JSON.stringify(at)} is not a 24-hour HH:MM time`, source);
+  }
+  return at;
+}
+
 /**
  * THE MILESTONES FILE IS OPT-IN: an absent key is `null`. A present one is a path inside the project, resolved against its root.
  */
@@ -145,56 +197,4 @@ function readMilestonesPath(value: unknown, root: string, source: string): strin
     throw new MessagingConfigRefusal("messaging.milestones", `\`${value}\` is not a file inside the project (the declaration is the project's own and is read from there)`, source);
   }
   return resolved;
-}
-
-export type MessagingOff = { enabled: false };
-export type MessagingOn = { enabled: true; provider: string; tokenFile: string; chairmanFile: string; announcementsFile: string | null; summary: { at: string; timezone: string } | null; milestones: string | null };
-
-/**
- * PURE: a test drives every refusal with a plain object. `parsed` is the whole parsed `project.json`;
- * `home` is where `~` and the secret directory are anchored, `root` where `milestones` is.
- */
-export function parseMessagingConfig(parsed: unknown, { home = homedir(), source = PROJECT_FILE, root = process.cwd() }: { home?: string; source?: string; root?: string; } = {}): MessagingOff | MessagingOn {
-  if (!isObject(parsed)) throw new MessagingConfigRefusal("(file)", "it must be a JSON object", source);
-  const document = parsed;
-  if (!Object.hasOwn(document, "messaging")) return { enabled: false };
-  const key = document.messaging;
-  if (!isObject(key)) throw new MessagingConfigRefusal("messaging", `it must be an object, not ${describe(key)}`, source);
-  const holder = key;
-  refuseUnknownKeys(holder, ALLOWED_KEYS, "messaging", source);
-  if (holder.enabled !== undefined && typeof holder.enabled !== "boolean") {
-    throw new MessagingConfigRefusal("messaging.enabled", `it must be true or false, not ${describe(holder.enabled)}`, source);
-  }
-  // A key that is switched off is read in full first, so a malformed one is still refused by name, and the plugin's settings are kept for `enable`.
-  const config: MessagingOn = {
-    enabled: true,
-    provider: readProvider(holder.provider, source),
-    tokenFile: readSecretReference(holder.tokenFile, "messaging.tokenFile", home, source),
-    chairmanFile: readSecretReference(holder.chairmanFile, "messaging.chairmanFile", home, source),
-    announcementsFile: readOptionalSecretReference(holder.announcementsFile, "messaging.announcementsFile", home, source),
-    summary: readSummary(holder.summary, source),
-    milestones: readMilestonesPath(holder.milestones, root, source),
-  };
-  return holder.enabled === false ? { enabled: false } : config;
-}
-
-/**
- * Read `<root>/.agent-org/project.json`'s `messaging` key. An unreadable or unparseable file is a refusal and not "off": the file
- * that says whether to message the chairman being unreadable is not the same fact as its saying no.
- */
-export function readMessagingConfig(root: string, { home, read = readFileSync }: { home?: string; read?: typeof readFileSync; } = {}): MessagingOff | MessagingOn {
-  const path = join(root, PROJECT_FILE);
-  let text: string;
-  try {
-    text = String(read(path, "utf8"));
-  } catch (cause) {
-    throw new MessagingConfigRefusal("(file)", "the declaration cannot be read", path, { cause });
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (cause) {
-    throw new MessagingConfigRefusal("(file)", "it is not valid JSON", path, { cause });
-  }
-  return parseMessagingConfig(parsed, { home, source: path, root });
 }

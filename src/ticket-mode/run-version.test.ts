@@ -30,12 +30,6 @@ function toolWithVersions() {
 }
 
 const hookOf = (bin: string) => ({ node: "/node", bin });
-/** The run `key`'s worker goes idle with `outcome` written, and the pool reads it. */
-async function endRun(made: ReturnType<typeof poolFixture>, key: string, outcome: Record<string, unknown>) {
-  made.status.set(herdrName(key), "idle");
-  writeFileSync(join(ticketDir(made.settings, key), "outcome.json"), JSON.stringify(outcome));
-  await made.pool.tick();
-}
 
 const DRAFT = { kind: "draft-pr", prs: [{ repo: "a/b", url: "https://github.com/a/b/pull/1" }] };
 const ASKED = { kind: "needs-human", reason: "which repo?" };
@@ -129,6 +123,13 @@ async function finishedWithSession(old: string) {
   mkdirSync(session, { recursive: true });
   writeFileSync(join(session, "session-t-nbf-1.jsonl"), "{}\n");
   return made;
+}
+
+/** The run `key`'s worker goes idle with `outcome` written, and the pool reads it. */
+async function endRun(made: ReturnType<typeof poolFixture>, key: string, outcome: Record<string, unknown>) {
+  made.status.set(herdrName(key), "idle");
+  writeFileSync(join(ticketDir(made.settings, key), "outcome.json"), JSON.stringify(outcome));
+  await made.pool.tick();
 }
 
 test("A11-169: a talk session whose version folder was pruned gets hooks naming this instance's folder", async () => {

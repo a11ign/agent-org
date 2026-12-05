@@ -47,6 +47,10 @@ const MINUTE = 60_000;
 const at = (iso: string) => Date.parse(iso);
 
 const row = (number: number, body: string, labels: string[] = []) => ({ number, body, labels: labels.map((name) => ({ name })) });
+const worldOf = ({ rows, prs }: { rows: any[] | null; prs: any[] | null }) => ({
+  rows: rows && rows.map((r) => waitItemOf(r, "row")), prs: prs && prs.map((p) => waitItemOf(p, "pr")), facts: { items: {} },
+});
+const swept = () => ({ rows: staleState().rows.map((r) => ({ ...r, body: "swept" })), prs: staleState().prs.map((p) => ({ ...p, labels: [] })) });
 /** The 10:40Z state: three rows with the line, six with it in prose, two held PRs, and two bystanders that must NOT be named. */
 function staleState() {
   const rows = [
@@ -57,10 +61,6 @@ function staleState() {
   const prs = [row(40, "", ["hold:ceo"]), row(41, "", ["hold:ceo", "lane:any"]), row(42, "", [])];
   return { rows, prs };
 }
-const worldOf = ({ rows, prs }: { rows: any[] | null; prs: any[] | null }) => ({
-  rows: rows && rows.map((r) => waitItemOf(r, "row")), prs: prs && prs.map((p) => waitItemOf(p, "pr")), facts: { items: {} },
-});
-const swept = () => ({ rows: staleState().rows.map((r) => ({ ...r, body: "swept" })), prs: staleState().prs.map((p) => ({ ...p, labels: [] })) });
 
 function scratch<T>(fn: (dir: string) => T): T {
   const dir = mkdtempSync(join(tmpdir(), "ruling-check-"));

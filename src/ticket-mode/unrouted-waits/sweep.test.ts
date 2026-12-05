@@ -30,6 +30,14 @@ const FIX = "https://github.com/a11ign/agent-org/pull/2145";
 const unposted = (key: string, why = "verdict not posted: the reviewer ended without writing a verdict file"): Entry =>
   ({ ticket: { key }, phase: "finished", outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: PULL }] }, verdictNotPosted: why }) as unknown as Entry;
 
+/** The kind was asked for once more, as its second generation, naming the case `A11-20` the closed ticket was never told of and not `A11-10`, which it was. */
+function nextGenerationNamesOnlyA11_20(b: ReturnType<typeof board>): void {
+  assert.equal(b.requests().length, 2, "a second ticket, for the kind's next occurrence, once");
+  assert.equal(b.record()["unrouted-wait:verdict-not-posted:2"]?.state, "requested");
+  const text = b.requests()[1]!.request;
+  assert.ok(text.includes("A11-20's pull request") && !text.includes("A11-10's pull request"), "it names only the case the closed ticket was never told of");
+}
+
 function board() {
   const stateDir = tmpDir("unrouted-waits-");
   mkdirSync(join(stateDir, "tickets"), { recursive: true });
@@ -83,14 +91,6 @@ function board() {
     await tick();
   };
   return { store, clock, tracker, version, source: source as Partial<typeof source>, queued, logs, tick, fire, filed, finish, queuePath, requests: () => store.get().writers ?? [], record: () => loadState(join(stateDir, "tickets", DEPENDENCY_TICKETS_FILE)).tickets };
-}
-
-/** The kind was asked for once more, as its second generation, naming the case `A11-20` the closed ticket was never told of and not `A11-10`, which it was. */
-function nextGenerationNamesOnlyA11_20(b: ReturnType<typeof board>): void {
-  assert.equal(b.requests().length, 2, "a second ticket, for the kind's next occurrence, once");
-  assert.equal(b.record()["unrouted-wait:verdict-not-posted:2"]?.state, "requested");
-  const text = b.requests()[1]!.request;
-  assert.ok(text.includes("A11-20's pull request") && !text.includes("A11-10's pull request"), "it names only the case the closed ticket was never told of");
 }
 
 test("A11-461: a wait fires the signal after more than thirty minutes, naming what waits, since when and why, and not before", async () => {

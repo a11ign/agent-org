@@ -24,13 +24,6 @@ const QUEUE = queueOf([A11_467]);
 
 const tailOf = (fixture: PaneFixture): PaneTail => ({ key: "A11-467", phase: "running", workspace: "w7", pane: "w7-1", text: paneFixture(fixture) });
 
-/** The board's own `/api/pane` answer over `tail`, as `mcpRoutes` serves it. */
-async function paneAnswer(path: string, tail: (key: string, lines: number) => Promise<PaneTail | null>): Promise<readonly [number, unknown]> {
-  const [bare, query = ""] = path.split("?");
-  return (await mcpRoutes({ source: {} as never, now: () => NOW, codeHost: {} as never, repositories: async () => [], pane: tail }, "GET", bare, {}, new URLSearchParams(query)))
-    ?? [404, { error: "no route" }];
-}
-
 /** `pane` over a fake board whose pool reads `fixture`, and the paths it was sent. */
 async function call(args: Record<string, unknown>, fixture: PaneFixture | null = "trust") {
   const routes = new Proxy({} as Routes, {
@@ -44,6 +37,13 @@ async function call(args: Record<string, unknown>, fixture: PaneFixture | null =
   const board = fakeBoard(routes);
   const [tool] = paneTools({ board, now: () => NOW });
   return { ...(await tool.call(args)), calls: board.calls };
+}
+
+/** The board's own `/api/pane` answer over `tail`, as `mcpRoutes` serves it. */
+async function paneAnswer(path: string, tail: (key: string, lines: number) => Promise<PaneTail | null>): Promise<readonly [number, unknown]> {
+  const [bare, query = ""] = path.split("?");
+  return (await mcpRoutes({ source: {} as never, now: () => NOW, codeHost: {} as never, repositories: async () => [], pane: tail }, "GET", bare, {}, new URLSearchParams(query)))
+    ?? [404, { error: "no route" }];
 }
 
 test("pane {key} goes MCP to HTTP to the board's route to the pool's read, and answers the run's status, its pane, the trust prompt and the newest lines", async () => {

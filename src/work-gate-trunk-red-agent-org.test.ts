@@ -36,6 +36,8 @@ const JOBS = { jobs: [{ id: 9, name: "gate", conclusion: "failure" }] };
 const LOG = `gate\tThe tool's whole suite\t2026-10-02T20:06:19.1Z not ok 7 - ${TEST}\n`;
 const PULLS = [{ number: 56, title: "claim release reads one repository", labels: [{ name: "session:worker-3075" }] }];
 
+const agentOrg = trunkOfCodeRepository("agent-org", REPO);
+const readRed = (runs: unknown, pulls?: { number: number; title: string; labels: { name: string }[] }[]) => readTrunkRed(fakeGh({ runs, pulls }).gh, agentOrg);
 /**
  * The fake code host's world, installed: the runs the two event filters of agent-org's `ci.yml` answer (and the primary's `trunk.yml`), the jobs and the failed log of every run, and the merged pull request each
  * run's head came from (the first of `pulls`, or none when it is empty). `gh` is what `readTrunkRed` is handed as its `run`, which a fake code host never calls; `calls` are the world's, in order, the reads of a run's
@@ -60,8 +62,6 @@ function fakeGh(state: { runs: unknown, pulls?: { number: number; title: string;
   const gh = (): string => { throw new Error("the fake code host acts on its own state: no run is made"); };
   return { gh, calls };
 }
-const agentOrg = trunkOfCodeRepository("agent-org", REPO);
-const readRed = (runs: unknown, pulls?: { number: number; title: string; labels: { name: string }[] }[]) => readTrunkRed(fakeGh({ runs, pulls }).gh, agentOrg);
 
 test("ACCEPTANCE: a newest verdict of `failure` on agent-org's main yields a trunk-red order for a session that can act, naming repository, run, job and sha", () => {
   const [order, ...rest] = trunkRedOrders(readRed(RED_NOW));

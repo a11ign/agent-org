@@ -41,29 +41,22 @@ export type FiringWait = WaitCase & Readonly<{ since: number }>;
 
 const keyOf = (entry: Entry): string => entry.ticket.key;
 
-/**
- * The finished runs whose reviewer's verdict is not on their pull request, as the board's card says it ({@link verdictNote}): a run whose pull requests have all merged or closed owes none (A11-488). One with a retry
- * scheduled (`verdictRetryAt`, A11-485) is being moved on by the pool, which starts a fresh reviewer then: its wait is counted from that time, so it fires only when the retry is overdue by the limit, which a pool that retries never lets happen.
- */
-function verdictsNotPosted(entries: readonly Entry[]): WaitCase[] {
+/** Whether a finished run is a Needs-you card whose `needs-human` stop names no item of the list. */
+const isUnroutedStop = (entry: Entry, entries: readonly Entry[]): boolean =>
+  entry.phase === "finished" && entry.outcome?.kind === "needs-human" && escalationItem(entry.outcome.escalation) === undefined && workStatus(entry, entries) === "needs-you";
+
+/** Every wait on a person the queue holds that names no item of the escalation list, whatever its age: the sweep decides which have lasted. `unanswered` is the asks of the person's session with no answer. PURE. */
+export function unroutedWaits(queue: Queue, unanswered: readonly WaitingRun[]): WaitCase[] {
+  return [...verdictsNotPosted(queue.entries), ...sessionWaits(unanswered), ...approvedUnqueued(queue.entries), ...heldByUnpushedRun(queue.entries), ...needsYouOffList(queue.entries)];
+}
+
+/** The Needs-you cards whose stop names no item of the escalation list: the card is for a person, and no list item says why. */
+function needsYouOffList(entries: readonly Entry[]): WaitCase[] {
   return entries.flatMap((entry): WaitCase[] => {
-    const why = verdictNote(entry);
-    return why === null ? [] : [{ kind: "verdict-not-posted", id: `verdict-not-posted:${keyOf(entry)}`, ticket: keyOf(entry), what: `the reviewer of ${keyOf(entry)}'s pull request`, why, since: entry.verdictRetryAt ?? null }];
+    const { outcome } = entry;
+    if (outcome?.kind !== "needs-human" || !isUnroutedStop(entry, entries)) return [];
+    return [{ kind: "needs-you-off-list", id: `needs-you-off-list:${keyOf(entry)}`, ticket: keyOf(entry), what: `${keyOf(entry)}'s Needs-you card`, why: outcome.reason, since: entry.finishedAt ?? null }];
   });
-}
-
-/** The runs that wait on the person's session for an ask nobody has answered. */
-function sessionWaits(unanswered: readonly WaitingRun[]): WaitCase[] {
-  return unanswered.map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
-}
-
-/** The open pull requests approved with green checks that nothing merges, unless auto-merge is on and the queue is about to take them. */
-function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
-  return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => openPulls(entry).flatMap(({ url }): WaitCase[] => {
-    const head = entry.pullHeads?.[url];
-    if (head?.unmergedSince === undefined || head.notMerging?.startsWith("auto-merge is on") === true) return [];
-    return [{ kind: "approved-unqueued", id: `approved-unqueued:${url}`, ticket: keyOf(entry), what: `${url}, approved with green checks`, why: head.notMerging ?? "it is not in the merge queue, and no auto-merge puts it there", since: head.unmergedSince }];
-  }));
 }
 
 /**
@@ -82,22 +75,29 @@ function heldByUnpushedRun(entries: readonly Entry[]): WaitCase[] {
   });
 }
 
-/** Whether a finished run is a Needs-you card whose `needs-human` stop names no item of the list. */
-const isUnroutedStop = (entry: Entry, entries: readonly Entry[]): boolean =>
-  entry.phase === "finished" && entry.outcome?.kind === "needs-human" && escalationItem(entry.outcome.escalation) === undefined && workStatus(entry, entries) === "needs-you";
-
-/** The Needs-you cards whose stop names no item of the escalation list: the card is for a person, and no list item says why. */
-function needsYouOffList(entries: readonly Entry[]): WaitCase[] {
-  return entries.flatMap((entry): WaitCase[] => {
-    const { outcome } = entry;
-    if (outcome?.kind !== "needs-human" || !isUnroutedStop(entry, entries)) return [];
-    return [{ kind: "needs-you-off-list", id: `needs-you-off-list:${keyOf(entry)}`, ticket: keyOf(entry), what: `${keyOf(entry)}'s Needs-you card`, why: outcome.reason, since: entry.finishedAt ?? null }];
-  });
+/** The open pull requests approved with green checks that nothing merges, unless auto-merge is on and the queue is about to take them. */
+function approvedUnqueued(entries: readonly Entry[]): WaitCase[] {
+  return entries.filter((entry) => entry.phase === "finished").flatMap((entry) => openPulls(entry).flatMap(({ url }): WaitCase[] => {
+    const head = entry.pullHeads?.[url];
+    if (head?.unmergedSince === undefined || head.notMerging?.startsWith("auto-merge is on") === true) return [];
+    return [{ kind: "approved-unqueued", id: `approved-unqueued:${url}`, ticket: keyOf(entry), what: `${url}, approved with green checks`, why: head.notMerging ?? "it is not in the merge queue, and no auto-merge puts it there", since: head.unmergedSince }];
+  }));
 }
 
-/** Every wait on a person the queue holds that names no item of the escalation list, whatever its age: the sweep decides which have lasted. `unanswered` is the asks of the person's session with no answer. PURE. */
-export function unroutedWaits(queue: Queue, unanswered: readonly WaitingRun[]): WaitCase[] {
-  return [...verdictsNotPosted(queue.entries), ...sessionWaits(unanswered), ...approvedUnqueued(queue.entries), ...heldByUnpushedRun(queue.entries), ...needsYouOffList(queue.entries)];
+/** The runs that wait on the person's session for an ask nobody has answered. */
+function sessionWaits(unanswered: readonly WaitingRun[]): WaitCase[] {
+  return unanswered.map((run) => ({ kind: "session-wait", id: `session-wait:${run.key}`, ticket: run.key, what: `${run.key} waits on the person's session`, why: run.ask, since: run.at }));
+}
+
+/**
+ * The finished runs whose reviewer's verdict is not on their pull request, as the board's card says it ({@link verdictNote}): a run whose pull requests have all merged or closed owes none (A11-488). One with a retry
+ * scheduled (`verdictRetryAt`, A11-485) is being moved on by the pool, which starts a fresh reviewer then: its wait is counted from that time, so it fires only when the retry is overdue by the limit, which a pool that retries never lets happen.
+ */
+function verdictsNotPosted(entries: readonly Entry[]): WaitCase[] {
+  return entries.flatMap((entry): WaitCase[] => {
+    const why = verdictNote(entry);
+    return why === null ? [] : [{ kind: "verdict-not-posted", id: `verdict-not-posted:${keyOf(entry)}`, ticket: keyOf(entry), what: `the reviewer of ${keyOf(entry)}'s pull request`, why, since: entry.verdictRetryAt ?? null }];
+  });
 }
 
 /** The cases that have lasted more than {@link WAIT_LIMIT_MS} at `now`, as they began: `since` is the board's own record, else `firstSeen` (when the sweep first saw the case), else the case is too new to count. PURE. */

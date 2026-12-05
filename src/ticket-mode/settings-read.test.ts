@@ -8,20 +8,8 @@ import { parseTicketSettings } from "./settings.ts";
 import { readSettingsView, type SettingsReadOptions } from "./settings-read.ts";
 import type { View } from "./settings-view.ts";
 
-/** The options a page read needs, with the files the test writes in one temporary folder. */
-function options(dir: string, hostPath: string, extra: Partial<SettingsReadOptions> = {}): SettingsReadOptions {
-  return { hostPath, settings: parseTicketSettings({ clones: { r: "/r" }, stateDir: dir }), queuePath: join(dir, "queue.json"), queueMax: 3, choicePath: join(dir, "choice.json"), ...extra };
-}
 const rowsIn = (view: View) => view.groups.flatMap((group) => group.rows);
 const NO_PROJECT = /declares no project/;
-
-/** A host file that names a primary project, so the machine is not a ticket-only one. */
-function primaryHost(dir: string): string {
-  const path = join(dir, "host.json");
-  writeFileSync(path, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "app", projects: [{ id: "app", checkout: join(dir, "app") }],
-    clones: { r: "/r" }, stateDir: dir, gh: { workers: join(dir, "w"), leads: join(dir, "l"), leadsHeader: [], leadsWorkspaces: [] }, tickets: {} }));
-  return path;
-}
 
 test("a project the readers cannot resolve is a refusal of the project, not the note that no project is declared", async () => {
   const dir = tmpDir("settings-read-unresolved-");
@@ -60,6 +48,13 @@ test("a ticket-only host, which names no primary, is a note that it declares no 
   assert.deepEqual(view.refusals.filter((r) => r.file === "project.json"), []);
 });
 
+/** The page's view of a plugin the session loads, declaring `agentOrg`, against a host whose `tickets` keys are `tickets`. */
+function viewOfPlugin(dir: string, agentOrg: unknown, tickets: Record<string, unknown> = {}): Promise<View> {
+  const record = pluginWithContract(dir, agentOrg);
+  const settings = parseTicketSettings({ clones: { r: "/r" }, stateDir: dir, tickets: { plugins: ["a11ign@m"], ...tickets } });
+  return readSettingsView(options(dir, primaryHost(dir), { settings, pluginRecord: record }));
+}
+
 /** A plugin the session loads, whose install holds the manifest `metadata` names, and the install record that names it. */
 function pluginWithContract(dir: string, agentOrg: unknown): string {
   const install = join(dir, "install");
@@ -70,11 +65,16 @@ function pluginWithContract(dir: string, agentOrg: unknown): string {
   return record;
 }
 
-/** The page's view of a plugin the session loads, declaring `agentOrg`, against a host whose `tickets` keys are `tickets`. */
-function viewOfPlugin(dir: string, agentOrg: unknown, tickets: Record<string, unknown> = {}): Promise<View> {
-  const record = pluginWithContract(dir, agentOrg);
-  const settings = parseTicketSettings({ clones: { r: "/r" }, stateDir: dir, tickets: { plugins: ["a11ign@m"], ...tickets } });
-  return readSettingsView(options(dir, primaryHost(dir), { settings, pluginRecord: record }));
+/** A host file that names a primary project, so the machine is not a ticket-only one. */
+function primaryHost(dir: string): string {
+  const path = join(dir, "host.json");
+  writeFileSync(path, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "app", projects: [{ id: "app", checkout: join(dir, "app") }],
+    clones: { r: "/r" }, stateDir: dir, gh: { workers: join(dir, "w"), leads: join(dir, "l"), leadsHeader: [], leadsWorkspaces: [] }, tickets: {} }));
+  return path;
+}
+/** The options a page read needs, with the files the test writes in one temporary folder. */
+function options(dir: string, hostPath: string, extra: Partial<SettingsReadOptions> = {}): SettingsReadOptions {
+  return { hostPath, settings: parseTicketSettings({ clones: { r: "/r" }, stateDir: dir }), queuePath: join(dir, "queue.json"), queueMax: 3, choicePath: join(dir, "choice.json"), ...extra };
 }
 
 test("the Settings page reads the same contract rows a run start refuses on, and the plugin's line says it loads", async () => {

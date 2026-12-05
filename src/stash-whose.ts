@@ -38,22 +38,24 @@ import { sandboxGitEnv } from "./lib/git-env.ts";
 
 const EXIT = { DONE: 0, CANNOT_ASK: 2 };
 
-/**
- * Split a stash subject into the branch it was made on and whatever the author called it.
- *
- * Both shapes, because the corpus of stashes on any machine here contains both — one made before the
- * guard and one after. An unrecognised shape yields a null branch rather than a guess: "I could not tell"
- * and "made on no branch" are different answers, and only one of them should send somebody looking.
- *
- * @param {string} subject
- * @returns {{branch: string | null, label: string | null}}
- */
-export function ownerOf(subject: string): { branch: string | null; label: string | null; } {
-  const wip = /^WIP on ([^:]+): /.exec(subject);
-  if (wip) return { branch: wip[1], label: null };
-  const named = /^On ([^:]+): (.*)$/.exec(subject);
-  if (named) return { branch: named[1], label: named[2] };
-  return { branch: null, label: null };
+function main() {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "pnpm run stash:whose" });
+  let raw: string;
+  try {
+    raw = execFileSync("git", ["stash", "list", "--format=%gd%x09%s"],
+      { encoding: "utf8", env: sandboxGitEnv() });
+  } catch (error) {
+    process.stderr.write("CANNOT SAY what is in the stash: `git stash list` failed. This is "
+      + `INCONCLUSIVE, not "no stashes" -- the two need opposite responses. ${
+        (error as Error).message}\n`);
+    process.exit(EXIT.CANNOT_ASK);
+  }
+  const entries = raw.split("\n").filter(Boolean).map((line) => {
+    const [ref, ...rest] = line.split("\t");
+    return { ref, subject: rest.join("\t") };
+  });
+  process.stdout.write(`${stashLines(entries).join("\n")}\n`);
+  process.exit(EXIT.DONE);
 }
 
 /**
@@ -76,24 +78,22 @@ export function stashLines(entries: { ref: string; subject: string; }[]): string
   });
 }
 
-function main() {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "pnpm run stash:whose" });
-  let raw: string;
-  try {
-    raw = execFileSync("git", ["stash", "list", "--format=%gd%x09%s"],
-      { encoding: "utf8", env: sandboxGitEnv() });
-  } catch (error) {
-    process.stderr.write("CANNOT SAY what is in the stash: `git stash list` failed. This is "
-      + `INCONCLUSIVE, not "no stashes" -- the two need opposite responses. ${
-        (error as Error).message}\n`);
-    process.exit(EXIT.CANNOT_ASK);
-  }
-  const entries = raw.split("\n").filter(Boolean).map((line) => {
-    const [ref, ...rest] = line.split("\t");
-    return { ref, subject: rest.join("\t") };
-  });
-  process.stdout.write(`${stashLines(entries).join("\n")}\n`);
-  process.exit(EXIT.DONE);
+/**
+ * Split a stash subject into the branch it was made on and whatever the author called it.
+ *
+ * Both shapes, because the corpus of stashes on any machine here contains both — one made before the
+ * guard and one after. An unrecognised shape yields a null branch rather than a guess: "I could not tell"
+ * and "made on no branch" are different answers, and only one of them should send somebody looking.
+ *
+ * @param {string} subject
+ * @returns {{branch: string | null, label: string | null}}
+ */
+export function ownerOf(subject: string): { branch: string | null; label: string | null; } {
+  const wip = /^WIP on ([^:]+): /.exec(subject);
+  if (wip) return { branch: wip[1], label: null };
+  const named = /^On ([^:]+): (.*)$/.exec(subject);
+  if (named) return { branch: named[1], label: named[2] };
+  return { branch: null, label: null };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) main();

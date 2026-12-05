@@ -40,68 +40,6 @@ type Start = {
   extraPlugins?: object[]; plugins?: object[]; rename?: boolean; lingers?: boolean; last?: HerdrStatusFile; restartFails?: boolean;
 };
 
-/**
- * herdr and its surroundings as one upkeep run sees them. Every call is recorded; `fail` makes a command fail. `plugins` is the start of `plugins.json` (the web UI at `ref` under its old id when
- * it is not given); `rename` makes `plugin install` ADD an entry under the new manifest id, as herdr does for v0.4.16; `unchanged` makes an install exit 0, print, and change nothing; `lingers`
- * makes `plugin uninstall` exit 0 and leave the entry; `last` is the status file the last run wrote.
- */
-function world(start: Start = {}) {
-  const ref = start.ref === undefined ? "v0.4.13" : start.ref;
-  const state = { claude: start.claude ?? "current (v10)", codex: start.codex ?? "current (v8)", ref, plugins: start.plugins ?? (start.installed === false ? [] : [webUi(OLD_ID, ref)]) };
-  const calls: string[] = [];
-  const envs: Record<string, string | undefined>[] = [];
-  const restarts: string[] = [];
-  const statuses: HerdrStatus[] = [];
-  const fail = new Set(start.fail ?? []);
-  const isWebUi = (plugin: object) => (plugin as { source?: { repo?: string } }).source?.repo === "herdr-web-ui";
-  const install = (asked: string) => {
-    state.ref = asked;
-    const commit = "d5a35b7a44ad864ec75581457bfcaa144b22a9e5";
-    if (start.rename === true) state.plugins.push(webUi(NEW_ID, asked, commit, 2000));
-    else state.plugins = state.plugins.map((plugin) => (isWebUi(plugin) ? webUi(OLD_ID, asked, commit, 2000) : plugin));
-  };
-  const deps: HerdrUpkeepDeps = {
-    herdr: (args, env) => {
-      const line = args.join(" ");
-      calls.push(line);
-      if (env !== undefined) envs.push(env);
-      if (fail.has(line)) return { status: 1, stdout: "", stderr: `herdr: ${line} refused\nmore` };
-      if (line === "integration status") return { status: 0, stdout: statusText(state.claude, state.codex), stderr: "" };
-      if (args[0] === "integration" && args[1] === "install") {
-        if (start.unchanged !== true) state[args[2] as "claude" | "codex"] = args[2] === "claude" ? "current (v10)" : "current (v8)";
-        return OK;
-      }
-      if (args[0] === "plugin" && args[1] === "install") {
-        if (start.unchanged !== true) install(args[args.indexOf("--ref") + 1]);
-        return { status: 0, stdout: `${INSTALL_STDOUT.join("\n")}\n`, stderr: "warning: the manifest id changed\n" };
-      }
-      if (args[0] === "plugin" && args[1] === "uninstall") {
-        if (start.lingers !== true) state.plugins = state.plugins.filter((plugin) => (plugin as { plugin_id?: string }).plugin_id !== args[2]);
-        return OK;
-      }
-      return { status: 1, stdout: "", stderr: `unexpected herdr ${line}` };
-    },
-    pluginsJson: () => (state.plugins.length === 0 && start.extraPlugins === undefined ? null : JSON.stringify([...state.plugins, ...(start.extraPlugins ?? [])])),
-    remoteTags: (repo) => {
-      calls.push(`git ls-remote --tags ${repo}`);
-      return start.remote ?? TAGS;
-    },
-    bunDir: () => (start.bun === undefined ? "/h/.bun/bin" : start.bun),
-    path: "/usr/bin:/bin",
-    lastStatus: () => start.last ?? { kind: "absent" },
-    terminalState: () => start.terminal ?? "running",
-    restartTerminal: () => {
-      if (start.restartFails === true) throw new Error("the service manager refused the restart\nmore");
-      restarts.push(`terminal after ${state.ref}`);
-      calls.push("terminal restarted");
-    },
-    newestHerdr: start.newest ?? { version: "0.9.5" },
-    writeStatus: (status) => { statuses.push(status); },
-    now: () => Date.parse("2026-10-24T10:00:00.000Z"),
-  };
-  return { deps, state, calls, envs, restarts, statuses, run: () => herdrUpkeep(deps) };
-}
-
 test("A11-184: the integration status is read per agent: current, outdated (v8 < v10), not installed, no line, and a line that is not a state", () => {
   const states = (text: string) => integrationStates(text).map(({ name, state, detail }) => [name, state, detail]);
   assert.deepEqual(states(statusText("current (v10)", "current (v8)")), [["claude", "current", "current (v10)"], ["codex", "current", "current (v8)"]]);
@@ -302,6 +240,68 @@ test("A11-184: the status file is written whole and read back as absent, unreada
 
 /** The status file a run wrote, as the next run reads it. */
 const afterRun = (w: ReturnType<typeof world>): HerdrStatusFile => ({ kind: "status", status: w.statuses.at(-1)! });
+
+/**
+ * herdr and its surroundings as one upkeep run sees them. Every call is recorded; `fail` makes a command fail. `plugins` is the start of `plugins.json` (the web UI at `ref` under its old id when
+ * it is not given); `rename` makes `plugin install` ADD an entry under the new manifest id, as herdr does for v0.4.16; `unchanged` makes an install exit 0, print, and change nothing; `lingers`
+ * makes `plugin uninstall` exit 0 and leave the entry; `last` is the status file the last run wrote.
+ */
+function world(start: Start = {}) {
+  const ref = start.ref === undefined ? "v0.4.13" : start.ref;
+  const state = { claude: start.claude ?? "current (v10)", codex: start.codex ?? "current (v8)", ref, plugins: start.plugins ?? (start.installed === false ? [] : [webUi(OLD_ID, ref)]) };
+  const calls: string[] = [];
+  const envs: Record<string, string | undefined>[] = [];
+  const restarts: string[] = [];
+  const statuses: HerdrStatus[] = [];
+  const fail = new Set(start.fail ?? []);
+  const isWebUi = (plugin: object) => (plugin as { source?: { repo?: string } }).source?.repo === "herdr-web-ui";
+  const install = (asked: string) => {
+    state.ref = asked;
+    const commit = "d5a35b7a44ad864ec75581457bfcaa144b22a9e5";
+    if (start.rename === true) state.plugins.push(webUi(NEW_ID, asked, commit, 2000));
+    else state.plugins = state.plugins.map((plugin) => (isWebUi(plugin) ? webUi(OLD_ID, asked, commit, 2000) : plugin));
+  };
+  const deps: HerdrUpkeepDeps = {
+    herdr: (args, env) => {
+      const line = args.join(" ");
+      calls.push(line);
+      if (env !== undefined) envs.push(env);
+      if (fail.has(line)) return { status: 1, stdout: "", stderr: `herdr: ${line} refused\nmore` };
+      if (line === "integration status") return { status: 0, stdout: statusText(state.claude, state.codex), stderr: "" };
+      if (args[0] === "integration" && args[1] === "install") {
+        if (start.unchanged !== true) state[args[2] as "claude" | "codex"] = args[2] === "claude" ? "current (v10)" : "current (v8)";
+        return OK;
+      }
+      if (args[0] === "plugin" && args[1] === "install") {
+        if (start.unchanged !== true) install(args[args.indexOf("--ref") + 1]);
+        return { status: 0, stdout: `${INSTALL_STDOUT.join("\n")}\n`, stderr: "warning: the manifest id changed\n" };
+      }
+      if (args[0] === "plugin" && args[1] === "uninstall") {
+        if (start.lingers !== true) state.plugins = state.plugins.filter((plugin) => (plugin as { plugin_id?: string }).plugin_id !== args[2]);
+        return OK;
+      }
+      return { status: 1, stdout: "", stderr: `unexpected herdr ${line}` };
+    },
+    pluginsJson: () => (state.plugins.length === 0 && start.extraPlugins === undefined ? null : JSON.stringify([...state.plugins, ...(start.extraPlugins ?? [])])),
+    remoteTags: (repo) => {
+      calls.push(`git ls-remote --tags ${repo}`);
+      return start.remote ?? TAGS;
+    },
+    bunDir: () => (start.bun === undefined ? "/h/.bun/bin" : start.bun),
+    path: "/usr/bin:/bin",
+    lastStatus: () => start.last ?? { kind: "absent" },
+    terminalState: () => start.terminal ?? "running",
+    restartTerminal: () => {
+      if (start.restartFails === true) throw new Error("the service manager refused the restart\nmore");
+      restarts.push(`terminal after ${state.ref}`);
+      calls.push("terminal restarted");
+    },
+    newestHerdr: start.newest ?? { version: "0.9.5" },
+    writeStatus: (status) => { statuses.push(status); },
+    now: () => Date.parse("2026-10-24T10:00:00.000Z"),
+  };
+  return { deps, state, calls, envs, restarts, statuses, run: () => herdrUpkeep(deps) };
+}
 const installs = (calls: string[]): string[] => calls.filter((call) => call.startsWith("plugin install"));
 const NEWER = `${TAGS}\n${"9".repeat(40)}\trefs/tags/v0.4.14`;
 

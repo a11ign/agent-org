@@ -60,26 +60,6 @@ export function closingClaimReasons(closes: { number: number; title?: string; la
 }
 
 /**
- * WHICH rows does `--allow-claimed-close=<confirmedWith>` actually cover? -- the check that makes the
- * flag a verifiable claim rather than an honor system.
- *
- * A row is covered when `confirmedWith` is among the REAL claimant sessions read from its own labels
- * (`claimStatus`, the same reader `decideClaim` uses) -- never merely because the flag was passed. A name
- * typed on the command line that does not match any actual claimant on the row being closed covers
- * nothing, so that row's collision reason stays refused.
- *
- * @returns issue numbers this confirmation actually covers
- */
-export function claimedCloseCoveredBy(closes: { number: number; labels: string[]; }[], confirmedWith: string): Set<number> {
-  const covered = new Set<number>();
-  for (const issue of closes) {
-    const status = claimStatus(issue.labels);
-    if (status.claimed && status.sessions.includes(confirmedWith)) covered.add(issue.number);
-  }
-  return covered;
-}
-
-/**
  * Split a verdict's reasons into what `--allow-claimed-close=<name>` overrides and what survives it --
  * only rows `name` actually holds (`claimedCloseCoveredBy`), never any other refusal.
  *
@@ -100,4 +80,24 @@ export function applyAllowClaimedClose(verdict: { reasons: string[]; }, closes: 
     overridden: verdict.reasons.filter(isCoveredCollision),
     remaining: verdict.reasons.filter((r) => !isCoveredCollision(r)),
   };
+}
+
+/**
+ * WHICH rows does `--allow-claimed-close=<confirmedWith>` actually cover? -- the check that makes the
+ * flag a verifiable claim rather than an honor system.
+ *
+ * A row is covered when `confirmedWith` is among the REAL claimant sessions read from its own labels
+ * (`claimStatus`, the same reader `decideClaim` uses) -- never merely because the flag was passed. A name
+ * typed on the command line that does not match any actual claimant on the row being closed covers
+ * nothing, so that row's collision reason stays refused.
+ *
+ * @returns issue numbers this confirmation actually covers
+ */
+export function claimedCloseCoveredBy(closes: { number: number; labels: string[]; }[], confirmedWith: string): Set<number> {
+  const covered = new Set<number>();
+  for (const issue of closes) {
+    const status = claimStatus(issue.labels);
+    if (status.claimed && status.sessions.includes(confirmedWith)) covered.add(issue.number);
+  }
+  return covered;
 }

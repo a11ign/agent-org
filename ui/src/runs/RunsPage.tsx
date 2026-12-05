@@ -24,6 +24,24 @@ import { useFailure } from "./use-failure.ts";
 import { usePicked, usePublish } from "./use-publish.ts";
 import { useRunActions } from "./use-run-actions.ts";
 
+/** The queue as the lifecycle draws it: a failed read is the page's banner above the last list, so the lifecycle sees it as ready. */
+const lifecycleOf = (queue: LifecycleView<QueueView>): LifecycleView<QueueView> => (queue.state === "error" ? { ...queue, state: "ready" } : queue);
+
+/** The Runs page: the worker pool bar, and the runs under their headings. */
+export function RunsPage({ filter }: Readonly<{ filter: RunStatus | null }>) {
+  return useShell().connectionsReady ? <Content filter={filter} /> : <Pending />;
+}
+
+/** Until the connections are read the page is its header over the board's skeleton, which needs nothing the browser remembers. */
+function Pending() {
+  return (
+    <>
+      <Header count={null} loading />
+      <RunsSkeleton />
+    </>
+  );
+}
+
 /** The header: the h1 and the count line, which is the board's skeleton while the queue is read and nothing when it could not be read. */
 function Header({ count, loading }: Readonly<{ count: string | null; loading: boolean }>) {
   return (
@@ -35,43 +53,6 @@ function Header({ count, loading }: Readonly<{ count: string | null; loading: bo
     </div>
   );
 }
-
-/** How many rows are drawn: 50, and 50 more for each Load more. It starts again at 50 when the rail chooses another status, and is kept while the list is replaced by a reconnecting or unreachable frame. */
-function useLimit(filter: RunStatus | null): Readonly<{ limit: number; more: () => void }> {
-  const [state, setState] = useState({ filter, limit: PAGE_SIZE });
-  const limit = state.filter === filter ? state.limit : PAGE_SIZE;
-  return { limit, more: () => setState({ filter, limit: limit + PAGE_SIZE }) };
-}
-
-/**
- * The lists below the runs: the open pull requests no run lists, and the open After-merge checks. A pull request can be a person's while no run exists, and a check outlives its run, so they are drawn under the
- * empty panel too. An instance older than A11-277 lists no checks.
- */
-function Lists({ queue, disabled }: Readonly<{ queue: QueueView; disabled: boolean }>) {
-  return (
-    <>
-      <PullRequestsList entries={queue.entries} reviews={queue.pulls ?? {}} runLog={queue.openedPullLog} />
-      {queue.afterMergeUnreadable === undefined ? null : <div role="alert" className="run-meta after-merge-refused">{queue.afterMergeUnreadable}</div>}
-      <AfterMergeList checks={queue.afterMergeChecks ?? []} disabled={disabled} />
-    </>
-  );
-}
-
-/** The panel of a queue with no run: the pool bar over the board's "No runs yet". */
-function NoRuns({ queue, pool, disabled, reviewer }: Readonly<{ queue: QueueView; pool: Pool; disabled: boolean; reviewer: ConfigView["reviewer"] | undefined }>) {
-  return (
-    <>
-      <HostAlerts alerts={queue.hostAlerts} />
-      <RunsNotices queue={queue} reviewer={reviewer} now={Date.now()} />
-      <PoolBar queue={queue} pool={pool} disabled={disabled} />
-      <EmptyState title="No runs yet" text="Queue tickets from the Tickets page and each one shows up here as it runs." actions={<a className="empty-link" href={ticketsHref}>Go to Tickets</a>} />
-      <Lists queue={queue} disabled={disabled} />
-    </>
-  );
-}
-
-/** The queue as the lifecycle draws it: a failed read is the page's banner above the last list, so the lifecycle sees it as ready. */
-const lifecycleOf = (queue: LifecycleView<QueueView>): LifecycleView<QueueView> => (queue.state === "error" ? { ...queue, state: "ready" } : queue);
 
 /**
  * The page once the connections are read. While an SSH instance cannot be reached the rows and the pool's button are the last known ones, and nothing on them is pressed; nor while the
@@ -117,17 +98,36 @@ function Content({ filter }: Readonly<{ filter: RunStatus | null }>) {
   );
 }
 
-/** Until the connections are read the page is its header over the board's skeleton, which needs nothing the browser remembers. */
-function Pending() {
+/** How many rows are drawn: 50, and 50 more for each Load more. It starts again at 50 when the rail chooses another status, and is kept while the list is replaced by a reconnecting or unreachable frame. */
+function useLimit(filter: RunStatus | null): Readonly<{ limit: number; more: () => void }> {
+  const [state, setState] = useState({ filter, limit: PAGE_SIZE });
+  const limit = state.filter === filter ? state.limit : PAGE_SIZE;
+  return { limit, more: () => setState({ filter, limit: limit + PAGE_SIZE }) };
+}
+
+/**
+ * The lists below the runs: the open pull requests no run lists, and the open After-merge checks. A pull request can be a person's while no run exists, and a check outlives its run, so they are drawn under the
+ * empty panel too. An instance older than A11-277 lists no checks.
+ */
+function Lists({ queue, disabled }: Readonly<{ queue: QueueView; disabled: boolean }>) {
   return (
     <>
-      <Header count={null} loading />
-      <RunsSkeleton />
+      <PullRequestsList entries={queue.entries} reviews={queue.pulls ?? {}} runLog={queue.openedPullLog} />
+      {queue.afterMergeUnreadable === undefined ? null : <div role="alert" className="run-meta after-merge-refused">{queue.afterMergeUnreadable}</div>}
+      <AfterMergeList checks={queue.afterMergeChecks ?? []} disabled={disabled} />
     </>
   );
 }
 
-/** The Runs page: the worker pool bar, and the runs under their headings. */
-export function RunsPage({ filter }: Readonly<{ filter: RunStatus | null }>) {
-  return useShell().connectionsReady ? <Content filter={filter} /> : <Pending />;
+/** The panel of a queue with no run: the pool bar over the board's "No runs yet". */
+function NoRuns({ queue, pool, disabled, reviewer }: Readonly<{ queue: QueueView; pool: Pool; disabled: boolean; reviewer: ConfigView["reviewer"] | undefined }>) {
+  return (
+    <>
+      <HostAlerts alerts={queue.hostAlerts} />
+      <RunsNotices queue={queue} reviewer={reviewer} now={Date.now()} />
+      <PoolBar queue={queue} pool={pool} disabled={disabled} />
+      <EmptyState title="No runs yet" text="Queue tickets from the Tickets page and each one shows up here as it runs." actions={<a className="empty-link" href={ticketsHref}>Go to Tickets</a>} />
+      <Lists queue={queue} disabled={disabled} />
+    </>
+  );
 }

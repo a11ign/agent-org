@@ -72,49 +72,51 @@ export type CaptureDeps = Readonly<{
 /** One capture as asked for: the route, the size, where the PNG goes, and the queue a worker can show, if any. */
 export type CaptureRequest = Readonly<{ route: string; size: Size; out: string; queue: string | null }>;
 
+/** Whether `path` is an existing folder. */
+const existsDirectory = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
+
+/** The last lines a child printed, for a refusal to name, or what it printed nothing. */
+const lastLines = (child: Running): string => child.stderr().trim().split("\n").slice(-3).join(" | ") || "it printed nothing";
+
+/**
+ * Captures `request`'s route, and returns the file written. Starts the throwaway instance and board, pairs, shoots, and stops both and removes the
+ * throwaway directory whether it worked or not. REFUSES, before anything starts, when a Chromium build is missing.
+ */
+export async function captureRoute(request: CaptureRequest, deps: CaptureDeps): Promise<string> {
+  const problems = chromiumProblems(deps.chromium());
+  if (problems.length > 0) throw new CaptureRefusal(problems.join("\n"));
+  if (deps.build() === null) throw new CaptureRefusal("this checkout has no board UI build to capture (the board answers its missing-build page): `pnpm ui:build` makes it");
+  const dir = deps.tmp();
+  const children: Running[] = [];
+  // A process that exits without running this `finally` (a signal's exit) still ends the children and removes the directory: `exit` runs synchronously.
+  const onExit = () => { for (const child of children) child.kill(); deps.remove(dir); };
+  process.on("exit", onExit);
+  try {
+    const { hostPath, uiPort } = await startThrowaway(dir, children, request, deps);
+    return await pairAndShoot(hostPath, uiPort, request, deps);
+  } finally {
+    process.off("exit", onExit);
+    await Promise.all(children.map((child) => child.stop()));
+    deps.remove(dir);
+  }
+}
+
+/** Pairs a browser with the started board, opens the route at the size, and writes the PNG. @returns the file written. */
+async function pairAndShoot(hostPath: string, uiPort: number, request: CaptureRequest, deps: CaptureDeps): Promise<string> {
+  const settings = readTicketSettings({ [HOST_FILE_ENV]: hostPath }, undefined, dirname(hostPath));
+  const cookie = await pairedCookie(settings, deps);
+  const path = resolve(captureFile(request.out, captureName(request.route, request.size), existsDirectory));
+  mkdirSync(resolve(path, ".."), { recursive: true });
+  await deps.shoot({ url: routeAddress(uiPort, request.route), origin: `http://127.0.0.1:${uiPort}`, cookie, size: request.size, ready: READY_SELECTOR, path });
+  return path;
+}
+
 /**
  * The file a capture is written to: `out` itself when it names a file, else a file named `name` inside it. A folder is one that exists or whose name ends
  * in `/`, so a folder that is yet to be made is named with its slash. PURE over `isDirectory`.
  */
 export function captureFile(out: string, name: string, isDirectory: (path: string) => boolean): string {
   return out.endsWith("/") || isDirectory(out) ? join(out, name) : out;
-}
-
-/** Whether `path` is an existing folder. */
-const existsDirectory = (path: string): boolean => existsSync(path) && statSync(path).isDirectory();
-
-/** Two different free ports: the second is asked for again only when it comes back the same as the first. */
-async function twoPorts(deps: CaptureDeps): Promise<[number, number]> {
-  const first = await deps.freePort();
-  let second = await deps.freePort();
-  while (second === first) second = await deps.freePort();
-  return [first, second];
-}
-
-/** Writes the throwaway host file, the placeholder key and the herdr stub into `dir`, and returns the host file's path. */
-function writeThrowaway(dir: string, facts: Readonly<{ checkout: string; stateDir: string; binDir: string; port: number; uiPort: number; keyPath: string }>): string {
-  const hostPath = join(dir, "host.json");
-  writeFileSync(hostPath, `${JSON.stringify(captureHost(facts), null, 2)}\n`, { mode: 0o600 });
-  writeFileSync(facts.keyPath, PLACEHOLDER_KEY, { mode: 0o600 });
-  mkdirSync(join(dir, "stub"), { recursive: true });
-  const herdr = join(dir, "stub", "herdr");
-  writeFileSync(herdr, HERDR_STUB);
-  chmodSync(herdr, 0o755);
-  return hostPath;
-}
-
-/** The last lines a child printed, for a refusal to name, or what it printed nothing. */
-const lastLines = (child: Running): string => child.stderr().trim().split("\n").slice(-3).join(" | ") || "it printed nothing";
-
-/** Waits until `port` answers, or the child has exited, or `START_MS` has passed; the last two are refusals that name what the child said. */
-async function waitForPort(port: number, child: Running, name: string, deps: CaptureDeps): Promise<void> {
-  const until = deps.now() + START_MS;
-  while (deps.now() < until) {
-    if (await deps.listening(port)) return;
-    if (child.exited()) throw new CaptureRefusal(`${name} stopped before it answered on 127.0.0.1:${port}: ${lastLines(child)}`);
-    await deps.sleep(POLL_MS);
-  }
-  throw new CaptureRefusal(`${name} did not answer on 127.0.0.1:${port} within ${START_MS / 1000} seconds: ${lastLines(child)}`);
 }
 
 /** The `ticket_session` cookie a paired browser carries, got by trading a fresh pairing code at `POST /pair`. REFUSES when the board does not pair. */
@@ -154,89 +156,35 @@ async function startThrowaway(dir: string, children: Running[], request: Capture
   return { hostPath, uiPort };
 }
 
-/** Pairs a browser with the started board, opens the route at the size, and writes the PNG. @returns the file written. */
-async function pairAndShoot(hostPath: string, uiPort: number, request: CaptureRequest, deps: CaptureDeps): Promise<string> {
-  const settings = readTicketSettings({ [HOST_FILE_ENV]: hostPath }, undefined, dirname(hostPath));
-  const cookie = await pairedCookie(settings, deps);
-  const path = resolve(captureFile(request.out, captureName(request.route, request.size), existsDirectory));
-  mkdirSync(resolve(path, ".."), { recursive: true });
-  await deps.shoot({ url: routeAddress(uiPort, request.route), origin: `http://127.0.0.1:${uiPort}`, cookie, size: request.size, ready: READY_SELECTOR, path });
-  return path;
+/** Two different free ports: the second is asked for again only when it comes back the same as the first. */
+async function twoPorts(deps: CaptureDeps): Promise<[number, number]> {
+  const first = await deps.freePort();
+  let second = await deps.freePort();
+  while (second === first) second = await deps.freePort();
+  return [first, second];
 }
 
-/**
- * Captures `request`'s route, and returns the file written. Starts the throwaway instance and board, pairs, shoots, and stops both and removes the
- * throwaway directory whether it worked or not. REFUSES, before anything starts, when a Chromium build is missing.
- */
-export async function captureRoute(request: CaptureRequest, deps: CaptureDeps): Promise<string> {
-  const problems = chromiumProblems(deps.chromium());
-  if (problems.length > 0) throw new CaptureRefusal(problems.join("\n"));
-  if (deps.build() === null) throw new CaptureRefusal("this checkout has no board UI build to capture (the board answers its missing-build page): `pnpm ui:build` makes it");
-  const dir = deps.tmp();
-  const children: Running[] = [];
-  // A process that exits without running this `finally` (a signal's exit) still ends the children and removes the directory: `exit` runs synchronously.
-  const onExit = () => { for (const child of children) child.kill(); deps.remove(dir); };
-  process.on("exit", onExit);
-  try {
-    const { hostPath, uiPort } = await startThrowaway(dir, children, request, deps);
-    return await pairAndShoot(hostPath, uiPort, request, deps);
-  } finally {
-    process.off("exit", onExit);
-    await Promise.all(children.map((child) => child.stop()));
-    deps.remove(dir);
+/** Writes the throwaway host file, the placeholder key and the herdr stub into `dir`, and returns the host file's path. */
+function writeThrowaway(dir: string, facts: Readonly<{ checkout: string; stateDir: string; binDir: string; port: number; uiPort: number; keyPath: string }>): string {
+  const hostPath = join(dir, "host.json");
+  writeFileSync(hostPath, `${JSON.stringify(captureHost(facts), null, 2)}\n`, { mode: 0o600 });
+  writeFileSync(facts.keyPath, PLACEHOLDER_KEY, { mode: 0o600 });
+  mkdirSync(join(dir, "stub"), { recursive: true });
+  const herdr = join(dir, "stub", "herdr");
+  writeFileSync(herdr, HERDR_STUB);
+  chmodSync(herdr, 0o755);
+  return hostPath;
+}
+
+/** Waits until `port` answers, or the child has exited, or `START_MS` has passed; the last two are refusals that name what the child said. */
+async function waitForPort(port: number, child: Running, name: string, deps: CaptureDeps): Promise<void> {
+  const until = deps.now() + START_MS;
+  while (deps.now() < until) {
+    if (await deps.listening(port)) return;
+    if (child.exited()) throw new CaptureRefusal(`${name} stopped before it answered on 127.0.0.1:${port}: ${lastLines(child)}`);
+    await deps.sleep(POLL_MS);
   }
-}
-
-/** A port nothing answers on, found by binding port 0 and letting it go. */
-function realFreePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer();
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
-    });
-  });
-}
-
-/** Whether something accepts a connection on 127.0.0.1:`port`. */
-function realListening(port: number): Promise<boolean> {
-  return new Promise((done) => {
-    const socket = createConnection({ host: "127.0.0.1", port });
-    socket.once("connect", () => { socket.destroy(); done(true); });
-    socket.once("error", () => done(false));
-  });
-}
-
-/** A child process whose stderr is kept. It is stopped by `stopChild`: SIGTERM, SIGKILL after `STOP_MS`, resolved once it has exited. */
-function realSpawn(file: string, args: string[], env: Record<string, string>): Running {
-  const child = spawn(file, args, { env, stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-  let exited = false;
-  child.once("exit", () => { exited = true; });
-  return {
-    stderr: () => stderr,
-    exited: () => exited,
-    kill: () => { if (!exited) child.kill("SIGTERM"); },
-    stop: () => stopChild(child, STOP_MS),
-  };
-}
-
-/** Opens `shot` in a headless browser: the paired cookie, the size as the viewport, the section drawn, and the screenshot at that size. */
-export async function shootWithPlaywright(shot: Shot): Promise<void> {
-  const browser = await chromium.launch({ headless: true });
-  try {
-    const context = await browser.newContext({ viewport: shot.size });
-    await context.addCookies([{ name: shot.cookie.name, value: shot.cookie.value, url: shot.origin }]);
-    const page = await context.newPage();
-    await page.goto(shot.url);
-    await page.waitForSelector(shot.ready);
-    await page.waitForLoadState("networkidle");
-    await page.screenshot({ path: shot.path });
-  } finally {
-    await browser.close();
-  }
+  throw new CaptureRefusal(`${name} did not answer on 127.0.0.1:${port} within ${START_MS / 1000} seconds: ${lastLines(child)}`);
 }
 
 /** The real dependencies: this checkout, the environment, the machine's Chromium, a throwaway directory, free ports and the real children. */
@@ -257,6 +205,58 @@ export function defaultCaptureDeps(): CaptureDeps {
     now: () => Date.now(),
     sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
   };
+}
+
+/** Opens `shot` in a headless browser: the paired cookie, the size as the viewport, the section drawn, and the screenshot at that size. */
+export async function shootWithPlaywright(shot: Shot): Promise<void> {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const context = await browser.newContext({ viewport: shot.size });
+    await context.addCookies([{ name: shot.cookie.name, value: shot.cookie.value, url: shot.origin }]);
+    const page = await context.newPage();
+    await page.goto(shot.url);
+    await page.waitForSelector(shot.ready);
+    await page.waitForLoadState("networkidle");
+    await page.screenshot({ path: shot.path });
+  } finally {
+    await browser.close();
+  }
+}
+
+/** A child process whose stderr is kept. It is stopped by `stopChild`: SIGTERM, SIGKILL after `STOP_MS`, resolved once it has exited. */
+function realSpawn(file: string, args: string[], env: Record<string, string>): Running {
+  const child = spawn(file, args, { env, stdio: ["ignore", "ignore", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
+  let exited = false;
+  child.once("exit", () => { exited = true; });
+  return {
+    stderr: () => stderr,
+    exited: () => exited,
+    kill: () => { if (!exited) child.kill("SIGTERM"); },
+    stop: () => stopChild(child, STOP_MS),
+  };
+}
+
+/** Whether something accepts a connection on 127.0.0.1:`port`. */
+function realListening(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const socket = createConnection({ host: "127.0.0.1", port });
+    socket.once("connect", () => { socket.destroy(); done(true); });
+    socket.once("error", () => done(false));
+  });
+}
+
+/** A port nothing answers on, found by binding port 0 and letting it go. */
+function realFreePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      server.close(() => (typeof address === "object" && address !== null ? done(address.port) : fail(new Error("no port was bound"))));
+    });
+  });
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

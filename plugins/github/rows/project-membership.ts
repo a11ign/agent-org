@@ -7,6 +7,28 @@ import type { ReadGh, RowsTracker as Tracker } from "../../../src/plugins/contra
 export const PROJECT_ITEMS_PAGE = 100;
 
 /**
+ * #5405: is issue `issueNumber` on the tracker's Project AT ALL, whatever its Status? `fetchIssueBoardStatus` cannot answer that: its `null` is
+ * "not on the board" AND "on it with no Status", and a retry that cannot tell them apart adds an item that is already there. Throws when unreadable.
+ * @param {number} issueNumber @param {{ read: ReadGh, tracker?: Tracker }} deps
+ * @returns {boolean}
+ */
+export function isIssueOnBoard(issueNumber: number, { read, tracker }: { read: ReadGh; tracker: Tracker; }): boolean {
+  return boardItemOf(issueNumber, read, tracker) !== undefined;
+}
+
+/** The issue's item on the tracker's Project, read page by page until it is found or the pages run out; `undefined` when it is not on the board. */
+export function boardItemOf(issueNumber: number, read: ReadGh, tracker: Tracker): any | undefined {
+  let cursor: string | null = null;
+  do {
+    const page = projectItemsPage(issueNumber, cursor, read, tracker.repo);
+    const onThisProject = page.nodes.find((n) => isBoardOf(tracker, n?.project));
+    if (onThisProject) return onThisProject;
+    cursor = page.hasNextPage ? page.endCursor : null;
+  } while (cursor !== null);
+  return undefined;
+}
+
+/**
  * One page of the issue's `projectItems`. Throws, never guesses, on a failed call or an unexpected shape.
  * @param {number} issueNumber @param {string | null} cursor @param {ReadGh} read @param {string} repo the tracker the issue lives in
  * @returns {{ nodes: any[], hasNextPage: boolean, endCursor: string | null }}
@@ -44,28 +66,6 @@ function projectItemsPage(issueNumber: number, cursor: string | null, read: Read
       + "-- refusing to guess whether it is on the Project.");
   }
   return { nodes: items.nodes, hasNextPage, endCursor };
-}
-
-/**
- * #5405: is issue `issueNumber` on the tracker's Project AT ALL, whatever its Status? `fetchIssueBoardStatus` cannot answer that: its `null` is
- * "not on the board" AND "on it with no Status", and a retry that cannot tell them apart adds an item that is already there. Throws when unreadable.
- * @param {number} issueNumber @param {{ read: ReadGh, tracker?: Tracker }} deps
- * @returns {boolean}
- */
-export function isIssueOnBoard(issueNumber: number, { read, tracker }: { read: ReadGh; tracker: Tracker; }): boolean {
-  return boardItemOf(issueNumber, read, tracker) !== undefined;
-}
-
-/** The issue's item on the tracker's Project, read page by page until it is found or the pages run out; `undefined` when it is not on the board. */
-export function boardItemOf(issueNumber: number, read: ReadGh, tracker: Tracker): any | undefined {
-  let cursor: string | null = null;
-  do {
-    const page = projectItemsPage(issueNumber, cursor, read, tracker.repo);
-    const onThisProject = page.nodes.find((n) => isBoardOf(tracker, n?.project));
-    if (onThisProject) return onThisProject;
-    cursor = page.hasNextPage ? page.endCursor : null;
-  } while (cursor !== null);
-  return undefined;
 }
 
 /** @param {Tracker} tracker @param {{ number?: unknown, owner?: { login?: unknown } } | undefined} project @returns {boolean} */

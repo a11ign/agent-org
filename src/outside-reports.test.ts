@@ -18,19 +18,6 @@ const ON = { [OUTSIDE_REPORTS_SWITCH]: true };
 const declaration = (reports: unknown): string => JSON.stringify({ units: { reports } });
 const DECLARED = declaration({ "ci-health": { script: "scripts/ci-health.ts", args: ["--post"] }, "token-cost": { script: "scripts/token-cost.ts", args: ["--post"] } });
 
-function rig(over: Partial<OutsideReportsDeps> = {}) {
-  const ran: { script: string; args: string[]; extra: string[] }[] = [];
-  const said: string[] = [];
-  const deps: OutsideReportsDeps = {
-    switches: ON, onRunner: false, say: (line) => said.push(line),
-    declaration: () => DECLARED,
-    scriptExists: () => true,
-    run: (declared, extra) => { ran.push({ script: declared.script, args: declared.args, extra }); return { code: 0, line: "exit 0" }; },
-    ...over,
-  };
-  return { deps, ran, said };
-}
-
 test("1. OFF IS ABSENT: absent, false and a non-boolean all do nothing at all -- no declaration read, no script, no line", () => {
   for (const switches of [{}, { [OUTSIDE_REPORTS_SWITCH]: false }, { [OUTSIDE_REPORTS_SWITCH]: "true" as unknown as boolean }, { "outside.trunk": true }]) {
     const tripwire = (what: string) => () => { throw new Error(`${what} was reached with the flag off`); };
@@ -113,6 +100,19 @@ function fixtureProject() {
   };
   const posts = () => (existsSync(join(dir, "posted.txt")) ? readFileSync(join(dir, "posted.txt"), "utf8").split("\n").filter(Boolean) : []);
   return { dir, run, posts, deps: (): OutsideReportsDeps => rig({ declaration: () => declaration({ "ci-health": { script: "scripts/report.mjs", args: [] } }), run }).deps };
+}
+
+function rig(over: Partial<OutsideReportsDeps> = {}) {
+  const ran: { script: string; args: string[]; extra: string[] }[] = [];
+  const said: string[] = [];
+  const deps: OutsideReportsDeps = {
+    switches: ON, onRunner: false, say: (line) => said.push(line),
+    declaration: () => DECLARED,
+    scriptExists: () => true,
+    run: (declared, extra) => { ran.push({ script: declared.script, args: declared.args, extra }); return { code: 0, line: "exit 0" }; },
+    ...over,
+  };
+  return { deps, ran, said };
 }
 
 test("6. THE SECOND ACTOR DOES NOTHING, IN BOTH ORDERS: the home after the project's job posts nothing, and the project's job after the home posts nothing", () => {

@@ -61,13 +61,6 @@ export function workingClaims(rows: any[] | null | undefined, agents: { label: s
 }
 
 /**
- * Says how many claimed rows were left out of the reachable count (#4205), so a reader can tell "nothing moves" from "everything that moves is claimed".
- */
-function leftOutParagraph(leftOut: number) {
-  return leftOut > 0 ? `NOT IN THAT COUNT: ${leftOut} claimed row(s) with a working session were left out, because a claim whose session is working is moving.\n` : "";
-}
-
-/**
  * The open rows that ARE waiting, grouped by what they wait on.
  *
  * GROUPED BY DATE RATHER THAN LISTED PER ROW, because the aggregate is the fact nobody could see. Every
@@ -124,69 +117,6 @@ export function waitingBreakdown(rows: any[], today: string = todayIso()): {
  * that pages until it is ignored. The counts stay exact either way; only the enumeration is capped.
  */
 const WAITING_ROWS_NAMED = 12;
-
-/** `#1 #2 #3 +4 more` -- exact count, capped enumeration. */
-function nameRows(numbers: number[]) {
-  const shown = numbers.slice(0, WAITING_ROWS_NAMED).map((n) => `#${n}`).join(" ");
-  const rest = numbers.length - WAITING_ROWS_NAMED;
-  return rest > 0 ? `${shown} +${rest} more` : shown;
-}
-
-/**
- * The waiting conditions, as a paragraph, or `""` when no row carries one.
- *
- * `describeWaiting` RATHER THAN A SECOND COPY OF THE WORDING. `waiting-condition.ts` is the one reader
- * of "this row is waiting on something" and it already owns how a wait is said out loud -- re-typing
- * "not before <date>" here is exactly the second-copy-of-a-predicate shape that module's own header
- * refuses.
- *
- * EMPTY IS A REAL ANSWER AND MUST STAY ONE. A stall where nothing declares a wait is the original
- * defect -- every row stopped by a label, a lane or a claim -- and the existing wording below is what
- * says so. This returns "" for that state rather than a paragraph saying "0 rows are waiting", so the
- * unexplained stall reads exactly as it did before #1935.
- *
- *
- * @param reachable the rows that could move, which is what `openRows` counts
- */
-function waitingParagraph(waiting: ReturnType<typeof waitingBreakdown> | null | undefined, reachable: number) {
-  if (!waiting || waiting.total === 0) return "";
-  const lines = [`SEPARATELY, AND NOT IN THAT ${reachable}: ${waiting.total} of the `
-    + `${reachable + waiting.total} open row(s) carry a machine-readable waiting condition, which this `
-    + "gate read on this tick. They are filtered out of the count above because they genuinely are not "
-    + "startable -- but they are why the pool is empty, and nothing has ever said so.\n"];
-  if (waiting.dates.length > 0) {
-    lines.push(`  ${waiting.dates.reduce((n, d) => n + d.numbers.length, 0)} on a date: `
-      + `${waiting.dates.map((d) => `${d.numbers.length} ${describeWaiting({ kind: "date", date: d.date })} `
-        + `(${nameRows(d.numbers)})`).join("; ")}. THE EARLIEST IS ${waiting.dates[0].date}.\n`);
-  }
-  if (waiting.blocked.length > 0) {
-    lines.push(`  ${waiting.blocked.length} on another row: ${waiting.blocked
-      .slice(0, WAITING_ROWS_NAMED)
-      .map((b) => `#${b.number} ${describeWaiting({ kind: "row", numbers: b.on })}`).join("; ")}`
-      + `${waiting.blocked.length > WAITING_ROWS_NAMED ? ` +${waiting.blocked.length - WAITING_ROWS_NAMED} more` : ""}.\n`);
-  }
-  // THIS GROUP IS THE ONE A READER CAN CLEAR IN THE SAME TURN, and that is why it names the session
-  // rather than counting. A date cannot be hurried and a blocking row is someone else's work; a question
-  // owed is a session that can be asked now -- so of the three groups this is the one whose line turns
-  // into an action, and burying it in "12 rows are waiting" is what made #2005 invisible for three days.
-  if (waiting.answers.length > 0) {
-    lines.push(`  ${waiting.answers.reduce((n, a) => n + a.numbers.length, 0)} on a session's answer: `
-      + `${waiting.answers.map((a) => `${a.numbers.length} `
-        + `${describeWaiting({ kind: "answer", session: a.session })} (${nameRows(a.numbers)})`).join("; ")}`
-      + ". THAT SESSION REMOVING THE LABEL IS THE ACT OF ANSWERING, and it is the only thing that "
-      + "releases these rows.\n");
-  }
-  // THE SELF-CLEARING PROPERTY IS WEAKER THAN IT READS, and this is the line that stops the reader
-  // filing the whole paragraph under "fine, it clears tomorrow". A date-parked row can be waiting on
-  // something that cannot happen WHILE it is parked: #1931 was `Not-before: 2026-09-23` with a done-when
-  // of "the next merged PR carrying a `convinced` verdict", and no PR could merge because no row was
-  // claimable -- so #1756, blocked by #1931, could not move either side of the date.
-  lines.push("\"The org is waiting until <date>\" is a SCHEDULE and a valid answer -- say it and stop, "
-    + "rather than reading twenty rows to re-derive it. But check the earliest date actually clears "
-    + "something: a date-parked row whose done-when needs a merge cannot close while nothing is "
-    + "claimable, so a stall can sustain itself across a date boundary.\n");
-  return lines.join("");
-}
 
 /**
  * THE CAUSE THAT FIRES ON THE ABSENCE OF CAUSES -- a dead man's switch for the org.
@@ -259,6 +189,76 @@ export function stalledOrder({ orders, openRows, waiting = null, leftOut = 0 }: 
       + "using, and until now the only thing that noticed was the chairman reading a terminal.",
     causeKey: `ceo/org-stalled/${openRows}`,
   };
+}
+
+/**
+ * The waiting conditions, as a paragraph, or `""` when no row carries one.
+ *
+ * `describeWaiting` RATHER THAN A SECOND COPY OF THE WORDING. `waiting-condition.ts` is the one reader
+ * of "this row is waiting on something" and it already owns how a wait is said out loud -- re-typing
+ * "not before <date>" here is exactly the second-copy-of-a-predicate shape that module's own header
+ * refuses.
+ *
+ * EMPTY IS A REAL ANSWER AND MUST STAY ONE. A stall where nothing declares a wait is the original
+ * defect -- every row stopped by a label, a lane or a claim -- and the existing wording below is what
+ * says so. This returns "" for that state rather than a paragraph saying "0 rows are waiting", so the
+ * unexplained stall reads exactly as it did before #1935.
+ *
+ *
+ * @param reachable the rows that could move, which is what `openRows` counts
+ */
+function waitingParagraph(waiting: ReturnType<typeof waitingBreakdown> | null | undefined, reachable: number) {
+  if (!waiting || waiting.total === 0) return "";
+  const lines = [`SEPARATELY, AND NOT IN THAT ${reachable}: ${waiting.total} of the `
+    + `${reachable + waiting.total} open row(s) carry a machine-readable waiting condition, which this `
+    + "gate read on this tick. They are filtered out of the count above because they genuinely are not "
+    + "startable -- but they are why the pool is empty, and nothing has ever said so.\n"];
+  if (waiting.dates.length > 0) {
+    lines.push(`  ${waiting.dates.reduce((n, d) => n + d.numbers.length, 0)} on a date: `
+      + `${waiting.dates.map((d) => `${d.numbers.length} ${describeWaiting({ kind: "date", date: d.date })} `
+        + `(${nameRows(d.numbers)})`).join("; ")}. THE EARLIEST IS ${waiting.dates[0].date}.\n`);
+  }
+  if (waiting.blocked.length > 0) {
+    lines.push(`  ${waiting.blocked.length} on another row: ${waiting.blocked
+      .slice(0, WAITING_ROWS_NAMED)
+      .map((b) => `#${b.number} ${describeWaiting({ kind: "row", numbers: b.on })}`).join("; ")}`
+      + `${waiting.blocked.length > WAITING_ROWS_NAMED ? ` +${waiting.blocked.length - WAITING_ROWS_NAMED} more` : ""}.\n`);
+  }
+  // THIS GROUP IS THE ONE A READER CAN CLEAR IN THE SAME TURN, and that is why it names the session
+  // rather than counting. A date cannot be hurried and a blocking row is someone else's work; a question
+  // owed is a session that can be asked now -- so of the three groups this is the one whose line turns
+  // into an action, and burying it in "12 rows are waiting" is what made #2005 invisible for three days.
+  if (waiting.answers.length > 0) {
+    lines.push(`  ${waiting.answers.reduce((n, a) => n + a.numbers.length, 0)} on a session's answer: `
+      + `${waiting.answers.map((a) => `${a.numbers.length} `
+        + `${describeWaiting({ kind: "answer", session: a.session })} (${nameRows(a.numbers)})`).join("; ")}`
+      + ". THAT SESSION REMOVING THE LABEL IS THE ACT OF ANSWERING, and it is the only thing that "
+      + "releases these rows.\n");
+  }
+  // THE SELF-CLEARING PROPERTY IS WEAKER THAN IT READS, and this is the line that stops the reader
+  // filing the whole paragraph under "fine, it clears tomorrow". A date-parked row can be waiting on
+  // something that cannot happen WHILE it is parked: #1931 was `Not-before: 2026-09-23` with a done-when
+  // of "the next merged PR carrying a `convinced` verdict", and no PR could merge because no row was
+  // claimable -- so #1756, blocked by #1931, could not move either side of the date.
+  lines.push("\"The org is waiting until <date>\" is a SCHEDULE and a valid answer -- say it and stop, "
+    + "rather than reading twenty rows to re-derive it. But check the earliest date actually clears "
+    + "something: a date-parked row whose done-when needs a merge cannot close while nothing is "
+    + "claimable, so a stall can sustain itself across a date boundary.\n");
+  return lines.join("");
+}
+
+/** `#1 #2 #3 +4 more` -- exact count, capped enumeration. */
+function nameRows(numbers: number[]) {
+  const shown = numbers.slice(0, WAITING_ROWS_NAMED).map((n) => `#${n}`).join(" ");
+  const rest = numbers.length - WAITING_ROWS_NAMED;
+  return rest > 0 ? `${shown} +${rest} more` : shown;
+}
+
+/**
+ * Says how many claimed rows were left out of the reachable count (#4205), so a reader can tell "nothing moves" from "everything that moves is claimed".
+ */
+function leftOutParagraph(leftOut: number) {
+  return leftOut > 0 ? `NOT IN THAT COUNT: ${leftOut} claimed row(s) with a working session were left out, because a claim whose session is working is moving.\n` : "";
 }
 
 /**

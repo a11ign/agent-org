@@ -13,12 +13,6 @@ export const REFRESH_MARGIN_SECONDS = 300;
 /** The cache path for a role: beside the other roles', one file each, so a role's refresh never races another's. */
 export const tokenPath = (cacheDir: string, role: string): string => join(cacheDir, `${role}.token`);
 
-/** When a cached token dies, in epoch seconds, or `null` for a file that is not the format: a torn or foreign file is a miss, never a token. */
-export function expiryOf(text: string): number | null {
-  const match = /^(\d{1,12}) (\S+)\n?$/.exec(text);
-  return match === null ? null : Number(match[1]);
-}
-
 /**
  * Is the role's cached token missing, or with no more than `marginSeconds` left at `now` (epoch seconds)? The cache file is read here with the rest of the cache, so no other module reads it
  * or holds the token it contains.
@@ -32,4 +26,10 @@ export function tokenNeedsRefresh({ cacheDir, role, now, marginSeconds = REFRESH
     expiresAt = null;
   }
   return expiresAt === null || expiresAt - now <= marginSeconds;
+}
+
+/** When a cached token dies, in epoch seconds, or `null` for a file that is not the format: a torn or foreign file is a miss, never a token. */
+export function expiryOf(text: string): number | null {
+  const match = /^(\d{1,12}) (\S+)\n?$/.exec(text);
+  return match === null ? null : Number(match[1]);
 }

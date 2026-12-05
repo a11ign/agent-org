@@ -17,22 +17,6 @@ import { pathToFileURL } from "node:url";
 /** The switch: the key of the canary state's flags. */
 export const REFUSE_AUTHOR_FALLBACK_FLAG = "gh.refuseFallbackAuthor";
 
-/**
- * Whether the switch is ON in a canary state's text. ABSENT, malformed or not an object is OFF, and so is a flag whose record says anything but `on: true`:
- * `machineryFlagOn`'s rule, read here without importing the module that holds it.
- * @param text the file's text, or `null` when it does not exist
- * @returns the state the wrapper acts on
- */
-export function authorFallbackRefusalOn(text: string | null): boolean {
-  if (text === null || text.trim() === "") return false;
-  try {
-    const parsed = JSON.parse(text) as { flags?: Record<string, { on?: unknown } | undefined> };
-    return parsed?.flags?.[REFUSE_AUTHOR_FALLBACK_FLAG]?.on === true;
-  } catch {
-    return false;
-  }
-}
-
 /** The script: `node author-flag.ts <canary state file>` prints `on` or `off`, and exits 0 either way. An unreadable file is `off`, said on stderr. */
 export function main(argv: readonly string[] = process.argv.slice(2), { read = (path: string) => readFileSync(path, "utf8"), out = (text: string) => process.stdout.write(text), err = (text: string) => process.stderr.write(text) } = {}): number {
   const [path] = argv;
@@ -48,6 +32,22 @@ export function main(argv: readonly string[] = process.argv.slice(2), { read = (
   }
   out(`${authorFallbackRefusalOn(text) ? "on" : "off"}\n`);
   return 0;
+}
+
+/**
+ * Whether the switch is ON in a canary state's text. ABSENT, malformed or not an object is OFF, and so is a flag whose record says anything but `on: true`:
+ * `machineryFlagOn`'s rule, read here without importing the module that holds it.
+ * @param text the file's text, or `null` when it does not exist
+ * @returns the state the wrapper acts on
+ */
+export function authorFallbackRefusalOn(text: string | null): boolean {
+  if (text === null || text.trim() === "") return false;
+  try {
+    const parsed = JSON.parse(text) as { flags?: Record<string, { on?: unknown } | undefined> };
+    return parsed?.flags?.[REFUSE_AUTHOR_FALLBACK_FLAG]?.on === true;
+  } catch {
+    return false;
+  }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) process.exitCode = main();

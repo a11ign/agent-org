@@ -29,36 +29,6 @@ const SCREEN_LINE = /^\s*\*\*Screen:\*\*\s*yes\s*$/m;
 /** One line of a document that is not a heading, with the name of the section it is in, lowercased. */
 type SectionLine = Readonly<{ section: string; line: string }>;
 
-/**
- * The lines of `text` that lie in a tracked section. A section starts at a heading `tracked` names and runs to the next heading of the same or a higher
- * level, so a sub-heading inside it is part of it. PURE.
- */
-function sectionLines(text: string, tracked: (name: string) => boolean): SectionLine[] {
-  const lines: SectionLine[] = [];
-  let open: Readonly<{ name: string; level: number }> | null = null;
-  for (const raw of text.split("\n")) {
-    const heading = HEADING.exec(raw);
-    if (heading !== null) {
-      const level = heading[1].length;
-      const name = heading[2].replace(/:$/, "").trim().toLowerCase();
-      if (open !== null && level <= open.level) open = null;
-      if (open === null) {
-        if (tracked(name)) open = { name, level };
-        continue;
-      }
-      // A sub-heading of an open section is one of its lines: a numbered item such as `### 4. Decide whether ...` is one.
-    }
-    if (open !== null) lines.push({ section: open.name, line: raw.trim() });
-  }
-  return lines;
-}
-
-/** The first line of a checked section that leaves a decision open, with its section's name, or null. A `**Decisions:** settled` line settles them all. PURE. */
-export function openDecisionOf(description: string): Readonly<{ section: string; line: string }> | null {
-  if (DECISIONS_LINE.test(description)) return null;
-  return sectionLines(description, (name) => CHECKED.has(name)).find(({ line }) => OPEN_PHRASE.test(line.replace(QUOTED, ""))) ?? null;
-}
-
 /** Whether the ticket changes a screen: it has a `ui` label, or its description has the `**Screen:** yes` line. PURE. */
 export const changesScreen = (ticket: Pick<Ticket, "description" | "labels">): boolean =>
   (ticket.labels ?? []).some((label) => label.name === "ui") || SCREEN_LINE.test(ticket.description);
@@ -84,6 +54,36 @@ export function missingBehaviour(plans: readonly string[], ticket: Pick<Ticket, 
 export function sectionsNeeded(ticket: Pick<Ticket, "description" | "labels">): string[] {
   return [openDecisionOf(ticket.description) === null ? null : "Decisions", behaviourOpen(ticket) ? "Behaviour" : null]
     .filter((section): section is string => section !== null);
+}
+
+/** The first line of a checked section that leaves a decision open, with its section's name, or null. A `**Decisions:** settled` line settles them all. PURE. */
+export function openDecisionOf(description: string): Readonly<{ section: string; line: string }> | null {
+  if (DECISIONS_LINE.test(description)) return null;
+  return sectionLines(description, (name) => CHECKED.has(name)).find(({ line }) => OPEN_PHRASE.test(line.replace(QUOTED, ""))) ?? null;
+}
+
+/**
+ * The lines of `text` that lie in a tracked section. A section starts at a heading `tracked` names and runs to the next heading of the same or a higher
+ * level, so a sub-heading inside it is part of it. PURE.
+ */
+function sectionLines(text: string, tracked: (name: string) => boolean): SectionLine[] {
+  const lines: SectionLine[] = [];
+  let open: Readonly<{ name: string; level: number }> | null = null;
+  for (const raw of text.split("\n")) {
+    const heading = HEADING.exec(raw);
+    if (heading !== null) {
+      const level = heading[1].length;
+      const name = heading[2].replace(/:$/, "").trim().toLowerCase();
+      if (open !== null && level <= open.level) open = null;
+      if (open === null) {
+        if (tracked(name)) open = { name, level };
+        continue;
+      }
+      // A sub-heading of an open section is one of its lines: a numbered item such as `### 4. Decide whether ...` is one.
+    }
+    if (open !== null) lines.push({ section: open.name, line: raw.trim() });
+  }
+  return lines;
 }
 
 /**

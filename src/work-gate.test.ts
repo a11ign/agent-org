@@ -31,9 +31,7 @@ import { BACKLOG_LABEL, NEEDS_CHAIRMAN_LABEL } from "./project-vocabulary.ts";
 import { connectionOfSelected, readsRowsByLabel } from "./packaging/rows-by-label-fixtures.ts";
 import { readRowsByLabel } from "./ticket-port/rows-by-label.ts";
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------
 // (1) THE WAVE
-// ---------------------------------------------------------------------------------------------------------------------------------------------------
 
 const row = (number: number, labels: string[]) => ({
   number, title: `row ${number}`, labels: labels.map((name) => ({ name })), body: "## Region\n\n```\nsrc/x.ts\n```\n", blockedBy: [], milestone: null,
@@ -154,9 +152,7 @@ test("(1d) each repository's tracker is folded into its OWN open list: two track
   assert.ok(unfolded[1].readyRows!.length === 1 && unfolded[1].promotableRows!.length === 1, "POSITIVE CONTROL: the second repository's lanes are not empty, so a lane made from the FIRST repository's list would differ");
 });
 
-// ---------------------------------------------------------------------------------------------------------------------------------------------------
 // (2) THE WRAPPER
-// ---------------------------------------------------------------------------------------------------------------------------------------------------
 
 const WORKERS = "a11ign-ai-workers";
 const NOW = "2026-10-10T20:00:00Z";

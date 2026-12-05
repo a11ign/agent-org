@@ -16,6 +16,17 @@ type Seams = Pick<PluginDeps, "exec" | "execAsync" | "log" | "env">;
 /** The variables a hook sets (`GIT_DIR`, `GIT_WORK_TREE`, ...), which would aim a `gh` started from a worktree at the wrong repository. */
 const gitVariablesOf = (env: Readonly<Record<string, string | undefined>>): string[] => Object.keys(env).filter((name) => name.startsWith("GIT_"));
 
+/** Runs `gh` as the process's own account with what `request` asks, and answers its text. THROWS as {@link failureOf} says; what `gh` printed on stderr goes through to this process's own unless `echo` is false. */
+export function runnerWith(deps: Seams, request: RunnerRequest = {}): RowsRun {
+  return (args) => {
+    request.guard?.(args);
+    const result = deps.exec("gh", args, execOptionsOf(deps, request));
+    if (request.echo !== false && printedByGh(result)) deps.log(result.stderr.replace(/\n$/, ""));
+    if (result.status === 0) return result.stdout;
+    throw failureOf(args, result);
+  };
+}
+
 /** What the request asks of `deps.exec`, and nothing it does not ask: a bound, a buffer and a directory only when they are named. */
 function execOptionsOf(deps: Seams, request: RunnerRequest): ExecOptions {
   const withoutEnv = request.withoutGitEnv === true ? gitVariablesOf(deps.env) : [];
@@ -26,17 +37,6 @@ function execOptionsOf(deps: Seams, request: RunnerRequest): ExecOptions {
     ...(request.env === undefined ? {} : { env: request.env }),
     ...(request.inherit === true ? { inherit: true } : {}),
     ...(withoutEnv.length === 0 ? {} : { withoutEnv }),
-  };
-}
-
-/** Runs `gh` as the process's own account with what `request` asks, and answers its text. THROWS as {@link failureOf} says; what `gh` printed on stderr goes through to this process's own unless `echo` is false. */
-export function runnerWith(deps: Seams, request: RunnerRequest = {}): RowsRun {
-  return (args) => {
-    request.guard?.(args);
-    const result = deps.exec("gh", args, execOptionsOf(deps, request));
-    if (request.echo !== false && printedByGh(result)) deps.log(result.stderr.replace(/\n$/, ""));
-    if (result.status === 0) return result.stdout;
-    throw failureOf(args, result);
   };
 }
 

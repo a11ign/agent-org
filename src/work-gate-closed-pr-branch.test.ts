@@ -200,9 +200,18 @@ test("branchesToReplace names the closed PRs per branch", () => {
     [{ branch: BRANCH, head: SHA, prs: [3834, 3700] }]);
 });
 
-// --- the spawner's claim: the half that makes the order startable -----------------------------------------------------
+// --- the spawner's claim: the half that makes the order startable
 
 type Ran = { cmd: string; args: string[]; cwd: string };
+
+function claimWith(tree: string, order: Record<string, unknown>, host: { treeDir: string; owner: string | null }) {
+  if (host.owner !== null) stamp(join(host.treeDir, ".a11y-owner"), `${host.owner}\n`);
+  const { exec, ran } = fakeHost(tree);
+  const claimer = spawnClaimer({ exec, exists: () => true, worktreesDir: SCRATCH, primary: "/host/primary" });
+  const out = claimer.claim({ causeKey: `engineers/ready-row-unclaimed/${ROW}`, title: "The split move 3", ...order } as never, "worker-3505", {});
+  return { out, ran };
+}
+
 /** An `exec` that answers the git reads a replacement's claim makes and records every call; `tree` is the porcelain block for the previous holder's tree. */
 function fakeHost(tree: string, { status = "", ahead = "0" }: { status?: string; ahead?: string } = {}) {
   const ran: Ran[] = [];
@@ -216,14 +225,6 @@ function fakeHost(tree: string, { status = "", ahead = "0" }: { status?: string;
     return { status: 0, output: "" };
   };
   return { exec, ran };
-}
-
-function claimWith(tree: string, order: Record<string, unknown>, host: { treeDir: string; owner: string | null }) {
-  if (host.owner !== null) stamp(join(host.treeDir, ".a11y-owner"), `${host.owner}\n`);
-  const { exec, ran } = fakeHost(tree);
-  const claimer = spawnClaimer({ exec, exists: () => true, worktreesDir: SCRATCH, primary: "/host/primary" });
-  const out = claimer.claim({ causeKey: `engineers/ready-row-unclaimed/${ROW}`, title: "The split move 3", ...order } as never, "worker-3505", {});
-  return { out, ran };
 }
 
 const TREE_DIR = join(SCRATCH, "wt-3505");

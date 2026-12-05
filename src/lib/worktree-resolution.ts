@@ -62,60 +62,50 @@ export const RESOLUTION = Object.freeze({
  */
 const SEVERITY = [RESOLUTION.OTHER_CHECKOUT, RESOLUTION.STALE_COPY, RESOLUTION.OWN_PACKAGES];
 
+/** The one named way past `suiteStartVerdict`'s refusal, so a deliberate run against another checkout is possible and LOUD. */
+export const OVERRIDE_ENV = "A11Y_ALLOW_FOREIGN_RESOLUTION";
+
+/** The kinds a suite must not start under: both READ a source that is not this branch's. */
+/** @type {string[]} */
+const REFUSED_KINDS: string[] = [RESOLUTION.OTHER_CHECKOUT, RESOLUTION.STALE_COPY];
+
 /**
- * The real path of `path`, or null when it does not resolve.
+ * #2218: WHAT A SUITE ABOUT TO START IN `worktree` SHOULD DO. #2181 made the answer available and only to a
+ * session that asked `worktree:whose`; nobody asks it before `npm run test:all`, which is exactly when a wrong
+ * answer costs: 7,253 passed / 0 failed at a head CI was failing. The refusal belongs where the measurement
+ * starts, because a green run in the wrong tree is the direction that ships.
  *
- * A DANGLING LINK IS NOT AN ERROR HERE. A hybrid `node_modules` built for a package this branch has since
- * deleted leaves exactly that, and throwing would make the report unavailable in the one tree most likely
- * to need it.
+ * THREE ACTIONS. `refuse` for a tree that reads another checkout or a frozen copy; `warn` when the same tree
+ * carries `OVERRIDE_ENV=1` (the run proceeds and the line still prints, so an override is never silent);
+ * `proceed` for a tree reading its own packages -- and for one with nothing linked, which is not this guard's
+ * to judge: no `node_modules` means the runner cannot start and says so itself, and refusing on top would
+ * bury that message under a wrong diagnosis.
  *
- * @param {string} path @param {{ realpath?: typeof realpathSync }} [deps] @returns {string | null}
+ * @param {string} worktree
+ * @param {{ env?: Record<string, string | undefined>, exists?: typeof existsSync, list?: typeof readdirSync, realpath?: typeof realpathSync }} [options]
+ * @returns {{ action: "refuse" | "warn" | "proceed", line: string | null }}
  */
-function realOrNull(path: string, { realpath = realpathSync }: { realpath?: typeof realpathSync; } = {}): string | null {
-  try {
-    return realpath(path);
-  } catch {
-    // An absence, not a swallowed failure: the caller turns null into a named `nothing-linked` entry.
-    return null;
-  }
+export function suiteStartVerdict(worktree: string, { env = process.env, ...deps }: { env?: Record<string, string | undefined>; exists?: typeof existsSync; list?: typeof readdirSync; realpath?: typeof realpathSync; } = {}): { action: "refuse" | "warn" | "proceed"; line: string | null; } {
+  const result = worktreeResolution(worktree, deps);
+  if (!REFUSED_KINDS.includes(result.kind)) return { action: "proceed", line: null };
+  const line = resolutionLine(worktree, result);
+  if (env[OVERRIDE_ENV] === "1") return { action: "warn", line: `${line} (${OVERRIDE_ENV}=1: running anyway)` };
+  return { action: "refuse", line: `${line} Set ${OVERRIDE_ENV}=1 to run here anyway, knowing what it measures.` };
 }
 
 /**
- * True when `path` is `prefix` itself or sits under it -- never a bare `startsWith`, which matches
- * `packages-old` from `packages`.
+ * The worktree's own answer: the most severe kind any of its `@a11ign/*` shows, and the entries behind it.
  *
- * @param {string} path @param {string} prefix @returns {boolean}
+ * @param {string} worktree
+ * @param {{ exists?: typeof existsSync, list?: typeof readdirSync, realpath?: typeof realpathSync }} [deps]
+ * @returns {{ kind: string, entries: ReturnType<typeof resolvedScopeEntries>, checkouts: string[] }}
  */
-function isUnder(path: string, prefix: string): boolean {
-  return path === prefix || path.startsWith(`${prefix}/`);
-}
-
-/**
- * The checkout a resolved package belongs to, for naming it back to the reader.
- *
- * @param {string} resolved @returns {string}
- */
-function checkoutOf(resolved: string): string {
-  for (const marker of ["/packages/", "/node_modules/"]) {
-    const at = resolved.indexOf(marker);
-    if (at !== -1) return resolved.slice(0, at);
-  }
-  return resolved;
-}
-
-/**
- * Which of `RESOLUTION`'s answers a single resolved path is, given the tree it was read from.
- *
- * ORDER IS THE WHOLE CONTENT OF THIS FUNCTION. `node_modules` is asked before containment, because a copy
- * under the tree's own `node_modules` is INSIDE the tree and is not the tree's source.
- *
- * @param {string} realWorktree the worktree's own real path @param {string} resolved
- * @returns {{ kind: string, checkout: string | null }}
- */
-export function classifyResolvedPath(realWorktree: string, resolved: string): { kind: string; checkout: string | null; } {
-  if (isUnder(resolved, join(realWorktree, "node_modules"))) return { kind: RESOLUTION.STALE_COPY, checkout: null };
-  if (isUnder(resolved, join(realWorktree, "packages"))) return { kind: RESOLUTION.OWN_PACKAGES, checkout: null };
-  return { kind: RESOLUTION.OTHER_CHECKOUT, checkout: checkoutOf(resolved) };
+export function worktreeResolution(worktree: string, deps: { exists?: typeof existsSync; list?: typeof readdirSync; realpath?: typeof realpathSync; } = {}): { kind: string; entries: ReturnType<typeof resolvedScopeEntries>; checkouts: string[]; } {
+  const entries = resolvedScopeEntries(worktree, deps);
+  const kinds = new Set(entries.map((e) => e.kind));
+  const kind = SEVERITY.find((k) => kinds.has(k)) ?? RESOLUTION.NOTHING_LINKED;
+  const checkouts = [...new Set(entries.map((e) => e.checkout).filter((c) => c !== null))].sort();
+  return { kind, entries, checkouts };
 }
 
 /**
@@ -137,27 +127,59 @@ export function resolvedScopeEntries(worktree: string, { exists = existsSync, li
 }
 
 /**
- * The worktree's own answer: the most severe kind any of its `@a11ign/*` shows, and the entries behind it.
+ * The real path of `path`, or null when it does not resolve.
  *
- * @param {string} worktree
- * @param {{ exists?: typeof existsSync, list?: typeof readdirSync, realpath?: typeof realpathSync }} [deps]
- * @returns {{ kind: string, entries: ReturnType<typeof resolvedScopeEntries>, checkouts: string[] }}
+ * A DANGLING LINK IS NOT AN ERROR HERE. A hybrid `node_modules` built for a package this branch has since
+ * deleted leaves exactly that, and throwing would make the report unavailable in the one tree most likely
+ * to need it.
+ *
+ * @param {string} path @param {{ realpath?: typeof realpathSync }} [deps] @returns {string | null}
  */
-export function worktreeResolution(worktree: string, deps: { exists?: typeof existsSync; list?: typeof readdirSync; realpath?: typeof realpathSync; } = {}): { kind: string; entries: ReturnType<typeof resolvedScopeEntries>; checkouts: string[]; } {
-  const entries = resolvedScopeEntries(worktree, deps);
-  const kinds = new Set(entries.map((e) => e.kind));
-  const kind = SEVERITY.find((k) => kinds.has(k)) ?? RESOLUTION.NOTHING_LINKED;
-  const checkouts = [...new Set(entries.map((e) => e.checkout).filter((c) => c !== null))].sort();
-  return { kind, entries, checkouts };
+function realOrNull(path: string, { realpath = realpathSync }: { realpath?: typeof realpathSync; } = {}): string | null {
+  try {
+    return realpath(path);
+  } catch {
+    // An absence, not a swallowed failure: the caller turns null into a named `nothing-linked` entry.
+    return null;
+  }
 }
 
 /**
- * How many of `entries` carry `kind`.
+ * Which of `RESOLUTION`'s answers a single resolved path is, given the tree it was read from.
  *
- * @param {Array<{ kind: string }>} entries @param {string} kind @returns {number}
+ * ORDER IS THE WHOLE CONTENT OF THIS FUNCTION. `node_modules` is asked before containment, because a copy
+ * under the tree's own `node_modules` is INSIDE the tree and is not the tree's source.
+ *
+ * @param {string} realWorktree the worktree's own real path @param {string} resolved
+ * @returns {{ kind: string, checkout: string | null }}
  */
-function countOf(entries: Array<{ kind: string; }>, kind: string): number {
-  return entries.filter((e) => e.kind === kind).length;
+export function classifyResolvedPath(realWorktree: string, resolved: string): { kind: string; checkout: string | null; } {
+  if (isUnder(resolved, join(realWorktree, "node_modules"))) return { kind: RESOLUTION.STALE_COPY, checkout: null };
+  if (isUnder(resolved, join(realWorktree, "packages"))) return { kind: RESOLUTION.OWN_PACKAGES, checkout: null };
+  return { kind: RESOLUTION.OTHER_CHECKOUT, checkout: checkoutOf(resolved) };
+}
+
+/**
+ * The checkout a resolved package belongs to, for naming it back to the reader.
+ *
+ * @param {string} resolved @returns {string}
+ */
+function checkoutOf(resolved: string): string {
+  for (const marker of ["/packages/", "/node_modules/"]) {
+    const at = resolved.indexOf(marker);
+    if (at !== -1) return resolved.slice(0, at);
+  }
+  return resolved;
+}
+
+/**
+ * True when `path` is `prefix` itself or sits under it -- never a bare `startsWith`, which matches
+ * `packages-old` from `packages`.
+ *
+ * @param {string} path @param {string} prefix @returns {boolean}
+ */
+function isUnder(path: string, prefix: string): boolean {
+  return path === prefix || path.startsWith(`${prefix}/`);
 }
 
 /**
@@ -191,33 +213,11 @@ export function resolutionLine(worktree: string, { kind, entries, checkouts }: R
     + "links @a11ign/* to this tree's packages/.";
 }
 
-/** The one named way past `suiteStartVerdict`'s refusal, so a deliberate run against another checkout is possible and LOUD. */
-export const OVERRIDE_ENV = "A11Y_ALLOW_FOREIGN_RESOLUTION";
-
-/** The kinds a suite must not start under: both READ a source that is not this branch's. */
-/** @type {string[]} */
-const REFUSED_KINDS: string[] = [RESOLUTION.OTHER_CHECKOUT, RESOLUTION.STALE_COPY];
-
 /**
- * #2218: WHAT A SUITE ABOUT TO START IN `worktree` SHOULD DO. #2181 made the answer available and only to a
- * session that asked `worktree:whose`; nobody asks it before `npm run test:all`, which is exactly when a wrong
- * answer costs: 7,253 passed / 0 failed at a head CI was failing. The refusal belongs where the measurement
- * starts, because a green run in the wrong tree is the direction that ships.
+ * How many of `entries` carry `kind`.
  *
- * THREE ACTIONS. `refuse` for a tree that reads another checkout or a frozen copy; `warn` when the same tree
- * carries `OVERRIDE_ENV=1` (the run proceeds and the line still prints, so an override is never silent);
- * `proceed` for a tree reading its own packages -- and for one with nothing linked, which is not this guard's
- * to judge: no `node_modules` means the runner cannot start and says so itself, and refusing on top would
- * bury that message under a wrong diagnosis.
- *
- * @param {string} worktree
- * @param {{ env?: Record<string, string | undefined>, exists?: typeof existsSync, list?: typeof readdirSync, realpath?: typeof realpathSync }} [options]
- * @returns {{ action: "refuse" | "warn" | "proceed", line: string | null }}
+ * @param {Array<{ kind: string }>} entries @param {string} kind @returns {number}
  */
-export function suiteStartVerdict(worktree: string, { env = process.env, ...deps }: { env?: Record<string, string | undefined>; exists?: typeof existsSync; list?: typeof readdirSync; realpath?: typeof realpathSync; } = {}): { action: "refuse" | "warn" | "proceed"; line: string | null; } {
-  const result = worktreeResolution(worktree, deps);
-  if (!REFUSED_KINDS.includes(result.kind)) return { action: "proceed", line: null };
-  const line = resolutionLine(worktree, result);
-  if (env[OVERRIDE_ENV] === "1") return { action: "warn", line: `${line} (${OVERRIDE_ENV}=1: running anyway)` };
-  return { action: "refuse", line: `${line} Set ${OVERRIDE_ENV}=1 to run here anyway, knowing what it measures.` };
+function countOf(entries: Array<{ kind: string; }>, kind: string): number {
+  return entries.filter((e) => e.kind === kind).length;
 }

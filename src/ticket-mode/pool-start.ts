@@ -66,12 +66,6 @@ const readRunner = (ctx: PoolContext) => (args: string[]): Promise<string> => ct
 const SHELL_TRY_MS = 500;
 const SHELL_TRIES = 30;
 
-/** Did herdr refuse because the pane's shell is not ready yet? PURE. */
-export function paneShellNotReady(err: unknown): boolean {
-  const stderr = (err as { stderr?: unknown } | null)?.stderr;
-  return (typeof stderr === "string" || Buffer.isBuffer(stderr)) && String(stderr).includes('"agent_pane_busy"');
-}
-
 /**
  * THE TWO DIALOGS CLAUDE CODE RAISES ON A FOLDER IT HAS NOT SEEN, and the only screens the pool answers. `--dangerously-skip-permissions` does not
  * skip them (measured 2026-10-13): a new git worktree asks whether its folder is trusted, and one under a directory whose `CLAUDE.md` imports a
@@ -87,140 +81,8 @@ const MAX_DIALOG_ANSWERS = 4;
 
 const squash = (text: string): string => text.replace(/\s+/g, "");
 
-/** Is the pane showing one of {@link START_DIALOGS} for `worktree`? A trust dialog must name the worktree, which a pane may wrap across lines. PURE. */
-export function isStartDialog(screen: string, worktree: string): boolean {
-  return START_DIALOGS.some(({ heading, ownFolder }) => screen.includes(heading) && (!ownFolder || squash(screen).includes(squash(worktree))));
-}
-
-/**
- * Open the workspace and start Claude in it. Returns the workspace and its pane, or throws with herdr's reason after closing anything it opened. `first` is the prompt Claude starts with when the run's own first
- * prompt is not the one: the resume prompt of a run started again where it was (A11-279).
- */
-export async function start(ctx: PoolContext, entry: Entry, folder: string, dir: string, resume?: string, first?: string): Promise<{ workspace: string; pane: string }> {
-  const runId = entry.batch ?? entry.ticket.key;
-  // The worker's shell carries its ticket, its branch and the host file, which `ticket:worktree` reads. A batch's run has no one ticket, and makes no worktree.
-  const env = withRunTmpMade(ctx, runEnvOf(ctx, entry), runId);
-  const { model, effort } = runChoice(ctx, entry);
-  const cause = entry.asked ? "asked" : entry.feedback !== undefined ? "feedback" : entry.decisions ? "decisions" : "approved";
-  const prompt = first ?? (entry.talk ? talkPrompt(dir) : entry.review === undefined ? firstPrompt(dir) : reviewPrompt(dir, cause));
-  return startAgent(ctx, { ...runPlace(ctx, entry), folder, dir }, env, [prompt, ...workerFlags({ name: runId, model, effort, addDirs: [dir], resume })], runId);
-}
-
-/** Run herdr's `agent start` for `args`, trying again while herdr says the pane's shell is not ready, and throw whatever else it refuses with. */
-async function startOnceShellReady(ctx: PoolContext, args: string[]): Promise<void> {
-  for (let attempt = 1; ; attempt++) {
-    try {
-      await ctx.herdrAsync(args, START_TIMEOUT_MS);
-      return;
-    } catch (err) {
-      if (!paneShellNotReady(err) || attempt >= SHELL_TRIES) throw err;
-      await ctx.wait(SHELL_TRY_MS);
-    }
-  }
-}
-
-/**
- * Open a workspace named `place.name` in `place.folder`, with `env` in its shell, and start Claude in it with `tail` after the command. Returns
- * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened. The folder and `place.dir`, the one `--add-dir` names, are
- * recorded as trusted in Claude Code's config first ({@link pretrust}).
- */
-async function startAgent(ctx: PoolContext, place: RunPlace, env: Record<string, string>, tail: readonly string[], what: string): Promise<{ workspace: string; pane: string }> {
-  const { session, startedHere } = ctx;
-  pretrust(ctx, place, what);
-  // A run queued again at once opens its workspace after the close of the one it replaces, as when that close held the loop (A11-282).
-  if (closesOut(ctx)) await closesSettled(ctx);
-  const run = readRunner(ctx);
-  const opened = await openPaneAsync(run, place.name, env, place.folder, { ...session, tmpBase: ctx.runTmpBase });
-  if ("refusal" in opened) throw new Error(opened.refusal, { cause: opened.cause });
-  try {
-    await startOnceShellReady(ctx, agentStartArgs(place.name, "claude", opened.pane, [...tail], session));
-  } catch (err) {
-    // A start can outlast its timeout and still succeed: ask the listing before calling it a failure.
-    const listed = (await readAgentsAsync(run, session))?.find((agent) => agent.label === place.name);
-    if (listed === undefined || listed.status === "unknown") {
-      // herdr's failure is the cause, so the one rule classes the crash by it (A11-436): a herdr that never answered is transient, and the board starts the run again by itself.
-      throw new Error(`herdr could not start Claude for ${what} (${herdrRefusal(err)})${await closedNoteAsync(run, opened.workspace, session)}`, { cause: err });
-    }
-  }
-  startedHere.add(place.name);
-  ctx.envLost.delete(place.name);
-  return { workspace: opened.workspace, pane: opened.pane };
-}
-
-/**
- * Record the run's folders as trusted in Claude Code's config (A11-468): since 2.1.326 `--add-dir` asks about a directory with no record, even with permissions bypassed, and nobody answers
- * an unattended run. A write that fails is said and the run starts anyway: the dialog it then shows is named on its card (`safety-prompt.ts`), and never answered by the board.
- */
-function pretrust(ctx: PoolContext, place: RunPlace, what: string): void {
-  try {
-    ctx.trustDirs([place.folder, place.dir]);
-  } catch (err) {
-    log(`${what}: could not pre-trust its folders in Claude Code's config (${messageOf(err)})`);
-  }
-}
-
-/** Answer a start dialog on this run's pane, if one is showing and the run has answers left. True when it answered. The agent is reached by its pane, never its name (A11-279). */
-export async function answerStartDialog(ctx: PoolContext, place: RunPlace): Promise<boolean> {
-  const { name } = place;
-  const answering = dialogsBeingAnswered.get(ctx) ?? new Set<string>();
-  dialogsBeingAnswered.set(ctx, answering);
-  // One answer at a time for a run: the settling after a start and the watch can both reach its dialog, and the pane is read and the keys sent without holding the loop (A11-282).
-  if (answering.has(name)) return false;
-  answering.add(name);
-  try {
-    return await answerOnce(ctx, place);
-  } finally {
-    answering.delete(name);
-  }
-}
-
 /** The runs whose start dialog is being answered, by pool. */
 const dialogsBeingAnswered = new WeakMap<PoolContext, Set<string>>();
-
-async function answerOnce(ctx: PoolContext, place: RunPlace): Promise<boolean> {
-  const { answered, herdrCall, settings, startedHere } = ctx;
-  const { name, folder } = place;
-  if (!startedHere.has(name)) return false;
-  const count = answered.get(name) ?? 0;
-  if (count >= MAX_DIALOG_ANSWERS) return false;
-  let screen: string;
-  let target: string;
-  try {
-    target = await agentTargetAsync(ctx, place);
-    screen = await herdrCall(["--session", settings.herdrSession, "agent", "read", target, "--source", "visible"], START_READ_MS);
-  } catch {
-    return false;
-  }
-  if (!isStartDialog(screen, folder)) return false;
-  // The pane was read without holding the loop (A11-282), so the settling after a start and the watch can both have read this dialog: only the one that still finds the count it started from answers.
-  if ((answered.get(name) ?? 0) !== count) return false;
-  answered.set(name, count + 1);
-  try {
-    await herdrCall(["--session", settings.herdrSession, "agent", "send-keys", target, "down", "enter"], START_READ_MS);
-  } catch (err) {
-    answered.set(name, count);
-    throw err;
-  }
-  return true;
-}
-
-/**
- * Just after a start, answer the start dialogs as they appear, rather than one per tick: a few short waits, then the tick takes over. The pane is the one just opened, which herdr lists under the run's label: a pane
- * the entry held before this start is not it.
- */
-export async function settleStart(ctx: PoolContext, started: RunPlace): Promise<void> {
-  const { session, startedHere, wait } = ctx;
-  const { pane: _before, ...place } = started;
-  for (let attempt = 0; attempt < 6; attempt += 1) {
-    await wait(1500);
-    const status = (await readAgentsAsync(readRunner(ctx), session))?.find((agent) => agent.label === place.name)?.status;
-    if (status === "working" || status === "idle" || status === "done") {
-      startedHere.delete(place.name);
-      return;
-    }
-    await answerStartDialog(ctx, place);
-  }
-}
 
 /**
  * Ask the tracker which tickets block each of `keys`, and which project each is in, and record both on each queued run: the project's repository is the
@@ -320,17 +182,17 @@ function projectRepos(entries: readonly Entry[], keys: readonly string[], summar
   return new Map(keys.map((key) => [key, repoOfProject(summaryOf(summaries, entries.find((e) => e.ticket.key === key), key), clones)]));
 }
 
+/** Whether any run `isReadable` names has a clone to read in, so the heads are read this pass. */
+export function headsToRead(ctx: PoolContext, keys: readonly string[]): boolean {
+  const { settings, store } = ctx;
+  return store.get().entries.some((entry) => isReadable(entry, keys) && cloneOfRun(settings, entry) !== undefined);
+}
+
 /** The clone a run's blockers' branches are read in: the one of its planned or project's repository, when this machine has it (`readHeads`). */
 function cloneOfRun(settings: TicketSettings, entry: Entry): string | undefined {
   const repo = repoOf(entry);
   const clone = repo === null ? undefined : settings.clones[repo];
   return clone !== undefined && existsSync(clone) ? clone : undefined;
-}
-
-/** Whether any run `isReadable` names has a clone to read in, so the heads are read this pass. */
-export function headsToRead(ctx: PoolContext, keys: readonly string[]): boolean {
-  const { settings, store } = ctx;
-  return store.get().entries.some((entry) => isReadable(entry, keys) && cloneOfRun(settings, entry) !== undefined);
 }
 
 /**
@@ -369,33 +231,6 @@ export async function readHeads(ctx: PoolContext, keys: readonly string[]): Prom
 const NO_MERGE = { held: null, feedback: null } as const;
 
 /**
- * Merge a stacked review round's blocker branch in before it starts, so the round begins on the merged branch (A11-116, A11-150). Returns why the run cannot
- * start on it, and, when the merge conflicted, the feedback the round starts with: the conflict lines, so that the round merges the base in first. A merge that
- * fails for another reason ends the run needing a person's look, with no round started on it.
- */
-async function mergeBeforeRound(ctx: PoolContext, entry: Entry): Promise<{ held: string | null; feedback: string | null }> {
-  const { git, now, settings, store } = ctx;
-  const key = entry.ticket.key;
-  const record = entry.stackBase;
-  const clone = record === undefined ? undefined : settings.clones[record.repo];
-  if (record === undefined || clone === undefined) return NO_MERGE;
-  // The lock is taken before the first await, in the same turn as the sweep's check (`rebaseOneStack`), so no merge runs in this worktree beside this one.
-  ctx.rebasing.add(key);
-  try {
-    const head = await remoteHead(git, clone, record.branch);
-    if (head === null || head === record.sha) return NO_MERGE;
-    const result = await mergeBaseIn({ git, worktree: worktreePath(settings.worktreeRoot, key, record.repo), own: entry.ticket.branch, base: record });
-    update(ctx, (queue) => recordStackBase(queue, key, afterMerge(stackBaseIn(queue, key, record), head, result, now())));
-    if (result.ok) return NO_MERGE;
-    if (result.conflict === undefined) return { held: `Merging ${record.key} into the branch ${result.reason}`, feedback: null };
-    const pulls = openPulls(store.get().entries.find((e) => e.ticket.key === key) ?? entry);
-    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, result.conflict) };
-  } finally {
-    ctx.rebasing.delete(key);
-  }
-}
-
-/**
  * The run as its round starts on it, when its merge of the blocker's branch conflicted (A11-150): an asked round is given the conflict as its feedback, and a
  * round the board started keeps its own feedback, with the conflict line after it. An approval round keeps its brief as it is: `approvedRound` already has the
  * worker merge a conflicting base first, and the feedback it would take here would replace its instruction to mark the draft ready. PURE.
@@ -405,25 +240,6 @@ const withConflict = (entry: Entry, feedback: string): Entry => {
   if (entry.feedback === undefined) return entry;
   return { ...entry, feedback: `${entry.feedback}\n${feedback}` };
 };
-
-/**
- * What a ticket's plan files declare of the files its work touches: the repository-prefixed paths of their `## Paths` sections, each once, and the paths each step section lists, by step number
- * (A11-175, see `plan-step-sections.ts`). A file that is not a plan, or is too large, declares none. The first plan file to list a step's paths gives them.
- */
-function pathsIn(files: readonly string[], plan: string | null): { paths: string[]; stepPaths: Record<string, string[]> } {
-  const found = { paths: [] as string[], stepPaths: {} as Record<string, string[]> };
-  if (plan === null) return found;
-  const pattern = new RegExp(plan);
-  for (const file of files) {
-    if (!pattern.test(basename(file)) || statSync(file).size > PLAN_FILE_BYTES) continue;
-    const text = readFileSync(file, "utf8");
-    for (const path of parsePaths(text)) {
-      if (!found.paths.includes(path)) found.paths.push(path);
-    }
-    for (const [step, paths] of Object.entries(stepPathsOf(text))) found.stepPaths[step] ??= paths;
-  }
-  return found;
-}
 
 /**
  * Read the paths each of `entries`' plans declares, and record them on the runs, all at once and each as its own read ends, so a plan that is slow to download holds no other. A plan the tracker refuses to give, or does not give
@@ -452,71 +268,32 @@ async function readPathsOf(ctx: PoolContext, ticket: Ticket): Promise<void> {
   }
 }
 
+/**
+ * What a ticket's plan files declare of the files its work touches: the repository-prefixed paths of their `## Paths` sections, each once, and the paths each step section lists, by step number
+ * (A11-175, see `plan-step-sections.ts`). A file that is not a plan, or is too large, declares none. The first plan file to list a step's paths gives them.
+ */
+function pathsIn(files: readonly string[], plan: string | null): { paths: string[]; stepPaths: Record<string, string[]> } {
+  const found = { paths: [] as string[], stepPaths: {} as Record<string, string[]> };
+  if (plan === null) return found;
+  const pattern = new RegExp(plan);
+  for (const file of files) {
+    if (!pattern.test(basename(file)) || statSync(file).size > PLAN_FILE_BYTES) continue;
+    const text = readFileSync(file, "utf8");
+    for (const path of parsePaths(text)) {
+      if (!found.paths.includes(path)) found.paths.push(path);
+    }
+    for (const [step, paths] of Object.entries(stepPathsOf(text))) found.stepPaths[step] ??= paths;
+  }
+  return found;
+}
+
 /** Why a pass starts nothing on purpose (`holding` in the health figures): a restart does not mend either. */
 const DRAINING = "an update is draining, so no run starts until it has applied";
 const STOPPING = "the instance is stopping, so no run starts";
 const PREFLIGHT_FAILING = "a command of tickets.preflight fails, so no run starts";
 
-/**
- * Why the host's preflight holds the starts, or null when it passes. It is asked within `ctx.readMs`: a check that throws or does not answer holds the starts as a failed one does (A11-359). The reason is `fill`'s to say, once
- * (`saidWhyIdle`), so a gate that keeps failing is not logged on every pass.
- */
-async function preflightHold(ctx: PoolContext): Promise<string | null> {
-  try {
-    const result = await withinTime(ctx.readMs, "the host's preflight", ctx.gate.check());
-    return result.ok ? null : `the host's preflight ${result.name} does not pass (${result.reason})`;
-  } catch (err) {
-    return `the host's preflight could not be asked (${messageOf(err)})`;
-  }
-}
-
-/** Say why `fill` starts nothing, when it is not what it said last (`ctx.idleSaid`). `null` is a pass that has no reason to give, and makes the next reason new. */
-function saidWhyIdle(ctx: PoolContext, reason: string | null): void {
-  if (ctx.idleSaid.reason === reason) return;
-  ctx.idleSaid.reason = reason;
-  if (reason !== null) log(`fill: ${reason}`);
-}
-
 /** The most queued runs a line says the reason of. */
 const WHY_LISTED = 8;
-
-/** The queued runs, or none when every slot is held: a full board starts nothing and says nothing. PURE. */
-function queuedWithFreeSlots(queue: Queue): Entry[] {
-  return queue.max - slotsHeld(queue) <= 0 ? [] : queue.entries.filter((entry) => entry.phase === "queued");
-}
-
-/**
- * Why the board holds every queued run on purpose, or null: the queue is paused, the host is loaded past its cores, or the Claude allowance is spent until its reset (A11-434). A restart mends none of these, so `fill()`
- * records it in `holding` and the watchdog does not restart for `no-start` while it stands (A11-472). Null, like {@link whyNothingStarts}, when no run is queued or every slot is held. The load is left out of the text,
- * so a hold that lasts reads the same on every pass. PURE.
- */
-export function deliberateHold(queue: Queue, load: number, cores: number, now: number): string | null {
-  const queued = queuedWithFreeSlots(queue);
-  if (queued.length === 0) return null;
-  if (queue.paused) return `${queued.length} queued, and the queue is paused`;
-  if (load > cores) return `${queued.length} queued, and the host's load is past its ${cores} cores`;
-  if (allowanceHolds(queue, now)) return `${queued.length} queued, and the Claude allowance is spent until ${new Date(queue.allowance?.until ?? now).toISOString()}`;
-  return null;
-}
-
-/**
- * Why no queued run starts now, or null when there is nothing the pass can explain: no run is queued, or every slot is held (a full board starts nothing and says nothing). The queue is paused, the host is loaded past its
- * cores, the Claude allowance is spent until its reset (A11-434), or each queued run is held, with the reason the board shows on its card (`now` is the pool's clock, which the age of what was read is judged by, A11-364). The reasons leave out the time a retry is at, so a read that
- * keeps failing is said once. PURE.
- */
-export function whyNothingStarts(queue: Queue, load: number, cores: number, now: number): string | null {
-  const queued = queuedWithFreeSlots(queue);
-  if (queued.length === 0) return null;
-  const deliberate = deliberateHold(queue, load, cores, now);
-  if (deliberate !== null) return deliberate;
-  const held = queued.map((entry) => `${entry.ticket.key} (${heldNote(entry, queue.entries, now)})`);
-  return `${queued.length} queued with free slots, and none starts: ${held.slice(0, WHY_LISTED).join("; ")}${held.length > WHY_LISTED ? `; and ${held.length - WHY_LISTED} more` : ""}`;
-}
-
-/** What holds a queued run now, as the board says it: its blockers or plan not read (or read too long ago), or the wait its card shows. PURE. */
-function heldNote(entry: Entry, entries: readonly Entry[], now: number): string {
-  return startReadHold(entry, now, SAID_ONCE) ?? waitNote(entry, entries) ?? "nothing holds it";
-}
 
 /**
  * Start what there is room for, from what the board knows now (A11-364). It awaits no read of the tracker, the code host or a remote: those are made beside the pass (`pool-start-reads.ts`), and what they last recorded
@@ -569,6 +346,64 @@ export async function fill(ctx: PoolContext): Promise<void> {
   if (!ctx.fillState.stopping && publishStarts(store.get())) await startPublish(ctx);
   if (!ctx.fillState.stopping && writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
   noteFillCompleted(ctx);
+}
+
+/**
+ * Why the board holds every queued run on purpose, or null: the queue is paused, the host is loaded past its cores, or the Claude allowance is spent until its reset (A11-434). A restart mends none of these, so `fill()`
+ * records it in `holding` and the watchdog does not restart for `no-start` while it stands (A11-472). Null, like {@link whyNothingStarts}, when no run is queued or every slot is held. The load is left out of the text,
+ * so a hold that lasts reads the same on every pass. PURE.
+ */
+export function deliberateHold(queue: Queue, load: number, cores: number, now: number): string | null {
+  const queued = queuedWithFreeSlots(queue);
+  if (queued.length === 0) return null;
+  if (queue.paused) return `${queued.length} queued, and the queue is paused`;
+  if (load > cores) return `${queued.length} queued, and the host's load is past its ${cores} cores`;
+  if (allowanceHolds(queue, now)) return `${queued.length} queued, and the Claude allowance is spent until ${new Date(queue.allowance?.until ?? now).toISOString()}`;
+  return null;
+}
+
+/** The queued runs, or none when every slot is held: a full board starts nothing and says nothing. PURE. */
+function queuedWithFreeSlots(queue: Queue): Entry[] {
+  return queue.max - slotsHeld(queue) <= 0 ? [] : queue.entries.filter((entry) => entry.phase === "queued");
+}
+
+/**
+ * Why no queued run starts now, or null when there is nothing the pass can explain: no run is queued, or every slot is held (a full board starts nothing and says nothing). The queue is paused, the host is loaded past its
+ * cores, the Claude allowance is spent until its reset (A11-434), or each queued run is held, with the reason the board shows on its card (`now` is the pool's clock, which the age of what was read is judged by, A11-364). The reasons leave out the time a retry is at, so a read that
+ * keeps failing is said once. PURE.
+ */
+export function whyNothingStarts(queue: Queue, load: number, cores: number, now: number): string | null {
+  const queued = queuedWithFreeSlots(queue);
+  if (queued.length === 0) return null;
+  const deliberate = deliberateHold(queue, load, cores, now);
+  if (deliberate !== null) return deliberate;
+  const held = queued.map((entry) => `${entry.ticket.key} (${heldNote(entry, queue.entries, now)})`);
+  return `${queued.length} queued with free slots, and none starts: ${held.slice(0, WHY_LISTED).join("; ")}${held.length > WHY_LISTED ? `; and ${held.length - WHY_LISTED} more` : ""}`;
+}
+
+/** What holds a queued run now, as the board says it: its blockers or plan not read (or read too long ago), or the wait its card shows. PURE. */
+function heldNote(entry: Entry, entries: readonly Entry[], now: number): string {
+  return startReadHold(entry, now, SAID_ONCE) ?? waitNote(entry, entries) ?? "nothing holds it";
+}
+
+/** Say why `fill` starts nothing, when it is not what it said last (`ctx.idleSaid`). `null` is a pass that has no reason to give, and makes the next reason new. */
+function saidWhyIdle(ctx: PoolContext, reason: string | null): void {
+  if (ctx.idleSaid.reason === reason) return;
+  ctx.idleSaid.reason = reason;
+  if (reason !== null) log(`fill: ${reason}`);
+}
+
+/**
+ * Why the host's preflight holds the starts, or null when it passes. It is asked within `ctx.readMs`: a check that throws or does not answer holds the starts as a failed one does (A11-359). The reason is `fill`'s to say, once
+ * (`saidWhyIdle`), so a gate that keeps failing is not logged on every pass.
+ */
+async function preflightHold(ctx: PoolContext): Promise<string | null> {
+  try {
+    const result = await withinTime(ctx.readMs, "the host's preflight", ctx.gate.check());
+    return result.ok ? null : `the host's preflight ${result.name} does not pass (${result.reason})`;
+  } catch (err) {
+    return `the host's preflight could not be asked (${messageOf(err)})`;
+  }
 }
 
 /** A pass of a stopping instance: it starts nothing, and is a completed pass that ended early on purpose, saying why (A11-363). */
@@ -625,39 +460,8 @@ async function allStarted(opening: readonly Promise<void>[]): Promise<void> {
  */
 const mergesBaseFirst = (entry: Entry): boolean => entry.review !== undefined && entry.stackBase !== undefined;
 
-/**
- * Whether the run `key` is in was stopped while it was starting. The stop is the person's last word, so the workspace its start raced is closed
- * and the run stays stopped.
- */
-function stoppedWhileStarting(ctx: PoolContext, key: string, workspace: string): boolean {
-  if (phaseOf(ctx, key) === "starting") return false;
-  closeWorkspaceLater(ctx, workspace);
-  return true;
-}
-
 /** Where a run starts (A11-219): this instance's name and this machine's host name. Over an SSH connection the page reads the remote instance's own queue, so the instance there is the remote's. */
 const workerOf = ({ settings }: PoolContext): RunWorker => ({ instance: settings.instance, host: hostname() });
-
-/** Record the numbered steps of the plan each of `keys` starts with, read from the plan files the run was queued with, before its brief is written (A11-219). A planning run has no plan yet and records none. Throws when a plan file cannot be read, so the run does not start as if it had no plan. */
-function recordPlan(ctx: PoolContext, keys: readonly string[]): void {
-  for (const key of keys) {
-    const steps = plannedStepsOf(ctx, key);
-    update(ctx, (queue) => recordPlannedSteps(queue, key, steps));
-  }
-}
-
-/**
- * Open the run's workspace and start its agent there, and record the run as running: every one of `members`, the tickets that share the one pane (`entry` alone, unless it is
- * a batch's talk session). False when a person stopped it while it started.
- */
-async function openRun(ctx: PoolContext, entry: Entry, folder: string, dir: string, resume?: string, members: readonly Entry[] = [entry]): Promise<boolean> {
-  const { workspace, pane } = await start(ctx, entry, folder, dir, resume);
-  if (stoppedWhileStarting(ctx, entry.ticket.key, workspace)) return false;
-  updateEach(ctx, members, (queue, key) => markRunning(queue, key, workspace, pane));
-  // The one line that says a run started (A11-478): `board_log`'s `start` kind reads it, and every work, planning, review and batch run is marked running here.
-  log(`start: ${members.map(({ ticket }) => ticket.key).join(", ")} started in ${workspace}`);
-  return true;
-}
 
 /**
  * Open a finished run's saved session in a new pane, for a person to talk to its agent. The outcome it ended on is marked stale, as when a person answers a
@@ -693,6 +497,175 @@ async function startTalk(ctx: PoolContext, members: readonly Entry[]): Promise<v
     log(`${keys.join(", ")}: the talk session could not start (${messageOf(err)}), so the run is back on the board as it was`);
     updateEach(ctx, members.filter(({ ticket }) => phaseOf(ctx, ticket.key) === "starting"), talkFailed);
   }
+}
+
+/**
+ * Open the run's workspace and start its agent there, and record the run as running: every one of `members`, the tickets that share the one pane (`entry` alone, unless it is
+ * a batch's talk session). False when a person stopped it while it started.
+ */
+async function openRun(ctx: PoolContext, entry: Entry, folder: string, dir: string, resume?: string, members: readonly Entry[] = [entry]): Promise<boolean> {
+  const { workspace, pane } = await start(ctx, entry, folder, dir, resume);
+  if (stoppedWhileStarting(ctx, entry.ticket.key, workspace)) return false;
+  updateEach(ctx, members, (queue, key) => markRunning(queue, key, workspace, pane));
+  // The one line that says a run started (A11-478): `board_log`'s `start` kind reads it, and every work, planning, review and batch run is marked running here.
+  log(`start: ${members.map(({ ticket }) => ticket.key).join(", ")} started in ${workspace}`);
+  return true;
+}
+
+/**
+ * Open the workspace and start Claude in it. Returns the workspace and its pane, or throws with herdr's reason after closing anything it opened. `first` is the prompt Claude starts with when the run's own first
+ * prompt is not the one: the resume prompt of a run started again where it was (A11-279).
+ */
+export async function start(ctx: PoolContext, entry: Entry, folder: string, dir: string, resume?: string, first?: string): Promise<{ workspace: string; pane: string }> {
+  const runId = entry.batch ?? entry.ticket.key;
+  // The worker's shell carries its ticket, its branch and the host file, which `ticket:worktree` reads. A batch's run has no one ticket, and makes no worktree.
+  const env = withRunTmpMade(ctx, runEnvOf(ctx, entry), runId);
+  const { model, effort } = runChoice(ctx, entry);
+  const cause = entry.asked ? "asked" : entry.feedback !== undefined ? "feedback" : entry.decisions ? "decisions" : "approved";
+  const prompt = first ?? (entry.talk ? talkPrompt(dir) : entry.review === undefined ? firstPrompt(dir) : reviewPrompt(dir, cause));
+  return startAgent(ctx, { ...runPlace(ctx, entry), folder, dir }, env, [prompt, ...workerFlags({ name: runId, model, effort, addDirs: [dir], resume })], runId);
+}
+
+/**
+ * Open a workspace named `place.name` in `place.folder`, with `env` in its shell, and start Claude in it with `tail` after the command. Returns
+ * the workspace and its pane, or throws with herdr's reason, naming `what`, after closing anything it opened. The folder and `place.dir`, the one `--add-dir` names, are
+ * recorded as trusted in Claude Code's config first ({@link pretrust}).
+ */
+async function startAgent(ctx: PoolContext, place: RunPlace, env: Record<string, string>, tail: readonly string[], what: string): Promise<{ workspace: string; pane: string }> {
+  const { session, startedHere } = ctx;
+  pretrust(ctx, place, what);
+  // A run queued again at once opens its workspace after the close of the one it replaces, as when that close held the loop (A11-282).
+  if (closesOut(ctx)) await closesSettled(ctx);
+  const run = readRunner(ctx);
+  const opened = await openPaneAsync(run, place.name, env, place.folder, { ...session, tmpBase: ctx.runTmpBase });
+  if ("refusal" in opened) throw new Error(opened.refusal, { cause: opened.cause });
+  try {
+    await startOnceShellReady(ctx, agentStartArgs(place.name, "claude", opened.pane, [...tail], session));
+  } catch (err) {
+    // A start can outlast its timeout and still succeed: ask the listing before calling it a failure.
+    const listed = (await readAgentsAsync(run, session))?.find((agent) => agent.label === place.name);
+    if (listed === undefined || listed.status === "unknown") {
+      // herdr's failure is the cause, so the one rule classes the crash by it (A11-436): a herdr that never answered is transient, and the board starts the run again by itself.
+      throw new Error(`herdr could not start Claude for ${what} (${herdrRefusal(err)})${await closedNoteAsync(run, opened.workspace, session)}`, { cause: err });
+    }
+  }
+  startedHere.add(place.name);
+  ctx.envLost.delete(place.name);
+  return { workspace: opened.workspace, pane: opened.pane };
+}
+
+/** Run herdr's `agent start` for `args`, trying again while herdr says the pane's shell is not ready, and throw whatever else it refuses with. */
+async function startOnceShellReady(ctx: PoolContext, args: string[]): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await ctx.herdrAsync(args, START_TIMEOUT_MS);
+      return;
+    } catch (err) {
+      if (!paneShellNotReady(err) || attempt >= SHELL_TRIES) throw err;
+      await ctx.wait(SHELL_TRY_MS);
+    }
+  }
+}
+
+/** Did herdr refuse because the pane's shell is not ready yet? PURE. */
+export function paneShellNotReady(err: unknown): boolean {
+  const stderr = (err as { stderr?: unknown } | null)?.stderr;
+  return (typeof stderr === "string" || Buffer.isBuffer(stderr)) && String(stderr).includes('"agent_pane_busy"');
+}
+
+/**
+ * Record the run's folders as trusted in Claude Code's config (A11-468): since 2.1.326 `--add-dir` asks about a directory with no record, even with permissions bypassed, and nobody answers
+ * an unattended run. A write that fails is said and the run starts anyway: the dialog it then shows is named on its card (`safety-prompt.ts`), and never answered by the board.
+ */
+function pretrust(ctx: PoolContext, place: RunPlace, what: string): void {
+  try {
+    ctx.trustDirs([place.folder, place.dir]);
+  } catch (err) {
+    log(`${what}: could not pre-trust its folders in Claude Code's config (${messageOf(err)})`);
+  }
+}
+
+/**
+ * Whether the run `key` is in was stopped while it was starting. The stop is the person's last word, so the workspace its start raced is closed
+ * and the run stays stopped.
+ */
+function stoppedWhileStarting(ctx: PoolContext, key: string, workspace: string): boolean {
+  if (phaseOf(ctx, key) === "starting") return false;
+  closeWorkspaceLater(ctx, workspace);
+  return true;
+}
+
+/** Record the numbered steps of the plan each of `keys` starts with, read from the plan files the run was queued with, before its brief is written (A11-219). A planning run has no plan yet and records none. Throws when a plan file cannot be read, so the run does not start as if it had no plan. */
+function recordPlan(ctx: PoolContext, keys: readonly string[]): void {
+  for (const key of keys) {
+    const steps = plannedStepsOf(ctx, key);
+    update(ctx, (queue) => recordPlannedSteps(queue, key, steps));
+  }
+}
+
+/**
+ * Just after a start, answer the start dialogs as they appear, rather than one per tick: a few short waits, then the tick takes over. The pane is the one just opened, which herdr lists under the run's label: a pane
+ * the entry held before this start is not it.
+ */
+export async function settleStart(ctx: PoolContext, started: RunPlace): Promise<void> {
+  const { session, startedHere, wait } = ctx;
+  const { pane: _before, ...place } = started;
+  for (let attempt = 0; attempt < 6; attempt += 1) {
+    await wait(1500);
+    const status = (await readAgentsAsync(readRunner(ctx), session))?.find((agent) => agent.label === place.name)?.status;
+    if (status === "working" || status === "idle" || status === "done") {
+      startedHere.delete(place.name);
+      return;
+    }
+    await answerStartDialog(ctx, place);
+  }
+}
+
+/** Answer a start dialog on this run's pane, if one is showing and the run has answers left. True when it answered. The agent is reached by its pane, never its name (A11-279). */
+export async function answerStartDialog(ctx: PoolContext, place: RunPlace): Promise<boolean> {
+  const { name } = place;
+  const answering = dialogsBeingAnswered.get(ctx) ?? new Set<string>();
+  dialogsBeingAnswered.set(ctx, answering);
+  // One answer at a time for a run: the settling after a start and the watch can both reach its dialog, and the pane is read and the keys sent without holding the loop (A11-282).
+  if (answering.has(name)) return false;
+  answering.add(name);
+  try {
+    return await answerOnce(ctx, place);
+  } finally {
+    answering.delete(name);
+  }
+}
+
+async function answerOnce(ctx: PoolContext, place: RunPlace): Promise<boolean> {
+  const { answered, herdrCall, settings, startedHere } = ctx;
+  const { name, folder } = place;
+  if (!startedHere.has(name)) return false;
+  const count = answered.get(name) ?? 0;
+  if (count >= MAX_DIALOG_ANSWERS) return false;
+  let screen: string;
+  let target: string;
+  try {
+    target = await agentTargetAsync(ctx, place);
+    screen = await herdrCall(["--session", settings.herdrSession, "agent", "read", target, "--source", "visible"], START_READ_MS);
+  } catch {
+    return false;
+  }
+  if (!isStartDialog(screen, folder)) return false;
+  // The pane was read without holding the loop (A11-282), so the settling after a start and the watch can both have read this dialog: only the one that still finds the count it started from answers.
+  if ((answered.get(name) ?? 0) !== count) return false;
+  answered.set(name, count + 1);
+  try {
+    await herdrCall(["--session", settings.herdrSession, "agent", "send-keys", target, "down", "enter"], START_READ_MS);
+  } catch (err) {
+    answered.set(name, count);
+    throw err;
+  }
+  return true;
+}
+
+/** Is the pane showing one of {@link START_DIALOGS} for `worktree`? A trust dialog must name the worktree, which a pane may wrap across lines. PURE. */
+export function isStartDialog(screen: string, worktree: string): boolean {
+  return START_DIALOGS.some(({ heading, ownFolder }) => screen.includes(heading) && (!ownFolder || squash(screen).includes(squash(worktree))));
 }
 
 /** Whether a run has a talk session that is queued, starting or running, or parked: waiting for the person in its terminal. */
@@ -752,6 +725,33 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
     await settleStart(ctx, runPlace(ctx, queuedRun));
   } catch (err) {
     endCrashed(ctx, [entry.ticket.key], err);
+  }
+}
+
+/**
+ * Merge a stacked review round's blocker branch in before it starts, so the round begins on the merged branch (A11-116, A11-150). Returns why the run cannot
+ * start on it, and, when the merge conflicted, the feedback the round starts with: the conflict lines, so that the round merges the base in first. A merge that
+ * fails for another reason ends the run needing a person's look, with no round started on it.
+ */
+async function mergeBeforeRound(ctx: PoolContext, entry: Entry): Promise<{ held: string | null; feedback: string | null }> {
+  const { git, now, settings, store } = ctx;
+  const key = entry.ticket.key;
+  const record = entry.stackBase;
+  const clone = record === undefined ? undefined : settings.clones[record.repo];
+  if (record === undefined || clone === undefined) return NO_MERGE;
+  // The lock is taken before the first await, in the same turn as the sweep's check (`rebaseOneStack`), so no merge runs in this worktree beside this one.
+  ctx.rebasing.add(key);
+  try {
+    const head = await remoteHead(git, clone, record.branch);
+    if (head === null || head === record.sha) return NO_MERGE;
+    const result = await mergeBaseIn({ git, worktree: worktreePath(settings.worktreeRoot, key, record.repo), own: entry.ticket.branch, base: record });
+    update(ctx, (queue) => recordStackBase(queue, key, afterMerge(stackBaseIn(queue, key, record), head, result, now())));
+    if (result.ok) return NO_MERGE;
+    if (result.conflict === undefined) return { held: `Merging ${record.key} into the branch ${result.reason}`, feedback: null };
+    const pulls = openPulls(store.get().entries.find((e) => e.ticket.key === key) ?? entry);
+    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, result.conflict) };
+  } finally {
+    ctx.rebasing.delete(key);
   }
 }
 
@@ -832,22 +832,6 @@ export async function undoEarlyCompletion(ctx: PoolContext, entry: Entry): Promi
 const START_WRITE_WAITS_MS = ATTACH_WAITS_MS.slice(0, 2);
 
 /**
- * A tracker write a run makes as it starts, which nothing waits on and nothing turns on (A11-345): a failure of the network or a 5xx is tried again after the first two waits of a plan attach ({@link ATTACH_WAITS_MS}: 5 s and 30 s, so a move that
- * keeps failing holds a restore of the ticket's state no longer than that), and the write that still fails throws to the caller, which writes it to the board's log. The run itself never waits on it and never crashes on it.
- */
-async function bestEffort<T>(ctx: PoolContext, write: () => Promise<T>): Promise<T> {
-  for (let tried = 0; ; tried += 1) {
-    try {
-      return await write();
-    } catch (err) {
-      if (!isTransient(err) || tried >= START_WRITE_WAITS_MS.length) throw err;
-      log(`a tracker write at a run's start failed (${messageOf(err)}); trying again in ${START_WRITE_WAITS_MS[tried] / MS_PER_SECOND} s`);
-      await ctx.wait(START_WRITE_WAITS_MS[tried]);
-    }
-  }
-}
-
-/**
  * Tell the tracker a worker has started on the ticket, by moving it to this machine's working state, and keep the state it moved it out of on
  * the run, so the board can put it back. Nothing waits on the move and nothing turns on it, so a failure is written to the board's log rather
  * than stopping the run. The move is kept in `pendingMoves` until it has resolved, so a restore that comes first waits for it.
@@ -865,6 +849,22 @@ function moveTicketToWorkingState(ctx: PoolContext, key: string): void {
     }, (err) => log(`${key} could not be moved to ${workingState}: ${messageOf(err)}`));
   pendingMoves.set(key, pending);
   void pending.then(() => { if (pendingMoves.get(key) === pending) pendingMoves.delete(key); });
+}
+
+/**
+ * A tracker write a run makes as it starts, which nothing waits on and nothing turns on (A11-345): a failure of the network or a 5xx is tried again after the first two waits of a plan attach ({@link ATTACH_WAITS_MS}: 5 s and 30 s, so a move that
+ * keeps failing holds a restore of the ticket's state no longer than that), and the write that still fails throws to the caller, which writes it to the board's log. The run itself never waits on it and never crashes on it.
+ */
+async function bestEffort<T>(ctx: PoolContext, write: () => Promise<T>): Promise<T> {
+  for (let tried = 0; ; tried += 1) {
+    try {
+      return await write();
+    } catch (err) {
+      if (!isTransient(err) || tried >= START_WRITE_WAITS_MS.length) throw err;
+      log(`a tracker write at a run's start failed (${messageOf(err)}); trying again in ${START_WRITE_WAITS_MS[tried] / MS_PER_SECOND} s`);
+      await ctx.wait(START_WRITE_WAITS_MS[tried]);
+    }
+  }
 }
 
 /**

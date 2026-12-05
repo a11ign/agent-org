@@ -39,28 +39,8 @@ export const runningCount = (queue: QueueView): number => queue.entries.filter((
 /** The Assignee scope the list shows: the one chosen, else the setting's default (`defaultScope`). An instance that names no viewer lists as it did, whatever the scope. PURE. */
 export const scopeOf = (config: ConfigView | null, chosen: string | null): string => chosen ?? defaultScope(config?.pickDefault ?? "you", config?.viewer ?? null);
 
-/**
- * The tickets in the Assignee scope, as `ui.html`'s `inView` applies it. An instance that names no viewer (an older one) lists as it did, so every ticket shows; so does a page whose
- * config could not be read. `scope` is the one chosen, else the setting's default. PURE.
- */
-export function ticketsInScope(tickets: readonly TicketView[], config: ConfigView | null, scope: string = scopeOf(config, null)): TicketView[] {
-  if (config === null || config.viewer === undefined) return [...tickets];
-  return tickets.filter((ticket) => inScope(ticket, scope, config.viewer));
-}
-
 /** The states of a read that failed. */
 const FAILED: readonly PollState[] = ["error", "unreachable", "reconnecting"];
-
-/** The tickets the first read gave and the pages of the scopes read since, once each by key. PURE. */
-export function mergedTickets(first: readonly TicketView[], extra: readonly TicketView[]): TicketView[] {
-  const seen = new Set(first.map(({ key }) => key));
-  const added = extra.filter(({ key }) => {
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  return [...first, ...added];
-}
 
 /** What the Tickets read has beyond its first answer: the scope chosen, the tickets of the scopes read on demand, the scope being read now, and why the last such read failed. */
 export type ScopedReads = Readonly<{ scope: string | null; extra: readonly TicketView[]; reading: string | null; refusal: string | null }>;
@@ -81,6 +61,26 @@ export function ticketsView(tickets: PollView<TicketView[]>, config: PollView<Co
   if (refusal !== null && (tickets.state === "ready" || tickets.state === "empty")) return { state: "error", data, refusal, cached };
   const state = tickets.state === "ready" || tickets.state === "empty" ? (data?.length === 0 ? "empty" : "ready") : tickets.state;
   return { state, data, refusal: tickets.refusal, cached };
+}
+
+/** The tickets the first read gave and the pages of the scopes read since, once each by key. PURE. */
+export function mergedTickets(first: readonly TicketView[], extra: readonly TicketView[]): TicketView[] {
+  const seen = new Set(first.map(({ key }) => key));
+  const added = extra.filter(({ key }) => {
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return [...first, ...added];
+}
+
+/**
+ * The tickets in the Assignee scope, as `ui.html`'s `inView` applies it. An instance that names no viewer (an older one) lists as it did, so every ticket shows; so does a page whose
+ * config could not be read. `scope` is the one chosen, else the setting's default. PURE.
+ */
+export function ticketsInScope(tickets: readonly TicketView[], config: ConfigView | null, scope: string = scopeOf(config, null)): TicketView[] {
+  if (config === null || config.viewer === undefined) return [...tickets];
+  return tickets.filter((ticket) => inScope(ticket, scope, config.viewer));
 }
 
 /**

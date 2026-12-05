@@ -36,6 +36,43 @@ const insideHome = (path: string, home: string): boolean => resolve(path).starts
 const asBytes = (text: string): string => Buffer.from(text, "utf8").toString("latin1");
 const BRACES = /[{}]/g;
 
+/** Whether the definition on `line` closes on that same line: it has a `{` and as many `}` as `{`. */
+const closesOnItsLine = (line: string): boolean => {
+  const braces: string[] = line.match(BRACES) ?? [];
+  return braces.includes("{") && braces.filter((brace) => brace === "{").length === braces.filter((brace) => brace === "}").length;
+};
+
+/** Fixes one reading that is not the installed tool: the alias, function or PATH file it names is replaced, with a backup, and the shim is in `binDir`. */
+export function fixShellCommand(reading: ShellReading, deps: FixDeps): FixResult {
+  if (reading.kind === "unreadable" || reading.kind === "absent") return { done: ensureShim(deps), refused: null };
+  if (reading.kind === "file" && reading.launcher === null) return refuse("the file on PATH could not be named, so it is left as it is");
+  const replaced = reading.kind === "file" ? replaceFile(reading.launcher as string, deps) : commentOut(reading, deps);
+  return replaced.refused === null ? { done: [...replaced.done, ...ensureShim(deps)], refused: null } : replaced;
+}
+
+/** The shim in `binDir`, written when there is none (and the host's `host:install` does not own it). Never replaces one that is there: a stale one is a file on PATH, and the next pass replaces it. */
+function ensureShim(deps: FixDeps): string[] {
+  const shim = join(deps.binDir, "agent-org");
+  if (deps.orgHost || existsSync(shim)) return [];
+  writeLauncher(shim, shimTextFor(deps.tool));
+  return [`wrote the installed shim ${tilde(shim, deps.home)}`];
+}
+
+/** Replaces the file on PATH that is not the shim with the shim, keeping the file as its backup. */
+function replaceFile(path: string, deps: FixDeps): FixResult {
+  const shim = join(deps.binDir, "agent-org");
+  if (deps.orgHost && resolve(path) === resolve(shim)) {
+    return refuse(`${tilde(path, deps.home)} is the launcher \`agent-org host:install\` owns on this host; run \`node ${currentLink(deps.tool)}/src/bin.ts host:install\` to rewrite it`);
+  }
+  if (realInsideHome(dirname(path), deps.home) === null || !insideHome(path, deps.home)) {
+    return refuse(`${path} is outside your home folder, so it is left as it is; replace it yourself with \`sudo install -m 755 ${shim} ${path}\`, or put ${tilde(deps.binDir, deps.home)} ahead of ${dirname(path)} on PATH`);
+  }
+  const backup = `${path}.before-agent-org-${stampOf(deps.now())}`;
+  renameSync(path, backup);
+  writeLauncher(path, shimTextFor(deps.tool));
+  return { done: [`replaced ${tilde(path, deps.home)} with the installed shim (the file it replaced is kept as ${tilde(backup, deps.home)})`], refused: null };
+}
+
 /** The path a start-up file really lives at, when that is inside the home folder (a link into a dotfiles folder is). Null when it is not, or does not resolve. */
 function realInsideHome(file: string, home: string): string | null {
   try {
@@ -44,28 +81,6 @@ function realInsideHome(file: string, home: string): string | null {
   } catch {
     return null;
   }
-}
-
-/** Whether the definition on `line` closes on that same line: it has a `{` and as many `}` as `{`. */
-const closesOnItsLine = (line: string): boolean => {
-  const braces: string[] = line.match(BRACES) ?? [];
-  return braces.includes("{") && braces.filter((brace) => brace === "{").length === braces.filter((brace) => brace === "}").length;
-};
-
-/** The last line of a function that starts at `lines[start]`: that line when it closes there, else the first line that is `}` alone. -1 when the body never closes. */
-function functionEnd(lines: readonly string[], start: number): number {
-  if (closesOnItsLine(lines[start])) return start;
-  const close = lines.slice(start + 1).findIndex((line) => line.trim() === "}");
-  return close < 0 ? -1 : start + 1 + close;
-}
-
-/** The lines `start`..`end` commented out under the marker, or null when the definition cannot be edited safely. */
-function commentedLines({ lines, start, kind }: Readonly<{ lines: readonly string[]; start: number; kind: "alias" | "function" }>): { end: number } | string {
-  if (kind === "alias") {
-    return STANDALONE_ALIAS.test(lines[start]) ? { end: start } : "the alias shares its line with other commands, or runs past it, so commenting the line out could change more than the alias";
-  }
-  const end = functionEnd(lines, start);
-  return end < 0 ? "the function has no closing `}` line of its own" : { end };
 }
 
 /** Comments out the alias or function at `defined`, under a marker, after keeping the file; puts the file back when the shell refuses the result. */
@@ -101,33 +116,18 @@ function commentOut(reading: Extract<ShellReading, { defined: unknown }>, deps: 
   return { done: [`commented out ${where} (the whole file is kept as ${tilde(backup, deps.home)})`], refused: null };
 }
 
-/** Replaces the file on PATH that is not the shim with the shim, keeping the file as its backup. */
-function replaceFile(path: string, deps: FixDeps): FixResult {
-  const shim = join(deps.binDir, "agent-org");
-  if (deps.orgHost && resolve(path) === resolve(shim)) {
-    return refuse(`${tilde(path, deps.home)} is the launcher \`agent-org host:install\` owns on this host; run \`node ${currentLink(deps.tool)}/src/bin.ts host:install\` to rewrite it`);
+/** The lines `start`..`end` commented out under the marker, or null when the definition cannot be edited safely. */
+function commentedLines({ lines, start, kind }: Readonly<{ lines: readonly string[]; start: number; kind: "alias" | "function" }>): { end: number } | string {
+  if (kind === "alias") {
+    return STANDALONE_ALIAS.test(lines[start]) ? { end: start } : "the alias shares its line with other commands, or runs past it, so commenting the line out could change more than the alias";
   }
-  if (realInsideHome(dirname(path), deps.home) === null || !insideHome(path, deps.home)) {
-    return refuse(`${path} is outside your home folder, so it is left as it is; replace it yourself with \`sudo install -m 755 ${shim} ${path}\`, or put ${tilde(deps.binDir, deps.home)} ahead of ${dirname(path)} on PATH`);
-  }
-  const backup = `${path}.before-agent-org-${stampOf(deps.now())}`;
-  renameSync(path, backup);
-  writeLauncher(path, shimTextFor(deps.tool));
-  return { done: [`replaced ${tilde(path, deps.home)} with the installed shim (the file it replaced is kept as ${tilde(backup, deps.home)})`], refused: null };
+  const end = functionEnd(lines, start);
+  return end < 0 ? "the function has no closing `}` line of its own" : { end };
 }
 
-/** The shim in `binDir`, written when there is none (and the host's `host:install` does not own it). Never replaces one that is there: a stale one is a file on PATH, and the next pass replaces it. */
-function ensureShim(deps: FixDeps): string[] {
-  const shim = join(deps.binDir, "agent-org");
-  if (deps.orgHost || existsSync(shim)) return [];
-  writeLauncher(shim, shimTextFor(deps.tool));
-  return [`wrote the installed shim ${tilde(shim, deps.home)}`];
-}
-
-/** Fixes one reading that is not the installed tool: the alias, function or PATH file it names is replaced, with a backup, and the shim is in `binDir`. */
-export function fixShellCommand(reading: ShellReading, deps: FixDeps): FixResult {
-  if (reading.kind === "unreadable" || reading.kind === "absent") return { done: ensureShim(deps), refused: null };
-  if (reading.kind === "file" && reading.launcher === null) return refuse("the file on PATH could not be named, so it is left as it is");
-  const replaced = reading.kind === "file" ? replaceFile(reading.launcher as string, deps) : commentOut(reading, deps);
-  return replaced.refused === null ? { done: [...replaced.done, ...ensureShim(deps)], refused: null } : replaced;
+/** The last line of a function that starts at `lines[start]`: that line when it closes there, else the first line that is `}` alone. -1 when the body never closes. */
+function functionEnd(lines: readonly string[], start: number): number {
+  if (closesOnItsLine(lines[start])) return start;
+  const close = lines.slice(start + 1).findIndex((line) => line.trim() === "}");
+  return close < 0 ? -1 : start + 1 + close;
 }

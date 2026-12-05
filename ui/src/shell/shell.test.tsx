@@ -13,19 +13,6 @@ beforeEach(() => {
   history.replaceState(null, "", "/tickets");
 });
 
-/** What the shell frames on every page but Tickets in these checks: the queue's lifecycle (the skeleton, the empty panel, the error banner, the unreachable frame) under a heading. The pages' own islands are checked with them. */
-function QueuePage() {
-  const { queue, connection } = useShell();
-  return (
-    <>
-      <h1 className="page-heading">A page</h1>
-      <Lifecycle view={queue} skeleton={<ListSkeleton label="Loading a page" />} empty={<EmptyState title="Nothing here" text="Nothing was read." />} connection={connection?.name ?? ""}>
-        {() => <p>The queue was read.</p>}
-      </Lifecycle>
-    </>
-  );
-}
-
 /** The shell on `page`, reading from a stand-in instance; resolves once the sidebar has its first answers. */
 async function shellOn(page: Page, stand: Stand = {}) {
   const fetchWith = standFetch(stand);
@@ -38,6 +25,19 @@ async function shellOn(page: Page, stand: Stand = {}) {
   );
   await waitFor(() => expect((screen.getByLabelText("Instance") as HTMLSelectElement).disabled).toBe(false));
   return { ...view, fetchWith };
+}
+
+/** What the shell frames on every page but Tickets in these checks: the queue's lifecycle (the skeleton, the empty panel, the error banner, the unreachable frame) under a heading. The pages' own islands are checked with them. */
+function QueuePage() {
+  const { queue, connection } = useShell();
+  return (
+    <>
+      <h1 className="page-heading">A page</h1>
+      <Lifecycle view={queue} skeleton={<ListSkeleton label="Loading a page" />} empty={<EmptyState title="Nothing here" text="Nothing was read." />} connection={connection?.name ?? ""}>
+        {() => <p>The queue was read.</p>}
+      </Lifecycle>
+    </>
+  );
 }
 
 const textOf = (element: HTMLElement): string => element.textContent ?? "";
@@ -380,28 +380,18 @@ describe("the top bar's mark and tabs (A11-427)", () => {
 
 const REFUSAL = "cannot reach personal over SSH: agents: Permission denied (publickey).";
 
-/** Shows what a page reads of the shell, and a button for Check now. */
-function Probe() {
-  const { unreachable, reconnected, checkNow } = useShell();
-  return <div><output aria-label="unreachable">{unreachable ?? "none"}</output><output aria-label="reconnected">{String(reconnected)}</output><button type="button" onClick={checkNow}>Check now</button></div>;
-}
 const probeOn = (stand: Stand) => {
   const fetchWith = standFetch(stand);
   render(<ShellProvider fetchWith={fetchWith}><ShellFrame page="runs"><Probe /></ShellFrame></ShellProvider>);
   return fetchWith;
 };
+/** Shows what a page reads of the shell, and a button for Check now. */
+function Probe() {
+  const { unreachable, reconnected, checkNow } = useShell();
+  return <div><output aria-label="unreachable">{unreachable ?? "none"}</output><output aria-label="reconnected">{String(reconnected)}</output><button type="button" onClick={checkNow}>Check now</button></div>;
+}
 const value = (name: string) => textOf(screen.getByLabelText(name));
 const refocus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
-
-/** An SSH instance whose queue read, and tickets read when `reads` is set, fail while it is down. */
-function sshInstance() {
-  const link = { down: false, tickets: [ticket({ key: "A11-1" })] };
-  const instance: InstanceAnswers = {
-    get tickets() { return link.tickets; },
-    get queueFails() { return link.down ? { status: 502, error: REFUSAL } : undefined; },
-  };
-  return { link, stand: { connections: [PERSONAL], instances: { personal: instance } } satisfies Stand };
-}
 
 /** The probe on an SSH remote that answers, and then goes down and is noticed. */
 async function droppedRemote() {
@@ -413,6 +403,16 @@ async function droppedRemote() {
   await refocus();
   await waitFor(() => expect(value("unreachable")).toBe(REFUSAL));
   return { link, fetchWith };
+}
+
+/** An SSH instance whose queue read, and tickets read when `reads` is set, fail while it is down. */
+function sshInstance() {
+  const link = { down: false, tickets: [ticket({ key: "A11-1" })] };
+  const instance: InstanceAnswers = {
+    get tickets() { return link.tickets; },
+    get queueFails() { return link.down ? { status: 502, error: REFUSAL } : undefined; },
+  };
+  return { link, stand: { connections: [PERSONAL], instances: { personal: instance } } satisfies Stand };
 }
 
 describe("the shell's unreachable state, which every page can use (A11-195)", () => {

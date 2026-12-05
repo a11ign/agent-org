@@ -18,17 +18,6 @@ export type ReadDeclaration = Readonly<{ url: string; declaration: Declaration |
 /** The merged pull requests of a run, in the order the run lists them. PURE. */
 export const mergedPullUrls = (entry: Entry): string[] => pullsOf(entry).map(({ url }) => url).filter((url) => entry.pullStates?.[url] === "merged");
 
-/**
- * Every pull request the run has (A11-394), each once: its own ({@link pullsOf}: the outcome's or the round's, and the hook's record of what it opened), then every other the tracker links that is merged or open, less the ones of
- * the plan steps merged before this run. The outcome can leave one out (A11-370's listed one of its two), the tracker's link is the one record that holds it. One that closed unmerged is no work of the run. PURE.
- */
-export function runPullUrls(entry: Entry): string[] {
-  const earlier = new Set((entry.steps ?? []).flatMap(({ prs }) => prs));
-  const own = pullsOf(entry).map(({ url }) => url);
-  const linked = Object.entries(entry.pullStates ?? {}).filter(([url, state]) => (state === "merged" || state === "open") && !earlier.has(url)).map(([url]) => url);
-  return [...new Set([...own, ...linked])];
-}
-
 /** The addresses the tracker records merged, as last read: what a `Partial:` line that names pull requests is checked against. PURE. */
 export const mergedPullSet = (entry: Entry): ReadonlySet<string> => new Set(Object.entries(entry.pullStates ?? {}).filter(([, state]) => state === "merged").map(([url]) => url.toLowerCase()));
 
@@ -40,19 +29,20 @@ export const mergedPullSet = (entry: Entry): ReadonlySet<string> => new Set(Obje
 export const declarationsDue = (queue: Queue): Entry[] => queue.entries.filter((entry) => entry.phase === "finished" && entry.declared === undefined && entry.completedBy !== "person"
   && entry.trackerState !== "canceled" && entry.trackerState !== "duplicate" && settledByPulls(entry) === "completed" && runPullUrls(entry).every((url) => entry.pullStates?.[url] !== "open"));
 
+/**
+ * Every pull request the run has (A11-394), each once: its own ({@link pullsOf}: the outcome's or the round's, and the hook's record of what it opened), then every other the tracker links that is merged or open, less the ones of
+ * the plan steps merged before this run. The outcome can leave one out (A11-370's listed one of its two), the tracker's link is the one record that holds it. One that closed unmerged is no work of the run. PURE.
+ */
+export function runPullUrls(entry: Entry): string[] {
+  const earlier = new Set((entry.steps ?? []).flatMap(({ prs }) => prs));
+  const own = pullsOf(entry).map(({ url }) => url);
+  const linked = Object.entries(entry.pullStates ?? {}).filter(([url, state]) => (state === "merged" || state === "open") && !earlier.has(url)).map(([url]) => url);
+  return [...new Set([...own, ...linked])];
+}
+
 /** The `Partial:` words of a declaration that makes the run partial: they name a plan step, or the run has exactly one pull request. Sibling pull requests' free words make none (see {@link declare}). PURE. */
 const remainsOf = (declaration: Declaration | null, pullCount: number): string | null =>
   declaration?.kind === "partial" && (pullCount === 1 || stepNamed(declaration.remains) !== null) ? declaration.remains : null;
-
-/**
- * Whether a `Partial:` line only describes the run's own pull requests, every one of which has merged (A11-394): its words say the ticket completes when pull requests have merged ({@link saysCompletesOnMerge}), they
- * name no step that is not the last (`step 2 of 2` is the run's own), and every pull request they name is in `merged`. A line that names a step before the last, a pull request not recorded merged (another ticket's,
- * say), or work to do (`step 2 of 2: the docs`, which asks a person, A11-168) is a remainder. PURE.
- */
-function finishesRun(words: string, merged: ReadonlySet<string>): boolean {
-  if (merged.size === 0 || !saysCompletesOnMerge(words) || namesLaterStep(words)) return false;
-  return pullsNamedIn(words).every((url) => merged.has(url));
-}
 
 /** Whether the words name a plan step that is not the last: `step 1 of 3`. The last step (`step 2 of 2`) is the run's own. */
 const namesLaterStep = (words: string): boolean => {
@@ -75,6 +65,16 @@ export function declare(read: readonly ReadDeclaration[], pullCount: number, mer
 }
 
 /**
+ * Whether a `Partial:` line only describes the run's own pull requests, every one of which has merged (A11-394): its words say the ticket completes when pull requests have merged ({@link saysCompletesOnMerge}), they
+ * name no step that is not the last (`step 2 of 2` is the run's own), and every pull request they name is in `merged`. A line that names a step before the last, a pull request not recorded merged (another ticket's,
+ * say), or work to do (`step 2 of 2: the docs`, which asks a person, A11-168) is a remainder. PURE.
+ */
+function finishesRun(words: string, merged: ReadonlySet<string>): boolean {
+  if (merged.size === 0 || !saysCompletesOnMerge(words) || namesLaterStep(words)) return false;
+  return pullsNamedIn(words).every((url) => merged.has(url));
+}
+
+/**
  * What one merged pull request of a BLOCKER declares of the blocker's ticket `key` (A11-206), by the grammar and the rule ({@link remainsOf}) {@link declare} reads a run's with: a `Partial:` line leaves the ticket open when it names a plan
  * step or the blocker has exactly one pull request (`pullCount`); sibling pull requests that finish the ticket together, each with free words, declare `none`. PURE.
  */
@@ -83,12 +83,6 @@ export function declaredByBlockerPull(body: string, key: string, pullCount: numb
   const remains = remainsOf(declaration, pullCount);
   if (remains !== null) return { kind: "partial", remains };
   return { kind: declaration?.kind === "closes" ? "closes" : "none" };
-}
-
-/** Whether two `partial` declarations name different steps of the plan: no step at all on both is the same, and different words for the same step are too (A11-181). PURE. */
-function namesOtherStep(outcome: string, pull: string): boolean {
-  const [a, b] = [stepNamed(outcome), stepNamed(pull)];
-  return a === null || b === null ? a !== b : a.step !== b.step || a.of !== b.of;
 }
 
 /**
@@ -123,4 +117,10 @@ function followed(entry: Entry, declared: PullDeclared, pull: string): Entry {
       return { ...whole, partial: declared.remains, ...(agrees ? {} : { partialOverruled: overruled(outcome ?? null) }) };
     }
   }
+}
+
+/** Whether two `partial` declarations name different steps of the plan: no step at all on both is the same, and different words for the same step are too (A11-181). PURE. */
+function namesOtherStep(outcome: string, pull: string): boolean {
+  const [a, b] = [stepNamed(outcome), stepNamed(pull)];
+  return a === null || b === null ? a !== b : a.step !== b.step || a.of !== b.of;
 }

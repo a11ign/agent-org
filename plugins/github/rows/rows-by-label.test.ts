@@ -44,7 +44,7 @@ function searchRefusingRun(held: ReturnType<typeof claimed>[]) {
   return { run, calls };
 }
 
-// --- 1. the claim's read ---------------------------------------------------------------------------------------------------------------
+// --- 1. the claim's read
 
 test("POSITIVE CONTROL: with every `--label` and `--search` argv refused, the claim still reads who holds what -- as one connection read -- and the fake DOES refuse a search", () => {
   const { run, calls } = searchRefusingRun([claimed(5032, "src/work-gate.ts"), claimed(948, "src/queue-table.ts")]);
@@ -76,7 +76,7 @@ test("the rows come back in the shape `gh issue list --json` gave, across pages,
   assert.deepEqual(held[0].blockedBy, { nodes: [{ number: 2 }] });
 });
 
-// --- 2. a limit-refused read is asked once, and says which resource -----------------------------------------------------------------------
+// --- 2. a limit-refused read is asked once, and says which resource
 
 test("a read refused for a limit is asked ONCE in a tick, and the line names the resource it came from", () => {
   const calls: string[][] = [];
@@ -105,7 +105,7 @@ test("a refusal that is not a limit is not remembered: the next ask goes to GitH
   assert.equal(asked, 2);
 });
 
-// --- 3. the gate's lists ---------------------------------------------------------------------------------------------------------------
+// --- 3. the gate's lists
 
 /** What a gate list read gets from a GitHub whose SEARCH allowance is spent: every `--label`/`--search` argv is refused in the incident's words, a connection answers. */
 function gateGitHub() {

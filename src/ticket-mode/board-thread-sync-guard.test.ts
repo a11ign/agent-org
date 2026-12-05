@@ -42,15 +42,6 @@ const ALLOWED: Readonly<Record<string, readonly Allowed[]>> = {
     reason: "the seam itself, not a call: `server.ts` hands it to the reviewers' reading before activation, which this guard does not scan, and a test hands the context its own" }],
 };
 
-/** Every source file under `dir`, from the checkout's root: not a test, not `node_modules`. */
-function sourcesUnder(dir: string): string[] {
-  return readdirSync(join(CHECKOUT, dir), { withFileTypes: true }).flatMap((entry) => {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourcesUnder(path);
-    return entry.name.endsWith(".ts") && !TEST_FILE.test(entry.name) ? [path] : [];
-  });
-}
-
 /** Whether a line is only a comment. */
 const commentOnly = (line: string): boolean => /^\s*(?:\/\/|\*|\/\*)/.test(line);
 
@@ -62,6 +53,15 @@ function hits(): Map<string, string[]> {
     if (lines.length > 0) found.set(file, lines);
   }
   return found;
+}
+
+/** Every source file under `dir`, from the checkout's root: not a test, not `node_modules`. */
+function sourcesUnder(dir: string): string[] {
+  return readdirSync(join(CHECKOUT, dir), { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) return entry.name === "node_modules" ? [] : sourcesUnder(path);
+    return entry.name.endsWith(".ts") && !TEST_FILE.test(entry.name) ? [path] : [];
+  });
 }
 
 test("the board thread's code makes no synchronous spawn or herdr call but the ones listed here, each with its loop and a rate", () => {

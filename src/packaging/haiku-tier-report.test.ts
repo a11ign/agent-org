@@ -18,16 +18,6 @@ const REPO = "a11ign/agent-org";
 /** `efforts` is what each of the row's turns names (`undefined`: a turn whose record names none). */
 type Fixture = { number: number; haiku: boolean; closedAt: number; efforts?: (string | undefined)[]; rejections?: number };
 
-function eventsOf(row: Fixture, { withEffort = true } = {}): Record<string, unknown>[] {
-  const model = row.haiku ? HAIKU_MODEL_ID : "claude-sonnet-5-5";
-  const efforts = row.efforts ?? ["high", "high"];
-  const turns = efforts.map((effort, i) => ({ id: `t${row.number}-${i}`, kind: "turn", source: "transcript", at: T0 + row.number + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null,
-    model, tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }, ...(withEffort && effort !== undefined ? { effort } : {}) }));
-  const github = (kind: string, key: string, extra = {}) => ({ id: `gh:${REPO}#${row.number}:${kind}:${key}`, kind, source: "github", at: T0, session: "github", row: null, pr: row.number, repo: null, ...extra });
-  const reviews = Array.from({ length: row.rejections ?? 0 }, (_, i) => github("reviewed", String(i), { state: "CHANGES_REQUESTED" }));
-  return [...turns, ...reviews, github("merged", "m")];
-}
-
 const closedRow = (row: Fixture) => ({ number: row.number, haiku: row.haiku, closedAt: row.closedAt, pr: { repo: REPO, number: row.number } });
 const fixtureRows = (haiku: boolean, count: number, tweak: (i: number) => Partial<Fixture> = () => ({})): Fixture[] =>
   Array.from({ length: count }, (_, i) => ({ number: (haiku ? 1000 : 2000) + i, haiku, closedAt: T0 + (i + 1) * HOUR, ...tweak(i) }));
@@ -40,6 +30,16 @@ function reading(all: Fixture[], options = { withEffort: true }, now = T0 + 100 
   const other: RowMeasures[] = measured.filter((m) => !m.haiku);
   const verdicts = stopRule({ haiku, other, closedInWindow: haiku.length, started: firstHaikuStart(closed.filter((row) => row.haiku), events), now });
   return { lines: reportLines({ closed, events, now }), measured, verdicts };
+}
+
+function eventsOf(row: Fixture, { withEffort = true } = {}): Record<string, unknown>[] {
+  const model = row.haiku ? HAIKU_MODEL_ID : "claude-sonnet-5-5";
+  const efforts = row.efforts ?? ["high", "high"];
+  const turns = efforts.map((effort, i) => ({ id: `t${row.number}-${i}`, kind: "turn", source: "transcript", at: T0 + row.number + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null,
+    model, tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }, ...(withEffort && effort !== undefined ? { effort } : {}) }));
+  const github = (kind: string, key: string, extra = {}) => ({ id: `gh:${REPO}#${row.number}:${kind}:${key}`, kind, source: "github", at: T0, session: "github", row: null, pr: row.number, repo: null, ...extra });
+  const reviews = Array.from({ length: row.rejections ?? 0 }, (_, i) => github("reviewed", String(i), { state: "CHANGES_REQUESTED" }));
+  return [...turns, ...reviews, github("merged", "m")];
 }
 
 const haikuBlock = (lines: string[]) => lines.slice(lines.indexOf("tier:haiku rows:"), lines.indexOf("other rows closed in the same window:"));
@@ -97,7 +97,7 @@ test("the stop rule's verdicts on the same input are identical with the effort o
   }
 });
 
-// --- the store keeps it on the turn ------------------------------------------------------------------------------------
+// --- the store keeps it on the turn
 
 const wake = (timestamp: string) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content: "\n\n<pasted_content id=\"1\">\nYou are `worker-9001` -- row 9001 has been claimed for you.\n</pasted_content>" } });
 const assistant = (timestamp: string, id: string, extra: Record<string, unknown>) => JSON.stringify({

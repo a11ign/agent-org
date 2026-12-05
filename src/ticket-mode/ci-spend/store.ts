@@ -30,6 +30,13 @@ export const runsOf = (queue: Queue, key: string): readonly BranchCiRun[] => Obj
 export const settledIds = (queue: Queue, key: string): ReadonlySet<number> =>
   new Set(runsOf(queue, key).filter((run) => run.status === "completed").map((run) => run.id));
 
+/** Record `read` as the ticket's runs, merged with what is held, at `now`. Written even when nothing changed but the time: callers compare before they update. PURE. */
+export function recordRuns(queue: Queue, key: string, read: readonly BranchCiRun[], now: number): Queue {
+  const held = queue.ciSpend?.[key];
+  const next: TicketCi = { ...held, runs: mergedRuns(held?.runs ?? {}, read), readAt: now };
+  return { ...queue, ciSpend: withoutOldGone(queue, { ...queue.ciSpend, [key]: next }) };
+}
+
 /**
  * `read` merged into what the board holds of the ticket's runs: a run read with its jobs replaces what was held; a run read as settled (no jobs, and still completed) keeps the jobs held; a settled run that is no longer completed
  * (a re-run began) keeps its old jobs but is asked for again next time, since the new attempt's jobs are not read. A run the read no longer lists stays. PURE.
@@ -42,13 +49,6 @@ export function mergedRuns(held: Readonly<Record<string, BranchCiRun>>, read: re
     merged[run.id] = unread ? { ...before, status: run.status } : run;
   }
   return merged;
-}
-
-/** Record `read` as the ticket's runs, merged with what is held, at `now`. Written even when nothing changed but the time: callers compare before they update. PURE. */
-export function recordRuns(queue: Queue, key: string, read: readonly BranchCiRun[], now: number): Queue {
-  const held = queue.ciSpend?.[key];
-  const next: TicketCi = { ...held, runs: mergedRuns(held?.runs ?? {}, read), readAt: now };
-  return { ...queue, ciSpend: withoutOldGone(queue, { ...queue.ciSpend, [key]: next }) };
 }
 
 /** Record that the ticket was warned at `weighted` minutes, or held at `multiple` times its budget (with the warning, if it had none). PURE. */

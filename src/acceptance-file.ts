@@ -31,15 +31,6 @@ export const ACCEPTANCE_DIR = ACCEPTANCE_SCAFFOLD;
 export const SOURCE_LABEL = "ACCEPTANCE-SOURCE";
 
 /**
- * Is `path` an acceptance file? These are outside every row's Region, `ownedPaths` and B4 BY CONSTRUCTION: each pull request adds one named
- * for its own branch, so a Region that had to list it would be padding, and a refusal over it a false one.
- * @param {string} path
- */
-export function isAcceptancePath(path: string): boolean {
-  return path.startsWith(ACCEPTANCE_DIR);
-}
-
-/**
  * The file a branch's pull request adds: each `/` becomes `~`, so `agent/foo-4415` is `.acceptance/agent~foo-4415.md`. INJECTIVE because
  * `~` cannot appear in a git ref name (`git check-ref-format`), so two branches never share a file.
  * @param {string} branch
@@ -62,14 +53,6 @@ export function acceptanceFileForBranch(branch: string): string {
  * because `acceptanceReport` is handed the text and does not know where it came from. Adding an entry is a ruling, not an edit.
  */
 export const BODY_EXEMPT_AUTHORS: readonly string[] = ["dependabot[bot]", "app/dependabot"];
-
-/**
- * Is `author` one whose body is read when it adds no file? `undefined` (`PR_AUTHOR` unset: the workflow did not say) is never exempt.
- * @param {string | undefined} author
- */
-export function isBodyExemptAuthor(author: string | undefined): author is string {
-  return author !== undefined && BODY_EXEMPT_AUTHORS.includes(author);
-}
 
 export type AcceptanceSource =
   | { kind: "file", path: string, text: string }
@@ -97,6 +80,23 @@ export function resolveAcceptanceSource({ body, added, read, author }: { body: s
   if (files.length === 0) return noFile("no-file");
   if (files.length > 1) return { kind: "duplicate", paths: files };
   return { kind: "file", path: files[0], text: read(files[0]) };
+}
+
+/**
+ * Is `author` one whose body is read when it adds no file? `undefined` (`PR_AUTHOR` unset: the workflow did not say) is never exempt.
+ * @param {string | undefined} author
+ */
+export function isBodyExemptAuthor(author: string | undefined): author is string {
+  return author !== undefined && BODY_EXEMPT_AUTHORS.includes(author);
+}
+
+/**
+ * Is `path` an acceptance file? These are outside every row's Region, `ownedPaths` and B4 BY CONSTRUCTION: each pull request adds one named
+ * for its own branch, so a Region that had to list it would be padding, and a refusal over it a false one.
+ * @param {string} path
+ */
+export function isAcceptancePath(path: string): boolean {
+  return path.startsWith(ACCEPTANCE_DIR);
 }
 
 /**

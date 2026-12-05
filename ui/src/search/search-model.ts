@@ -21,28 +21,8 @@ const holds = (text: string, query: string): boolean => text.toLowerCase().inclu
 /** The goals a ticket carries, by the Goal label group, as the Tickets rows show them. */
 export const goalsOf = (ticket: OpenTicket): string[] => (ticket.labels ?? []).filter(({ group }) => group === "Goal").map(({ name }) => name);
 
-/** The line under a row's title: "project · goal · owner", with no goal part for a ticket that has none; null when the open ticket is not known. */
-export function metaOf(ticket: OpenTicket | null): string | null {
-  if (ticket === null) return null;
-  const goals = goalsOf(ticket);
-  return [projectOf(ticket), ...(goals.length === 0 ? [] : [goals.join(", ")]), ownerName(ticket)].join(" · ");
-}
-
 /** How well a row matches, best first: by its key, by its title, by its project, goal or owner, or only for a reason the tracker knows (its description, say). */
 const RANK = { key: 3, title: 2, meta: 1, tracker: 0 } as const;
-
-function rankOf(match: Match, query: string): number {
-  if (holds(match.key, query)) return RANK.key;
-  if (holds(match.title, query)) return RANK.title;
-  return holds(metaOf(match.ticket) ?? "", query) ? RANK.meta : RANK.tracker;
-}
-
-/** The first run the queue holds for each ticket, by key. */
-function runsByKey(queue: QueueView | null): ReadonlyMap<string, QueueListEntry> {
-  const runs = new Map<string, QueueListEntry>();
-  for (const entry of queue?.entries ?? []) if (!runs.has(entry.ticket.key)) runs.set(entry.ticket.key, entry);
-  return runs;
-}
 
 /**
  * The rows for `text`: the tracker's matches, each with its run when it has one, then the runs the tracker did not return whose key or title holds `text`, each once. They are ranked by
@@ -58,6 +38,26 @@ export function matchesOf({ found, queue, known, text }: Readonly<{ found: reado
     .filter(({ ticket }) => !listed.has(ticket.key) && (holds(ticket.key, query) || holds(ticket.title, query)))
     .map((run): Match => ({ key: run.ticket.key, title: run.ticket.title, ticket: known.find(({ key }) => key === run.ticket.key) ?? null, run }));
   return [...tracker, ...runOnly].map((match) => ({ match, rank: rankOf(match, query) })).sort((a, b) => b.rank - a.rank).map(({ match }) => match);
+}
+
+/** The first run the queue holds for each ticket, by key. */
+function runsByKey(queue: QueueView | null): ReadonlyMap<string, QueueListEntry> {
+  const runs = new Map<string, QueueListEntry>();
+  for (const entry of queue?.entries ?? []) if (!runs.has(entry.ticket.key)) runs.set(entry.ticket.key, entry);
+  return runs;
+}
+
+function rankOf(match: Match, query: string): number {
+  if (holds(match.key, query)) return RANK.key;
+  if (holds(match.title, query)) return RANK.title;
+  return holds(metaOf(match.ticket) ?? "", query) ? RANK.meta : RANK.tracker;
+}
+
+/** The line under a row's title: "project · goal · owner", with no goal part for a ticket that has none; null when the open ticket is not known. */
+export function metaOf(ticket: OpenTicket | null): string | null {
+  if (ticket === null) return null;
+  const goals = goalsOf(ticket);
+  return [projectOf(ticket), ...(goals.length === 0 ? [] : [goals.join(", ")]), ownerName(ticket)].join(" · ");
 }
 
 /** A remembered row, drawn again with its run as the queue holds it now. */

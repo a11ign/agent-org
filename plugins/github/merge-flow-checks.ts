@@ -31,6 +31,47 @@ const hasMergeFlow = (flow: RepositoryFlow): boolean => hasArmFlow(flow) || (flo
 /** The command that applies the merge queue ruleset a repository's default branch holds, as the chairman's session runs it (the workers' account holds no admin). */
 const applyRuleset = (repository: string): string => `\`gh api -X POST repos/${repository}/rulesets --input <(gh api -H "Accept: application/vnd.github.raw" repos/${repository}/contents/.github/rulesets/merge-queue-main.json)\``;
 
+/** The owners of `repositories` (`owner/name`), each once, in order. */
+const ownersOf = (repositories: readonly string[]): string[] => [...new Set(repositories.map((repository) => repository.split("/")[0]))];
+
+/**
+ * The `merge flow` row: it passes when every repository of the organisations that own a clone of this host has a merge flow, and fails naming each repository that does not, and each one it could not read, with what to add.
+ * Nothing on a host with no GitHub clone. The account is the workers' (the code host block's `gh.workers`), as the other rows read GitHub.
+ */
+export async function mergeFlowChecks(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck[]> {
+  const clones = await githubRepositoriesOfAsync(deps);
+  if (clones.length === 0) return [];
+  const account = workerAccount(settings.gh, deps.env);
+  const run = asyncGhRunner(deps, account.GH_CONFIG_DIR === undefined ? {} : { GH_CONFIG_DIR: account.GH_CONFIG_DIR });
+  return [mergeFlowRow(await readingsOf(ownersOf(clones), clones, run))];
+}
+
+/**
+ * The `merge flow` row of what was read: it passes when every repository has a merge flow, and it fails naming each repository that does not, with what to add, each one it could not read, and each organisation it could
+ * not list.
+ */
+export function mergeFlowRow({ repositories, unlisted }: Readings): PluginCheck {
+  const names = repositories.map(({ repository }) => repository);
+  const unread = repositories.flatMap(({ repository, flow }) => (flow === null ? [repository] : []));
+  const without = repositories.flatMap(({ repository, flow }) => (flow !== null && !hasMergeFlow(flow) ? [{ repository, flow }] : []));
+  if (unlisted.length === 0 && unread.length === 0 && without.length === 0) {
+    return { name: NAME, ok: true, detail: `${names.join(", ")} have a merge flow (auto-merge, the merge queue ruleset requiring \`gate\` and ${ARM_WORKFLOW_PATH}, or, for a private repository, ${MERGE_BOT_WORKFLOW_PATH})`, fix: null };
+  }
+  const details = [...without.map(({ repository, flow }) => lacking(repository, flow)), ...unread.map((repository) => `${repository}: could not be read`), ...unlisted.map((owner) => `${owner}: its repositories could not be listed`)];
+  const fixes = [
+    ...without.map(({ repository, flow }) => whatToAdd(repository, flow)),
+    ...unread.map((repository) => `${repository}: run \`gh api repos/${repository} --jq .allow_auto_merge\` with the workers' GH_CONFIG_DIR to see why`),
+    ...unlisted.map((owner) => `${owner}: run \`gh api orgs/${owner}/repos --jq '.[].name'\` with the workers' GH_CONFIG_DIR to see why`),
+  ];
+  const said = [
+    ...(without.length === 0 ? [] : [`${without.length} of ${names.length} repositories have no merge flow, so an approved pull request in one waits for a person`]),
+    ...(unread.length === 0 ? [] : [`${unread.length} of ${names.length} could not be read`]),
+    ...(unlisted.length === 0 ? [] : [`${unlisted.length} organisation${unlisted.length === 1 ? "" : "s"} could not be listed`]),
+  ];
+  // A merge flow is a repository's settings, and reading one is the token's scope: an account's to grant, so no repair runs it (A11-500).
+  return { name: NAME, ok: false, detail: `${said.join("; ")}: ${details.join("; ")}`, fix: fixes.join(" | "), repair: { item: "access", says: "set up each repository's merge flow, or give the workers' token the scope to read it" } };
+}
+
 /** What a repository without a flow needs, said as the fix: for a private one with no arm workflow the merge bot with its gate and policy, else each part of the arm flow it lacks. */
 function whatToAdd(repository: string, flow: RepositoryFlow): string {
   if (flow.private && !flow.armWorkflow) return `${repository}: add ${MERGE_BOT_WORKFLOW_PATH} with its \`gate\` check and \`.github/chainguard/merge-bot.sts.yaml\` (copy a11ign/plugin's flow, A11-291; a private repository on GitHub Free has no ruleset, so no arm bot; a person merges that first pull request)`;
@@ -73,46 +114,5 @@ export async function readingsOf(owners: readonly string[], clones: readonly str
       ...byName.flatMap((repository) => (read[repository]?.archived === true ? [] : [{ repository, flow: read[repository]?.flow ?? null }])));
   }
   return { repositories, unlisted };
-}
-
-/**
- * The `merge flow` row of what was read: it passes when every repository has a merge flow, and it fails naming each repository that does not, with what to add, each one it could not read, and each organisation it could
- * not list.
- */
-export function mergeFlowRow({ repositories, unlisted }: Readings): PluginCheck {
-  const names = repositories.map(({ repository }) => repository);
-  const unread = repositories.flatMap(({ repository, flow }) => (flow === null ? [repository] : []));
-  const without = repositories.flatMap(({ repository, flow }) => (flow !== null && !hasMergeFlow(flow) ? [{ repository, flow }] : []));
-  if (unlisted.length === 0 && unread.length === 0 && without.length === 0) {
-    return { name: NAME, ok: true, detail: `${names.join(", ")} have a merge flow (auto-merge, the merge queue ruleset requiring \`gate\` and ${ARM_WORKFLOW_PATH}, or, for a private repository, ${MERGE_BOT_WORKFLOW_PATH})`, fix: null };
-  }
-  const details = [...without.map(({ repository, flow }) => lacking(repository, flow)), ...unread.map((repository) => `${repository}: could not be read`), ...unlisted.map((owner) => `${owner}: its repositories could not be listed`)];
-  const fixes = [
-    ...without.map(({ repository, flow }) => whatToAdd(repository, flow)),
-    ...unread.map((repository) => `${repository}: run \`gh api repos/${repository} --jq .allow_auto_merge\` with the workers' GH_CONFIG_DIR to see why`),
-    ...unlisted.map((owner) => `${owner}: run \`gh api orgs/${owner}/repos --jq '.[].name'\` with the workers' GH_CONFIG_DIR to see why`),
-  ];
-  const said = [
-    ...(without.length === 0 ? [] : [`${without.length} of ${names.length} repositories have no merge flow, so an approved pull request in one waits for a person`]),
-    ...(unread.length === 0 ? [] : [`${unread.length} of ${names.length} could not be read`]),
-    ...(unlisted.length === 0 ? [] : [`${unlisted.length} organisation${unlisted.length === 1 ? "" : "s"} could not be listed`]),
-  ];
-  // A merge flow is a repository's settings, and reading one is the token's scope: an account's to grant, so no repair runs it (A11-500).
-  return { name: NAME, ok: false, detail: `${said.join("; ")}: ${details.join("; ")}`, fix: fixes.join(" | "), repair: { item: "access", says: "set up each repository's merge flow, or give the workers' token the scope to read it" } };
-}
-
-/** The owners of `repositories` (`owner/name`), each once, in order. */
-const ownersOf = (repositories: readonly string[]): string[] => [...new Set(repositories.map((repository) => repository.split("/")[0]))];
-
-/**
- * The `merge flow` row: it passes when every repository of the organisations that own a clone of this host has a merge flow, and fails naming each repository that does not, and each one it could not read, with what to add.
- * Nothing on a host with no GitHub clone. The account is the workers' (the code host block's `gh.workers`), as the other rows read GitHub.
- */
-export async function mergeFlowChecks(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck[]> {
-  const clones = await githubRepositoriesOfAsync(deps);
-  if (clones.length === 0) return [];
-  const account = workerAccount(settings.gh, deps.env);
-  const run = asyncGhRunner(deps, account.GH_CONFIG_DIR === undefined ? {} : { GH_CONFIG_DIR: account.GH_CONFIG_DIR });
-  return [mergeFlowRow(await readingsOf(ownersOf(clones), clones, run))];
 }
 

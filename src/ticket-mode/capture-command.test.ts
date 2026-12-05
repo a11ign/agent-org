@@ -16,11 +16,6 @@ const READY: ChromiumReport = {
 
 /** A child that runs until it is stopped, and says `stderr`. `exited` makes it report that it has exited already. */
 type Child = Running & { stopped: boolean };
-function childThat(stderr = "", exited = false): Child {
-  let done = exited;
-  const running: Child = { stopped: false, exited: () => done, stderr: () => stderr, kill: () => { done = true; }, stop: async () => { running.stopped = true; done = true; } };
-  return running;
-}
 
 /** The board the throwaway UI is: it answers a pairing code to the key, and a session cookie to the code. */
 const board: typeof fetch = (async (url: string | URL | Request) => {
@@ -76,6 +71,12 @@ function harness(over: Partial<CaptureDeps> = {}, start: () => Child = () => chi
     ...over,
   };
   return { deps, dir, outDir, spawned, children, shots, copies, hosts, request: { route: "/settings", size: { width: 1280, height: 800 }, out: outDir, queue: null } };
+}
+
+function childThat(stderr = "", exited = false): Child {
+  let done = exited;
+  const running: Child = { stopped: false, exited: () => done, stderr: () => stderr, kill: () => { done = true; }, stop: async () => { running.stopped = true; done = true; } };
+  return running;
 }
 
 test("a capture refuses before anything starts when a Chromium build is missing, and names the command", async () => {

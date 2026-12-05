@@ -35,26 +35,47 @@ export const TOOL_REPO_ENV = "AGENT_ORG_TOOL_REPO";
 /** An archive of `src` is a few MB; node's 1 MiB default would truncate it into a tar error that names nothing. */
 const ARCHIVE_BUFFER_BYTES = 256 * 1024 * 1024;
 
-/** @param {string} repo @param {string[]} args @returns {string} */
-function git(repo: string, args: string[]): string {
-  return execFileSync("git", args, { cwd: repo, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] }).trim();
+/**
+ * The whole ratchet for one pinned population.
+ * @param {{ repo: string, paths: string[], scan: Scan, current: string[], declared: Declaration[], env?: NodeJS.ProcessEnv }} pin
+ *   `scan(root, { changed })` lists the population under a tree laid out as `repo` is (`root/<path>`); `changed` is `changedSince` the base (`null`:
+ *   scan everything), which a scan may ignore; `current` is what the live tree holds. `repo` is
+ *   the tool's directory; `env[TOOL_REPO_ENV]`, where set, replaces it as the repository the base is read from.
+ * @returns {{ undeclared: string[], judged: string }} `judged` says WHICH form ran, for the assertion message
+ */
+export function judgePin({ repo, paths, scan, current, declared, env = process.env }: { repo: string; paths: string[]; scan: Scan; current: string[]; declared: Declaration[]; env?: NodeJS.ProcessEnv; }): { undeclared: string[]; judged: string; } {
+  const repository = env[TOOL_REPO_ENV] || repo;
+  const base = resolveBase(repository, env);
+  if ("unreadable" in base) return { undeclared: undeclaredGrowth({ current, base: null, declared }), judged: `strictly, with nothing grandfathered (${base.unreadable})` };
+  const atBase = scanAtBase({ repo: repository, ref: base.ref, paths, scan, changed: changedSince(repository, base.ref) });
+  return { undeclared: undeclaredGrowth({ current, base: atBase, declared }), judged: `as a ratchet against ${base.ref.slice(0, 9)}` };
 }
 
 /**
- * The commit this change merges into, or why it cannot be read. `repo` must BE a repository (its own top level), not a directory inside another:
- * the tool laid out under a project's `packages/agent-org` sits inside the PROJECT's repository, whose first parent is not the tool's base.
- * @param {string} repo
- * @param {NodeJS.ProcessEnv} [env]
- * @returns {Base}
+ * The entries of `current` that the base did not hold and that no declaration WITH A REASON covers. `base: null` grandfathers nothing.
+ * @param {{ current: string[], base: string[] | null, declared: Declaration[] }} population
+ * @returns {string[]}
  */
-export function resolveBase(repo: string, env: NodeJS.ProcessEnv = process.env): Base {
+export function undeclaredGrowth({ current, base, declared }: { current: string[]; base: string[] | null; declared: Declaration[]; }): string[] {
+  const held = new Set(base ?? []);
+  const reasoned = new Set(declared.filter((entry) => entry.reason.trim() !== "").map((entry) => entry.name));
+  return current.filter((name) => !held.has(name) && !reasoned.has(name)).sort();
+}
+
+/**
+ * `scan` run over `paths` as they were at `ref`, extracted into a throwaway directory (so the SAME scan that reads the live tree reads the base).
+ * `changed` is handed to `scan` untouched, for a scan that can reuse what it already answered about the live tree (`changedSince`).
+ * @param {{ repo: string, ref: string, paths: string[], scan: Scan, changed?: Set<string> | null }} at
+ * @returns {string[]}
+ */
+export function scanAtBase({ repo, ref, paths, scan, changed = null }: { repo: string; ref: string; paths: string[]; scan: Scan; changed?: Set<string> | null; }): string[] {
+  const root = mkdtempSync(join(tmpdir(), "pin-ratchet-"));
   try {
-    const top = realpathSync(git(repo, ["rev-parse", "--show-toplevel"]));
-    if (top !== realpathSync(repo)) return { unreadable: `\`${repo}\` is inside the repository at \`${top}\`, not a repository of its own` };
-    const ref = env.GITHUB_EVENT_NAME === MERGE_GROUP ? "HEAD^1" : git(repo, ["merge-base", "HEAD", "origin/main"]);
-    return { ref: git(repo, ["rev-parse", "--verify", `${ref}^{commit}`]) };
-  } catch (cause) {
-    return { unreadable: `git could not name the base in \`${repo}\`: ${String(cause instanceof Error ? cause.message : cause).split("\n")[0]}` };
+    const archive = execFileSync("git", ["archive", ref, ...paths], { cwd: repo, env: sandboxGitEnv(), maxBuffer: ARCHIVE_BUFFER_BYTES });
+    execFileSync("tar", ["-x", "-C", root], { input: archive });
+    return scan(root, { changed });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 }
 
@@ -77,46 +98,25 @@ export function changedSince(repo: string, ref: string): Set<string> | null {
   }
 }
 
+/** @param {string} repo @param {string[]} args @returns {string} */
+function git(repo: string, args: string[]): string {
+  return execFileSync("git", args, { cwd: repo, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
 /**
- * `scan` run over `paths` as they were at `ref`, extracted into a throwaway directory (so the SAME scan that reads the live tree reads the base).
- * `changed` is handed to `scan` untouched, for a scan that can reuse what it already answered about the live tree (`changedSince`).
- * @param {{ repo: string, ref: string, paths: string[], scan: Scan, changed?: Set<string> | null }} at
- * @returns {string[]}
+ * The commit this change merges into, or why it cannot be read. `repo` must BE a repository (its own top level), not a directory inside another:
+ * the tool laid out under a project's `packages/agent-org` sits inside the PROJECT's repository, whose first parent is not the tool's base.
+ * @param {string} repo
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {Base}
  */
-export function scanAtBase({ repo, ref, paths, scan, changed = null }: { repo: string; ref: string; paths: string[]; scan: Scan; changed?: Set<string> | null; }): string[] {
-  const root = mkdtempSync(join(tmpdir(), "pin-ratchet-"));
+export function resolveBase(repo: string, env: NodeJS.ProcessEnv = process.env): Base {
   try {
-    const archive = execFileSync("git", ["archive", ref, ...paths], { cwd: repo, env: sandboxGitEnv(), maxBuffer: ARCHIVE_BUFFER_BYTES });
-    execFileSync("tar", ["-x", "-C", root], { input: archive });
-    return scan(root, { changed });
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+    const top = realpathSync(git(repo, ["rev-parse", "--show-toplevel"]));
+    if (top !== realpathSync(repo)) return { unreadable: `\`${repo}\` is inside the repository at \`${top}\`, not a repository of its own` };
+    const ref = env.GITHUB_EVENT_NAME === MERGE_GROUP ? "HEAD^1" : git(repo, ["merge-base", "HEAD", "origin/main"]);
+    return { ref: git(repo, ["rev-parse", "--verify", `${ref}^{commit}`]) };
+  } catch (cause) {
+    return { unreadable: `git could not name the base in \`${repo}\`: ${String(cause instanceof Error ? cause.message : cause).split("\n")[0]}` };
   }
-}
-
-/**
- * The entries of `current` that the base did not hold and that no declaration WITH A REASON covers. `base: null` grandfathers nothing.
- * @param {{ current: string[], base: string[] | null, declared: Declaration[] }} population
- * @returns {string[]}
- */
-export function undeclaredGrowth({ current, base, declared }: { current: string[]; base: string[] | null; declared: Declaration[]; }): string[] {
-  const held = new Set(base ?? []);
-  const reasoned = new Set(declared.filter((entry) => entry.reason.trim() !== "").map((entry) => entry.name));
-  return current.filter((name) => !held.has(name) && !reasoned.has(name)).sort();
-}
-
-/**
- * The whole ratchet for one pinned population.
- * @param {{ repo: string, paths: string[], scan: Scan, current: string[], declared: Declaration[], env?: NodeJS.ProcessEnv }} pin
- *   `scan(root, { changed })` lists the population under a tree laid out as `repo` is (`root/<path>`); `changed` is `changedSince` the base (`null`:
- *   scan everything), which a scan may ignore; `current` is what the live tree holds. `repo` is
- *   the tool's directory; `env[TOOL_REPO_ENV]`, where set, replaces it as the repository the base is read from.
- * @returns {{ undeclared: string[], judged: string }} `judged` says WHICH form ran, for the assertion message
- */
-export function judgePin({ repo, paths, scan, current, declared, env = process.env }: { repo: string; paths: string[]; scan: Scan; current: string[]; declared: Declaration[]; env?: NodeJS.ProcessEnv; }): { undeclared: string[]; judged: string; } {
-  const repository = env[TOOL_REPO_ENV] || repo;
-  const base = resolveBase(repository, env);
-  if ("unreadable" in base) return { undeclared: undeclaredGrowth({ current, base: null, declared }), judged: `strictly, with nothing grandfathered (${base.unreadable})` };
-  const atBase = scanAtBase({ repo: repository, ref: base.ref, paths, scan, changed: changedSince(repository, base.ref) });
-  return { undeclared: undeclaredGrowth({ current, base: atBase, declared }), judged: `as a ratchet against ${base.ref.slice(0, 9)}` };
 }

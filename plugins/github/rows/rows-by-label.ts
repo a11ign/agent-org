@@ -40,22 +40,43 @@ export function forgetRefusedReads(): void {
 
 const stderrLine = (line: string): void => { process.stderr.write(`${line}\n`); };
 
-function queryOf({ state, select, newest }: Pick<Ask, "state" | "select" | "newest">): string {
-  const order = newest === undefined ? "" : ",orderBy:{field:CREATED_AT,direction:DESC}";
-  const first = newest === undefined ? PAGE_SIZE : Math.min(newest, PAGE_SIZE);
-  return "query($owner:String!,$name:String!,$label:String!,$after:String){repository(owner:$owner,name:$name){"
-    + `issues(states:${state},labels:[$label],first:${first},after:$after${order}){pageInfo{hasNextPage endCursor} nodes{${select}}}}}`;
-}
-
 /** Is this argv one of this reader's reads? For a caller that folds repeated row reads in one claim (`row-claim.ts`'s `readsOnce`). */
 export function isRowsByLabelRead(args: readonly string[]): boolean {
   return args[0] === "api" && args[1] === "graphql" && args.some((arg) => arg.startsWith("query=") && arg.includes("labels:[$label]"));
 }
 
-function pageArgs(ask: Ask, after: string | null): string[] {
-  const [owner, name] = ask.repo === undefined ? ["{owner}", "{repo}"] : ask.repo.split("/");
-  return ["api", "graphql", "-f", `query=${queryOf(ask)}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `label=${ask.label}`,
-    ...(after === null ? [] : ["-F", `after=${after}`])];
+const textOf = (error: unknown): string => {
+  const { message = "", stderr = "", stdout = "" } = (error ?? {}) as { message?: string; stderr?: unknown; stdout?: unknown; };
+  return `${message}\n${String(stderr)}\n${String(stdout)}`;
+};
+
+const isLimitRefusal = (error: unknown): boolean => /rate limit/i.test(textOf(error));
+
+/** The fields a claim comparison reads, in the connection's shape. */
+const CLAIMED_SELECT = "number body labels(first:50){nodes{name}} blockedBy(first:50){nodes{number}}";
+
+/**
+ * EVERY OPEN ROW THAT IS `in-progress`, with body, labels and `blockedBy` edges, in the shape `gh issue list --json` gave -- so the
+ * comparisons that read it did not change. Throws when the list could not be read whole.
+ */
+export function readClaimedRows({ run, repo, log }: { run: Run; repo?: string; log?: (line: string) => void; }, { pool, claimLabel }: { pool: Pool; claimLabel: string; }): ClaimedRow[] {
+  const nodes = readRowsByLabel({ label: claimLabel, state: "OPEN", select: CLAIMED_SELECT, run,
+    ...(repo === undefined ? {} : { repo }), ...(log === undefined ? {} : { log }) }, pool);
+  return nodes.map((node) => ({
+    number: Number(node.number), body: String(node.body ?? ""),
+    labels: (node.labels?.nodes ?? []).map((label: { name: string; }) => ({ name: String(label.name) })),
+    blockedBy: { nodes: (node.blockedBy?.nodes ?? []).map((edge: { number: number; }) => ({ number: Number(edge.number) })) },
+  }));
+}
+
+/**
+ * THE ROWS of one tracker in `state` that carry `label`, each as the `select` asked, or a THROW when they could not be read whole.
+ *
+ * @param ask `select` is the node selection; `newest` bounds the read to the newest rows instead of refusing a long population
+ */
+export function readRowsByLabel(ask: Ask, pool: Pool): any[] {
+  const { run, log } = ask;
+  return readUnlessRefused({ what: `${ask.state} rows labelled ${ask.label}`, run, pool, ...(log === undefined ? {} : { log }), read: () => readPages(ask, run) });
 }
 
 function readPages(ask: Ask, run: Run): any[] {
@@ -74,38 +95,17 @@ function readPages(ask: Ask, run: Run): any[] {
   throw new Error(`more than ${MAX_PAGES * PAGE_SIZE} rows labelled ${ask.label}: the list may be cut short`);
 }
 
-const textOf = (error: unknown): string => {
-  const { message = "", stderr = "", stdout = "" } = (error ?? {}) as { message?: string; stderr?: unknown; stdout?: unknown; };
-  return `${message}\n${String(stderr)}\n${String(stdout)}`;
-};
-
-const isLimitRefusal = (error: unknown): boolean => /rate limit/i.test(textOf(error));
-
-/**
- * WHICH RESOURCE WAS REFUSED, so the next one is diagnosed in one tick and not twenty minutes. The refusal text names an account or an
- * installation and never a resource, so the answer is read from the refused response's own `X-Ratelimit-Resource` when it carries one, and
- * otherwise from ONE follow-up read of the GraphQL pool, whose header names the pool that answered (`gh api rate_limit` is never asked: it
- * has reported a full pool during a total outage of that token, #1967).
- */
-function exhaustedResource(error: unknown, run: Run, pool: Pool): string {
-  if (/secondary rate limit/i.test(textOf(error))) return "secondary (the abuse limit, which no pool count shows)";
-  const own = pool.fromResponse((error as { stdout?: string; })?.stdout ?? null);
-  if (own?.resource) return `${own.resource} (${own.remaining} of ${own.limit} left, named by the refused response)`;
-  const probe = pool.fromResponse(pool.rawResponse(GRAPHQL_POOL_PROBE, run));
-  if (probe === null) return "UNREADABLE (the refusal names an account, and the follow-up read of the GraphQL pool failed too)";
-  // #1523: an INSTALLATION refused while its pool reads healthy is a secondary limit, and the probe's count is the evidence for it, so the line says so.
-  if (/for installation ID \d+/.test(textOf(error)) && probe.remaining > 0) {
-    return `a secondary limit: the installation was refused while its pool reads ${probe.remaining} of ${probe.limit} left`;
-  }
-  return `not ${probe.resource ?? "the graphql pool"}'s count (the probe read ${probe.remaining} of ${probe.limit} left): the refusal came from another resource, `
-    + "search or secondary, which the message does not name";
+function pageArgs(ask: Ask, after: string | null): string[] {
+  const [owner, name] = ask.repo === undefined ? ["{owner}", "{repo}"] : ask.repo.split("/");
+  return ["api", "graphql", "-f", `query=${queryOf(ask)}`, "-F", `owner=${owner}`, "-F", `name=${name}`, "-F", `label=${ask.label}`,
+    ...(after === null ? [] : ["-F", `after=${after}`])];
 }
 
-function noteRefusal({ what, run, error, log, pool }: { what: string; run: Run; error: unknown; log?: (line: string) => void; pool: Pool; }): void {
-  const first = textOf(error).split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
-  const reason = `refused for a rate limit on ${exhaustedResource(error, run, pool)}: ${first}`;
-  refusal = reason;
-  (log ?? stderrLine)(`rows-by-label: the read of ${what} was ${reason}; no label read is asked again this tick, and the next tick asks`);
+function queryOf({ state, select, newest }: Pick<Ask, "state" | "select" | "newest">): string {
+  const order = newest === undefined ? "" : ",orderBy:{field:CREATED_AT,direction:DESC}";
+  const first = newest === undefined ? PAGE_SIZE : Math.min(newest, PAGE_SIZE);
+  return "query($owner:String!,$name:String!,$label:String!,$after:String){repository(owner:$owner,name:$name){"
+    + `issues(states:${state},labels:[$label],first:${first},after:$after${order}){pageInfo{hasNextPage endCursor} nodes{${select}}}}}`;
 }
 
 /**
@@ -125,29 +125,29 @@ export function readUnlessRefused<T>({ what, run, log, read, pool }: { what: str
   }
 }
 
-/**
- * THE ROWS of one tracker in `state` that carry `label`, each as the `select` asked, or a THROW when they could not be read whole.
- *
- * @param ask `select` is the node selection; `newest` bounds the read to the newest rows instead of refusing a long population
- */
-export function readRowsByLabel(ask: Ask, pool: Pool): any[] {
-  const { run, log } = ask;
-  return readUnlessRefused({ what: `${ask.state} rows labelled ${ask.label}`, run, pool, ...(log === undefined ? {} : { log }), read: () => readPages(ask, run) });
+function noteRefusal({ what, run, error, log, pool }: { what: string; run: Run; error: unknown; log?: (line: string) => void; pool: Pool; }): void {
+  const first = textOf(error).split("\n").find((line) => line.trim() !== "")?.trim() ?? "";
+  const reason = `refused for a rate limit on ${exhaustedResource(error, run, pool)}: ${first}`;
+  refusal = reason;
+  (log ?? stderrLine)(`rows-by-label: the read of ${what} was ${reason}; no label read is asked again this tick, and the next tick asks`);
 }
 
-/** The fields a claim comparison reads, in the connection's shape. */
-const CLAIMED_SELECT = "number body labels(first:50){nodes{name}} blockedBy(first:50){nodes{number}}";
-
 /**
- * EVERY OPEN ROW THAT IS `in-progress`, with body, labels and `blockedBy` edges, in the shape `gh issue list --json` gave -- so the
- * comparisons that read it did not change. Throws when the list could not be read whole.
+ * WHICH RESOURCE WAS REFUSED, so the next one is diagnosed in one tick and not twenty minutes. The refusal text names an account or an
+ * installation and never a resource, so the answer is read from the refused response's own `X-Ratelimit-Resource` when it carries one, and
+ * otherwise from ONE follow-up read of the GraphQL pool, whose header names the pool that answered (`gh api rate_limit` is never asked: it
+ * has reported a full pool during a total outage of that token, #1967).
  */
-export function readClaimedRows({ run, repo, log }: { run: Run; repo?: string; log?: (line: string) => void; }, { pool, claimLabel }: { pool: Pool; claimLabel: string; }): ClaimedRow[] {
-  const nodes = readRowsByLabel({ label: claimLabel, state: "OPEN", select: CLAIMED_SELECT, run,
-    ...(repo === undefined ? {} : { repo }), ...(log === undefined ? {} : { log }) }, pool);
-  return nodes.map((node) => ({
-    number: Number(node.number), body: String(node.body ?? ""),
-    labels: (node.labels?.nodes ?? []).map((label: { name: string; }) => ({ name: String(label.name) })),
-    blockedBy: { nodes: (node.blockedBy?.nodes ?? []).map((edge: { number: number; }) => ({ number: Number(edge.number) })) },
-  }));
+function exhaustedResource(error: unknown, run: Run, pool: Pool): string {
+  if (/secondary rate limit/i.test(textOf(error))) return "secondary (the abuse limit, which no pool count shows)";
+  const own = pool.fromResponse((error as { stdout?: string; })?.stdout ?? null);
+  if (own?.resource) return `${own.resource} (${own.remaining} of ${own.limit} left, named by the refused response)`;
+  const probe = pool.fromResponse(pool.rawResponse(GRAPHQL_POOL_PROBE, run));
+  if (probe === null) return "UNREADABLE (the refusal names an account, and the follow-up read of the GraphQL pool failed too)";
+  // #1523: an INSTALLATION refused while its pool reads healthy is a secondary limit, and the probe's count is the evidence for it, so the line says so.
+  if (/for installation ID \d+/.test(textOf(error)) && probe.remaining > 0) {
+    return `a secondary limit: the installation was refused while its pool reads ${probe.remaining} of ${probe.limit} left`;
+  }
+  return `not ${probe.resource ?? "the graphql pool"}'s count (the probe read ${probe.remaining} of ${probe.limit} left): the refusal came from another resource, `
+    + "search or secondary, which the message does not name";
 }

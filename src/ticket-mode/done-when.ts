@@ -10,18 +10,6 @@ import type { AfterMergeLine } from "./board-view/view-types-and-filters.ts";
 const LEVEL_TWO = /^##(?!#)\s/;
 const DONE_WHEN = /^##\s+done[\s-]*when\s*$/i;
 
-/** The ticket's `## Done-when` section, its heading included, or null when the description has none (or is empty). */
-export function doneWhenOf(description: string | null | undefined): string | null {
-  if (!description) return null;
-  const lines = description.split("\n");
-  const from = lines.findIndex((line) => DONE_WHEN.test(line.trimEnd()));
-  if (from === -1) return null;
-  const rest = lines.slice(from + 1);
-  const next = rest.findIndex((line) => LEVEL_TWO.test(line));
-  const section = [lines[from], ...(next === -1 ? rest : rest.slice(0, next))].join("\n").trim();
-  return section;
-}
-
 const AFTER_MERGE_HEADING = /^###(?!#)\s+after[\s-]*merge\b/i;
 const ANY_HEADING = /^#{1,6}\s/;
 const BULLET = /^\s*[-*]\s+(.*)$/;
@@ -29,16 +17,6 @@ const NONE = /^none\b/i;
 
 /** Whether the character at `at` is a full stop that ends a sentence: the last character, or followed by a space. PURE. */
 const endsSentence = (text: string, at: number): boolean => text[at] === "." && (at === text.length - 1 || text[at + 1] === " ");
-
-/** The text from the first sentence's end: a full stop followed by a space or the end, outside a pair of backticks. Empty when the line has one sentence. PURE. */
-function afterFirstSentence(text: string): string {
-  let inCode = false;
-  for (let at = 0; at < text.length; at++) {
-    if (text[at] === "`") inCode = !inCode;
-    if (!inCode && endsSentence(text, at)) return text.slice(at + 1).trim();
-  }
-  return "";
-}
 
 /** The most words, and the most characters, an owner read from a line may have, so a whole clause or sentence is never read as one (A11-277). */
 const OWNER_WORDS = 6;
@@ -59,13 +37,14 @@ const SUBJECT = /^((?:The (?:\S+ ){0,2}\S+|\p{Lu}\S*)['’]s session|The (?:chai
 /** The trailing form, A11-173's `<line>. <who runs it>, <when>, with <command>`: the clause after the first sentence, up to its first comma. "" when there is none. PURE. */
 const trailingClause = (line: string): string => afterFirstSentence(line).split(",")[0].replace(/\.$/, "").trim();
 
-/**
- * Who runs a line, read from the first of the forms tickets write it in that the line matches (A11-277): the prefix form ("Chairman session: …", "On the agents host: …"), the subject form
- * ("The chairman chooses …"), then the trailing form, each only when what it reads is shaped like an owner. Null when the line names no one. PURE.
- */
-export function ownerOf(line: string): string | null {
-  const read = [PREFIX.exec(line)?.[1]?.trim(), SUBJECT.exec(line)?.[1], trailingClause(line)];
-  return read.find((owner): owner is string => owner !== undefined && ownerShaped(owner)) ?? null;
+/** The text from the first sentence's end: a full stop followed by a space or the end, outside a pair of backticks. Empty when the line has one sentence. PURE. */
+function afterFirstSentence(text: string): string {
+  let inCode = false;
+  for (let at = 0; at < text.length; at++) {
+    if (text[at] === "`") inCode = !inCode;
+    if (!inCode && endsSentence(text, at)) return text.slice(at + 1).trim();
+  }
+  return "";
 }
 
 /** Whether a line goes on with the bullet above it: it is indented and not blank. PURE. */
@@ -90,4 +69,25 @@ export function afterMergeLines(description: string | null | undefined): AfterMe
     else if (continuesBullet(text) && bullets.length > 0) bullets[bullets.length - 1] += ` ${text.trim()}`;
   }
   return bullets.filter((line) => line !== "" && !NONE.test(line)).map((line) => ({ line, owner: ownerOf(line) }));
+}
+
+/**
+ * Who runs a line, read from the first of the forms tickets write it in that the line matches (A11-277): the prefix form ("Chairman session: …", "On the agents host: …"), the subject form
+ * ("The chairman chooses …"), then the trailing form, each only when what it reads is shaped like an owner. Null when the line names no one. PURE.
+ */
+export function ownerOf(line: string): string | null {
+  const read = [PREFIX.exec(line)?.[1]?.trim(), SUBJECT.exec(line)?.[1], trailingClause(line)];
+  return read.find((owner): owner is string => owner !== undefined && ownerShaped(owner)) ?? null;
+}
+
+/** The ticket's `## Done-when` section, its heading included, or null when the description has none (or is empty). */
+export function doneWhenOf(description: string | null | undefined): string | null {
+  if (!description) return null;
+  const lines = description.split("\n");
+  const from = lines.findIndex((line) => DONE_WHEN.test(line.trimEnd()));
+  if (from === -1) return null;
+  const rest = lines.slice(from + 1);
+  const next = rest.findIndex((line) => LEVEL_TWO.test(line));
+  const section = [lines[from], ...(next === -1 ? rest : rest.slice(0, next))].join("\n").trim();
+  return section;
 }

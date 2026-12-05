@@ -48,18 +48,6 @@ const block = (timestamp: string, id: string, output = 50) => JSON.stringify({
 const toolResult = (timestamp: string) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } });
 const bookkeeping = (k: number) => (k % 2 === 0 ? JSON.stringify({ type: "last-prompt", lastPrompt: "x", sessionId: "s" }) : JSON.stringify({ type: "cost-state", sessionId: "s", totalCostUSD: 1 }));
 
-/** A mulberry32 generator: the same seed gives the same schedule on every run, so a failing seed replays. */
-function prng(seed: number) {
-  let state = seed >>> 0;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 /** One line of a transcript and the moment it is written. */
 type Line = { at: number; text: string };
 type Schedule = {
@@ -124,26 +112,16 @@ function schedule(seed: number): Schedule {
   return { seed, lines, finishedAt, coldAt, restarts, end };
 }
 
-/**
- * THE #709 SHAPE's other half: an old Codex reviewer rollout. The ingest reads the Claude sessions first and the Codex rollouts after them, so when the store is rebuilt from
- * nothing its END holds these two-day-old turns. More than a mebibyte of them, because the reader looks at a one-mebibyte tail first.
- */
-function oldRollout(codexRoot: string) {
-  const dir = join(codexRoot, "2026", "10", "02");
-  mkdirSync(dir, { recursive: true });
-  const base = Date.parse("2026-10-02T00:00:00Z");
-  const lines = Array.from({ length: 4000 }, (_, k) => JSON.stringify({ type: "token_usage_record", timestamp: iso(base + k * 1000), payload: { response_id: `resp_old_${k}`, usage: { input_tokens: 2, cached_input_tokens: 0, output_tokens: 50 } } }));
-  appendFileSync(join(dir, "rollout-old.jsonl"), `${lines.join("\n")}\n`);
-}
-
-/** A scratch world: a projects directory with one transcript, a store and (beside it) a state, all under one temporary directory. */
-function world(seed: number) {
-  const dir = tmpDir(`freshness-healthy-${seed}-`);
-  const root = join(dir, "projects");
-  mkdirSync(join(root, "-proj"), { recursive: true });
-  const transcript = join(root, "-proj", "session.jsonl");
-  const storePath = join(dir, "events.ndjson");
-  return { root, codexRoot: join(dir, "codex"), transcript, storePath, statePath: stateFileFor(storePath) };
+/** A mulberry32 generator: the same seed gives the same schedule on every run, so a failing seed replays. */
+function prng(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 /** Drives one schedule: the writer appends every line written by `now`, the ingest runs, and the check reads the store with the same `now`. */
@@ -167,6 +145,28 @@ function driver(s: Schedule) {
   const ingest = (now: number) => ingestTranscripts({ root: w.root, codexRoot: w.codexRoot, since: 0, ledger: [], rowRepo: ROW_REPO, storePath: w.storePath, now });
   const check = (now: number): Freshness => storeFreshness({ storePath: w.storePath, now, roots: [{ dir: w.root, depth: 1 }] });
   return { w, write, queue, ingest, check };
+}
+
+/** A scratch world: a projects directory with one transcript, a store and (beside it) a state, all under one temporary directory. */
+function world(seed: number) {
+  const dir = tmpDir(`freshness-healthy-${seed}-`);
+  const root = join(dir, "projects");
+  mkdirSync(join(root, "-proj"), { recursive: true });
+  const transcript = join(root, "-proj", "session.jsonl");
+  const storePath = join(dir, "events.ndjson");
+  return { root, codexRoot: join(dir, "codex"), transcript, storePath, statePath: stateFileFor(storePath) };
+}
+
+/**
+ * THE #709 SHAPE's other half: an old Codex reviewer rollout. The ingest reads the Claude sessions first and the Codex rollouts after them, so when the store is rebuilt from
+ * nothing its END holds these two-day-old turns. More than a mebibyte of them, because the reader looks at a one-mebibyte tail first.
+ */
+function oldRollout(codexRoot: string) {
+  const dir = join(codexRoot, "2026", "10", "02");
+  mkdirSync(dir, { recursive: true });
+  const base = Date.parse("2026-10-02T00:00:00Z");
+  const lines = Array.from({ length: 4000 }, (_, k) => JSON.stringify({ type: "token_usage_record", timestamp: iso(base + k * 1000), payload: { response_id: `resp_old_${k}`, usage: { input_tokens: 2, cached_input_tokens: 0, output_tokens: 50 } } }));
+  appendFileSync(join(dir, "rollout-old.jsonl"), `${lines.join("\n")}\n`);
 }
 
 for (const seed of SEEDS) {

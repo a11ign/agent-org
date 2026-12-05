@@ -12,28 +12,6 @@ import { ticketDir } from "./ticket-paths.ts";
 const PLAN = { plan: "-plan-[^/]*\\.md$" };
 const PLAN_TEXT = ["# Plan", "", "### Step 1 of 3: Read the queue", "", "text", "", "### Step 2 of 3: Record it", "", "### Step 3 of 3: Show it", ""].join("\n");
 
-/** Write a plan file into the folder the pool downloads a queued run's plan to. */
-function writePlan(made: ReturnType<typeof poolFixture>, key: string, text: string): void {
-  const dir = join(ticketDir(made.settings, key), "paths");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, `${key}-plan-run-detail.md`), text);
-}
-
-/** A pool whose run NBF-1 has started with a plan of `text` and is working. */
-async function workingRun(text: string | null) {
-  const made = poolFixture({ tickets: PLAN });
-  if (text !== null) writePlan(made, "NBF-1", text);
-  await made.pool.tick();
-  made.status.set("t-nbf-1", "working");
-  return made;
-}
-
-/** Write the run's outcome file. */
-function writeOutcome(made: ReturnType<typeof poolFixture>, key: string, outcome: Record<string, unknown>): void {
-  mkdirSync(ticketDir(made.settings, key), { recursive: true });
-  writeFileSync(join(ticketDir(made.settings, key), OUTCOME_FILE), JSON.stringify(outcome));
-}
-
 const briefOf = (made: ReturnType<typeof poolFixture>, key: string): string => readFileSync(join(ticketDir(made.settings, key), BRIEF_FILE), "utf8");
 
 test("A11-219: a work run's plan steps are read from its plan files when it starts, and the worker is recorded", async () => {
@@ -97,6 +75,28 @@ async function endedOn(made: Awaited<ReturnType<typeof workingRun>>, outcome: Re
   writeOutcome(made, "NBF-1", outcome);
   await made.pool.tick();
   return made.entry("NBF-1");
+}
+
+/** Write the run's outcome file. */
+function writeOutcome(made: ReturnType<typeof poolFixture>, key: string, outcome: Record<string, unknown>): void {
+  mkdirSync(ticketDir(made.settings, key), { recursive: true });
+  writeFileSync(join(ticketDir(made.settings, key), OUTCOME_FILE), JSON.stringify(outcome));
+}
+
+/** A pool whose run NBF-1 has started with a plan of `text` and is working. */
+async function workingRun(text: string | null) {
+  const made = poolFixture({ tickets: PLAN });
+  if (text !== null) writePlan(made, "NBF-1", text);
+  await made.pool.tick();
+  made.status.set("t-nbf-1", "working");
+  return made;
+}
+
+/** Write a plan file into the folder the pool downloads a queued run's plan to. */
+function writePlan(made: ReturnType<typeof poolFixture>, key: string, text: string): void {
+  const dir = join(ticketDir(made.settings, key), "paths");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${key}-plan-run-detail.md`), text);
 }
 
 test("A11-219: a final outcome's currentStep is recorded with it, and an outcome without one keeps the step the run was on", async () => {

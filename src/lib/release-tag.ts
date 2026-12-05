@@ -17,12 +17,6 @@ export const isToolVersion = (value: unknown): boolean => value === LATEST || (t
 
 const fields = (tag: string): number[] => (RELEASE_TAG.exec(tag) as RegExpExecArray).slice(1).map(Number);
 
-/** Order two release tags numerically. */
-export function compareReleaseTags(a: string, b: string): number {
-  const [left, right] = [fields(a), fields(b)];
-  return left.map((part, index) => part - right[index]).find((difference) => difference !== 0) ?? 0;
-}
-
 /**
  * The tag a `toolVersion` selects among the tags a checkout holds, or `null` when there is none: the newest release tag for `"latest"`, and for a pin exactly
  * that tag. `null` is "refuse", never "fall back": an absent pin is not the newest tag, and no tag is not `origin/main`.
@@ -32,4 +26,10 @@ export function chooseReleaseTag(tags: string[], toolVersion: string): string | 
   const releases = tags.filter(isReleaseTag);
   if (toolVersion !== LATEST) return releases.includes(toolVersion) ? toolVersion : null;
   return releases.toSorted(compareReleaseTags).at(-1) ?? null;
+}
+
+/** Order two release tags numerically. */
+export function compareReleaseTags(a: string, b: string): number {
+  const [left, right] = [fields(a), fields(b)];
+  return left.map((part, index) => part - right[index]).find((difference) => difference !== 0) ?? 0;
 }

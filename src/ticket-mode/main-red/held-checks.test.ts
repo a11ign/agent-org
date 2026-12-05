@@ -44,6 +44,12 @@ const fixRun = (key: string, state: "open" | "merged") => {
 /** `names` red on the default branch, which reports no passing check and none running (a repository with no CI on main reads the same for the checks it does not run). */
 const redOn = (names: readonly string[]): ForeignReds => async () => ({ names: new Set(names), onMain: new Set(names), mainPassing: new Set(), mainPending: new Set(), mainBranch: "main" });
 
+/** The watch's answer for one held pull request, recorded on its run as the watch records it. */
+async function hold(made: ReturnType<typeof world>, entry: Entry, url: string, read: PullFeedback = feedback([CHECK]), reds: ForeignReds = redOn([CHECK])): Promise<Entry> {
+  const answer = await answerChecks(made.ctx, entry, [{ url, read }], reds);
+  return { ...entry, checkHeads: answer.withoutRound } as Entry;
+}
+
 /** A pool context over the fake code host, the queue `queue` holds, and the fix record at a temporary path; `fixes: false` is a machine whose `tickets.fixRedMain` is off. */
 function world(options: { fixes?: boolean; records?: Record<string, DependencyEntry> } = {}) {
   const host = createFakeCodeHost();
@@ -58,12 +64,6 @@ function world(options: { fixes?: boolean; records?: Record<string, DependencyEn
     ...(options.fixes === false ? {} : { fixes: fixReadsOf(path, () => box.queue, (line) => said.push(line)) }),
   } as unknown as PoolContext;
   return { host, ctx, box, path, said, set: (records: Record<string, DependencyEntry>) => saveState(path, { tickets: records, reruns: {} }) };
-}
-
-/** The watch's answer for one held pull request, recorded on its run as the watch records it. */
-async function hold(made: ReturnType<typeof world>, entry: Entry, url: string, read: PullFeedback = feedback([CHECK]), reds: ForeignReds = redOn([CHECK])): Promise<Entry> {
-  const answer = await answerChecks(made.ctx, entry, [{ url, read }], reds);
-  return { ...entry, checkHeads: answer.withoutRound } as Entry;
 }
 
 test("A11-428: a check held as red on main with no owner is recorded with its error lines, and the board asks the writer for one fix ticket that quotes them", async () => {

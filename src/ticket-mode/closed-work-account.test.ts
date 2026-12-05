@@ -136,13 +136,6 @@ const fake = createFakeTracker();
 const reasonOf = (outcome: Outcome | undefined): string => (outcome?.kind === "needs-human" ? outcome.reason : "");
 const settled = async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
-/** Write a record the board's sweep would have, under the ticket's folder. */
-function keep(dir: string, record: ClosedWorkRecord): void {
-  mkdirSync(join(dir, CLOSED_PULLS_DIR), { recursive: true });
-  writeFileSync(join(dir, CLOSED_PULLS_DIR, `a11ign-announcement-emulator-${record.number}.json`), JSON.stringify(record));
-  writeFileSync(join(dir, CLOSED_PULLS_DIR, `a11ign-announcement-emulator-${record.number}.md`), `# Closed pull request #${record.number}\n`);
-}
-
 /** A pool with NBF-1 started as a planning run, `records` kept in its folder first, and a tracker that records what it is asked to attach. */
 async function planning(...records: ClosedWorkRecord[]) {
   const attached: string[] = [];
@@ -161,6 +154,13 @@ async function planning(...records: ClosedWorkRecord[]) {
     return { outcome: made.entry("NBF-1").outcome, reason: reasonOf(made.entry("NBF-1").outcome), attached, prompts };
   };
   return { made, dir, end, brief: () => readFileSync(join(dir, "brief.md"), "utf8") };
+}
+
+/** Write a record the board's sweep would have, under the ticket's folder. */
+function keep(dir: string, record: ClosedWorkRecord): void {
+  mkdirSync(join(dir, CLOSED_PULLS_DIR), { recursive: true });
+  writeFileSync(join(dir, CLOSED_PULLS_DIR, `a11ign-announcement-emulator-${record.number}.json`), JSON.stringify(record));
+  writeFileSync(join(dir, CLOSED_PULLS_DIR, `a11ign-announcement-emulator-${record.number}.md`), `# Closed pull request #${record.number}\n`);
 }
 
 test("A11-249: a plan with no account for a closed pull request's work is refused and sent back to its planner with the refusal (A11-484), and nothing is attached", async () => {

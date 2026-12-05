@@ -85,6 +85,22 @@ const WITH_TOKEN = { history: true, token: true, fleet: true, corpus: true };
  * rather than guessing a line.
  */
 const BOARD_DOCUMENT = "packages/agent-org/src/board-document.ts";
+const boardDocumentSpawnLine = (): number => {
+  const line = spawnLineOf(syntheticBoardDocument());
+  assert.ok(line !== null, "board-document.ts's first gh spawn is no longer inside publishToDraftRelease -- "
+    + "re-locate the #621 fixture rather than pin a line");
+  return line;
+};
+function spawnLineOf(source: string): number | null {
+  const lines = source.split("\n");
+  const start = lines.findIndex((line) => /^function publishToDraftRelease\(/.test(line));
+  if (start < 0) return null;
+  const nextTop = lines.findIndex((line, i) => i > start && /^(?:export\s+)?(?:async\s+)?function\s/.test(line));
+  const end = nextTop < 0 ? lines.length : nextTop;
+  const inFunction = lines.findIndex((line, i) => i > start && i < end && SPAWNS_GH.test(line));
+  const inFile = lines.findIndex((line) => SPAWNS_GH.test(line));
+  return inFunction >= 0 && inFunction === inFile ? inFunction + 1 : null;
+}
 /**
  * THE MODULE THE #621 AND #1458 CASES WALK TO, WRITTEN HERE (A11-160, step 8). It was the tool's own `board-document.ts`, copied into the fixture project, because that file spawned `gh` inside `publishToDraftRelease`. The
  * ticket moved every `gh` spawn out of core into the GitHub plugin (draft releases are the code host's `createDraftRelease`), so core's `board-document.ts` spawns no `gh` and cannot stand for a closure that reaches one.
@@ -119,22 +135,6 @@ function syntheticBoardDocument(): string {
     "",
   ].join("\n");
 }
-function spawnLineOf(source: string): number | null {
-  const lines = source.split("\n");
-  const start = lines.findIndex((line) => /^function publishToDraftRelease\(/.test(line));
-  if (start < 0) return null;
-  const nextTop = lines.findIndex((line, i) => i > start && /^(?:export\s+)?(?:async\s+)?function\s/.test(line));
-  const end = nextTop < 0 ? lines.length : nextTop;
-  const inFunction = lines.findIndex((line, i) => i > start && i < end && SPAWNS_GH.test(line));
-  const inFile = lines.findIndex((line) => SPAWNS_GH.test(line));
-  return inFunction >= 0 && inFunction === inFile ? inFunction + 1 : null;
-}
-const boardDocumentSpawnLine = (): number => {
-  const line = spawnLineOf(syntheticBoardDocument());
-  assert.ok(line !== null, "board-document.ts's first gh spawn is no longer inside publishToDraftRelease -- "
-    + "re-locate the #621 fixture rather than pin a line");
-  return line;
-};
 
 // --- the fixture project (#3233) ---
 
@@ -1690,21 +1690,6 @@ test("#731 MUTATION: point a write-only corpus-root user's declared write path a
 // self-reference test (`REAL_FILE`, above), so nothing here spells `execFileSync("gh"` contiguously --
 // every fixture builds it through `spell()`, exactly as the corpus section builds `runsRoot(`. ---
 
-/**
- * A SYNTHETIC board-document.ts-SHAPED module: one file exporting a SAFE function (pure, no `gh`) beside
- * a RISKY one (spawns `gh`) -- the real shape #827 fixes. `riskyFnName` is a parameter, never a shared
- * default, so a mutation test below can be sure it is naming the SAME identifier it declares against.
- */
-function writeSyntheticMixedModule(dir: string, riskyFnName: string): string {
-  const fixture = join(dir, "mixed-module.mjs");
-  writeFileSync(fixture, [
-    "import { execFileSync } from \"node:child_process\";",
-    "export function safeRender(x) { return String(x); }",
-    `export function ${riskyFnName}() { execFileSync("${spell("g", "h")}", ["release", "view"]); }`,
-  ].join("\n"));
-  return fixture;
-}
-
 /** Writes the consumer entry the #827 cases derive from: a `// no-token: checkRelease` header, then the given import and call. */
 function writeNoTokenConsumer(dir: string, importLine: string, callLine: string): string {
   const entry = join(dir, "consumer.test.mjs");
@@ -2404,7 +2389,6 @@ test("#1036: the tolerance is for the WRAPPER, never for surrounding text -- a r
   assert.equal(hasFullHistoryDeclaration(body), false);
 });
 
-// ---------------------------------------------------------------------------------------------------
 // #1116: THE REFUSAL NAMED THE FAULT AND NEVER THE REMEDY.
 //
 // `// no-token:` appeared in this file's messages exactly once — in the branch that fires when you get it
@@ -2413,7 +2397,6 @@ test("#1036: the tolerance is for the WRAPPER, never for surrounding text -- a r
 // hundred lines from the message that refused them.
 //
 // A GUARD MESSAGE MUST BE FOLLOWABLE. This one said what was wrong without saying what to do.
-// ---------------------------------------------------------------------------------------------------
 
 /** The tool's own test that reaches `gh` through `mergeReadiness`: absolute, because the fixture project is the cwd and the tool is not in it. */
 const MERGE_GUARD_TEST = join(TOOL_SRC, "packaging", "merge-guard.test.ts");
@@ -2476,7 +2459,7 @@ test("#1116: the remedy is offered only when it would HOLD — advice a reader c
     + "the control that the advice is not simply appended to everything");
 });
 
-// --- #728: what this cannot parse, it must not make claims about ---------------------------------
+// --- #728: what this cannot parse, it must not make claims about
 //
 // Measured on #727. The acceptance command was
 // `node packages/guards/src/tree-wide-guards.mjs | xargs npx tsx --test`, and the runner reported
@@ -2679,6 +2662,21 @@ function deriveWithHeaders(headers: string[], extraCode: string[] = []) {
   }
 }
 
+/**
+ * A SYNTHETIC board-document.ts-SHAPED module: one file exporting a SAFE function (pure, no `gh`) beside
+ * a RISKY one (spawns `gh`) -- the real shape #827 fixes. `riskyFnName` is a parameter, never a shared
+ * default, so a mutation test below can be sure it is naming the SAME identifier it declares against.
+ */
+function writeSyntheticMixedModule(dir: string, riskyFnName: string): string {
+  const fixture = join(dir, "mixed-module.mjs");
+  writeFileSync(fixture, [
+    "import { execFileSync } from \"node:child_process\";",
+    "export function safeRender(x) { return String(x); }",
+    `export function ${riskyFnName}() { execFileSync("${spell("g", "h")}", ["release", "view"]); }`,
+  ].join("\n"));
+  return fixture;
+}
+
 test("#1465 ACCEPTANCE: a declaration with its reason after ` -- ` on the same line is READ, and exempts", () => {
   const { hits, messages } = deriveWithHeaders(["// no-token: checkRelease -- every input here is injected"]);
   assert.deepEqual(hits, [], `a reason beside the name is the habit ceo wants; got ${messages.join("; ")}`);
@@ -2837,27 +2835,27 @@ const HAND_RUN_GH = "gh api repos/a11ign/a11ign/branches/main/protection --jq "
 
 const HAND_RUN_REASON = "whoever holds the admin credential; the acceptance job has none";
 
-function acceptanceBody(command: string, declaration?: string): string {
-  return `## Acceptance\n\n${declaration ? `Hand-run: ${declaration}\n\n` : ""}\`\`\`\n${command}\n\`\`\`\n`;
-}
-
 // #2118: the pasted run. A `$ `-prefixed command line and what it printed -- the shape a human actually
 // pastes, and deliberately NOT one this parser tries to understand: it is read as text under a heading,
 // which is the whole content of the ruling this row made (see `handRunEvidence`'s own comment).
 const HAND_RUN_OUTPUT = `\`\`\`\n$ ${HAND_RUN_GH}\n"ok"\n\`\`\``;
-
-function withHandRunOutput(body: string, output: string = HAND_RUN_OUTPUT): string {
-  return `${body}\n## Hand-run output\n\n${output}\n`;
-}
 
 /** The verdict for the declared hand-run, with no output pasted beneath it. */
 function bareHandRunReport() {
   return acceptanceReport(acceptanceBody(HAND_RUN_GH, HAND_RUN_REASON), () => 0);
 }
 
+function acceptanceBody(command: string, declaration?: string): string {
+  return `## Acceptance\n\n${declaration ? `Hand-run: ${declaration}\n\n` : ""}\`\`\`\n${command}\n\`\`\`\n`;
+}
+
 /** The verdict for the declared hand-run, with the pasted run beneath it. */
 function evidencedHandRunReport() {
   return acceptanceReport(withHandRunOutput(acceptanceBody(HAND_RUN_GH, HAND_RUN_REASON)), () => 0);
+}
+
+function withHandRunOutput(body: string, output: string = HAND_RUN_OUTPUT): string {
+  return `${body}\n## Hand-run output\n\n${output}\n`;
 }
 
 /** The verdict for a declared hand-run beside a command that really runs. */
@@ -3494,11 +3492,9 @@ test("#2221: a command that names no test file is still never inspected, and one
     "a path that does not exist reads 0 for a reason that is NOT the hole -- the row's own first probe");
 });
 
-// ---------------------------------------------------------------------------------------------------------
 // #2305: A PR THAT CHANGES A TEST MUST CARRY A `Mutation:` RECORD, or `Mutation: none -- <reason>`.
 // Positive control for every emptiness below: `TEST_DIFF` names a real test file and `testFilesAmong` is
 // asserted to find it, so "no test in the diff" is never a verdict reached by an empty population.
-// ---------------------------------------------------------------------------------------------------------
 const TEST_DIFF = { ok: true as const, files: ["packages/lab/src/packaging/x.test.ts", "README.md"] };
 const SOURCE_DIFF = { ok: true as const, files: ["packages/agent-org/src/x.mjs", "README.md"] };
 
@@ -3688,11 +3684,9 @@ test("#2308: the CLI reads the verdict -- a malformed section exits 1 and prints
   assert.match(good.stdout, /MEASURED: RECORDED/);
 });
 
-// ---------------------------------------------------------------------------------------------------------
 // #2192: A `## Region` COPY OF A WRONG ACCEPTANCE PATH VOUCHES FOR IT. Everything is injected -- `exists`,
 // `regionEntries`, `trackedDirs`, `trackedFiles` -- so the rule is checked without the repository it runs in;
 // the last test in the block reads the real tree, because the row's own defect was on a real path.
-// ---------------------------------------------------------------------------------------------------------
 
 const TYPO = "packages/agent-org/src/acceptance-commands.test.ts";
 const REAL_TWIN = "packages/agent-org/src/packaging/acceptance-commands.test.ts";
@@ -3846,7 +3840,7 @@ test("#2175: the answer is read from ITS section only -- a body without the sect
   assert.equal(declaredFleetAnswer(undefined as unknown as string), null, "an absent body is undeclared, never a crash");
 });
 
-// ---- #3026: `cd <dir> && <runner> <file>` -- the directory is a `cd` argument, never a file to read -------
+// ---- #3026: `cd <dir> && <runner> <file>` -- the directory is a `cd` argument, never a file to read
 
 // The fixtures' directories are throwaway temp directories, not the control plane's checkout, so the command is
 // assembled here rather than written as a literal `cd <dir>` that `control-plane-checkout-is-one-fact.test.ts`

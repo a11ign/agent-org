@@ -9,17 +9,17 @@ import type { Ticket } from "./source.ts";
 /** A ticket of the tracker, by key. */
 export const ticketOf = (key: string): Ticket => ({ key, title: key, description: "", url: `https://linear.app/x/${key}`, branch: `${key.toLowerCase()}-work`, status: "Backlog", statusOrder: 0, team: "A11", project: null, priority: 0 }) as Ticket;
 
-/** `key` queued, started, and run to the end of `outcome` at `at`. */
-export function finishedWith(key: string, outcome: Parameters<typeof finish>[2], at: number, queue: Queue = emptyQueue(3)): Queue {
-  const queued = enqueue(queue, [ticketOf(key)], { model: "sonnet", effort: "high" }, 0);
-  return finish(markRunning(markStarting(queued, key, 1), key, "w1", "w1:p1"), key, outcome, at);
-}
-
 /** `key` finished on step 1's pull request `url` (a ready pull request, partial) and then queued for its next step: the entry holds no pull request, and the run log holds the one it opened. `more` is set on the queued entry. */
 export function nextStepQueued(key: string, url: string, now: number, more: Partial<Entry> = {}): Queue {
   const finished = finishedWith(key, { kind: "ready-pr", prs: [{ repo: url.split("/")[4] ?? "", url }], partial: "step 2 of 2" }, now - 10);
   const queued = queueNextStep(finished, key, { step: 1, of: 2, prs: [url] }, now - 5);
   return replace(queued, key, (entry) => ({ ...entry, ...more }));
+}
+
+/** `key` queued, started, and run to the end of `outcome` at `at`. */
+export function finishedWith(key: string, outcome: Parameters<typeof finish>[2], at: number, queue: Queue = emptyQueue(3)): Queue {
+  const queued = enqueue(queue, [ticketOf(key)], { model: "sonnet", effort: "high" }, 0);
+  return finish(markRunning(markStarting(queued, key, 1), key, "w1", "w1:p1"), key, outcome, at);
 }
 
 /** The entry of `key`. */

@@ -127,7 +127,7 @@ test("#2405 an order that carries no placeholder is delivered unchanged (only th
   assert.doesNotMatch(addressed(order, "reviewer", { exists: () => false }), /worktree/);
 });
 
-// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK, WAKES `product-manager` -------------------------------------------
+// --- #2845: A READY ROW THE CLAIM REFUSES, TICK AFTER TICK, WAKES `product-manager`
 
 const N = UNCLAIMABLE_AFTER_TICKS;
 const ROW = { number: 2824, title: "t", labels: [{ name: "ready" }] };

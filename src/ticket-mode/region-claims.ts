@@ -19,16 +19,6 @@ const PATH_TOKEN = /(?:^|[\s`"'(])((?:[a-z0-9][a-z0-9-]*:)?[A-Za-z0-9_.-]+(?:\/[
 /** A `<key>:` prefix on a token, when what follows it holds a `/` or a `.`. */
 const KEY_PREFIX = /^([a-z0-9][a-z0-9-]*):(?=[^:]*[/.])/;
 
-/** The text under the description's `## Region` heading up to the next heading, or "" when it has none. PURE. */
-function regionSectionOf(description: string): string {
-  const lines = description.split(/\r\n|\r|\n/);
-  const start = lines.findIndex((line) => REGION_HEADING.test(line));
-  if (start === -1) return "";
-  const rest = lines.slice(start + 1);
-  const end = rest.findIndex((line) => ANY_HEADING.test(line));
-  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
-}
-
 /**
  * The paths of `description`'s Region as `<repo>:<path>`, each once, in order. A token keeps the repository key it is prefixed with when that is a `clones` key; any other token (a bare path, or a key this machine does not clone) takes the run's own
  * repository, which is what `:<path>` says. A description with no Region names none. PURE.
@@ -39,4 +29,14 @@ export function regionClaimsOf(description: string, clones: readonly string[]): 
     return key === undefined ? `:${token}` : `${clones.includes(key) ? key : ""}:${token.slice(key.length + 1)}`;
   });
   return [...new Set(claims)];
+}
+
+/** The text under the description's `## Region` heading up to the next heading, or "" when it has none. PURE. */
+function regionSectionOf(description: string): string {
+  const lines = description.split(/\r\n|\r|\n/);
+  const start = lines.findIndex((line) => REGION_HEADING.test(line));
+  if (start === -1) return "";
+  const rest = lines.slice(start + 1);
+  const end = rest.findIndex((line) => ANY_HEADING.test(line));
+  return (end === -1 ? rest : rest.slice(0, end)).join("\n");
 }

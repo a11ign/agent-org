@@ -18,14 +18,6 @@ import type { Wait } from "./wait-condition.ts";
 export type CycleParty = { key: string, home: string, waits: Wait[], closes: string[] };
 
 /**
- * `owner/repo#n` for a reference, lower-cased: GitHub's names are case-insensitive and `closedRefsOf` lower-cases the repository it reads. A bare `#n` (`repo` `null`) names `home`.
- * @param {string | null} repo @param {number} number @param {string} home @returns {string}
- */
-export function refKey(repo: string | null, number: number, home: string): string {
-  return `${(repo ?? home).toLowerCase()}#${number}`;
-}
-
-/**
  * The chain that closes the cycle, or `null` when the hold closes none. `held` is the pull request the hold is taken on, `target` the row its `--until=closed` names, and `closing`
  * the open pull requests that close the target. The path starts and ends at the held pull request: `[held, target, closing, held]` when a closing pull request waits on it, or
  * `[held, target, held]` when the target itself does. The held pull request is excluded from `closing` (a pull request that closes its own target is not a second party).
@@ -55,6 +47,14 @@ function leadsBack(waiter: CycleParty, held: CycleParty): string[] | null {
     if (wait.state === "closed" && held.closes.includes(key)) return [waiter.key, key, held.key];
   }
   return null;
+}
+
+/**
+ * `owner/repo#n` for a reference, lower-cased: GitHub's names are case-insensitive and `closedRefsOf` lower-cases the repository it reads. A bare `#n` (`repo` `null`) names `home`.
+ * @param {string | null} repo @param {number} number @param {string} home @returns {string}
+ */
+export function refKey(repo: string | null, number: number, home: string): string {
+  return `${(repo ?? home).toLowerCase()}#${number}`;
 }
 
 /**

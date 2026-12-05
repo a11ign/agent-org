@@ -52,79 +52,10 @@ export const REVIEWER_EFFORT = "medium";
 export const SKILL_SOURCE = fileURLToPath(new URL("./skills/row-review/", import.meta.url));
 const SKILL_FILES = ["SKILL.md", "LICENSE"];
 
-/** Put the shipped skill under `<tree>/.agents/skills/row-review/`. Throws when a file of it cannot be copied, so an eval never runs without the skill it claims to prove. */
-export function installSkill(tree: string, source: string = SKILL_SOURCE): string {
-  const target = join(tree, ".agents", "skills", "row-review");
-  mkdirSync(target, { recursive: true });
-  for (const name of SKILL_FILES) copyFileSync(join(source, name), join(target, name));
-  return target;
-}
-
 export const idOf = (pr: EvalPr): string => `${pr.repo.replace(/^[^/]+\//, "")}#${pr.number}`;
-
-/** `9/11` is "at least nine of eleven". A refusal throws, so a typo cannot be read as no requirement. */
-export function parseRequire(text: string): { need: number; of: number; } {
-  const found = /^(\d+)\/(\d+)$/.exec(text.trim());
-  if (found === null) throw new Error(`--require wants N/M, such as 9/11, and got "${text}"`);
-  const need = Number(found[1]);
-  const of = Number(found[2]);
-  if (of === 0 || need > of) throw new Error(`--require ${text} asks for more agreements than there are pull requests`);
-  return { need, of };
-}
-
-/**
- * The verdict a review reply gives. THE LAST LINE decides, `VERDICT: convinced` or `VERDICT: not convinced` (what the prompt asks for), and `not convinced` is tested FIRST by
- * being matched whole: "not convinced" contains "convinced", so a substring test would read every refusal as an approval. The role file's own first line
- * (`**Review of #n at head, by reviewer: not convinced — ...**`) is the fallback when no last line says; two that disagree are `null`, not a pick. `null` is "no verdict".
- */
-export function verdictOf(reply: string): Label | null {
-  const lines = reply.split("\n").map((line) => line.trim()).filter((line) => line !== "");
-  const shape = (text: string, pattern: RegExp): Label | null => {
-    const found = pattern.exec(text.replace(/[*_`]/g, ""));
-    return found === null ? null : found[1].toLowerCase() === "not convinced" ? "not convinced" : "convinced";
-  };
-  const last = lines.length === 0 ? null : shape(lines[lines.length - 1], /^VERDICT:\s*(not convinced|convinced)\b[^\n]*$/i);
-  const first = lines.length === 0 ? null : shape(lines[0], /\bby reviewer:\s*(not convinced|convinced)\b/i);
-  if (last !== null && first !== null && last !== first) return null;
-  return last ?? first;
-}
 
 export type Row = { title: string; body: string; };
 export type PullRequest = { title: string; body: string; baseRefOid: string; headRefOid: string; };
-
-/**
- * The row a pull request closes, as `{repo, number}`: the first `Closes <owner>/<repo>#N` or bare `Closes #N` (the pull request's own repository) in its body, or `null`.
- * `Closes: none` and a body with no closing line are `null`, which the harness reports as `unread`, since a review with no row has no spec to hold the diff to.
- */
-export function closedRowOf(body: string, repo: string): { repo: string; number: number; } | null {
-  const found = /\bcloses?:?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/i.exec(body);
-  return found === null ? null : { repo: found[1] ?? repo, number: Number(found[2]) };
-}
-
-/** The files a review reads, written under `dir`: the pull request, the row and the diff. Returns their paths. */
-export function writeInputs(dir: string, pr: PullRequest, row: Row, diff: string): { pullRequest: string; row: string; diff: string; } {
-  const paths = { pullRequest: join(dir, "pull-request.md"), row: join(dir, "row.md"), diff: join(dir, "diff.patch") };
-  writeFileSync(paths.pullRequest, `# ${pr.title}\n\n${pr.body}\n`);
-  writeFileSync(paths.row, `# ${row.title}\n\n${row.body}\n`);
-  writeFileSync(paths.diff, diff);
-  return paths;
-}
-
-/**
- * The prompt a reviewer is given. It NAMES the skill (Codex runs one only when the prompt says so, and a `review-agent` skill of its own exists), points at the files, and says
- * nothing may be posted. It states no label.
- */
-export function reviewPrompt(inputs: { pullRequest: string; row: string; diff: string; }): string {
-  return [
-    "Review a pull request with the `row-review` skill. This is an OFFLINE evaluation: post nothing, run no `gh` command and change nothing.",
-    `- The pull request (title and body): ${inputs.pullRequest}`,
-    `- The row it closes (its Done-when, Change, Region and Acceptance are the spec): ${inputs.row}`,
-    `- The diff, merge base to head: ${inputs.diff}`,
-    "- The tree at the pull request's head is the current directory, read-only, a single-commit checkout with no history: search it with `git grep` or `grep -rn`.",
-    "The Acceptance command was not run and is not held against the pull request; read the tests it would run.",
-    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
-  ].join("\n");
-}
 
 export type Result = { pr: EvalPr; got: Label | null; agreed: boolean; note: string; reply: string | null; };
 
@@ -138,65 +69,7 @@ export type EvalDeps = {
   review: (opts: { cwd: string; prompt: string; model: string; effort: string; }) => Promise<string>;
 };
 
-/** One pull request, through its own scratch directory under `workDir`. Never throws: a failed read is a `Result` with `got: null` and the reason. */
-export async function evaluateOne(pr: EvalPr, deps: EvalDeps, { workDir, model, effort, skillSource }: { workDir: string; model: string; effort: string; skillSource?: string; }): Promise<Result> {
-  const unread = (note: string): Result => ({ pr, got: null, agreed: false, note, reply: null });
-  try {
-    const dir = mkdtempSync(join(workDir, `${idOf(pr).replace(/[^A-Za-z0-9]/g, "-")}-`));
-    const tree = join(dir, "head");
-    mkdirSync(tree);
-    const pull = deps.readPullRequest(pr.repo, pr.number);
-    const closed = closedRowOf(pull.body, pr.repo);
-    if (closed === null) return unread("unread: the pull request's body names no row it closes");
-    const row = deps.readRow(closed.repo, closed.number);
-    const diff = deps.readDiff(pr.repo, pull.baseRefOid, pull.headRefOid);
-    if (diff.trim() === "") return unread("unread: the diff is empty");
-    deps.checkout(pr.repo, pull.headRefOid, tree);
-    installSkill(tree, skillSource);
-    const reply = await deps.review({ cwd: tree, prompt: reviewPrompt(writeInputs(dir, pull, row, diff)), model, effort });
-    writeFileSync(join(dir, "review.md"), reply);
-    const got = verdictOf(reply);
-    if (got === null) return { pr, got, agreed: false, note: `no verdict in the reply (kept at ${join(dir, "review.md")})`, reply };
-    return { pr, got, agreed: got === pr.label, note: `kept at ${join(dir, "review.md")}`, reply };
-  } catch (error) {
-    return unread(`unread: ${String((error as Error).message).split("\n")[0]}`);
-  }
-}
-
-/** Run `items` through `work`, at most `jobs` at once, keeping the order. */
-async function pooled<T, R>(items: readonly T[], jobs: number, work: (item: T) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(items.length);
-  let next = 0;
-  const lane = async () => {
-    for (let at = next++; at < items.length; at = next++) out[at] = await work(items[at]);
-  };
-  await Promise.all(Array.from({ length: Math.min(Math.max(jobs, 1), items.length) }, lane));
-  return out;
-}
-
 export type Score = { agreed: number; total: number; negatives: { agreed: number; total: number; }; pass: boolean | null; };
-
-/**
- * The agreement, and whether it clears `require`. THE REQUIREMENT HAS TWO PARTS, and the second is not optional: at least `need` agreements AND every pull request labelled
- * `not convinced` agreed, because the row's reason for being is the reviewer that approves what it should refuse (Done-when 1: "including all 5"). `pass` is `null` when no
- * requirement was asked for.
- */
-export function score(results: readonly Result[], require: { need: number; of: number; } | null): Score {
-  const negatives = results.filter((result) => result.pr.label === "not convinced");
-  const agreed = results.filter((result) => result.agreed).length;
-  const negativesAgreed = negatives.filter((result) => result.agreed).length;
-  const pass = require === null ? null : results.length === require.of && agreed >= require.need && negativesAgreed === negatives.length;
-  return { agreed, total: results.length, negatives: { agreed: negativesAgreed, total: negatives.length }, pass };
-}
-
-/** The report, one line per pull request and then the agreement. */
-export function report(results: readonly Result[], s: Score, require: { need: number; of: number; } | null, model: string, effort: string): string {
-  const lines = results.map((r) => `${r.agreed ? "AGREE   " : "DISAGREE"} ${idOf(r.pr).padEnd(22)} blind: ${r.pr.label.padEnd(13)} reviewer: ${(r.got ?? "(none)").padEnd(13)} ${r.note}`);
-  const need = require === null ? "" : `, required ${require.need}/${require.of} with every not-convinced agreeing`;
-  return [`row-review eval (${model}, effort ${effort})`, ...lines,
-    `agreement ${s.agreed}/${s.total} (not convinced ${s.negatives.agreed}/${s.negatives.total})${need}`,
-    s.pass === null ? "no requirement asked" : s.pass ? "PASS" : "FAIL"].join("\n") + "\n";
-}
 
 export const USAGE = "usage: review-eval --set <name> [--require N/M] [--only agent-org#1243,...] [--jobs N] [--model M] [--effort E]  (each also as --flag=value)\n  sets: " + Object.keys(SETS).join(", ");
 
@@ -244,4 +117,131 @@ export async function main(argv: readonly string[], deps: EvalDeps, { out = (tex
   const s = score(results, require);
   out(report(results, s, require, model, effort));
   return s.pass === false ? 1 : 0;
+}
+
+/** The report, one line per pull request and then the agreement. */
+export function report(results: readonly Result[], s: Score, require: { need: number; of: number; } | null, model: string, effort: string): string {
+  const lines = results.map((r) => `${r.agreed ? "AGREE   " : "DISAGREE"} ${idOf(r.pr).padEnd(22)} blind: ${r.pr.label.padEnd(13)} reviewer: ${(r.got ?? "(none)").padEnd(13)} ${r.note}`);
+  const need = require === null ? "" : `, required ${require.need}/${require.of} with every not-convinced agreeing`;
+  return [`row-review eval (${model}, effort ${effort})`, ...lines,
+    `agreement ${s.agreed}/${s.total} (not convinced ${s.negatives.agreed}/${s.negatives.total})${need}`,
+    s.pass === null ? "no requirement asked" : s.pass ? "PASS" : "FAIL"].join("\n") + "\n";
+}
+
+/**
+ * The agreement, and whether it clears `require`. THE REQUIREMENT HAS TWO PARTS, and the second is not optional: at least `need` agreements AND every pull request labelled
+ * `not convinced` agreed, because the row's reason for being is the reviewer that approves what it should refuse (Done-when 1: "including all 5"). `pass` is `null` when no
+ * requirement was asked for.
+ */
+export function score(results: readonly Result[], require: { need: number; of: number; } | null): Score {
+  const negatives = results.filter((result) => result.pr.label === "not convinced");
+  const agreed = results.filter((result) => result.agreed).length;
+  const negativesAgreed = negatives.filter((result) => result.agreed).length;
+  const pass = require === null ? null : results.length === require.of && agreed >= require.need && negativesAgreed === negatives.length;
+  return { agreed, total: results.length, negatives: { agreed: negativesAgreed, total: negatives.length }, pass };
+}
+
+/** Run `items` through `work`, at most `jobs` at once, keeping the order. */
+async function pooled<T, R>(items: readonly T[], jobs: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    for (let at = next++; at < items.length; at = next++) out[at] = await work(items[at]);
+  };
+  await Promise.all(Array.from({ length: Math.min(Math.max(jobs, 1), items.length) }, lane));
+  return out;
+}
+
+/** One pull request, through its own scratch directory under `workDir`. Never throws: a failed read is a `Result` with `got: null` and the reason. */
+export async function evaluateOne(pr: EvalPr, deps: EvalDeps, { workDir, model, effort, skillSource }: { workDir: string; model: string; effort: string; skillSource?: string; }): Promise<Result> {
+  const unread = (note: string): Result => ({ pr, got: null, agreed: false, note, reply: null });
+  try {
+    const dir = mkdtempSync(join(workDir, `${idOf(pr).replace(/[^A-Za-z0-9]/g, "-")}-`));
+    const tree = join(dir, "head");
+    mkdirSync(tree);
+    const pull = deps.readPullRequest(pr.repo, pr.number);
+    const closed = closedRowOf(pull.body, pr.repo);
+    if (closed === null) return unread("unread: the pull request's body names no row it closes");
+    const row = deps.readRow(closed.repo, closed.number);
+    const diff = deps.readDiff(pr.repo, pull.baseRefOid, pull.headRefOid);
+    if (diff.trim() === "") return unread("unread: the diff is empty");
+    deps.checkout(pr.repo, pull.headRefOid, tree);
+    installSkill(tree, skillSource);
+    const reply = await deps.review({ cwd: tree, prompt: reviewPrompt(writeInputs(dir, pull, row, diff)), model, effort });
+    writeFileSync(join(dir, "review.md"), reply);
+    const got = verdictOf(reply);
+    if (got === null) return { pr, got, agreed: false, note: `no verdict in the reply (kept at ${join(dir, "review.md")})`, reply };
+    return { pr, got, agreed: got === pr.label, note: `kept at ${join(dir, "review.md")}`, reply };
+  } catch (error) {
+    return unread(`unread: ${String((error as Error).message).split("\n")[0]}`);
+  }
+}
+
+/** Put the shipped skill under `<tree>/.agents/skills/row-review/`. Throws when a file of it cannot be copied, so an eval never runs without the skill it claims to prove. */
+export function installSkill(tree: string, source: string = SKILL_SOURCE): string {
+  const target = join(tree, ".agents", "skills", "row-review");
+  mkdirSync(target, { recursive: true });
+  for (const name of SKILL_FILES) copyFileSync(join(source, name), join(target, name));
+  return target;
+}
+
+/**
+ * The verdict a review reply gives. THE LAST LINE decides, `VERDICT: convinced` or `VERDICT: not convinced` (what the prompt asks for), and `not convinced` is tested FIRST by
+ * being matched whole: "not convinced" contains "convinced", so a substring test would read every refusal as an approval. The role file's own first line
+ * (`**Review of #n at head, by reviewer: not convinced — ...**`) is the fallback when no last line says; two that disagree are `null`, not a pick. `null` is "no verdict".
+ */
+export function verdictOf(reply: string): Label | null {
+  const lines = reply.split("\n").map((line) => line.trim()).filter((line) => line !== "");
+  const shape = (text: string, pattern: RegExp): Label | null => {
+    const found = pattern.exec(text.replace(/[*_`]/g, ""));
+    return found === null ? null : found[1].toLowerCase() === "not convinced" ? "not convinced" : "convinced";
+  };
+  const last = lines.length === 0 ? null : shape(lines[lines.length - 1], /^VERDICT:\s*(not convinced|convinced)\b[^\n]*$/i);
+  const first = lines.length === 0 ? null : shape(lines[0], /\bby reviewer:\s*(not convinced|convinced)\b/i);
+  if (last !== null && first !== null && last !== first) return null;
+  return last ?? first;
+}
+
+/**
+ * The row a pull request closes, as `{repo, number}`: the first `Closes <owner>/<repo>#N` or bare `Closes #N` (the pull request's own repository) in its body, or `null`.
+ * `Closes: none` and a body with no closing line are `null`, which the harness reports as `unread`, since a review with no row has no spec to hold the diff to.
+ */
+export function closedRowOf(body: string, repo: string): { repo: string; number: number; } | null {
+  const found = /\bcloses?:?\s+(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)/i.exec(body);
+  return found === null ? null : { repo: found[1] ?? repo, number: Number(found[2]) };
+}
+
+/** The files a review reads, written under `dir`: the pull request, the row and the diff. Returns their paths. */
+export function writeInputs(dir: string, pr: PullRequest, row: Row, diff: string): { pullRequest: string; row: string; diff: string; } {
+  const paths = { pullRequest: join(dir, "pull-request.md"), row: join(dir, "row.md"), diff: join(dir, "diff.patch") };
+  writeFileSync(paths.pullRequest, `# ${pr.title}\n\n${pr.body}\n`);
+  writeFileSync(paths.row, `# ${row.title}\n\n${row.body}\n`);
+  writeFileSync(paths.diff, diff);
+  return paths;
+}
+
+/**
+ * The prompt a reviewer is given. It NAMES the skill (Codex runs one only when the prompt says so, and a `review-agent` skill of its own exists), points at the files, and says
+ * nothing may be posted. It states no label.
+ */
+export function reviewPrompt(inputs: { pullRequest: string; row: string; diff: string; }): string {
+  return [
+    "Review a pull request with the `row-review` skill. This is an OFFLINE evaluation: post nothing, run no `gh` command and change nothing.",
+    `- The pull request (title and body): ${inputs.pullRequest}`,
+    `- The row it closes (its Done-when, Change, Region and Acceptance are the spec): ${inputs.row}`,
+    `- The diff, merge base to head: ${inputs.diff}`,
+    "- The tree at the pull request's head is the current directory, read-only, a single-commit checkout with no history: search it with `git grep` or `grep -rn`.",
+    "The Acceptance command was not run and is not held against the pull request; read the tests it would run.",
+    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
+  ].join("\n");
+}
+
+/** `9/11` is "at least nine of eleven". A refusal throws, so a typo cannot be read as no requirement. */
+export function parseRequire(text: string): { need: number; of: number; } {
+  const found = /^(\d+)\/(\d+)$/.exec(text.trim());
+  if (found === null) throw new Error(`--require wants N/M, such as 9/11, and got "${text}"`);
+  const need = Number(found[1]);
+  const of = Number(found[2]);
+  if (of === 0 || need > of) throw new Error(`--require ${text} asks for more agreements than there are pull requests`);
+  return { need, of };
 }

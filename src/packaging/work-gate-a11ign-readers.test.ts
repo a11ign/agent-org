@@ -79,12 +79,6 @@ import { MAX_DELIVERIES } from "../wake/fyi-delivery-and-limits.ts";
 const GREEN = [{ name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }];
 const HEAD = "abc12345deadbeefcafe000011112222";
 
-/** @param n PR number @param rollup its checks @param comments its comments */
-function draft(n: number, rollup: unknown[], comments: { body: string }[] = []) {
-  return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
-    author: { login: "worker-judge" }, comments, labels: [] };
-}
-
 
 
 
@@ -119,7 +113,6 @@ test("#2296: the label reorders offers and does NOT grant a claim -- a shelved `
 
 
 
-// ---------------------------------------------------------------------------------------------------
 // #2685: AN OUTAGE THAT FAILS gh/GraphQL CALLS INDEPENDENTLY PER CAUSE MUST NOT DOUBLE-COUNT.
 //
 // `wake.ts`'s `outageOf` already asks whether a causeKey's own addressed SESSION is unavailable
@@ -353,7 +346,7 @@ test("#2101 the shelving REPORT names the same two, and stops naming the row's o
 });
 
 
-// --- #3674: THE OPEN LIST COSTS BY THE PAGE IT ASKS FOR, NOT BY THE PULL REQUESTS THAT ANSWER -------------------------------------
+// --- #3674: THE OPEN LIST COSTS BY THE PAGE IT ASKS FOR, NOT BY THE PULL REQUESTS THAT ANSWER
 //
 // The gate asked 100 of each of six repositories every two minutes: 7 GraphQL points apiece against 1 at 20 (measured by replaying the
 // query with `rateLimit { cost }`), for lists holding 0 or 1 pull request. The narrow page is the whole list unless it came back FULL.
@@ -365,7 +358,7 @@ test("#2101 the shelving REPORT names the same two, and stops naming the row's o
 
 
 
-// --- #2493: A HELD PR WAITING ON THE ASKING ROW IS NOT A REASON TO SHELVE IT ------------------------
+// --- #2493: A HELD PR WAITING ON THE ASKING ROW IS NOT A REASON TO SHELVE IT
 //
 // #2399 was shelved behind #2376, which carried `hold:` on purpose and was WAITING on #2399 -- the wait was a
 // comment. `ceo` (#2400 section 2): exclude only when the PR is held AND every row it closes is `blockedBy` the
@@ -459,6 +452,12 @@ test("the empty-shelf order says WHY the pool is empty, and BLOCKED is not the s
 const inFlight = () => [draft(1705, GREEN), { number: 1706, isDraft: true, isCrossRepository: false, headRefOid: HEAD,
   statusCheckRollup: GREEN, author: { login: "worker-tooling" }, labels: [],
   comments: [{ body: `Review of #1706 at \`${HEAD}\`, by reviewer: convinced` }] }];
+
+/** @param n PR number @param rollup its checks @param comments its comments */
+function draft(n: number, rollup: unknown[], comments: { body: string }[] = []) {
+  return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
+    author: { login: "worker-judge" }, comments, labels: [] };
+}
 
 
 
@@ -1086,7 +1085,7 @@ const owned = (n: number) => ({ number: n, title: `row ${n}`,
 
 
 
-// --- #1848: an epic whose every child is closed is FINISHED WORK STILL IN THE BACKLOG ------------------
+// --- #1848: an epic whose every child is closed is FINISHED WORK STILL IN THE BACKLOG
 //
 // `unfiledEpics` asks `total === 0`. Nothing asked the opposite question, though `subIssuesSummary`
 // carries `completed` and the gate has been fetching it since #1784.
@@ -1104,7 +1103,7 @@ const doneEpic = (n: number, total = 1) => ({ number: n, title: `epic ${n}`,
 
 
 
-// --- #4042: a finished epic is raised WHATEVER IS READY ---------------------------------------------------
+// --- #4042: a finished epic is raised WHATEVER IS READY
 //
 // `finishedEpicOrders` returned [] the moment the Ready shelf held a row, and the epics were not even READ unless it was empty. The board
 // showed #2899 at 13 of 13 and still open for three days, and #69 (23 of 23) until the chairman pushed: "the backlog is MISLEADING".
@@ -1124,7 +1123,7 @@ const finished69 = { number: 69, title: "epic 69", labels: [{ name: "epic" }], s
 
 
 
-// --- #1941: the fleet batch was a state question wearing a clock ------------------------------------
+// --- #1941: the fleet batch was a state question wearing a clock
 //
 // #1830 built a 01:00 UTC timer for the nightly fleet-gated batch. The cadence was inherited, not
 // chosen: #914 recorded what a PERSON did late at night, and automating the remembering automated the
@@ -1163,7 +1162,7 @@ test("#1941: the retired timer's units are gone from the shipped host set", { sk
   assert.ok(units.includes("a11ign-work-tick.timer"), "POSITIVE CONTROL: the tick's own units still ship");
 });
 
-// --- #2027: the fleet batch could not see a waiting condition -------------------------------------
+// --- #2027: the fleet batch could not see a waiting condition
 //
 // The order has told `orchestrator` since #1941 that a row which cannot move yet is an answer -- say so
 // with `Fleet-hold-until:`, `--add-blocked-by` or `Not-before:` "and it leaves this set until the
@@ -1199,7 +1198,7 @@ const blockedByClosed = { blockedBy: { nodes: [{ number: 1918, state: "CLOSED" }
 
 
 
-// --- #2027, second half: nothing woke a claim holder when their blocker cleared --------------------
+// --- #2027, second half: nothing woke a claim holder when their blocker cleared
 //
 // PR #1957 merged 2026-09-22T21:26:01Z and closed #1948 at 21:26:02Z, leaving #1908 -- `in-progress`,
 // `session:worker-capture` -- with every blocker closed and six rows queued behind it. The `work:gate`
@@ -1220,7 +1219,7 @@ const heldRow = (n: number, session: string, extra: Record<string, unknown> = {}
 
 
 
-// --- #2161: the cause must not ask a holder who has already resumed ------------------------------------
+// --- #2161: the cause must not ask a holder who has already resumed
 //
 // #2031 (6m56s past a green draft), #2145 (1m47s) and #2170 (2m24s after APPROVED and in the merge queue)
 // were each told to "PICK IT BACK UP" for a row whose holder had built it and opened a pull request. The
@@ -1231,7 +1230,7 @@ const heldRow = (n: number, session: string, extra: Record<string, unknown> = {}
 const openPr = (number: number, body: string) => ({ number, body, isDraft: true, files: [], changedFiles: 0 });
 
 
-// --- #2493: FILING THE EDGE MUST BE ENOUGH TO WAKE THE OWNER OF A HELD PR ---------------------------------
+// --- #2493: FILING THE EDGE MUST BE ENOUGH TO WAKE THE OWNER OF A HELD PR
 //
 // `ceo`'s ruling (#2400 section 2) rests on `blocker-cleared` addressing the holder of a row whose LAST blocker
 // closes. That is pinned above for a holder with no pull request, and the #2161 screen is what stood between it
@@ -1251,7 +1250,7 @@ const heldPrOf = (number: number, body: string, labels: string[]) =>
 
 
 
-// --- #2741: `blocker-cleared` backs off THE SAME WAY `unclaimed-blocker-cleared` already does ----------
+// --- #2741: `blocker-cleared` backs off THE SAME WAY `unclaimed-blocker-cleared` already does
 //
 // #1756 is `ceo`'s own claimed, no-PR row: `blockedBy` #1931 and #1959 closed, and the pre-fix causeKey
 // (`ceo/blocker-cleared/row-1756/1931.1959`) never changes again once they do. Because this was an ACTION
@@ -1275,7 +1274,7 @@ const FIRST_1756_KEY = "ceo/blocker-cleared/row-1756/1931.1959";
 
 
 
-// --- #2780: the CLAIMED-row reader of the `needs:chairman` / `parked` gap ---------------------------
+// --- #2780: the CLAIMED-row reader of the `needs:chairman` / `parked` gap
 // #2583, #2604 and #2653 taught the three readers that reach an UNCLAIMED row; `blockerClearedOrders` addresses the
 // holder of a CLAIMED one and was never taught either. #2623 (`needs:chairman`, still claimed) was asked 19+ times in a day.
 
@@ -1309,7 +1308,7 @@ const backlogRow = (n: number, extra: Record<string, unknown> = {}) => ({
 
 
 
-// --- #2286: an UNANSWERED promotion order backs off instead of repeating on the two-hour TTL -----------
+// --- #2286: an UNANSWERED promotion order backs off instead of repeating on the two-hour TTL
 //
 // MEASURED 2026-09-24 (a reading at a moment, from the host wake ledger): 28 of `product-manager`'s 46
 // recent deliveries were `unclaimed-blocker-cleared`, and 23 of those were FOUR rows re-asked at an
@@ -1334,7 +1333,7 @@ const FIRST_KEY = "product-manager/unclaimed-blocker-cleared/row-2161/2139";
 
 
 
-// --- #2110: a row that moved under the session holding it ------------------------------------------
+// --- #2110: a row that moved under the session holding it
 //
 // MEASURED TWICE IN ONE MORNING, 2026-09-23. #2099 was claimed by `worker-capture` at 09:54:06Z and
 // built by 10:16:50Z; `product-manager` recorded `ceo`'s ruling on it at 10:22:34Z -- 28 minutes after
@@ -1371,7 +1370,7 @@ const withComments = (n: number, comments: { id: string; body: string }[]) => [{
 
 
 
-// --- #1984: `identity` IS NOW REQUIRED, AND EVERY EXISTING FIXTURE HERE PICKS ONE ON PURPOSE -------------
+// --- #1984: `identity` IS NOW REQUIRED, AND EVERY EXISTING FIXTURE HERE PICKS ONE ON PURPOSE
 //
 // `cannotAskReport` no longer defaults it (the same reasoning `run` has carried since #1405): a defaulted
 // read of `.agent-org/host.json` and a real `hosts.yml` would make these tests depend on whatever THIS
@@ -1540,7 +1539,23 @@ function carriedFromLiveTree({ liveDir, current, memo, touched }: {
 
 
 
-// --- #2084: GitHub's own review decision, which nothing in this repository read ------------------------
+// --- #2084: GitHub's own review decision, which nothing in this repository read
+
+
+
+
+
+
+
+/**
+ * #2283: a labelled pull request in the two states the row routes. `ready()` plus a `session:` label and,
+ * for a refusal, the review's own commit -- `reviews[].commit.oid`, the field `readPrs` asks for (#2365).
+ */
+function labelled(n: number, session: string, decision: string, refusedAt?: string) {
+  const pr = ready(n, decision, [`session:${session}`]);
+  if (refusedAt !== undefined) pr.reviews = [{ state: "CHANGES_REQUESTED", commit: { oid: refusedAt } }];
+  return pr;
+}
 
 /**
  * #2084: A PULL REQUEST THAT LOOKS EXACTLY LIKE FINISHED WORK, with one field added.
@@ -1564,22 +1579,6 @@ function ready(n: number, reviewDecision: string | null | undefined, labels: str
   if (reviewDecision !== undefined) pr.reviewDecision = reviewDecision;
   return pr;
 }
-
-
-
-
-
-
-
-/**
- * #2283: a labelled pull request in the two states the row routes. `ready()` plus a `session:` label and,
- * for a refusal, the review's own commit -- `reviews[].commit.oid`, the field `readPrs` asks for (#2365).
- */
-function labelled(n: number, session: string, decision: string, refusedAt?: string) {
-  const pr = ready(n, decision, [`session:${session}`]);
-  if (refusedAt !== undefined) pr.reviews = [{ state: "CHANGES_REQUESTED", commit: { oid: refusedAt } }];
-  return pr;
-}
 const blockedOrders = (prs: unknown[]) => reviewBlockedOrders(reviewBlocked(prs, ["gate"]));
 const OLD_HEAD = "0ldc0mm1t0000000000000000000000f";
 
@@ -1593,7 +1592,7 @@ const OLD_HEAD = "0ldc0mm1t0000000000000000000000f";
 
 
 
-// --- #1959: RETIRED (a11ign#5044 step 2). A pipeline pull request asks ceo for no code-owner review any more --------
+// --- #1959: RETIRED (a11ign#5044 step 2). A pipeline pull request asks ceo for no code-owner review any more
 
 const pipelinePr = (n: number, files: string[], extra: Record<string, unknown> = {}) =>
   ({ number: n, files: files.map((path) => ({ path })), changedFiles: files.length,
@@ -1605,7 +1604,7 @@ const pipelinePr = (n: number, files: string[], extra: Record<string, unknown> =
 
 
 
-// --- #2209: a pull request that CONFLICTS with `main`, which nothing in this repository could see ---------
+// --- #2209: a pull request that CONFLICTS with `main`, which nothing in this repository could see
 
 /**
  * #2203's own shape: green, unheld, not a draft, approved, armed -- and DIRTY. The two merge fields are the
@@ -1625,7 +1624,7 @@ function conflicted(n: number, labels: string[] = ["session:worker-tooling"]) {
 
 
 
-// --- #2176: the review question is asked of every green pull request, and keyed on the AUTHORED head ------
+// --- #2176: the review question is asked of every green pull request, and keyed on the AUTHORED head
 
 const AUTHORED = "a".repeat(40);
 const AUTHORED_2 = "d".repeat(40);
@@ -1645,10 +1644,6 @@ const DECLARED = { exact: ["a11ign-ai-workers"], pattern: [] };
 // written by. An explicit `identities:` still wins, which is how the #1311 tests pin their own.
 const TEST_IDENTITIES = { exact: ["a11ign-ai-workers", "worker-judge", "worker-1", "worker-tooling"], pattern: [] };
 const decide = (args: Parameters<typeof decideOnHost>[0]) => decideOnHost({ identities: TEST_IDENTITIES, ...args });
-function readyPr(n: number, head: string, extra: Record<string, unknown> = {}) {
-  return { number: n, isDraft: false, headRefOid: head, statusCheckRollup: GREEN, isCrossRepository: false,
-    author: { login: "a11ign-ai-workers" }, comments: [], labels: [{ name: "session:worker-judge" }], ...extra };
-}
 const ordersFor = (pr: unknown) => decide({ prs: [pr], readyRows: [], identities: DECLARED }) as
   { cause: string, session: string, causeKey: string, prompt: string }[];
 
@@ -1662,12 +1657,16 @@ const ordersFor = (pr: unknown) => decide({ prs: [pr], readyRows: [], identities
 
 
 
-// --- #2365: a convinced verdict that is only a COMMENT ---------------------------------------------------
+// --- #2365: a convinced verdict that is only a COMMENT
 
 const approvalAt = (oid: string) => ({ state: "APPROVED", commit: { oid }, author: { login: "a11ign-bot" } });
 /** #2337's shape: green, ready, a convinced COMMENT at head, and `reviews` READ and empty. */
 const commentOnly = (n = 9999, head = AUTHORED, extra: Record<string, unknown> = {}) =>
   readyPr(n, head, { comments: [verdictAt(n, head, "convinced")], reviews: [], reviewDecision: "REVIEW_REQUIRED", ...extra });
+function readyPr(n: number, head: string, extra: Record<string, unknown> = {}) {
+  return { number: n, isDraft: false, headRefOid: head, statusCheckRollup: GREEN, isCrossRepository: false,
+    author: { login: "a11ign-ai-workers" }, comments: [], labels: [{ name: "session:worker-judge" }], ...extra };
+}
 const unreviewed = (pr: unknown) => ordersFor(pr).filter((o) => o.cause === "verdict-comment-unreviewed");
 
 
@@ -1747,7 +1746,7 @@ function boardFacts(number: number, onBoard: boolean | null, ageMs = 60 * MINUTE
   return { number, title: `row ${number}`, createdMs: NOW_MS - ageMs, onBoard };
 }
 
-// --- #2791: a Ready row the claim refuses for a template defect is not stock -------------------------------
+// --- #2791: a Ready row the claim refuses for a template defect is not stock
 
 /**
  * #2729 and #2730 read `ready` for ~38h with no `## Open-check`, and `row-claim` refused both
@@ -1780,7 +1779,7 @@ const FOUR_UNRESOLVED = [closesPr(1, []), closesPr(2, []), closesPr(3, []), clos
 // THE SWEEP that used to sit here (every refusal that names a session) moved to `refusal-sweep.test.ts` (#2940): this file's
 // import closure needs `history`, which the acceptance job lacks, so a test command naming it is refused.
 
-// --- #2781: a primary that is not at origin/main is a signal, not a journal line -----------------------------------------
+// --- #2781: a primary that is not at origin/main is a signal, not a journal line
 //
 // POSITIVE CONTROL FOR THE EMPTINESS ASSERTIONS BELOW is the first test: the same reader over a dirty, behind primary, asserted
 // to name the paths. Without it, every silence test passes against a `primaryStaleOrders` that returns `[]` for everything.

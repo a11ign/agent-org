@@ -75,6 +75,27 @@ const DECLARED_YES = new RegExp(`^(?:yes|both)${ANSWER_END}`, "i");
 const DECLARED_YES_REASON = `is declared by the row itself ("${FLEET_QUESTION}?" answers Yes) to need the fleet or the lab`;
 
 /**
+ * #1912, widened by #1988: the reason a NAMED pattern would have given when it appears ONLY in text the
+ * deriver trims, and WHICH trim swallowed it -- `row-file` prints both, so neither rule can get a row
+ * wrong in silence. #1912 made silence the defect; a second silent trim would re-make it.
+ *
+ * The form is derived, not assumed: the pattern is re-tested against the span with only the disclaimer
+ * removed, so a mention that survives that is the bullet rule's and one that does not is this row's.
+ * @param body a row body
+ */
+export function untrimmedFleetMention(body: string): { reason: string; form: "bullet" | "scope disclaimer"; } | null {
+  const section = extractLabeledSection(body, ACCEPTANCE_FIELD);
+  if (section === null || fleetOrLabAcceptance(body) !== null) return null;
+  // #2175: under a declared No the DECLARATION decided, and `declarationDisagreement` says so. Naming a
+  // trim here would send the filer to the wrong fix -- a numbered clause is not a bullet.
+  if (declaredFleetAnswer(body) === "no") return null;
+  const hit = FLEET_LAB_PATTERNS.find(([pattern]) => NAMED_NOT_INVOKED.has(pattern) && pattern.test(section));
+  if (!hit) return null;
+  const survivesDisclaimerTrim = hit[0].test(withoutScopeDisclaimer(section));
+  return { reason: hit[1], form: survivesDisclaimerTrim ? "bullet" : "scope disclaimer" };
+}
+
+/**
  * #2175: THE ROW'S OWN ANSWER to the template's "Does the acceptance need the fleet or the lab?" -- `"no"`,
  * `"yes"`, or `null` for a body that has no such section OR whose answer is not an unambiguous No/Yes
  * (`Partly`, prose, empty). **`null` means UNDECLARED, and undeclared rows derive exactly as they did
@@ -149,27 +170,6 @@ function patternReason(section: string, patterns: readonly [RegExp, string][]): 
  */
 function namedPatternText(section: string): string {
   return withoutBulletProse(withoutScopeDisclaimer(section));
-}
-
-/**
- * #1912, widened by #1988: the reason a NAMED pattern would have given when it appears ONLY in text the
- * deriver trims, and WHICH trim swallowed it -- `row-file` prints both, so neither rule can get a row
- * wrong in silence. #1912 made silence the defect; a second silent trim would re-make it.
- *
- * The form is derived, not assumed: the pattern is re-tested against the span with only the disclaimer
- * removed, so a mention that survives that is the bullet rule's and one that does not is this row's.
- * @param body a row body
- */
-export function untrimmedFleetMention(body: string): { reason: string; form: "bullet" | "scope disclaimer"; } | null {
-  const section = extractLabeledSection(body, ACCEPTANCE_FIELD);
-  if (section === null || fleetOrLabAcceptance(body) !== null) return null;
-  // #2175: under a declared No the DECLARATION decided, and `declarationDisagreement` says so. Naming a
-  // trim here would send the filer to the wrong fix -- a numbered clause is not a bullet.
-  if (declaredFleetAnswer(body) === "no") return null;
-  const hit = FLEET_LAB_PATTERNS.find(([pattern]) => NAMED_NOT_INVOKED.has(pattern) && pattern.test(section));
-  if (!hit) return null;
-  const survivesDisclaimerTrim = hit[0].test(withoutScopeDisclaimer(section));
-  return { reason: hit[1], form: survivesDisclaimerTrim ? "bullet" : "scope disclaimer" };
 }
 
 /**
@@ -324,19 +324,6 @@ export const UNVERIFIABLE_BUILTINS = new Set(["echo", "true", ":", "test", "time
 export const SHELL_BLOCK_KEYWORDS = new Set(["for", "while", "until", "if", "case", "select", "function",
   "do", "then", "else", "elif", "fi", "done", "esac", "{", "}"]);
 
-/**
- * The first token of a command that could plausibly BE the command -- skipping a leading `cd <dir> &&` (#3058)
- * and any leading `VAR=value` assignments (#446). `undefined` for an empty or whitespace-only line.
- *
- * `cd` IS NOT THE COMMAND: its exit code proves nothing and the command after the `&&` is what runs, so that
- * is the token whose executable, refusal or prose reading the line gets. `UNVERIFIABLE_BUILTINS` is the
- * opposite case -- `echo` IS the command and says nothing -- which is why `cd` is skipped, not listed there.
- */
-export function firstRealToken(command: string): string | undefined {
-  const tokens = stripLeadingCd(command).trim().split(/\s+/).filter(Boolean);
-  return tokens.find((token) => !ENV_ASSIGNMENT.test(token));
-}
-
 // The three "execute" bits of a POSIX mode (owner+group+other) -- named because `0o111` reads as an
 // arbitrary octal constant otherwise.
 const EXECUTE_BITS = 0o111;
@@ -393,33 +380,6 @@ const HISTORY_FULL_PATTERN = /^\s*(?:\*\*|__)?History:\s*full(?:\*\*|__)?\s*$/im
 // unrecognised spelling produces a refusal about something else. Named rather than guessed at.
 const HISTORY_ISH_PATTERN = /^\s*(?:\*\*|__)?History\s*:/i;
 
-/**
- * #1036: is this line an attempt at the `History:` declaration, recognised or not?
- *
- * Both answers skip, and for different reasons. The RECOGNISED form is honoured from the whole body by
- * `hasFullHistoryDeclaration`, so taking it as a command is pure loss. A NEAR-MISS (`History: full.`,
- * `History: shallow`) is not honoured and the checkout stays shallow -- but it must not ALSO become a
- * command and terminate the scan, because then the job reports "every command above was refused" about a
- * line the author wrote as a declaration, and the real command, whose refusal would have named `history`
- * and been followable, never enters the list at all. Skipping leaves exactly one refusal, and it is the
- * one that names the actual problem.
- *
- * Extracted rather than inlined so `commandLinesAfter` stays under the complexity gate -- a called
- * function's branches are not the caller's, the same reason `postBlockedByNoteIfAny` exists next door.
- */
-function isHistoryDeclarationLine(trimmed: string): boolean {
-  return HISTORY_FULL_PATTERN.test(trimmed) || HISTORY_ISH_PATTERN.test(trimmed);
-}
-
-/**
- * Does the PR body ask for this run's checkout to carry full history (#497)? A PR carrying the line with
- * no historical fixture in its Acceptance command pays only time, never a wrong verdict -- see this
- * file's own header and #497's own "what it must not become" for why that asymmetry is deliberate.
- */
-export function hasFullHistoryDeclaration(body: string | null | undefined): boolean {
-  return HISTORY_FULL_PATTERN.test(body ?? "");
-}
-
 // #2099: THE `token` DECLARATION, IN THE `History: full` FAMILY AND FOR ITS REASON.
 //
 // `jobCapabilities()` names four capabilities this job can lack and a row could declare three of them:
@@ -449,11 +409,6 @@ const HAND_RUN_PATTERN = /^[^\S\r\n]*(?:\*\*|__)?Hand-run:[^\S\r\n]*(?:\*\*|__)?
 // `isHistoryDeclarationLine` for the full argument, which is the same one.
 const HAND_RUN_ISH_PATTERN = /^\s*(?:\*\*|__)?Hand-run\s*:/i;
 
-/** #2099: is this line an attempt at the `Hand-run:` declaration, recognised or not? */
-function isHandRunDeclarationLine(trimmed: string) {
-  return HAND_RUN_PATTERN.test(trimmed) || HAND_RUN_ISH_PATTERN.test(trimmed);
-}
-
 /**
  * #2099: is this line a DECLARATION rather than a command -- `History: full` or `Hand-run: <reason>`,
  * recognised or near-miss? One function so `commandLinesAfter` pays ONE branch for the whole family: the
@@ -462,6 +417,29 @@ function isHandRunDeclarationLine(trimmed: string) {
  */
 export function isDeclarationLine(trimmed: string): boolean {
   return isHistoryDeclarationLine(trimmed) || isHandRunDeclarationLine(trimmed);
+}
+
+/** #2099: is this line an attempt at the `Hand-run:` declaration, recognised or not? */
+function isHandRunDeclarationLine(trimmed: string) {
+  return HAND_RUN_PATTERN.test(trimmed) || HAND_RUN_ISH_PATTERN.test(trimmed);
+}
+
+/**
+ * #1036: is this line an attempt at the `History:` declaration, recognised or not?
+ *
+ * Both answers skip, and for different reasons. The RECOGNISED form is honoured from the whole body by
+ * `hasFullHistoryDeclaration`, so taking it as a command is pure loss. A NEAR-MISS (`History: full.`,
+ * `History: shallow`) is not honoured and the checkout stays shallow -- but it must not ALSO become a
+ * command and terminate the scan, because then the job reports "every command above was refused" about a
+ * line the author wrote as a declaration, and the real command, whose refusal would have named `history`
+ * and been followable, never enters the list at all. Skipping leaves exactly one refusal, and it is the
+ * one that names the actual problem.
+ *
+ * Extracted rather than inlined so `commandLinesAfter` stays under the complexity gate -- a called
+ * function's branches are not the caller's, the same reason `postBlockedByNoteIfAny` exists next door.
+ */
+function isHistoryDeclarationLine(trimmed: string): boolean {
+  return HISTORY_FULL_PATTERN.test(trimmed) || HISTORY_ISH_PATTERN.test(trimmed);
 }
 
 /**
@@ -574,6 +552,16 @@ function pastedSomething(text: string): boolean {
 }
 
 /**
+ * #2099: the `token` refusal for a command, or `null` when this job can honestly attempt it. Extracted
+ * rather than inlined in `classifyCommand`, which sits AT the complexity gate -- a called function's
+ * branches are not the caller's, the same reason `isHistoryDeclarationLine` exists next door.
+ */
+export function tokenRefusal(command: string, capabilities: JobCapabilities, section?: "ACCEPTANCE" | "REFUTATION"): Classification | null {
+  if (capabilities.token || !needsToken(command)) return null;
+  return { verdict: "refused", reason: noTokenReason(command, section) };
+}
+
+/**
  * #2099: does this command need a GitHub credential to be anything but an error? PURE -- a function of
  * the command string alone, no closure walk and no file existence question (those are `deriveClosureRequirements`'s
  * and #2035's).
@@ -590,13 +578,16 @@ export function needsToken(command: string): boolean {
 }
 
 /**
- * #2099: the `token` refusal for a command, or `null` when this job can honestly attempt it. Extracted
- * rather than inlined in `classifyCommand`, which sits AT the complexity gate -- a called function's
- * branches are not the caller's, the same reason `isHistoryDeclarationLine` exists next door.
+ * The first token of a command that could plausibly BE the command -- skipping a leading `cd <dir> &&` (#3058)
+ * and any leading `VAR=value` assignments (#446). `undefined` for an empty or whitespace-only line.
+ *
+ * `cd` IS NOT THE COMMAND: its exit code proves nothing and the command after the `&&` is what runs, so that
+ * is the token whose executable, refusal or prose reading the line gets. `UNVERIFIABLE_BUILTINS` is the
+ * opposite case -- `echo` IS the command and says nothing -- which is why `cd` is skipped, not listed there.
  */
-export function tokenRefusal(command: string, capabilities: JobCapabilities, section?: "ACCEPTANCE" | "REFUTATION"): Classification | null {
-  if (capabilities.token || !needsToken(command)) return null;
-  return { verdict: "refused", reason: noTokenReason(command, section) };
+export function firstRealToken(command: string): string | undefined {
+  const tokens = stripLeadingCd(command).trim().split(/\s+/).filter(Boolean);
+  return tokens.find((token) => !ENV_ASSIGNMENT.test(token));
 }
 
 /**
@@ -631,6 +622,15 @@ export function jobCapabilities(body: string | null | undefined): JobCapabilitie
   // (CLAUDE.md: "A GATE THAT READS runs/ IS NOT YOURS TO REPORT"), the identical structural fact `token`
   // and `fleet` already state for this job.
   return { history: hasFullHistoryDeclaration(body), token: false, fleet: false, corpus: false };
+}
+
+/**
+ * Does the PR body ask for this run's checkout to carry full history (#497)? A PR carrying the line with
+ * no historical fixture in its Acceptance command pays only time, never a wrong verdict -- see this
+ * file's own header and #497's own "what it must not become" for why that asymmetry is deliberate.
+ */
+export function hasFullHistoryDeclaration(body: string | null | undefined): boolean {
+  return HISTORY_FULL_PATTERN.test(body ?? "");
 }
 
 // The header convention `generate-commands-doc.mjs`'s `commandHeader` already uses for `// command:`,
@@ -685,32 +685,12 @@ export function testFileRequirements(text: string): string[] {
 // suppressing one file's occurrence and leaving the requirement free to be rediscovered downstream.
 const WRITES_HEADER = /^\/\/\s*writes:\s*(\S+)\s*$/m;
 
-/**
- *
- * @returns the declared path (e.g. `runs/git-fixture-cache`), or null if undeclared.
- */
-function declaredWritePath(text: string): string | null {
-  const match = WRITES_HEADER.exec(text);
-  return match ? match[1] : null;
-}
-
 // A REAL write, not a path merely computed and never used. Deliberately narrow -- built to catch a WRONG
 // declaration (a `// writes:` line naming a location this file's code does not actually touch), never to
 // enumerate every way a file could write, so it only needs to recognise the shapes this repo's own
 // runs/-writing code actually takes: `mkdirSync`/`writeFileSync` for a plain cache file, or a spawned `git
 // bundle create` for `git-fixture-cache.mjs` itself.
 const WRITE_CALL_PATTERN = /\b(?:mkdirSync|writeFileSync|createWriteStream)\s*\(|\bbundle\b[^)]*\bcreate\b/;
-
-/**
- * Does `writesPath`'s claim actually hold of `codeOnly` -- the declared subdirectory is one this file's own
- * `runsRoot()`-based path construction names, AND the file genuinely writes there? Both must hold, or the
- * declaration is wrong rather than merely unverifiable: naming a real subdirectory this file never writes
- * to is exactly as wrong as naming one it does not even mention.
- */
-function writeDeclarationHolds(codeOnly: string, writesPath: string) {
-  const subdir = writesPath.replace(/^runs\//, "");
-  return subdir.length > 0 && codeOnly.includes(subdir) && WRITE_CALL_PATTERN.test(codeOnly);
-}
 
 // #621: DERIVED, NOT DECLARED. `board-style.test.ts` reaches `gh` with no `// requires:` header at all --
 // the fourth instance in two days of the identical shape #382 already named: "an opt-in declaration
@@ -759,111 +739,6 @@ const fingerprint = (a: string, b: string): string => a + b;
  */
 let typescriptResolution: TypescriptResolution | undefined = undefined;
 
-function loadResolution(memo: ClosureMemo): TypescriptResolution {
-  if (memo.parser !== undefined) return memo.parser;
-  typescriptResolution ??= tryResolveTypescript();
-  return typescriptResolution;
-}
-
-/**
- * #1636: WHAT AN IMPORT REACHES, NOT WHAT A MODULE'S IMPORT STATEMENTS NAME.
- *
- * #967 kept the bodies of the declarations an importer names, and the walk then followed EVERY import of that
- * module carrying every name it binds. So a test importing one pure function (`floorRows`, #1634) was charged
- * `corpus` because the same script imports `realCorpusRoot` for a `main()` the test never runs: the name was
- * bound at file level, not reached by anything that executes. Measured on #1634's branch at `485a86f2`:
- * `claim-excludes-recompute.test.ts` -> `calibrate-abstention.mjs` -> `dataset-paths.mjs:178`.
- *
- * So what is kept is what can RUN, grown to a fixpoint: the module's top level, the bodies of the declarations
- * the importer names, and any function those reach by name -- a kept body calling a local helper keeps the
- * helper, or a read two calls down would go uncharged. `referenced` is every identifier that kept code uses,
- * and the walk follows an import's names only where they appear in it.
- *
- * TWO THINGS DO NOT COUNT AS REACHING: an import or export declaration (it binds or lists a name and runs
- * nothing), and a top-level `if` on `import.meta.url` -- the entry guard this repo's scripts use, whose body
- * runs only when the file IS the entry, never on import.
- *
- * With no parser there is no reachability to read, so `referenced` is `null` and the walk follows every bound name -- the old
- * over-charge, the safe direction. The entry is the exception: see `entryScope`.
- *
- * PARSED, NOT BRACE-MATCHED. `typescript` is a declared devDependency and this script runs after `pnpm install`
- * in `reusable-acceptance.yml`, so the module's own statements come from `ts.createSourceFile`. A
- * hand-rolled brace matcher would have to survive template literals and regex literals containing braces,
- * and a wrong one fails in the direction that looks like success -- the #731 trap, one layer over.
- *
- * OFFSETS ARE PRESERVED: a body is replaced by spaces of the same length, keeping newlines, exactly as
- * `stripComments` does. So `lineNumberOf` still reports the real line of whatever survives.
- *
- * @param codeOnly the file's text, comments already stripped
- * @param fileName for the parser's diagnostics only
- * @param imported the names the importing file's reachable code uses from this module
- *
- * @param [memo] the parse is kept here, so a file reached from many entries is parsed once
- */
-function reachableScope(codeOnly: string, fileName: string, imported: Set<string>, memo: ClosureMemo = createClosureMemo()): { scope: string; codeScope: string; referenced: Set<string> | null; } {
-  const { typescript: ts } = loadResolution(memo);
-  // no parser: scan everything, follow every name, and read string content as code too -- the safe direction (and named on the refusal, #1340)
-  if (ts === null) return { scope: codeOnly, codeScope: codeOnly, referenced: null };
-  const source = parsedSource(memo, ts, fileName, codeOnly);
-  const kept = new Set(imported);
-  for (let size = -1; size !== kept.size;) {
-    size = kept.size;
-    for (const name of referencedNames(ts, source, kept)) kept.add(name);
-  }
-  const scope = blankUnkept(ts, source, codeOnly, kept);
-  return { scope, codeScope: blankStringContent(ts, source, scope), referenced: referencedNames(ts, source, kept) };
-}
-
-/**
- * The ENTRY's scope: the entry is scanned whole, as #967 decided, so its `referenced` is every identifier in it. Without a
- * parser there is nothing to read, and the answer is the same as {@link reachableScope}'s.
- */
-function entryScope(codeOnly: string, fileName: string, memo: ClosureMemo): { scope: string; codeScope: string; referenced: Set<string> | null; } {
-  const { typescript: ts } = loadResolution(memo);
-  if (ts === null) return { scope: codeOnly, codeScope: codeOnly, referenced: null };
-  const source = parsedSource(memo, ts, fileName, codeOnly);
-  return { scope: codeOnly, codeScope: blankStringContent(ts, source, codeOnly), referenced: referencedNames(ts, source, null) };
-}
-
-/**
- * The text with the CONTENT of every string literal and template literal blanked: quotes, delimiters and newlines are kept, so
- * offsets and `lineNumberOf` still hold. #1327: a call-shaped pattern matched on this copy, so a sentence that names `runsRoot()`
- * inside a string is not charged as a read. A `${ ... }` substitution is code, not content, and stays as it was.
- */
-function blankStringContent(ts: typeof import("typescript"), source: import("typescript").SourceFile, text: string): string {
-  const spans: [number, number][] = [];
-  const visit = (node: import("typescript").Node) => {
-    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 1]);
-    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 2]);
-    else if (ts.isTemplateTail(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 1]);
-    ts.forEachChild(node, visit);
-  };
-  ts.forEachChild(source, visit);
-  let out = "";
-  let from = 0;
-  for (const [start, end] of spans) {
-    out += text.slice(from, start) + text.slice(start, end).replace(/[^\n]/g, " ");
-    from = end;
-  }
-  return out + text.slice(from);
-}
-
-/**
- * Every identifier the code that can run uses -- skipping import and export declarations, and, when `kept` is
- * given, a top-level function declaration nobody reaches and the entry guard. `kept === null` is the entry: all
- * of it runs.
- */
-function referencedNames(ts: typeof import("typescript"), source: import("typescript").SourceFile, kept: Set<string> | null): Set<string> {
-  const names: Set<string> = new Set();
-  for (const { identifiers, isGuard, functionName, isFunction } of topLevelStatements(ts, source)) {
-    if (kept !== null && isGuard) continue;
-    const isUnreachedFunction = kept !== null && isFunction && !(functionName !== null && kept.has(functionName));
-    if (isUnreachedFunction) continue;
-    for (const identifier of identifiers) names.add(identifier);
-  }
-  return names;
-}
-
 export type StatementFacts = { identifiers: string[], isGuard: boolean, functionName: string | null, isFunction: boolean };
 /**
  * (#3549) What `referencedNames` needs of each top-level statement, read off the tree ONCE per parse: `reachableScope` asks it again for every step of
@@ -872,77 +747,6 @@ export type StatementFacts = { identifiers: string[], isGuard: boolean, function
  * they bind or list a name and run nothing.
  */
 const statementFacts: WeakMap<import("typescript").SourceFile, StatementFacts[]> = new WeakMap();
-
-function topLevelStatements(ts: typeof import("typescript"), source: import("typescript").SourceFile) {
-  const held = statementFacts.get(source);
-  if (held !== undefined) return held;
-  const facts: StatementFacts[] = [];
-  ts.forEachChild(source, (statement) => {
-    if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) return;
-    const identifiers: string[] = [];
-    const collect = (node: import("typescript").Node) => {
-      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
-      if (ts.isIdentifier(node)) identifiers.push(node.text);
-      ts.forEachChild(node, collect);
-    };
-    collect(statement);
-    const isFunction = ts.isFunctionDeclaration(statement);
-    facts.push({
-      identifiers, isGuard: isEntryGuard(ts, statement, source), isFunction,
-      functionName: isFunction && statement.name ? statement.name.text : null,
-    });
-  });
-  statementFacts.set(source, facts);
-  return facts;
-}
-
-/**
- * A top-level `if` whose condition reads `import.meta.url` -- `if (import.meta.url === pathToFileURL(...).href)
- * main();` -- runs its body only when the module is the entry, so nothing in it is reached by an import.
- */
-function isEntryGuard(ts: typeof import("typescript"), node: import("typescript").Node, source: import("typescript").SourceFile) {
-  return ts.isIfStatement(node) && node.expression.getText(source).includes("import.meta.url");
-}
-
-/**
- * The module's text with every body `kept` does not reach blanked -- #967's rule, now keyed on reachability.
- */
-function blankUnkept(ts: typeof import("typescript"), source: import("typescript").SourceFile, codeOnly: string, kept: Set<string>): string {
-  const bodies: [number, number][] = [];
-  const visit = (node: import("typescript").Node) => {
-    const body = (node as { body?: import("typescript").Node }).body;
-    // A DECLARATION IS BLANKED WHOLE, SIGNATURE INCLUDED. `export function runsRoot() {` is top-level text
-    // and matches a call-shaped pattern exactly as a real call does -- measured: blanking bodies alone left
-    // the constant-only import charged at `dataset-paths.mjs:93`, the definition line. Nothing in a function
-    // declaration executes at import beyond binding the name, so none of it belongs in this scan.
-    const isDeclarationWithBody = body && (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
-      || ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node)
-      || ts.isSetAccessorDeclaration(node));
-    if (isDeclarationWithBody) {
-      // KEPT when something that runs reaches it by name (#1636): the importer's names, and what those reach.
-      const reached = ts.isFunctionDeclaration(node) && node.name && kept.has(node.name.text);
-      if (!reached) bodies.push([node.getStart(source), node.getEnd()]);
-      return;
-    }
-    // An expression's BODY only: what surrounds it may be top-level code that really does run, as in
-    // `const root = runsRoot();` or `export const x = (() => runsRoot())();`.
-    if (body && (ts.isFunctionExpression(node) || ts.isArrowFunction(node))) {
-      bodies.push([body.getStart(source), body.getEnd()]);
-      return; // a nested function inside a blanked body needs no separate blanking
-    }
-    ts.forEachChild(node, visit);
-  };
-  ts.forEachChild(source, visit);
-  // Sliced, not spread into a character array (#3549): this runs once per file per set of names reached, and the spread of a whole module was the
-  // largest single cost left in the scan. A body is blanked to spaces with its newlines kept, as before.
-  let out = "";
-  let from = 0;
-  for (const [start, end] of bodies) {
-    out += codeOnly.slice(from, start) + codeOnly.slice(start, end).replace(/[^\n]+/g, (run) => " ".repeat(run.length));
-    from = end;
-  }
-  return out + codeOnly.slice(from);
-}
 
 /**
  * The spawns the `token` charge below recognises by a string `gh` target. #1140's no-token check reads the same
@@ -1007,16 +811,115 @@ const CLOSURE_REQUIREMENT_PATTERNS =
 const NO_TOKEN_CANDIDATE = /^[ \t]*\/\/[ \t]*no-token\b/i;
 const NO_TOKEN_DECLARATION = /^\/\/[ \t]*no-token:[ \t]*(\S+)(?:[ \t]+--[ \t].*)?[ \t]*$/;
 
+export type ClosureHit = { requirement: "token" | "corpus" | "history", file: string, line: number, chain: string[], wrongDeclaration?: boolean, malformedDeclaration?: boolean,
+  /** #1340: set on a `corpus` hit found by the fallback full-text scan: why there was no parser. The hit may be a sentence in a string, not a read. */
+  noParser?: string };
+
 /**
- * Every line of `text` that starts like a `// no-token:` declaration, with the name it declares -- `fn: null`
- * when the line cannot be read as one.
+ * `visited` is every file each entry's walk read: an entry's answer can only change if one of those did, which is what lets a caller reuse it.
  */
-function noTokenHeaders(text: string): { line: number; fn: string | null; }[] {
-  return text.split("\n").flatMap((raw, i) => {
-    if (!NO_TOKEN_CANDIDATE.test(raw)) return [];
-    const match = NO_TOKEN_DECLARATION.exec(raw.replace(/\r$/, ""));
-    return [{ line: i + 1, fn: match ? match[1] : null }];
-  });
+export type ClosureMemo = { sources: Map<string, { text: string, codeOnly: string }>, parsed: Map<string, import("typescript").SourceFile>, scopes: Map<string, { scope: string, codeScope: string, referenced: Set<string> | null, matches: Map<number, RegExpExecArray | null> }>, edges: Map<string, { target: string, names: Set<string> }[]>, visited: Map<string, Set<string>>,
+  /** #1340: the parser answer to use instead of resolving `typescript` from this process's cwd and the tool's tree. A caller that knows it has none says so here. */
+  parser?: TypescriptResolution };
+
+/**
+ * Which of `entry`'s closure-derived requirements this job's `capabilities` do NOT satisfy, each with the
+ * human-facing chain message -- the derived counterpart to `unmetRequirements`, which only ever sees what
+ * a header DECLARED.
+ */
+export function unmetClosureRequirements(entry: string, capabilities: JobCapabilities): { requirement: string; message: string; }[] {
+  return deriveClosureRequirements(entry)
+    .filter((hit) => (capabilities as Record<string, boolean>)[hit.requirement] !== true)
+    .map((hit) => ({ requirement: hit.requirement, message: closureRequirementMessage(hit) }));
+}
+
+/**
+ * The human-facing form of a `ClosureHit` -- `"board-style.test.ts requires token via collect →
+ * board-data.ts:72"` for a one-hop chain, matching #621's own worked example verbatim. A direct hit (the
+ * entry file itself matches, zero hops) reads as `"<entry> requires <req>, at <entry>:<line>"`.
+ *
+ * #731: A `wrongDeclaration` HIT SAYS SO, naming the file's OWN claim as the thing that failed -- a reader
+ * fixing a plain `corpus` refusal edits the test; a reader fixing a wrong `// writes:` (or, #827, `// no-
+ * token:`) edits the comment that no longer describes what the file does, a different fix at a different
+ * spot.
+ */
+export function closureRequirementMessage(hit: ClosureHit): string {
+  const { requirement, file, line, chain, wrongDeclaration, malformedDeclaration, noParser } = hit;
+  const entryLabel = basename(chain[0]);
+  const fileLabel = basename(file);
+  const suffix = malformedDeclaration
+    ? ` -- ${fileLabel}:${line} is not a \`// no-token:\` declaration: the name must end the line, or be followed by `
+      + "\" -- <reason>\"; refusing rather than ignoring it"
+    : wrongDeclaration && requirement === "token"
+    ? ` -- ${fileLabel} declares \`// no-token:\` a function its own code DOES call or spawn; refusing rather than `
+      + "trusting an unverified claim"
+    : wrongDeclaration
+    ? ` -- ${fileLabel} declares \`// writes:\` a path its own code does not bear out; refusing rather `
+      + "than trusting an unverified claim"
+    : noParserNote(noParser);
+  if (chain.length <= 1) return `${entryLabel} requires ${requirement}, at ${fileLabel}:${line}${suffix}`;
+  const hops = [];
+  for (let i = 0; i < chain.length - 1; i++) {
+    const names = importedNamesFor(chain[i], chain[i + 1]);
+    hops.push(names[0] ?? basename(chain[i + 1]));
+  }
+  return `${entryLabel} requires ${requirement} via ${hops.join(" → ")} → ${fileLabel}:${line}${suffix}`
+    + noTokenRemedy(hit, hops);
+}
+
+/**
+ * #1116: NAME THE REMEDY, NOT ONLY THE FAULT.
+ *
+ * The refusal named the chain and never named the way out, so an author learned `// no-token:` existed
+ * only by MISUSING it -- the `wrongDeclaration` branch above is the single place this file mentions it.
+ * Measured on #1009: the author (me) spent the fix moving assertions between files, and the declaration
+ * that would have answered it was four hundred lines from the message that refused them.
+ *
+ * **A guard message must be followable**, and this one told you what was wrong without telling you what
+ * to do about it.
+ *
+ * OFFERED ONLY WHEN IT WOULD ACTUALLY HOLD. The suggestion is checked with `noTokenDeclarationHolds`
+ * against the entry's own comment-stripped code before it is made, so a file that really does call the
+ * function is never told to declare that it does not. **Advice a reader cannot follow is worse than
+ * none** -- it is the shape #1059 was filed about, where `doctor`'s `next:` line sent a reader to a
+ * script that had just refused them.
+ *
+ * THE MECHANICAL PRECONDITION IS NOT THE DISCRIMINATING ONE -- worker-judge reviewing #1132, and #1009
+ * is the counter-example with an author attached. There every input WAS injected and `gh` never
+ * executed, so the first half of this sentence was satisfied and the declaration would still have been
+ * wrong: those assertions go through `mergeReadiness` **because that is what makes them consumer
+ * assertions**. Same mechanical facts as a pure-function test, opposite answer.
+ *
+ * So the message asks the question a checker cannot: **is reaching the tool part of what this file
+ * tests?** A remedy offered without its exception is how a verified-true flag gets taken by an author
+ * under a red CI -- the failure mode of advice rather than of checkers.
+ *
+ * TOKEN ONLY. `// writes:` is checked incrementally per file rather than once at the entry, so the same
+ * sentence would be wrong about where it goes; naming one remedy correctly beats naming two loosely.
+ */
+function noTokenRemedy(hit: { requirement: string; chain: string[]; wrongDeclaration?: boolean; malformedDeclaration?: boolean; }, hops: string[]): string {
+  if (hit.requirement !== "token" || hit.wrongDeclaration || hit.malformedDeclaration) return "";
+  const fn = hops[hops.length - 1];
+  const entry = hit.chain[0];
+  if (!fn || !isFile(entry)) return "";
+  const text = readFileSync(entry, "utf8");
+  if (noTokenHeaders(text).length > 0) return "";
+  if (!noTokenDeclarationHolds(stripComments(text), fn)) return "";
+  return `. This file never calls \`${fn}\` itself, so if every input it passes is injected AND reaching `
+    + `\`${fn}\` is not part of what this file tests, it may declare \`// no-token: ${fn}\` on its first `
+    + "line -- #827's mechanism, verified against this file's own code rather than trusted. A CONSUMER "
+    + `assertion reaches \`${fn}\` ON PURPOSE, and declaring otherwise makes it a unit test wearing a `
+    + "consumer test's name";
+}
+
+/**
+ * Is `path` a FILE -- the question every closure read asks, where `existsSync` answered a different one.
+ * A directory exists, so `existsSync(dir)` is true and `readFileSync(dir)` throws `EISDIR` (#3026): a
+ * directory is "no entry to walk", exactly as a missing path is, never a file to read and never an error to
+ * swallow. `throwIfNoEntry: false` so a missing path answers false rather than throwing `ENOENT`.
+ */
+export function isFile(path: string): boolean {
+  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /**
@@ -1038,109 +941,27 @@ function noTokenDeclarationHolds(entryCodeOnly: string, calleeName: string) {
 }
 
 /**
- * Where in `text` a 1-indexed line number sits for a given match index.
+ * Every line of `text` that starts like a `// no-token:` declaration, with the name it declares -- `fn: null`
+ * when the line cannot be read as one.
  */
-function lineNumberOf(text: string, index: number): number {
-  return text.slice(0, index).split("\n").length;
-}
-
-export type ClosureHit = { requirement: "token" | "corpus" | "history", file: string, line: number, chain: string[], wrongDeclaration?: boolean, malformedDeclaration?: boolean,
-  /** #1340: set on a `corpus` hit found by the fallback full-text scan: why there was no parser. The hit may be a sentence in a string, not a read. */
-  noParser?: string };
-
-/**
- * #1636: the names of `bound` that reachable code actually uses -- or every bound name when there was no parser to say (`referenced === null`),
- * which over-charges.
- */
-function keepReferenced(bound: string[], referenced: Set<string> | null): Set<string> {
-  return new Set(referenced === null ? bound : bound.filter((name) => referenced.has(name)));
+function noTokenHeaders(text: string): { line: number; fn: string | null; }[] {
+  return text.split("\n").flatMap((raw, i) => {
+    if (!NO_TOKEN_CANDIDATE.test(raw)) return [];
+    const match = NO_TOKEN_DECLARATION.exec(raw.replace(/\r$/, ""));
+    return [{ line: i + 1, fn: match ? match[1] : null }];
+  });
 }
 
 /**
- * `visited` is every file each entry's walk read: an entry's answer can only change if one of those did, which is what lets a caller reuse it.
+ * #1340: A REFUSAL THAT CAME FROM THE FALLBACK NAMES THE FALLBACK. With no parser the scan reads a sentence naming the resolver call in a string, or in a function
+ * nothing reaches, as a corpus read: the refusal then says something about the scan and nothing certain about the file, and `needs corpus` alone reads
+ * as the second. `rejected` is the resolver's own account of each place it looked.
  */
-export type ClosureMemo = { sources: Map<string, { text: string, codeOnly: string }>, parsed: Map<string, import("typescript").SourceFile>, scopes: Map<string, { scope: string, codeScope: string, referenced: Set<string> | null, matches: Map<number, RegExpExecArray | null> }>, edges: Map<string, { target: string, names: Set<string> }[]>, visited: Map<string, Set<string>>,
-  /** #1340: the parser answer to use instead of resolving `typescript` from this process's cwd and the tool's tree. A caller that knows it has none says so here. */
-  parser?: TypescriptResolution };
-/**
- * (#3549) WHAT ONE SCAN OF MANY ENTRIES SHARES. `deriveClosureRequirements` over a whole directory of tests walks the SAME modules once per entry, and
- * each visit read the file, stripped its comments, parsed it and blanked its bodies again: measured at 182 CPU-s for one pass over 190 files, nearly
- * all of it re-doing work on text it had already seen. A memo holds those results per FILE, for as long as the caller says the tree is not changing.
- *
- * IT IS PASSED, NEVER GLOBAL, and that is the whole safety argument: `acceptance-commands.test.ts` rewrites a fixture at the same path and asks
- * again, so a module-level cache would answer for the old text. A caller that omits it gets a fresh memo per call, which is what it always had.
- * `scopes` and `matches` are keyed by what decides them (the file, the names reached in it, whether it is the entry), not by the entry that asked.
- */
-export function createClosureMemo({ parser }: { parser?: TypescriptResolution; } = {}): ClosureMemo {
-  return { sources: new Map(), parsed: new Map(), scopes: new Map(), edges: new Map(), visited: new Map(), ...(parser === undefined ? {} : { parser }) };
-}
-
-function sourceOf(memo: ClosureMemo, file: string): { text: string; codeOnly: string; } {
-  let held = memo.sources.get(file);
-  if (held === undefined) {
-    const text = readFileSync(file, "utf8");
-    held = { text, codeOnly: stripComments(text) };
-    memo.sources.set(file, held);
-  }
-  return held;
-}
-
-function parsedSource(memo: ClosureMemo, ts: typeof import("typescript"), file: string, codeOnly: string) {
-  let source = memo.parsed.get(file);
-  if (source === undefined) {
-    source = ts.createSourceFile(file, codeOnly, ts.ScriptTarget.Latest, false); // no parent pointers: nothing here walks upward
-    memo.parsed.set(file, source);
-  }
-  return source;
-}
-
-/**
- * `reachableScope` for one visit, kept by what decides it: the file, the names reached in it, and whether it is the entry. Two entries that reach the
- * same module by the same names read one answer, and that sharing is the whole saving.
- */
-function scopeFor(memo: ClosureMemo, { file, codeOnly, names, isEntry }: { file: string; codeOnly: string; names: Set<string>; isEntry: boolean; }) {
-  const key = `${isEntry ? "entry" : "module"}\0${file}\0${[...names].sort().join(",")}`;
-  let held = memo.scopes.get(key);
-  if (held === undefined) {
-    held = { ...(isEntry ? entryScope(codeOnly, file, memo) : reachableScope(codeOnly, file, names, memo)), matches: new Map() };
-    memo.scopes.set(key, held);
-  }
-  return held;
-}
-
-/**
- * `pattern` over `text`, answered once per scope: the patterns carry no `g` flag, so a match is a pure function of the text.
- */
-function matchOf({ matches }: { matches: Map<number, RegExpExecArray | null>; }, { index, pattern, text }: { index: number; pattern: RegExp; text: string; }) {
-  if (!matches.has(index)) matches.set(index, pattern.exec(text));
-  return matches.get(index);
-}
-
-/**
- * Every file `file` imports that the closure walk follows, with the names it reaches in each: the relative imports, and (#3103) the tool's own
- * `agent-org/src/...` ones, which a project reaches it through and `localImports` cannot see.
- */
-function closureEdges(file: string, referenced: Set<string> | null, memo: ClosureMemo = createClosureMemo()): { target: string; names: Set<string>; }[] {
-  let bound = memo.edges.get(file);
-  if (bound === undefined) {
-    // What each import BINDS depends on the file alone; which of those names are reached depends on who asked, so only the first is kept.
-    bound = [
-      ...localImports(file).map((target) => ({ target, names: new Set(importedNamesFor(file, target)) })),
-      ...toolImports(file).map(({ target, names }) => ({ target, names: new Set(names) })),
-    ];
-    memo.edges.set(file, bound);
-  }
-  return bound.map(({ target, names }) => ({ target, names: keepReferenced([...names], referenced) }));
-}
-
-/**
- * Is `path` a FILE -- the question every closure read asks, where `existsSync` answered a different one.
- * A directory exists, so `existsSync(dir)` is true and `readFileSync(dir)` throws `EISDIR` (#3026): a
- * directory is "no entry to walk", exactly as a missing path is, never a file to read and never an error to
- * swallow. `throwIfNoEntry: false` so a missing path answers false rather than throwing `ENOENT`.
- */
-export function isFile(path: string): boolean {
-  return statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+function noParserNote(rejected: string | undefined): string {
+  if (rejected === undefined) return "";
+  return " -- found by the FALLBACK full-text scan, because no TypeScript parser could be loaded: a call to the corpus resolver named in a string or in an unreached "
+    + "function is charged as a read here, so this may not be a finding about this file. Make `typescript` resolvable and run it again. "
+    + rejected;
 }
 
 /**
@@ -1248,105 +1069,285 @@ export function deriveClosureRequirements(entry: string, memo: ClosureMemo = cre
 }
 
 /**
- * The human-facing form of a `ClosureHit` -- `"board-style.test.ts requires token via collect →
- * board-data.ts:72"` for a one-hop chain, matching #621's own worked example verbatim. A direct hit (the
- * entry file itself matches, zero hops) reads as `"<entry> requires <req>, at <entry>:<line>"`.
  *
- * #731: A `wrongDeclaration` HIT SAYS SO, naming the file's OWN claim as the thing that failed -- a reader
- * fixing a plain `corpus` refusal edits the test; a reader fixing a wrong `// writes:` (or, #827, `// no-
- * token:`) edits the comment that no longer describes what the file does, a different fix at a different
- * spot.
+ * @returns the declared path (e.g. `runs/git-fixture-cache`), or null if undeclared.
  */
-export function closureRequirementMessage(hit: ClosureHit): string {
-  const { requirement, file, line, chain, wrongDeclaration, malformedDeclaration, noParser } = hit;
-  const entryLabel = basename(chain[0]);
-  const fileLabel = basename(file);
-  const suffix = malformedDeclaration
-    ? ` -- ${fileLabel}:${line} is not a \`// no-token:\` declaration: the name must end the line, or be followed by `
-      + "\" -- <reason>\"; refusing rather than ignoring it"
-    : wrongDeclaration && requirement === "token"
-    ? ` -- ${fileLabel} declares \`// no-token:\` a function its own code DOES call or spawn; refusing rather than `
-      + "trusting an unverified claim"
-    : wrongDeclaration
-    ? ` -- ${fileLabel} declares \`// writes:\` a path its own code does not bear out; refusing rather `
-      + "than trusting an unverified claim"
-    : noParserNote(noParser);
-  if (chain.length <= 1) return `${entryLabel} requires ${requirement}, at ${fileLabel}:${line}${suffix}`;
-  const hops = [];
-  for (let i = 0; i < chain.length - 1; i++) {
-    const names = importedNamesFor(chain[i], chain[i + 1]);
-    hops.push(names[0] ?? basename(chain[i + 1]));
+function declaredWritePath(text: string): string | null {
+  const match = WRITES_HEADER.exec(text);
+  return match ? match[1] : null;
+}
+
+/**
+ * Does `writesPath`'s claim actually hold of `codeOnly` -- the declared subdirectory is one this file's own
+ * `runsRoot()`-based path construction names, AND the file genuinely writes there? Both must hold, or the
+ * declaration is wrong rather than merely unverifiable: naming a real subdirectory this file never writes
+ * to is exactly as wrong as naming one it does not even mention.
+ */
+function writeDeclarationHolds(codeOnly: string, writesPath: string) {
+  const subdir = writesPath.replace(/^runs\//, "");
+  return subdir.length > 0 && codeOnly.includes(subdir) && WRITE_CALL_PATTERN.test(codeOnly);
+}
+
+/**
+ * Where in `text` a 1-indexed line number sits for a given match index.
+ */
+function lineNumberOf(text: string, index: number): number {
+  return text.slice(0, index).split("\n").length;
+}
+
+function sourceOf(memo: ClosureMemo, file: string): { text: string; codeOnly: string; } {
+  let held = memo.sources.get(file);
+  if (held === undefined) {
+    const text = readFileSync(file, "utf8");
+    held = { text, codeOnly: stripComments(text) };
+    memo.sources.set(file, held);
   }
-  return `${entryLabel} requires ${requirement} via ${hops.join(" → ")} → ${fileLabel}:${line}${suffix}`
-    + noTokenRemedy(hit, hops);
+  return held;
+}
+
+function loadResolution(memo: ClosureMemo): TypescriptResolution {
+  if (memo.parser !== undefined) return memo.parser;
+  typescriptResolution ??= tryResolveTypescript();
+  return typescriptResolution;
 }
 
 /**
- * #1340: A REFUSAL THAT CAME FROM THE FALLBACK NAMES THE FALLBACK. With no parser the scan reads a sentence naming the resolver call in a string, or in a function
- * nothing reaches, as a corpus read: the refusal then says something about the scan and nothing certain about the file, and `needs corpus` alone reads
- * as the second. `rejected` is the resolver's own account of each place it looked.
+ * (#3549) WHAT ONE SCAN OF MANY ENTRIES SHARES. `deriveClosureRequirements` over a whole directory of tests walks the SAME modules once per entry, and
+ * each visit read the file, stripped its comments, parsed it and blanked its bodies again: measured at 182 CPU-s for one pass over 190 files, nearly
+ * all of it re-doing work on text it had already seen. A memo holds those results per FILE, for as long as the caller says the tree is not changing.
+ *
+ * IT IS PASSED, NEVER GLOBAL, and that is the whole safety argument: `acceptance-commands.test.ts` rewrites a fixture at the same path and asks
+ * again, so a module-level cache would answer for the old text. A caller that omits it gets a fresh memo per call, which is what it always had.
+ * `scopes` and `matches` are keyed by what decides them (the file, the names reached in it, whether it is the entry), not by the entry that asked.
  */
-function noParserNote(rejected: string | undefined): string {
-  if (rejected === undefined) return "";
-  return " -- found by the FALLBACK full-text scan, because no TypeScript parser could be loaded: a call to the corpus resolver named in a string or in an unreached "
-    + "function is charged as a read here, so this may not be a finding about this file. Make `typescript` resolvable and run it again. "
-    + rejected;
+export function createClosureMemo({ parser }: { parser?: TypescriptResolution; } = {}): ClosureMemo {
+  return { sources: new Map(), parsed: new Map(), scopes: new Map(), edges: new Map(), visited: new Map(), ...(parser === undefined ? {} : { parser }) };
 }
 
 /**
- * #1116: NAME THE REMEDY, NOT ONLY THE FAULT.
- *
- * The refusal named the chain and never named the way out, so an author learned `// no-token:` existed
- * only by MISUSING it -- the `wrongDeclaration` branch above is the single place this file mentions it.
- * Measured on #1009: the author (me) spent the fix moving assertions between files, and the declaration
- * that would have answered it was four hundred lines from the message that refused them.
- *
- * **A guard message must be followable**, and this one told you what was wrong without telling you what
- * to do about it.
- *
- * OFFERED ONLY WHEN IT WOULD ACTUALLY HOLD. The suggestion is checked with `noTokenDeclarationHolds`
- * against the entry's own comment-stripped code before it is made, so a file that really does call the
- * function is never told to declare that it does not. **Advice a reader cannot follow is worse than
- * none** -- it is the shape #1059 was filed about, where `doctor`'s `next:` line sent a reader to a
- * script that had just refused them.
- *
- * THE MECHANICAL PRECONDITION IS NOT THE DISCRIMINATING ONE -- worker-judge reviewing #1132, and #1009
- * is the counter-example with an author attached. There every input WAS injected and `gh` never
- * executed, so the first half of this sentence was satisfied and the declaration would still have been
- * wrong: those assertions go through `mergeReadiness` **because that is what makes them consumer
- * assertions**. Same mechanical facts as a pure-function test, opposite answer.
- *
- * So the message asks the question a checker cannot: **is reaching the tool part of what this file
- * tests?** A remedy offered without its exception is how a verified-true flag gets taken by an author
- * under a red CI -- the failure mode of advice rather than of checkers.
- *
- * TOKEN ONLY. `// writes:` is checked incrementally per file rather than once at the entry, so the same
- * sentence would be wrong about where it goes; naming one remedy correctly beats naming two loosely.
+ * `reachableScope` for one visit, kept by what decides it: the file, the names reached in it, and whether it is the entry. Two entries that reach the
+ * same module by the same names read one answer, and that sharing is the whole saving.
  */
-function noTokenRemedy(hit: { requirement: string; chain: string[]; wrongDeclaration?: boolean; malformedDeclaration?: boolean; }, hops: string[]): string {
-  if (hit.requirement !== "token" || hit.wrongDeclaration || hit.malformedDeclaration) return "";
-  const fn = hops[hops.length - 1];
-  const entry = hit.chain[0];
-  if (!fn || !isFile(entry)) return "";
-  const text = readFileSync(entry, "utf8");
-  if (noTokenHeaders(text).length > 0) return "";
-  if (!noTokenDeclarationHolds(stripComments(text), fn)) return "";
-  return `. This file never calls \`${fn}\` itself, so if every input it passes is injected AND reaching `
-    + `\`${fn}\` is not part of what this file tests, it may declare \`// no-token: ${fn}\` on its first `
-    + "line -- #827's mechanism, verified against this file's own code rather than trusted. A CONSUMER "
-    + `assertion reaches \`${fn}\` ON PURPOSE, and declaring otherwise makes it a unit test wearing a `
-    + "consumer test's name";
+function scopeFor(memo: ClosureMemo, { file, codeOnly, names, isEntry }: { file: string; codeOnly: string; names: Set<string>; isEntry: boolean; }) {
+  const key = `${isEntry ? "entry" : "module"}\0${file}\0${[...names].sort().join(",")}`;
+  let held = memo.scopes.get(key);
+  if (held === undefined) {
+    held = { ...(isEntry ? entryScope(codeOnly, file, memo) : reachableScope(codeOnly, file, names, memo)), matches: new Map() };
+    memo.scopes.set(key, held);
+  }
+  return held;
 }
 
 /**
- * Which of `entry`'s closure-derived requirements this job's `capabilities` do NOT satisfy, each with the
- * human-facing chain message -- the derived counterpart to `unmetRequirements`, which only ever sees what
- * a header DECLARED.
+ * The ENTRY's scope: the entry is scanned whole, as #967 decided, so its `referenced` is every identifier in it. Without a
+ * parser there is nothing to read, and the answer is the same as {@link reachableScope}'s.
  */
-export function unmetClosureRequirements(entry: string, capabilities: JobCapabilities): { requirement: string; message: string; }[] {
-  return deriveClosureRequirements(entry)
-    .filter((hit) => (capabilities as Record<string, boolean>)[hit.requirement] !== true)
-    .map((hit) => ({ requirement: hit.requirement, message: closureRequirementMessage(hit) }));
+function entryScope(codeOnly: string, fileName: string, memo: ClosureMemo): { scope: string; codeScope: string; referenced: Set<string> | null; } {
+  const { typescript: ts } = loadResolution(memo);
+  if (ts === null) return { scope: codeOnly, codeScope: codeOnly, referenced: null };
+  const source = parsedSource(memo, ts, fileName, codeOnly);
+  return { scope: codeOnly, codeScope: blankStringContent(ts, source, codeOnly), referenced: referencedNames(ts, source, null) };
+}
+
+function parsedSource(memo: ClosureMemo, ts: typeof import("typescript"), file: string, codeOnly: string) {
+  let source = memo.parsed.get(file);
+  if (source === undefined) {
+    source = ts.createSourceFile(file, codeOnly, ts.ScriptTarget.Latest, false); // no parent pointers: nothing here walks upward
+    memo.parsed.set(file, source);
+  }
+  return source;
+}
+
+/**
+ * Every identifier the code that can run uses -- skipping import and export declarations, and, when `kept` is
+ * given, a top-level function declaration nobody reaches and the entry guard. `kept === null` is the entry: all
+ * of it runs.
+ */
+function referencedNames(ts: typeof import("typescript"), source: import("typescript").SourceFile, kept: Set<string> | null): Set<string> {
+  const names: Set<string> = new Set();
+  for (const { identifiers, isGuard, functionName, isFunction } of topLevelStatements(ts, source)) {
+    if (kept !== null && isGuard) continue;
+    const isUnreachedFunction = kept !== null && isFunction && !(functionName !== null && kept.has(functionName));
+    if (isUnreachedFunction) continue;
+    for (const identifier of identifiers) names.add(identifier);
+  }
+  return names;
+}
+
+function topLevelStatements(ts: typeof import("typescript"), source: import("typescript").SourceFile) {
+  const held = statementFacts.get(source);
+  if (held !== undefined) return held;
+  const facts: StatementFacts[] = [];
+  ts.forEachChild(source, (statement) => {
+    if (ts.isImportDeclaration(statement) || ts.isExportDeclaration(statement)) return;
+    const identifiers: string[] = [];
+    const collect = (node: import("typescript").Node) => {
+      if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) return;
+      if (ts.isIdentifier(node)) identifiers.push(node.text);
+      ts.forEachChild(node, collect);
+    };
+    collect(statement);
+    const isFunction = ts.isFunctionDeclaration(statement);
+    facts.push({
+      identifiers, isGuard: isEntryGuard(ts, statement, source), isFunction,
+      functionName: isFunction && statement.name ? statement.name.text : null,
+    });
+  });
+  statementFacts.set(source, facts);
+  return facts;
+}
+
+/**
+ * A top-level `if` whose condition reads `import.meta.url` -- `if (import.meta.url === pathToFileURL(...).href)
+ * main();` -- runs its body only when the module is the entry, so nothing in it is reached by an import.
+ */
+function isEntryGuard(ts: typeof import("typescript"), node: import("typescript").Node, source: import("typescript").SourceFile) {
+  return ts.isIfStatement(node) && node.expression.getText(source).includes("import.meta.url");
+}
+
+/**
+ * The text with the CONTENT of every string literal and template literal blanked: quotes, delimiters and newlines are kept, so
+ * offsets and `lineNumberOf` still hold. #1327: a call-shaped pattern matched on this copy, so a sentence that names `runsRoot()`
+ * inside a string is not charged as a read. A `${ ... }` substitution is code, not content, and stays as it was.
+ */
+function blankStringContent(ts: typeof import("typescript"), source: import("typescript").SourceFile, text: string): string {
+  const spans: [number, number][] = [];
+  const visit = (node: import("typescript").Node) => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 1]);
+    else if (ts.isTemplateHead(node) || ts.isTemplateMiddle(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 2]);
+    else if (ts.isTemplateTail(node)) spans.push([node.getStart(source) + 1, node.getEnd() - 1]);
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(source, visit);
+  let out = "";
+  let from = 0;
+  for (const [start, end] of spans) {
+    out += text.slice(from, start) + text.slice(start, end).replace(/[^\n]/g, " ");
+    from = end;
+  }
+  return out + text.slice(from);
+}
+
+/**
+ * #1636: WHAT AN IMPORT REACHES, NOT WHAT A MODULE'S IMPORT STATEMENTS NAME.
+ *
+ * #967 kept the bodies of the declarations an importer names, and the walk then followed EVERY import of that
+ * module carrying every name it binds. So a test importing one pure function (`floorRows`, #1634) was charged
+ * `corpus` because the same script imports `realCorpusRoot` for a `main()` the test never runs: the name was
+ * bound at file level, not reached by anything that executes. Measured on #1634's branch at `485a86f2`:
+ * `claim-excludes-recompute.test.ts` -> `calibrate-abstention.mjs` -> `dataset-paths.mjs:178`.
+ *
+ * So what is kept is what can RUN, grown to a fixpoint: the module's top level, the bodies of the declarations
+ * the importer names, and any function those reach by name -- a kept body calling a local helper keeps the
+ * helper, or a read two calls down would go uncharged. `referenced` is every identifier that kept code uses,
+ * and the walk follows an import's names only where they appear in it.
+ *
+ * TWO THINGS DO NOT COUNT AS REACHING: an import or export declaration (it binds or lists a name and runs
+ * nothing), and a top-level `if` on `import.meta.url` -- the entry guard this repo's scripts use, whose body
+ * runs only when the file IS the entry, never on import.
+ *
+ * With no parser there is no reachability to read, so `referenced` is `null` and the walk follows every bound name -- the old
+ * over-charge, the safe direction. The entry is the exception: see `entryScope`.
+ *
+ * PARSED, NOT BRACE-MATCHED. `typescript` is a declared devDependency and this script runs after `pnpm install`
+ * in `reusable-acceptance.yml`, so the module's own statements come from `ts.createSourceFile`. A
+ * hand-rolled brace matcher would have to survive template literals and regex literals containing braces,
+ * and a wrong one fails in the direction that looks like success -- the #731 trap, one layer over.
+ *
+ * OFFSETS ARE PRESERVED: a body is replaced by spaces of the same length, keeping newlines, exactly as
+ * `stripComments` does. So `lineNumberOf` still reports the real line of whatever survives.
+ *
+ * @param codeOnly the file's text, comments already stripped
+ * @param fileName for the parser's diagnostics only
+ * @param imported the names the importing file's reachable code uses from this module
+ *
+ * @param [memo] the parse is kept here, so a file reached from many entries is parsed once
+ */
+function reachableScope(codeOnly: string, fileName: string, imported: Set<string>, memo: ClosureMemo = createClosureMemo()): { scope: string; codeScope: string; referenced: Set<string> | null; } {
+  const { typescript: ts } = loadResolution(memo);
+  // no parser: scan everything, follow every name, and read string content as code too -- the safe direction (and named on the refusal, #1340)
+  if (ts === null) return { scope: codeOnly, codeScope: codeOnly, referenced: null };
+  const source = parsedSource(memo, ts, fileName, codeOnly);
+  const kept = new Set(imported);
+  for (let size = -1; size !== kept.size;) {
+    size = kept.size;
+    for (const name of referencedNames(ts, source, kept)) kept.add(name);
+  }
+  const scope = blankUnkept(ts, source, codeOnly, kept);
+  return { scope, codeScope: blankStringContent(ts, source, scope), referenced: referencedNames(ts, source, kept) };
+}
+
+/**
+ * The module's text with every body `kept` does not reach blanked -- #967's rule, now keyed on reachability.
+ */
+function blankUnkept(ts: typeof import("typescript"), source: import("typescript").SourceFile, codeOnly: string, kept: Set<string>): string {
+  const bodies: [number, number][] = [];
+  const visit = (node: import("typescript").Node) => {
+    const body = (node as { body?: import("typescript").Node }).body;
+    // A DECLARATION IS BLANKED WHOLE, SIGNATURE INCLUDED. `export function runsRoot() {` is top-level text
+    // and matches a call-shaped pattern exactly as a real call does -- measured: blanking bodies alone left
+    // the constant-only import charged at `dataset-paths.mjs:93`, the definition line. Nothing in a function
+    // declaration executes at import beyond binding the name, so none of it belongs in this scan.
+    const isDeclarationWithBody = body && (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
+      || ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node)
+      || ts.isSetAccessorDeclaration(node));
+    if (isDeclarationWithBody) {
+      // KEPT when something that runs reaches it by name (#1636): the importer's names, and what those reach.
+      const reached = ts.isFunctionDeclaration(node) && node.name && kept.has(node.name.text);
+      if (!reached) bodies.push([node.getStart(source), node.getEnd()]);
+      return;
+    }
+    // An expression's BODY only: what surrounds it may be top-level code that really does run, as in
+    // `const root = runsRoot();` or `export const x = (() => runsRoot())();`.
+    if (body && (ts.isFunctionExpression(node) || ts.isArrowFunction(node))) {
+      bodies.push([body.getStart(source), body.getEnd()]);
+      return; // a nested function inside a blanked body needs no separate blanking
+    }
+    ts.forEachChild(node, visit);
+  };
+  ts.forEachChild(source, visit);
+  // Sliced, not spread into a character array (#3549): this runs once per file per set of names reached, and the spread of a whole module was the
+  // largest single cost left in the scan. A body is blanked to spaces with its newlines kept, as before.
+  let out = "";
+  let from = 0;
+  for (const [start, end] of bodies) {
+    out += codeOnly.slice(from, start) + codeOnly.slice(start, end).replace(/[^\n]+/g, (run) => " ".repeat(run.length));
+    from = end;
+  }
+  return out + codeOnly.slice(from);
+}
+
+/**
+ * `pattern` over `text`, answered once per scope: the patterns carry no `g` flag, so a match is a pure function of the text.
+ */
+function matchOf({ matches }: { matches: Map<number, RegExpExecArray | null>; }, { index, pattern, text }: { index: number; pattern: RegExp; text: string; }) {
+  if (!matches.has(index)) matches.set(index, pattern.exec(text));
+  return matches.get(index);
+}
+
+/**
+ * Every file `file` imports that the closure walk follows, with the names it reaches in each: the relative imports, and (#3103) the tool's own
+ * `agent-org/src/...` ones, which a project reaches it through and `localImports` cannot see.
+ */
+function closureEdges(file: string, referenced: Set<string> | null, memo: ClosureMemo = createClosureMemo()): { target: string; names: Set<string>; }[] {
+  let bound = memo.edges.get(file);
+  if (bound === undefined) {
+    // What each import BINDS depends on the file alone; which of those names are reached depends on who asked, so only the first is kept.
+    bound = [
+      ...localImports(file).map((target) => ({ target, names: new Set(importedNamesFor(file, target)) })),
+      ...toolImports(file).map(({ target, names }) => ({ target, names: new Set(names) })),
+    ];
+    memo.edges.set(file, bound);
+  }
+  return bound.map(({ target, names }) => ({ target, names: keepReferenced([...names], referenced) }));
+}
+
+/**
+ * #1636: the names of `bound` that reachable code actually uses -- or every bound name when there was no parser to say (`referenced === null`),
+ * which over-charges.
+ */
+function keepReferenced(bound: string[], referenced: Set<string> | null): Set<string> {
+  return new Set(referenced === null ? bound : bound.filter((name) => referenced.has(name)));
 }
 
 /**

@@ -26,6 +26,15 @@ import { flakesPath, recordFlakes } from "./flakes.ts";
 const ticket = (key: string, title = key) => ({ key, title, description: "", url: "", branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
 const KEY = "a".repeat(48);
 
+/** Queues NBF-1 on board `b`, then sets its run finished with `outcome`. */
+async function queueFinished(b: ReturnType<typeof board>, outcome: Outcome): Promise<void> {
+  await b.api("GET", "/api/tickets", {});
+  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
+  // The pull requests read as ready to merge at their head: a reviewed outcome alone does not make a run Ready to merge (A11-179).
+  const pullHeads = Object.fromEntries(("prs" in outcome ? outcome.prs : []).map(({ url }) => [url, { head: "h1", approved: true, review: "approved" as const, red: [], pending: [] }]));
+  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, phase: "finished" as const, outcome, pullHeads })) });
+}
+
 function board(port = 4747, ticketSettings: Record<string, unknown> = {}, extra: Partial<BoardDeps> = {}, tracker?: TicketSource) {
   const dir = tmpDir("ticket-server-");
   const settings = parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox", "platform-monorepo": "/r/pm" }, stateDir: dir, tickets: { port, ...ticketSettings } });
@@ -55,15 +64,6 @@ function board(port = 4747, ticketSettings: Record<string, unknown> = {}, extra:
   };
   const made = createBoard({ settings, source, codeHost: createFakeCodeHost(), key: KEY, queuePath: join(dir, "queue.json"), choicePath: join(dir, "choice.json"), pool, now: () => 7, ...extra });
   return { ...made, ticks, dir, settings, hold: (now: typeof held.now) => { held.now = now; } };
-}
-
-/** Queues NBF-1 on board `b`, then sets its run finished with `outcome`. */
-async function queueFinished(b: ReturnType<typeof board>, outcome: Outcome): Promise<void> {
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
-  // The pull requests read as ready to merge at their head: a reviewed outcome alone does not make a run Ready to merge (A11-179).
-  const pullHeads = Object.fromEntries(("prs" in outcome ? outcome.prs : []).map(({ url }) => [url, { head: "h1", approved: true, review: "approved" as const, red: [], pending: [] }]));
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, phase: "finished" as const, outcome, pullHeads })) });
 }
 
 test("A11-219: /api/queue sends a run's worker, and its own read sends its planned steps, current step and event log, which the server's own queueing began", async () => {
@@ -602,15 +602,6 @@ test("the page is given the pattern a ticket's plan is named by, or null when th
   assert.equal(named.plan, "-plan-[^/]*\\.md$");
 });
 
-/** A port on 127.0.0.1 that nothing listens on: one a probe server had, and gave back. */
-async function freePort(): Promise<number> {
-  const probe: Server = createServer();
-  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
-  const port = (probe.address() as { port: number }).port;
-  await new Promise<void>((done) => probe.close(() => done()));
-  return port;
-}
-
 /** A board listening on a free port on 127.0.0.1, for `run`, then closed. */
 async function overHttp(run: (base: string) => Promise<void>, extra: Partial<BoardDeps> = {}) {
   const port = await freePort();
@@ -622,6 +613,15 @@ async function overHttp(run: (base: string) => Promise<void>, extra: Partial<Boa
   } finally {
     await new Promise<void>((done) => server.close(() => done()));
   }
+}
+
+/** A port on 127.0.0.1 that nothing listens on: one a probe server had, and gave back. */
+async function freePort(): Promise<number> {
+  const probe: Server = createServer();
+  await new Promise<void>((done) => probe.listen(0, "127.0.0.1", done));
+  const port = (probe.address() as { port: number }).port;
+  await new Promise<void>((done) => probe.close(() => done()));
+  return port;
 }
 const keyed = { "x-ticket-token": KEY };
 
@@ -914,6 +914,11 @@ test("A11-129: /api/terminal-run says whether a worker link's terminal is a run'
 
 const WRITER = { writer: { run: "Run the a11ign:create-ticket skill for this request: {request}, in {dir}." }, terminal: "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal" };
 
+/** The writer's board, on a tracker that holds the tickets its runs file. */
+function writerBoard() {
+  return board(4747, WRITER, {}, creating());
+}
+
 /** A tracker that answers reads: it holds NBF-1, A11-12 and the tickets a run files. */
 function creating(): TicketSource {
   return {
@@ -921,11 +926,6 @@ function creating(): TicketSource {
     read: async (key) => (key === "NBF-1" || key === "A11-12" || key.startsWith("NBF-10") ? { ...ticket(key), team: key.split("-")[0] } as Ticket : null),
     download: async () => [],
   };
-}
-
-/** The writer's board, on a tracker that holds the tickets its runs file. */
-function writerBoard() {
-  return board(4747, WRITER, {}, creating());
 }
 
 /** The writer run `w7`, as the pool leaves it once its agent has filed the tickets its outcome names: finished, with each ticket shown (A11-135). */
@@ -1494,6 +1494,9 @@ test("A11-257: Grill, a person's own choice, still takes a ticket with an open d
 type PluginsView = Awaited<ReturnType<import("./plugins-api.ts").PluginsApi["read"]>>;
 type Acted = { said: string; changed: boolean; inForce: string[] };
 
+const FRESH_BLOCKS = { tracker: { provider: "linear", enabled: true }, codeHost: { provider: "github", enabled: true }, exposure: { provider: "tailscale", port: 5000 } };
+/** What the page reads of the plugins, and what it sends an action. */
+const readPlugins = async (b: ReturnType<typeof pluginsBoard>) => (await b.api("GET", "/api/plugins", {}) as [number, PluginsView])[1];
 /** A board over a scratch host file, with the plugins' seam replaced so no plugin module is imported and no program runs. */
 function pluginsBoard(providers: Record<string, unknown>) {
   const dir = tmpDir("ticket-server-plugins-");
@@ -1509,9 +1512,6 @@ function pluginsBoard(providers: Record<string, unknown>) {
   };
   return { ...board(4747, {}, { hostPath, plugins }), hostPath, released, text, plugins };
 }
-const FRESH_BLOCKS = { tracker: { provider: "linear", enabled: true }, codeHost: { provider: "github", enabled: true }, exposure: { provider: "tailscale", port: 5000 } };
-/** What the page reads of the plugins, and what it sends an action. */
-const readPlugins = async (b: ReturnType<typeof pluginsBoard>) => (await b.api("GET", "/api/plugins", {}) as [number, PluginsView])[1];
 const actOn = async <T = Acted>(b: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>) => await b.api("POST", "/api/plugins/action", body) as [number, T];
 /** What an action the instance refuses answers: a 400, and the sentence. */
 async function refusalOf(b: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>): Promise<string> {

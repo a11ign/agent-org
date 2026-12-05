@@ -24,19 +24,6 @@ const WRITERS = ["hostIdentityInstall", "rerenderGhWrapper", "tickRerenderGhWrap
 /** Something that makes a temporary directory a fixture can live in. */
 const MAKES_A_FIXTURE = /\btmpDir\s*\(|\bmkdtemp(?:Sync)?\s*\(|\bscratch\s*\(/;
 
-/** The text of the call whose opening parenthesis is at `open`, or `null` when it is not closed. Strings are read past, roughly, which is enough for call arguments. */
-function argumentsOf(code: string, open: number): string | null {
-  let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if (code[i] === "(") depth++;
-    if (code[i] === ")") {
-      depth--;
-      if (depth === 0) return code.slice(open + 1, i);
-    }
-  }
-  return null;
-}
-
 /**
  * The calls in one test file's code that take no fixture: an identity writer called with no arguments, or with arguments in a file that makes no temporary
  * directory, and a spawn of `host-units.ts` in a file that never names `AGENT_ORG_HOST`. Returns the offending calls, named, so a failure says where.
@@ -60,6 +47,19 @@ export function unfixturedWriters(source: string): string[] {
     if (/host-units\.ts|HOST_UNITS/.test(args) && !pointed) found.push("a spawn of host-units.ts that names no AGENT_ORG_HOST, so the child reads the machine's host file");
   }
   return found;
+}
+
+/** The text of the call whose opening parenthesis is at `open`, or `null` when it is not closed. Strings are read past, roughly, which is enough for call arguments. */
+function argumentsOf(code: string, open: number): string | null {
+  let depth = 0;
+  for (let i = open; i < code.length; i++) {
+    if (code[i] === "(") depth++;
+    if (code[i] === ")") {
+      depth--;
+      if (depth === 0) return code.slice(open + 1, i);
+    }
+  }
+  return null;
 }
 
 /** Every test file under `src`, as a path relative to the tool's root. */

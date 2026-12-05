@@ -48,6 +48,7 @@ const record = ({ scope, released = false }: { scope?: string | null; released?:
 
 const CLAIMED_HASH = scopeHash(BODY);
 
+const readingsOf = (input: ReturnType<typeof claimed>) => scopeAddedReadings({ claimed: claimedScopesOf(input) });
 /** One open row, claimed by `worker-1`, whose live body is `body` and whose comment page carries `comments` (record bodies, oldest first). */
 function claimed({ body = BODY, comments = [record({ scope: CLAIMED_HASH })], labels = ["in-progress", "session:worker-1"], number = 7, extra = {} }:
   { body?: unknown; comments?: string[] | null; labels?: string[]; number?: number; extra?: Record<string, unknown> } = {}) {
@@ -56,7 +57,6 @@ function claimed({ body = BODY, comments = [record({ scope: CLAIMED_HASH })], la
   const holderOf = (row: { labels?: ({ name?: string } | string)[] }) => String((row.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).find((n) => String(n).startsWith("session:")) ?? "").slice(8) || null;
   return { openRows: openRows as never, claimedComments: claimedComments as never, holderOf: holderOf as never };
 }
-const readingsOf = (input: ReturnType<typeof claimed>) => scopeAddedReadings({ claimed: claimedScopesOf(input) });
 const LIMIT = 10;
 
 test("POSITIVE CONTROL: a Region that gained a path after the claim is one reading, and its order goes to product-manager as a new row", () => {
@@ -136,7 +136,7 @@ test("the cap bounds the orders of one tick, and the class the order carries is 
   assert.ok(Object.hasOwn(ORG_HEALTH_CLASSES, many[0].kind), "and it is declared, so the suppression discovery has nothing to refuse");
 });
 
-// ---- the wiring: proved through the tick, not the module alone ---------------------------------------------------------------------------------------------------------------------
+// ---- the wiring: proved through the tick, not the module alone
 
 const decideArgs = { prs: [], required: [], readyRows: [], prFiles: new Map(), rowBranches: [], openRows: [], primaryDrift: null, claimRefusals: [] };
 const NOW = Date.parse("2026-10-10T12:00:00Z");

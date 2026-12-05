@@ -61,111 +61,9 @@ const TICK_START = /^Starting a11ign-work-tick\.service/;
 const TICK_END = /^(Finished|Failed with result .*) a11ign-work-tick\.service|^a11ign-work-tick\.service: Failed/;
 
 /**
- * One line with what varies between two copies of the SAME line replaced: ISO timestamps, then hex ids (a commit sha, a
- * handoff id -- seven or more hex digits with at least one digit, so an English word is not touched), then every digit
- * run. `#2623` and `#2624`, `worker-2623` and `worker-2624`, and the same sha in different words are one line.
- * @param {string} line
- */
-export function normaliseLine(line: string) {
-  return line
-    .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)?/g, "T")
-    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g, "H")
-    .replace(/\d+/g, "N");
-}
-
-/**
- * The complete ticks in a `journalctl -o short-iso` read, oldest first, each `{ at, lines: Map<normalised, raw> }`.
- *
- * COMPLETE ONLY. The gate runs INSIDE the newest tick, whose journal lines are the ones written so far; counting it would
- * break every run that includes a line written later in a tick (the `wake` half) by a tick that has not got there yet.
- * A tick is complete when it carries systemd's `Finished`/`Failed` line.
- *
- * The tick's own boilerplate lines (the start and end markers) are dropped here, so no allowlist entry is needed for them.
- * @param {string} journal
- * @returns {{ at: string, lines: Map<string, string> }[]}
- */
-export function parseTicks(journal: string): { at: string; lines: Map<string, string>; }[] {
-  const ticks: { at: string; lines: Map<string, string>; done: boolean; }[] = [];
-  for (const entry of journal.split("\n")) {
-    const m = entry.match(/^(\S+) \S+ [^\s[]+(?:\[\d+\])?: (.*)$/);
-    if (!m) continue;
-    const [, at, message] = m;
-    if (TICK_START.test(message)) {
-      ticks.push({ at, lines: new Map(), done: false });
-      continue;
-    }
-    const current = ticks.at(-1);
-    if (!current) continue;
-    if (TICK_END.test(message)) current.done = true;
-    else if (!message.startsWith(SELF)) current.lines.set(normaliseLine(message), message);
-  }
-  return ticks.filter((t) => t.done).map(({ at, lines }) => ({ at, lines }));
-}
-
-/**
- * The allowlist, parsed. A line with no `reason` is refused: an exemption nobody explained is a silence, and the file
- * exists so each one can be argued with.
- * @param {unknown} parsed the whole parsed JSON document
- * @returns {{ pattern: RegExp, reason: string }[]}
- */
-export function parseAllowlist(parsed: unknown): { pattern: RegExp; reason: string; }[] {
-  const entries = (parsed as any)?.allow;
-  if (!Array.isArray(entries)) throw new Error("repeating-lines allowlist: `allow` must be an array");
-  return entries.map((e: any, i) => {
-    if (typeof e?.pattern !== "string" || e.pattern === "") {
-      throw new Error(`repeating-lines allowlist: entry ${i} has no \`pattern\``);
-    }
-    if (typeof e?.reason !== "string" || e.reason.trim() === "") {
-      throw new Error(`repeating-lines allowlist: entry ${i} (${e.pattern}) has no \`reason\` -- an exemption must say why`);
-    }
-    return { pattern: new RegExp(e.pattern), reason: e.reason };
-  });
-}
-
-/** @param {URL | string} [path] */
-export function loadAllowlist(path: URL | string = ALLOWLIST_FILE) {
-  return parseAllowlist(JSON.parse(readFileSync(path, "utf8")));
-}
-
-/**
  * `lines` are the newest copies, raw, in the order the tick wrote them; `count` is the consecutive-tick run ending at the newest complete tick; `since` is when the run's first tick began; `atLeast` says the run reaches the edge of the window.
  */
 export type RepeatingGroup = { lines: string[], count: number, since: string, atLeast: boolean };
-
-/**
- * The lines present in the newest `k` or more consecutive complete ticks, grouped by the tick the run began on.
- *
- * GROUPED, because one fault writes many lines: a thrown error is thirty (`at ...` frames) and they all start and run
- * together. Offering thirty orders for one stack trace would be the noise this question exists to remove, and a session
- * gets one order per tick anyway. A group is the lines whose runs began on the same tick; its headline is its first.
- *
- * `k - 1` is not offered, a line that stopped and restarted counts only from its restart (the walk back ends at the
- * first tick without it), and an allowlisted line is never offered.
- * @param {{ ticks: { at: string, lines: Map<string, string> }[], k?: number,
- *           allow?: { pattern: RegExp, reason: string }[] }} input
- * @returns {RepeatingGroup[]} longest-running first
- */
-export function repeatingLines({ ticks, k = REPEAT_TICKS, allow = [] }: {
-        ticks: { at: string; lines: Map<string, string>; }[]; k?: number;
-        allow?: { pattern: RegExp; reason: string; }[];
-    }): RepeatingGroup[] {
-  const newest = ticks.at(-1);
-  if (!newest) return [];
-  const byStart: Map<number, { lines: string[]; count: number; }> = new Map();
-  for (const [line, raw] of newest.lines) {
-    if (allow.some((a) => a.pattern.test(line))) continue;
-    let start = ticks.length - 1;
-    while (start > 0 && ticks[start - 1].lines.has(line)) start -= 1;
-    const count = ticks.length - start;
-    if (count < k) continue;
-    const group = byStart.get(start) ?? { lines: [], count };
-    group.lines.push(raw);
-    byStart.set(start, group);
-  }
-  return [...byStart].map(([start, { lines, count }]) =>
-    ({ lines, count, since: ticks[start].at, atLeast: start === 0 }))
-    .sort((a, b) => b.count - a.count);
-}
 
 /** The minutes a run of ticks spans at the measured 2.1-minute tick, in hours once it passes two. @param {number} ticks */
 const spanOf = (ticks: number) => {
@@ -180,39 +78,16 @@ const headline = (g: RepeatingGroup) => g.lines[0];
 const lineId = (line: string) => createHash("sha1").update(normaliseLine(line)).digest("hex").slice(0, 10);
 
 /**
- * One order per repetition group, to `orchestrator`, capped at `MAX_GROUPS_PER_TICK`.
- *
- * KEYED ON THE HEADLINE'S NORMALISED TEXT ALONE, never on the count or the first-seen time: both move every tick, and a
- * key that moved with them would re-ask every two minutes instead of once per judgment window. THE PROMPT CARRIES THE
- * OTHER GROUPS, because a session is delivered one order per tick (`alsoOwned`'s argument in `work-gate.ts`).
- *
- * @param {RepeatingGroup[]} groups
- * @returns {{session: string, cause: string, subject: string, discriminator: string, prompt: string, causeKey: string}[]}
+ * One line with what varies between two copies of the SAME line replaced: ISO timestamps, then hex ids (a commit sha, a
+ * handoff id -- seven or more hex digits with at least one digit, so an English word is not touched), then every digit
+ * run. `#2623` and `#2624`, `worker-2623` and `worker-2624`, and the same sha in different words are one line.
+ * @param {string} line
  */
-export function repeatingLineOrders(groups: RepeatingGroup[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
-  return groups.slice(0, MAX_GROUPS_PER_TICK).map((g) => {
-    const id = lineId(headline(g));
-    const others = groups.filter((o) => o !== g).map((o) => `"${headline(o).slice(0, 100)}"`);
-    const quoted = g.lines.slice(0, MAX_LINES_QUOTED).map((l) => `  ${l.slice(0, 300)}`).join("\n");
-    const more = g.lines.length > MAX_LINES_QUOTED ? `\n  ... and ${g.lines.length - MAX_LINES_QUOTED} more line(s) of the same fault` : "";
-    return {
-      session: "orchestrator",
-      cause: "repeating-log-line",
-      subject: "repeating-line",
-      discriminator: id,
-      prompt: `A LOG LINE HAS REPEATED ${g.atLeast ? "AT LEAST " : ""}${g.count} CONSECUTIVE TICKS (about ${spanOf(g.count)}), `
-        + `first seen ${g.since}${g.atLeast ? " or earlier (the read covers the last 24 hours only)" : ""}:\n${quoted}${more}\n`
-        + "A LINE THAT REPEATS ABOUT A FAULT IS A DEFECT (the chairman's standing Boy Scout rule, #2848): the tick is not a "
-        + "reader of its own stderr, so nothing else would tell anyone, and the two `NOT RELEASED`/`UNDELIVERED` lines this "
-        + "was built for were logged for days before a person saw them. Read it with `journalctl --user -u "
-        + "a11ign-work-tick --since -3h -o cat | grep -F '<a distinctive fragment>'`.\n"
-        + `FIX THE CAUSE, OR FILE IT \`${READY_LABEL}\` WITH AN OWNER IN THIS TURN. If it is an expected state, add it to `
-        + "`packages/agent-org/src/repeating-lines.allowlist.json` with the reason it is expected, which stops this being asked "
-        + "and is the only way it stops. Do not rewrite the line to make it stop matching: that hides the fault and keeps it."
-        + (others.length > 0 ? `\nALSO REPEATING (${others.length}): ${others.join("; ")}.` : ""),
-      causeKey: `orchestrator/repeating-log-line/${id}`,
-    };
-  });
+export function normaliseLine(line: string) {
+  return line
+    .replace(/\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:?\d\d)?/g, "T")
+    .replace(/\b(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/g, "H")
+    .replace(/\d+/g, "N");
 }
 
 /** @param {string[]} args */
@@ -254,4 +129,129 @@ export function repeatingLinesTick({ run = journalctl, allow = loadAllowlist, k 
     log(`${SELF} could not run (${String((err as any)?.message ?? err).split("\n")[0].slice(0, 160)}) -- no order this tick.\n`);
     return [];
   }
+}
+
+/**
+ * One order per repetition group, to `orchestrator`, capped at `MAX_GROUPS_PER_TICK`.
+ *
+ * KEYED ON THE HEADLINE'S NORMALISED TEXT ALONE, never on the count or the first-seen time: both move every tick, and a
+ * key that moved with them would re-ask every two minutes instead of once per judgment window. THE PROMPT CARRIES THE
+ * OTHER GROUPS, because a session is delivered one order per tick (`alsoOwned`'s argument in `work-gate.ts`).
+ *
+ * @param {RepeatingGroup[]} groups
+ * @returns {{session: string, cause: string, subject: string, discriminator: string, prompt: string, causeKey: string}[]}
+ */
+export function repeatingLineOrders(groups: RepeatingGroup[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
+  return groups.slice(0, MAX_GROUPS_PER_TICK).map((g) => {
+    const id = lineId(headline(g));
+    const others = groups.filter((o) => o !== g).map((o) => `"${headline(o).slice(0, 100)}"`);
+    const quoted = g.lines.slice(0, MAX_LINES_QUOTED).map((l) => `  ${l.slice(0, 300)}`).join("\n");
+    const more = g.lines.length > MAX_LINES_QUOTED ? `\n  ... and ${g.lines.length - MAX_LINES_QUOTED} more line(s) of the same fault` : "";
+    return {
+      session: "orchestrator",
+      cause: "repeating-log-line",
+      subject: "repeating-line",
+      discriminator: id,
+      prompt: `A LOG LINE HAS REPEATED ${g.atLeast ? "AT LEAST " : ""}${g.count} CONSECUTIVE TICKS (about ${spanOf(g.count)}), `
+        + `first seen ${g.since}${g.atLeast ? " or earlier (the read covers the last 24 hours only)" : ""}:\n${quoted}${more}\n`
+        + "A LINE THAT REPEATS ABOUT A FAULT IS A DEFECT (the chairman's standing Boy Scout rule, #2848): the tick is not a "
+        + "reader of its own stderr, so nothing else would tell anyone, and the two `NOT RELEASED`/`UNDELIVERED` lines this "
+        + "was built for were logged for days before a person saw them. Read it with `journalctl --user -u "
+        + "a11ign-work-tick --since -3h -o cat | grep -F '<a distinctive fragment>'`.\n"
+        + `FIX THE CAUSE, OR FILE IT \`${READY_LABEL}\` WITH AN OWNER IN THIS TURN. If it is an expected state, add it to `
+        + "`packages/agent-org/src/repeating-lines.allowlist.json` with the reason it is expected, which stops this being asked "
+        + "and is the only way it stops. Do not rewrite the line to make it stop matching: that hides the fault and keeps it."
+        + (others.length > 0 ? `\nALSO REPEATING (${others.length}): ${others.join("; ")}.` : ""),
+      causeKey: `orchestrator/repeating-log-line/${id}`,
+    };
+  });
+}
+
+/**
+ * The lines present in the newest `k` or more consecutive complete ticks, grouped by the tick the run began on.
+ *
+ * GROUPED, because one fault writes many lines: a thrown error is thirty (`at ...` frames) and they all start and run
+ * together. Offering thirty orders for one stack trace would be the noise this question exists to remove, and a session
+ * gets one order per tick anyway. A group is the lines whose runs began on the same tick; its headline is its first.
+ *
+ * `k - 1` is not offered, a line that stopped and restarted counts only from its restart (the walk back ends at the
+ * first tick without it), and an allowlisted line is never offered.
+ * @param {{ ticks: { at: string, lines: Map<string, string> }[], k?: number,
+ *           allow?: { pattern: RegExp, reason: string }[] }} input
+ * @returns {RepeatingGroup[]} longest-running first
+ */
+export function repeatingLines({ ticks, k = REPEAT_TICKS, allow = [] }: {
+        ticks: { at: string; lines: Map<string, string>; }[]; k?: number;
+        allow?: { pattern: RegExp; reason: string; }[];
+    }): RepeatingGroup[] {
+  const newest = ticks.at(-1);
+  if (!newest) return [];
+  const byStart: Map<number, { lines: string[]; count: number; }> = new Map();
+  for (const [line, raw] of newest.lines) {
+    if (allow.some((a) => a.pattern.test(line))) continue;
+    let start = ticks.length - 1;
+    while (start > 0 && ticks[start - 1].lines.has(line)) start -= 1;
+    const count = ticks.length - start;
+    if (count < k) continue;
+    const group = byStart.get(start) ?? { lines: [], count };
+    group.lines.push(raw);
+    byStart.set(start, group);
+  }
+  return [...byStart].map(([start, { lines, count }]) =>
+    ({ lines, count, since: ticks[start].at, atLeast: start === 0 }))
+    .sort((a, b) => b.count - a.count);
+}
+
+/** @param {URL | string} [path] */
+export function loadAllowlist(path: URL | string = ALLOWLIST_FILE) {
+  return parseAllowlist(JSON.parse(readFileSync(path, "utf8")));
+}
+
+/**
+ * The allowlist, parsed. A line with no `reason` is refused: an exemption nobody explained is a silence, and the file
+ * exists so each one can be argued with.
+ * @param {unknown} parsed the whole parsed JSON document
+ * @returns {{ pattern: RegExp, reason: string }[]}
+ */
+export function parseAllowlist(parsed: unknown): { pattern: RegExp; reason: string; }[] {
+  const entries = (parsed as any)?.allow;
+  if (!Array.isArray(entries)) throw new Error("repeating-lines allowlist: `allow` must be an array");
+  return entries.map((e: any, i) => {
+    if (typeof e?.pattern !== "string" || e.pattern === "") {
+      throw new Error(`repeating-lines allowlist: entry ${i} has no \`pattern\``);
+    }
+    if (typeof e?.reason !== "string" || e.reason.trim() === "") {
+      throw new Error(`repeating-lines allowlist: entry ${i} (${e.pattern}) has no \`reason\` -- an exemption must say why`);
+    }
+    return { pattern: new RegExp(e.pattern), reason: e.reason };
+  });
+}
+
+/**
+ * The complete ticks in a `journalctl -o short-iso` read, oldest first, each `{ at, lines: Map<normalised, raw> }`.
+ *
+ * COMPLETE ONLY. The gate runs INSIDE the newest tick, whose journal lines are the ones written so far; counting it would
+ * break every run that includes a line written later in a tick (the `wake` half) by a tick that has not got there yet.
+ * A tick is complete when it carries systemd's `Finished`/`Failed` line.
+ *
+ * The tick's own boilerplate lines (the start and end markers) are dropped here, so no allowlist entry is needed for them.
+ * @param {string} journal
+ * @returns {{ at: string, lines: Map<string, string> }[]}
+ */
+export function parseTicks(journal: string): { at: string; lines: Map<string, string>; }[] {
+  const ticks: { at: string; lines: Map<string, string>; done: boolean; }[] = [];
+  for (const entry of journal.split("\n")) {
+    const m = entry.match(/^(\S+) \S+ [^\s[]+(?:\[\d+\])?: (.*)$/);
+    if (!m) continue;
+    const [, at, message] = m;
+    if (TICK_START.test(message)) {
+      ticks.push({ at, lines: new Map(), done: false });
+      continue;
+    }
+    const current = ticks.at(-1);
+    if (!current) continue;
+    if (TICK_END.test(message)) current.done = true;
+    else if (!message.startsWith(SELF)) current.lines.set(normaliseLine(message), message);
+  }
+  return ticks.filter((t) => t.done).map(({ at, lines }) => ({ at, lines }));
 }

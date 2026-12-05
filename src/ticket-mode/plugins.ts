@@ -33,6 +33,37 @@ const unknownStates = (wanted: readonly string[]): PluginState[] => wanted.map((
 
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
+type RecordOptions = { read?: (path: string) => string; exists?: (path: string) => boolean; record?: string };
+
+/** The sentence that names the fix for each plugin that a session would not get. */
+const unreachableOf = (plugins: readonly PluginState[]): string[] => plugins.flatMap(({ loads, why }) => (loads === false && why !== null ? [why] : []));
+
+/**
+ * Why a session in `folder` would not get each plugin in `wanted` that it would not, one sentence each, naming the fix. Empty when every one is
+ * reachable, and when the record cannot be read: an unreadable record is no reason to refuse a run.
+ */
+export function unreachablePlugins(wanted: readonly string[], folder: string, options: RecordOptions = {}): string[] {
+  return unreachableOf(pluginStates(wanted, folder, options).plugins);
+}
+
+/**
+ * Each plugin in `wanted`, as a session in `folder` would get it. `readable` is false when the record cannot be read: every plugin is then `loads: null`,
+ * and the page says it was not checked. PURE apart from the reads the options name.
+ */
+export function pluginStates(wanted: readonly string[], folder: string,
+  { read = (path: string) => readFileSync(path, "utf8"), exists = existsSync, record = INSTALLED_PLUGINS }: RecordOptions = {}): { readable: boolean; plugins: PluginState[] } {
+  if (wanted.length === 0) return { readable: true, plugins: [] };
+  let text: string;
+  try {
+    text = read(record);
+  } catch {
+    return { readable: false, plugins: unknownStates(wanted) };
+  }
+  const installs = installsIn(text);
+  if (installs === null) return { readable: false, plugins: unknownStates(wanted) };
+  return { readable: true, plugins: wanted.map((plugin) => ({ plugin, installs: installsOf(installs[plugin]), ...reachability(plugin, installs[plugin], { folder, exists }) })) };
+}
+
 /** Each plugin's raw installs from the record's text, or null for a record this cannot read, which proves nothing either way. PURE. */
 function installsIn(text: string): Readonly<Record<string, unknown>> | null {
   try {
@@ -69,37 +100,6 @@ function reachability(plugin: string, raw: unknown, where: Readonly<{ folder: st
   const loaded = forFolder.map(({ installPath }) => installPath).find((path): path is string => typeof path === "string" && exists(path));
   if (loaded === undefined) return notLoaded(`${plugin}'s files are missing from Claude Code's plugin cache: run /plugin and update it.`);
   return { loads: true, why: null, installPath: loaded };
-}
-
-type RecordOptions = { read?: (path: string) => string; exists?: (path: string) => boolean; record?: string };
-
-/**
- * Each plugin in `wanted`, as a session in `folder` would get it. `readable` is false when the record cannot be read: every plugin is then `loads: null`,
- * and the page says it was not checked. PURE apart from the reads the options name.
- */
-export function pluginStates(wanted: readonly string[], folder: string,
-  { read = (path: string) => readFileSync(path, "utf8"), exists = existsSync, record = INSTALLED_PLUGINS }: RecordOptions = {}): { readable: boolean; plugins: PluginState[] } {
-  if (wanted.length === 0) return { readable: true, plugins: [] };
-  let text: string;
-  try {
-    text = read(record);
-  } catch {
-    return { readable: false, plugins: unknownStates(wanted) };
-  }
-  const installs = installsIn(text);
-  if (installs === null) return { readable: false, plugins: unknownStates(wanted) };
-  return { readable: true, plugins: wanted.map((plugin) => ({ plugin, installs: installsOf(installs[plugin]), ...reachability(plugin, installs[plugin], { folder, exists }) })) };
-}
-
-/** The sentence that names the fix for each plugin that a session would not get. */
-const unreachableOf = (plugins: readonly PluginState[]): string[] => plugins.flatMap(({ loads, why }) => (loads === false && why !== null ? [why] : []));
-
-/**
- * Why a session in `folder` would not get each plugin in `wanted` that it would not, one sentence each, naming the fix. Empty when every one is
- * reachable, and when the record cannot be read: an unreadable record is no reason to refuse a run.
- */
-export function unreachablePlugins(wanted: readonly string[], folder: string, options: RecordOptions = {}): string[] {
-  return unreachableOf(pluginStates(wanted, folder, options).plugins);
 }
 
 export type ProblemOptions = RecordOptions & Readonly<{

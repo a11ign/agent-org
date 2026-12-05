@@ -128,27 +128,13 @@ test("the claimer's tier reads the claimed row; a row it cannot read gets the or
   assert.equal(unreadable.tier?.(claimed), null);
 });
 
-// --- the report --------------------------------------------------------------------------------------------------
+// --- the report
 
 const HOUR = 3_600_000;
 const T0 = Date.UTC(2026, 9, 10);
 const REPO = "a11ign/agent-org";
 
 type Fixture = { number: number; haiku: boolean; closedAt: number; rejections?: number; compactions?: number; bulk?: boolean; oversize?: boolean; merged?: boolean };
-
-/** One closed row and the store events it leaves: its turns (priced by model), compactions, and its pull request's reviews and merge. */
-function events(row: Fixture) {
-  const model = row.haiku ? HAIKU_MODEL_ID : "claude-sonnet-5-5";
-  const turn = (i: number, tokens = { input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }) =>
-    ({ id: `t${row.number}-${i}`, kind: "turn", source: "transcript", at: T0 + row.number + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null, model, tokens });
-  const big = (input: number) => turn(2, { input, output: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
-  // `bulk` is a turn as large as a Haiku prompt may be (priced by the model, so it is dear on Sonnet and still cheap on Haiku); `oversize` is one a token past the ceiling.
-  const turns = [turn(0), turn(1), ...(row.oversize ? [big(HAIKU_PROMPT_CEILING_TOKENS + 1)] : []), ...(row.bulk ? [big(HAIKU_PROMPT_CEILING_TOKENS - 1000)] : [])];
-  const compactions = Array.from({ length: row.compactions ?? 0 }, (_, i) => ({ id: `c${row.number}-${i}`, kind: "compaction", source: "transcript", at: T0 + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null }));
-  const github = (kind: string, key: string, extra = {}) => ({ id: `gh:${REPO}#${row.number}:${kind}:${key}`, kind, source: "github", at: T0, session: "github", row: null, pr: row.number, repo: null, ...extra });
-  const reviews = Array.from({ length: row.rejections ?? 0 }, (_, i) => github("reviewed", String(i), { state: "CHANGES_REQUESTED" }));
-  return [...turns, ...compactions, ...reviews, ...(row.merged === false ? [] : [github("merged", "m")])];
-}
 
 /** What `gh issue list --json closedByPullRequestsReferences` returns for a pull request's repository: `{id, name, owner: {id, login}}`, with NO `nameWithOwner` (agent-org#530). */
 const ghRepository = (repo: string) => { const [login, name] = repo.split("/"); return { id: "R_kgDOfixture", name, owner: { id: "O_kgDOfixture", login } }; };
@@ -171,6 +157,20 @@ function verdictsOf(all: Fixture[], now = T0 + 100 * HOUR) {
   const other: RowMeasures[] = measured.filter((m) => !m.haiku);
   const verdicts = stopRule({ haiku, other, closedInWindow: haiku.length, started: firstHaikuStart(all.filter((r) => r.haiku).map(closedRow), evts), now });
   return { lines, tripped: verdicts.filter((v) => v.tripped === true).map((v) => v.id), unreadable: verdicts.filter((v) => v.tripped === null).map((v) => v.id) };
+}
+
+/** One closed row and the store events it leaves: its turns (priced by model), compactions, and its pull request's reviews and merge. */
+function events(row: Fixture) {
+  const model = row.haiku ? HAIKU_MODEL_ID : "claude-sonnet-5-5";
+  const turn = (i: number, tokens = { input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }) =>
+    ({ id: `t${row.number}-${i}`, kind: "turn", source: "transcript", at: T0 + row.number + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null, model, tokens });
+  const big = (input: number) => turn(2, { input, output: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 });
+  // `bulk` is a turn as large as a Haiku prompt may be (priced by the model, so it is dear on Sonnet and still cheap on Haiku); `oversize` is one a token past the ceiling.
+  const turns = [turn(0), turn(1), ...(row.oversize ? [big(HAIKU_PROMPT_CEILING_TOKENS + 1)] : []), ...(row.bulk ? [big(HAIKU_PROMPT_CEILING_TOKENS - 1000)] : [])];
+  const compactions = Array.from({ length: row.compactions ?? 0 }, (_, i) => ({ id: `c${row.number}-${i}`, kind: "compaction", source: "transcript", at: T0 + i, session: `worker-${row.number}`, row: row.number, pr: null, repo: null }));
+  const github = (kind: string, key: string, extra = {}) => ({ id: `gh:${REPO}#${row.number}:${kind}:${key}`, kind, source: "github", at: T0, session: "github", row: null, pr: row.number, repo: null, ...extra });
+  const reviews = Array.from({ length: row.rejections ?? 0 }, (_, i) => github("reviewed", String(i), { state: "CHANGES_REQUESTED" }));
+  return [...turns, ...compactions, ...reviews, ...(row.merged === false ? [] : [github("merged", "m")])];
 }
 
 const BASELINE = [...rows(true, MIN_RATE_ROWS), ...rows(false, MIN_RATE_ROWS)];
@@ -245,7 +245,7 @@ test("closedRowOf still takes a nameWithOwner where one is given, takes no pull 
   assert.throws(() => closedRowOf({ ...withOwner, closedByPullRequestsReferences: [{ number: 70, repository: { name: "lab" } }] }), /#7: .*no repository.*keys: name/);
 });
 
-// --- the read of the closed rows (agent-org#707, #5076) -------------------------------------------------------------------
+// --- the read of the closed rows (agent-org#707, #5076)
 // Since A11-160 (step 8) these cases run on the fake code host's rows: `readClosedRows` asks the code host for the closed rows of a window (`readRowsSince`) and KEEPS those whose own `closedAt` falls inside it. What the caller
 // ASKS (the connection, the order, the window, the pages it may walk) is read off the operation's request; how the GitHub plugin pages that connection and refuses a window longer than its pages is held beside the operation
 // (`plugins/github/rows/trace-rows.test.ts`, moved from this file).

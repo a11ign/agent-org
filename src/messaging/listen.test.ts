@@ -50,20 +50,10 @@ const pressUpdate = (id: number) => ({
   update_id: id, callback_query: { id: `cbq-${id}`, from: { id: CHAIRMAN.userId }, data: "ans:A", message: { message_id: REQUEST_MESSAGE, chat: { id: CHAIRMAN.chatId, type: "private" } } },
 });
 
-/** @returns {{ ledger: ReturnType<typeof createLedger>, inbound: ReturnType<typeof createInbound>, path: string }} a fresh ledger file and the real core over it */
-function core(): { ledger: ReturnType<typeof createLedger>; inbound: ReturnType<typeof createInbound>; path: string; } {
-  nextDir += 1;
-  const path = join(scratch, `ledger-${nextDir}.jsonl`);
-  const ledger = createLedger({ path, now: () => 1_700_000_000_000 });
-  return { ledger, inbound: createInbound({ ledger, chairman: CHAIRMAN }), path };
-}
-
-/** @param {ReturnType<typeof createInbound>} inbound @param {unknown} update @returns {Readonly<Record<string, any>>} the value the core minted for it */
-function mint(inbound: ReturnType<typeof createInbound>, update: unknown): Readonly<Record<string, any>> {
-  const handled = inbound.handle(update);
-  assert.equal(handled.action, "forward", `the core did not forward ${JSON.stringify(update)}`);
-  return /** @type {any} */ (handled).accepted;
-}
+/** @param {ReturnType<typeof recorders>} consumers @param {ReturnType<typeof createFakeProvider>} provider */
+const forwarderOver = (consumers: ReturnType<typeof recorders>, provider: ReturnType<typeof createFakeProvider>) => createForwarder({
+  answers: consumers.answers, converse: consumers.converse, send: (message) => provider.send(message), log: () => {},
+});
 
 /** Recorders for the two consumers. `answers` takes a press and a reply to REQUEST_MESSAGE, as the real one does, and calls the rest not an answer. */
 function recorders() {
@@ -80,11 +70,6 @@ function recorders() {
   const converse = async (/** @type {Record<string, any>} */ accepted: Record<string, any>) => { toConverse.push(accepted); };
   return { toConverse, toAnswers, answers, converse };
 }
-
-/** @param {ReturnType<typeof recorders>} consumers @param {ReturnType<typeof createFakeProvider>} provider */
-const forwarderOver = (consumers: ReturnType<typeof recorders>, provider: ReturnType<typeof createFakeProvider>) => createForwarder({
-  answers: consumers.answers, converse: consumers.converse, send: (message) => provider.send(message), log: () => {},
-});
 
 describe("routing (done-when 1)", () => {
   test("a message that is not an answer reaches converse with the minted value", async () => {
@@ -189,6 +174,13 @@ async function refusedUnsent() {
   const accepted = mint(inbound, messageUpdate(40, "hello"));
   await assert.rejects(tellingWhenUndelivered({ ledger, send: async () => { throw new Error("telegram is down"); }, converse: queueWillNotLoad })(accepted), /could not be told/);
   return { ledger, accepted, advance: (ms: number) => { at += ms; }, now: () => at, notices: () => readLedgerLines(ledger.path).filter((line) => line.origin === "converse-notice") };
+}
+
+/** @param {ReturnType<typeof createInbound>} inbound @param {unknown} update @returns {Readonly<Record<string, any>>} the value the core minted for it */
+function mint(inbound: ReturnType<typeof createInbound>, update: unknown): Readonly<Record<string, any>> {
+  const handled = inbound.handle(update);
+  assert.equal(handled.action, "forward", `the core did not forward ${JSON.stringify(update)}`);
+  return /** @type {any} */ (handled).accepted;
 }
 
 /** A send that fails `failures` times, then answers; `sent` holds what it was asked to send. */
@@ -410,6 +402,21 @@ const CREDENTIAL_MESSAGES = [
 /** What of the value must appear nowhere afterwards: the whole, and a piece too long to be a coincidence. */
 const FRAGMENTS = [X, "zq-fake", "fake-value", GITHUB.slice(0, 20), MIXED, MIXED.slice(4, 14), "abcdefghijkl", "ABCDEFGHIJKLMNOP"];
 
+/** The running loop over real `createInbound`, the real forwarder and the real `converse`, with a recorder at every port that leaves the process. */
+async function run(/** @type {string[]} */ texts: string[]) {
+  const { ledger, inbound, path } = core();
+  const queue = recordingQueue();
+  const toAnswers: Record<string,any>[] = /** @type {Record<string, any>[]} */ ([]);
+  const provider = createFakeProvider();
+  texts.forEach((text, index) => provider.receive(messageUpdate(300 + index, text)));
+  const send = (/** @type {{ text: string, replyTo?: string }} */ message: { text: string; replyTo?: string; }) => provider.send(message);
+  const conversation = createConverse({ chairman: CHAIRMAN, ledger, send, queue: queue.port, queuePath: "/nowhere/queue.jsonl", agents: () => [{ label: "liaison", status: "idle" }] });
+  const answers = { answer: /** @param {Record<string, any>} accepted @returns {Promise<any>} a deliberately partial `Answered` */ async (accepted: Record<string, any>): Promise<any> => { toAnswers.push(accepted); return { action: "not-an-answer" }; } };
+  const offsets = { path: "/nowhere/offset", read: () => undefined, write: () => {} };
+  await provider.listen({ inbound, offsets, chairman: CHAIRMAN, sleep: async () => {}, onForward: createForwarder({ answers, send, converse: async (accepted) => { await conversation.forward(accepted); }, log: () => {} }) });
+  return { queue: queue.calls, toAnswers, wire: { sent: provider.sent, deleted: provider.deleted }, ledgerText: readFileSync(path, "utf8") };
+}
+
 /** The queue port as a recorder: every call is kept, and it says QUEUED as the real one does. */
 function recordingQueue() {
   /** @type {Record<string, any>[]} */ const calls: Record<string, any>[] = [];
@@ -424,19 +431,12 @@ function recordingQueue() {
   };
 }
 
-/** The running loop over real `createInbound`, the real forwarder and the real `converse`, with a recorder at every port that leaves the process. */
-async function run(/** @type {string[]} */ texts: string[]) {
-  const { ledger, inbound, path } = core();
-  const queue = recordingQueue();
-  const toAnswers: Record<string,any>[] = /** @type {Record<string, any>[]} */ ([]);
-  const provider = createFakeProvider();
-  texts.forEach((text, index) => provider.receive(messageUpdate(300 + index, text)));
-  const send = (/** @type {{ text: string, replyTo?: string }} */ message: { text: string; replyTo?: string; }) => provider.send(message);
-  const conversation = createConverse({ chairman: CHAIRMAN, ledger, send, queue: queue.port, queuePath: "/nowhere/queue.jsonl", agents: () => [{ label: "liaison", status: "idle" }] });
-  const answers = { answer: /** @param {Record<string, any>} accepted @returns {Promise<any>} a deliberately partial `Answered` */ async (accepted: Record<string, any>): Promise<any> => { toAnswers.push(accepted); return { action: "not-an-answer" }; } };
-  const offsets = { path: "/nowhere/offset", read: () => undefined, write: () => {} };
-  await provider.listen({ inbound, offsets, chairman: CHAIRMAN, sleep: async () => {}, onForward: createForwarder({ answers, send, converse: async (accepted) => { await conversation.forward(accepted); }, log: () => {} }) });
-  return { queue: queue.calls, toAnswers, wire: { sent: provider.sent, deleted: provider.deleted }, ledgerText: readFileSync(path, "utf8") };
+/** @returns {{ ledger: ReturnType<typeof createLedger>, inbound: ReturnType<typeof createInbound>, path: string }} a fresh ledger file and the real core over it */
+function core(): { ledger: ReturnType<typeof createLedger>; inbound: ReturnType<typeof createInbound>; path: string; } {
+  nextDir += 1;
+  const path = join(scratch, `ledger-${nextDir}.jsonl`);
+  const ledger = createLedger({ path, now: () => 1_700_000_000_000 });
+  return { ledger, inbound: createInbound({ ledger, chairman: CHAIRMAN }), path };
 }
 
 describe("#3442: a credential reaches neither the queue, the answers path, the ledger nor a quote, read end to end over recording ports", () => {

@@ -11,27 +11,6 @@ import { TicketsPage } from "./TicketsPage.tsx";
 const REFUSAL = "cannot reach personal over SSH: agents: Permission denied (publickey).";
 const KEPT_AT = "2026-10-24T10:00:00.000Z";
 
-/** The instance of an SSH connection that can be taken down: while `link.down` is set the queue read (and so the pill) finds it unreachable. */
-function flaky(tickets: readonly TicketView[] = BACKLOG) {
-  const link = { down: false, tickets };
-  // Getters, not a spread of them, which would read each once.
-  const instance: InstanceAnswers = {
-    config: answers().config, queue: answers().queue, writer: answers().writer, post: () => ({ ok: true }),
-    get tickets() { return link.tickets; },
-    get queueFails() { return link.down ? { status: 502, error: REFUSAL } : undefined; },
-  };
-  return { link, instance };
-}
-
-async function pageOn(stand: Stand, connection = "personal", { drawn = true }: Readonly<{ drawn?: boolean }> = {}) {
-  history.replaceState(null, "", `/tickets?connection=${connection}`);
-  const fetchWith = standFetch(stand);
-  const view = render(<ShellProvider fetchWith={fetchWith}><ShellFrame page="tickets"><TicketsPage /></ShellFrame></ShellProvider>);
-  // A restarting instance keeps the skeleton, under its quiet line, until it answers.
-  if (drawn) await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
-  return { ...view, fetchWith };
-}
-
 /** The window gains focus: the polls read at once, as they do when a person returns to the page. */
 const refocus = () => act(async () => { window.dispatchEvent(new Event("focus")); });
 const readsOf = (fetchWith: ReturnType<typeof standFetch>, path: string) => fetchWith.paths.filter((read) => read === path).length;
@@ -45,6 +24,27 @@ async function pageGoingDown() {
   await refocus();
   await screen.findByText("Can't reach personal over SSH.");
   return { ...page, link };
+}
+
+async function pageOn(stand: Stand, connection = "personal", { drawn = true }: Readonly<{ drawn?: boolean }> = {}) {
+  history.replaceState(null, "", `/tickets?connection=${connection}`);
+  const fetchWith = standFetch(stand);
+  const view = render(<ShellProvider fetchWith={fetchWith}><ShellFrame page="tickets"><TicketsPage /></ShellFrame></ShellProvider>);
+  // A restarting instance keeps the skeleton, under its quiet line, until it answers.
+  if (drawn) await waitFor(() => expect(screen.queryByRole("status", { name: "Loading tickets" })).toBeNull());
+  return { ...view, fetchWith };
+}
+
+/** The instance of an SSH connection that can be taken down: while `link.down` is set the queue read (and so the pill) finds it unreachable. */
+function flaky(tickets: readonly TicketView[] = BACKLOG) {
+  const link = { down: false, tickets };
+  // Getters, not a spread of them, which would read each once.
+  const instance: InstanceAnswers = {
+    config: answers().config, queue: answers().queue, writer: answers().writer, post: () => ({ ok: true }),
+    get tickets() { return link.tickets; },
+    get queueFails() { return link.down ? { status: 502, error: REFUSAL } : undefined; },
+  };
+  return { link, instance };
 }
 
 describe("an SSH connection that becomes unreachable", () => {

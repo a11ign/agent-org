@@ -14,16 +14,16 @@ const SENT_BACK = ["not-convinced", "convinced"];
 
 type RunOf = Readonly<{ n: number; model: string; effort: string; verdicts: readonly string[]; repos?: readonly string[]; labels?: readonly string[] }>;
 
+/** `passed` runs approved at their first review and `failed` runs sent back by it, on `model`/`effort`, numbered from `from`. */
+function runs(model: string, effort: string, passed: number, failed: number, from = 0, extra: Partial<RunOf> = {}): OutcomeRecord[] {
+  return Array.from({ length: passed + failed }, (_, at) => runOf({ n: from + at, model, effort, verdicts: at < passed ? APPROVED : SENT_BACK, ...extra }));
+}
+
 /** One run's record: one round that opened a pull request, and the reviewer's `verdicts` on it, in order. No verdict is a run the reviewer has not reviewed. */
 function runOf({ n, model, effort, verdicts, repos = ["agent-org"], labels = ["dependency-update"] }: RunOf): OutcomeRecord {
   const pr = `https://github.com/a11ign/agent-org/pull/${n}`;
   const reviews = verdicts.map((verdict, at) => ({ pr, head: `h${at}`, verdict, posted: AT + at, at: AT + at }));
   return outcomeRecordOf({ ticket: `A11-${n}`, model, effort, repos, labels, prs: [pr] }, { since: AT - 10_000, rounds: [{ startedAt: AT - 5_000, endedAt: AT, outcome: "ready-pr", tokens: {} }], reviews });
-}
-
-/** `passed` runs approved at their first review and `failed` runs sent back by it, on `model`/`effort`, numbered from `from`. */
-function runs(model: string, effort: string, passed: number, failed: number, from = 0, extra: Partial<RunOf> = {}): OutcomeRecord[] {
-  return Array.from({ length: passed + failed }, (_, at) => runOf({ n: from + at, model, effort, verdicts: at < passed ? APPROVED : SENT_BACK, ...extra }));
 }
 
 test("31 past dependency-update runs in agent-org on sonnet/medium, 94% first pass, suggest sonnet/medium with its rate and n", () => {

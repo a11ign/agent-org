@@ -8,6 +8,9 @@ import { isLive, LIVE, type Phase, type Queue, writerLive, type WriterPhase } fr
 /** A live run, named for a person: a ticket's key (a batch by its tickets' keys), the publish run, or a writer run by its id, with its phase. */
 export type LiveRun = Readonly<{ run: string; phase: Phase | WriterPhase }>;
 
+/** How many runs are live, by {@link liveRunsOf}'s rule. `update` reads it to leave the instance alone while a worker is mid-turn (A11-78). PURE. */
+export const liveRunCount = (queue: Queue): number => liveRunsOf(queue).length;
+
 /**
  * The runs that are live (starting or running), each once: a batch's tickets are one run, the publish run counts while it is under way, and so does each writer run, whatever its mode. `agent-org mcp`'s
  * `restart_board` reads it to refuse a restart under a live run (A11-504). PURE.
@@ -23,6 +26,3 @@ export function liveRunsOf(queue: Queue): LiveRun[] {
   const writers = (queue.writers ?? []).filter(writerLive).map((writer) => ({ run: `writer ${writer.id}`, phase: writer.phase }));
   return [...tickets.values(), ...publish, ...writers];
 }
-
-/** How many runs are live, by {@link liveRunsOf}'s rule. `update` reads it to leave the instance alone while a worker is mid-turn (A11-78). PURE. */
-export const liveRunCount = (queue: Queue): number => liveRunsOf(queue).length;

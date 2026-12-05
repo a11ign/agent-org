@@ -50,63 +50,7 @@ const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z ?/;
 /** ` FAIL  <file>` and then either ` > <test name>` or the end of the line (a file that failed to load has no test name). */
 const FAIL_LINE = /^\s*FAIL\s+(\S+\.[cm]?[jt]sx?)(?::\d+(?::\d+)?)?(?:\s+>\s|\s*$)/;
 
-/**
- * The test FILES that failed, from the lines of the named job inside a `gh run view --log-failed` dump (`job\tstep\tline`): distinct and
- * sorted. `null` when the job has no lines here or none of them is a `FAIL` line -- which is "could not tell" and never "none failed",
- * so a TAP log (`not ok N`) and an empty one are `null` too.
- * @param {string} logFailed
- * @param {string} jobName
- * @returns {string[] | null}
- */
-export function failingFilesFromRstestLog(logFailed: string, jobName: string): string[] | null {
-  const prefix = `${jobName}\t`;
-  const files = new Set<string>();
-  let jobLines = 0;
-  for (const raw of logFailed.split("\n")) {
-    if (!raw.startsWith(prefix)) continue;
-    jobLines += 1;
-    const line = raw.split("\t").slice(2).join("\t").replace(ANSI, "").replace(TIMESTAMP, "");
-    const file = FAIL_LINE.exec(line)?.[1];
-    if (file !== undefined) files.add(file);
-  }
-  return jobLines === 0 || files.size === 0 ? null : [...files].sort();
-}
-
-/**
- * Every `Cross-repo-red:` line of a body, read. `malformed` carries the text after the colon of each line that is not exactly one ticket key.
- * @param {string} body
- * @returns {{ tickets: string[], malformed: string[] }}
- */
-export function declaredTickets(body: string): { tickets: string[]; malformed: string[] } {
-  const tickets: string[] = [];
-  const malformed: string[] = [];
-  for (const match of body.matchAll(new RegExp(`^[ \\t]*${DECLARATION}:[ \\t]*(.*?)[ \\t]*$`, "gim"))) {
-    const text = match[1] ?? "";
-    if (isTicketKey(text)) tickets.push(text);
-    else malformed.push(text);
-  }
-  return { tickets, malformed };
-}
-
 const firstLine = (cause: unknown) => String((cause as Error)?.message ?? cause).split("\n")[0];
-
-/** The code repository a pull request is in, as a trunk source, or `null` for the primary and for a repository the project does not declare (no leg to ask about). */
-function legSourceOf(repo: string, codeRepositories: readonly { key: string; repo: string }[]): TrunkSource | null {
-  const declared = codeRepositories.find((code) => code.repo === repo);
-  if (declared === undefined || declared.key === "") return null;
-  const source = trunkOfCodeRepository(declared.key, declared.repo);
-  return source.crossRepoLeg ? source : null;
-}
-
-/** @returns {{ files: string[] } | { cannotAsk: string }} the failing files of one job of one run, read from the run's failed log */
-function filesOfLeg({ repo, runId, jobName, run }: { repo: string; runId: string; jobName: string; run: Run }): { files: string[] } | { cannotAsk: string } {
-  try {
-    const files = failingFilesFromRstestLog(failedLogOfRun(repo, runId, run), jobName);
-    return files === null ? { cannotAsk: `the failed log of ${repo} run ${runId} names no failing test file for \`${jobName}\`` } : { files };
-  } catch (cause) {
-    return { cannotAsk: `could not read the failed log of ${repo} run ${runId} (${firstLine(cause)})` };
-  }
-}
 
 /**
  * THE VERDICT. Asks nothing for a repository with no leg (the primary, one the project does not declare): `clear`, with ZERO `gh`
@@ -181,6 +125,62 @@ export function crossRepoRedVerdict({ number, repo, prBody, run, codeRepositorie
   if (malformed.length > 0) return refuse(`its \`${DECLARATION}:\` line is malformed (${malformed.map((text) => `\`${text}\``).join(", ")} is not a ticket key such as \`A11-123\`)`);
   if (tickets.length === 0) return refuse(`its body carries no \`${DECLARATION}:\` line`);
   return { kind: "clear" };
+}
+
+/** @returns {{ files: string[] } | { cannotAsk: string }} the failing files of one job of one run, read from the run's failed log */
+function filesOfLeg({ repo, runId, jobName, run }: { repo: string; runId: string; jobName: string; run: Run }): { files: string[] } | { cannotAsk: string } {
+  try {
+    const files = failingFilesFromRstestLog(failedLogOfRun(repo, runId, run), jobName);
+    return files === null ? { cannotAsk: `the failed log of ${repo} run ${runId} names no failing test file for \`${jobName}\`` } : { files };
+  } catch (cause) {
+    return { cannotAsk: `could not read the failed log of ${repo} run ${runId} (${firstLine(cause)})` };
+  }
+}
+
+/**
+ * The test FILES that failed, from the lines of the named job inside a `gh run view --log-failed` dump (`job\tstep\tline`): distinct and
+ * sorted. `null` when the job has no lines here or none of them is a `FAIL` line -- which is "could not tell" and never "none failed",
+ * so a TAP log (`not ok N`) and an empty one are `null` too.
+ * @param {string} logFailed
+ * @param {string} jobName
+ * @returns {string[] | null}
+ */
+export function failingFilesFromRstestLog(logFailed: string, jobName: string): string[] | null {
+  const prefix = `${jobName}\t`;
+  const files = new Set<string>();
+  let jobLines = 0;
+  for (const raw of logFailed.split("\n")) {
+    if (!raw.startsWith(prefix)) continue;
+    jobLines += 1;
+    const line = raw.split("\t").slice(2).join("\t").replace(ANSI, "").replace(TIMESTAMP, "");
+    const file = FAIL_LINE.exec(line)?.[1];
+    if (file !== undefined) files.add(file);
+  }
+  return jobLines === 0 || files.size === 0 ? null : [...files].sort();
+}
+
+/** The code repository a pull request is in, as a trunk source, or `null` for the primary and for a repository the project does not declare (no leg to ask about). */
+function legSourceOf(repo: string, codeRepositories: readonly { key: string; repo: string }[]): TrunkSource | null {
+  const declared = codeRepositories.find((code) => code.repo === repo);
+  if (declared === undefined || declared.key === "") return null;
+  const source = trunkOfCodeRepository(declared.key, declared.repo);
+  return source.crossRepoLeg ? source : null;
+}
+
+/**
+ * Every `Cross-repo-red:` line of a body, read. `malformed` carries the text after the colon of each line that is not exactly one ticket key.
+ * @param {string} body
+ * @returns {{ tickets: string[], malformed: string[] }}
+ */
+export function declaredTickets(body: string): { tickets: string[]; malformed: string[] } {
+  const tickets: string[] = [];
+  const malformed: string[] = [];
+  for (const match of body.matchAll(new RegExp(`^[ \\t]*${DECLARATION}:[ \\t]*(.*?)[ \\t]*$`, "gim"))) {
+    const text = match[1] ?? "";
+    if (isTicketKey(text)) tickets.push(text);
+    else malformed.push(text);
+  }
+  return { tickets, malformed };
 }
 
 /** The line that makes a once-only comment findable again; the files are in it, so a CHANGED set is said afresh. */

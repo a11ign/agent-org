@@ -57,25 +57,21 @@ export function newWatch(ticket: Pick<Watch, "key" | "title" | "url" | "origin">
   return { ...ticket, spec, ...(why === undefined ? {} : { why }), state: "open", reads: 0, reopens: 0 };
 }
 
-/** The watch with its window thrown away: the ticket is at work again, and the watch begins at its next close. */
-function restarted(watch: Watch): Watch {
-  const { closedAt: _closed, began: _began, last: _last, peak: _peak, breach: _breach, closeTakenForFix: _byHand, ...rest } = watch;
-  return { ...rest, state: "open", reads: 0 };
-}
-
-/** The watch with the release noted for its last fix forgotten: a ticket put back to work after it was completed has a new fix to come, and the release noted for the old one says nothing of it. */
-function withoutFixRelease(watch: Watch): Watch {
-  const { releaseAtFix: _fix, ...rest } = watch;
-  return rest;
-}
-
-/** The watch with `reading` counted. */
-function counted(watch: Watch, reading: Reading): Watch {
-  return { ...watch, reads: watch.reads + 1, last: reading, peak: watch.peak === undefined || reading.value > watch.peak.value ? reading : watch.peak };
-}
-
 /** Whether a watch's window has closed at `now`. */
 const windowClosed = (watch: Watch, spec: FigureSpec, now: number): boolean => watch.began !== undefined && now >= watch.began + spec.windowMs;
+
+/**
+ * The watch after one sweep. A tracker that could not say whether the ticket is completed changes nothing. A watch with no spec only follows the ticket's state. A watch the board owes a reopen (`breached`, or reopened with its comment or its place on the queue still to do) is the
+ * board's to finish: the sweep does it and calls {@link reopened} and {@link reopenStepDone}; it is left as it is here. PURE.
+ */
+export function advance(watch: Watch, facts: Facts): Watch {
+  const { completed, now } = facts;
+  if (completed === null || owesReopen(watch)) return watch;
+  if (!completed) return watch.state === "open" ? watch : watch.state === "watching" ? withoutFixRelease(restarted(watch)) : restarted(watch);
+  if (watch.state === "held") return watch;
+  const closed: Watch = watch.state === "open" || watch.state === "reopened" ? { ...restarted(watch), state: "watching", closedAt: now } : watch;
+  return watch.spec === null ? closed : watched(closed, watch.spec, facts);
+}
 
 /** The watch of a ticket that is completed: begun when its fix is installed, read, and breached on the first reading at the threshold or held when the window closes with a reading in it. */
 function watched(watch: Watch, spec: FigureSpec, { now, installed, read }: Facts): Watch {
@@ -89,17 +85,21 @@ function watched(watch: Watch, spec: FigureSpec, { now, installed, read }: Facts
   return windowClosed(counting, spec, now) ? { ...counting, state: "held" } : counting;
 }
 
-/**
- * The watch after one sweep. A tracker that could not say whether the ticket is completed changes nothing. A watch with no spec only follows the ticket's state. A watch the board owes a reopen (`breached`, or reopened with its comment or its place on the queue still to do) is the
- * board's to finish: the sweep does it and calls {@link reopened} and {@link reopenStepDone}; it is left as it is here. PURE.
- */
-export function advance(watch: Watch, facts: Facts): Watch {
-  const { completed, now } = facts;
-  if (completed === null || owesReopen(watch)) return watch;
-  if (!completed) return watch.state === "open" ? watch : watch.state === "watching" ? withoutFixRelease(restarted(watch)) : restarted(watch);
-  if (watch.state === "held") return watch;
-  const closed: Watch = watch.state === "open" || watch.state === "reopened" ? { ...restarted(watch), state: "watching", closedAt: now } : watch;
-  return watch.spec === null ? closed : watched(closed, watch.spec, facts);
+/** The watch with `reading` counted. */
+function counted(watch: Watch, reading: Reading): Watch {
+  return { ...watch, reads: watch.reads + 1, last: reading, peak: watch.peak === undefined || reading.value > watch.peak.value ? reading : watch.peak };
+}
+
+/** The watch with the release noted for its last fix forgotten: a ticket put back to work after it was completed has a new fix to come, and the release noted for the old one says nothing of it. */
+function withoutFixRelease(watch: Watch): Watch {
+  const { releaseAtFix: _fix, ...rest } = watch;
+  return rest;
+}
+
+/** The watch with its window thrown away: the ticket is at work again, and the watch begins at its next close. */
+function restarted(watch: Watch): Watch {
+  const { closedAt: _closed, began: _began, last: _last, peak: _peak, breach: _breach, closeTakenForFix: _byHand, ...rest } = watch;
+  return { ...rest, state: "open", reads: 0 };
 }
 
 /** The watch with the ticket moved out of its completed state at `now`: reopened, with its comment and its place on the queue still to do. PURE. */

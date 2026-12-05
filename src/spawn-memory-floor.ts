@@ -40,55 +40,6 @@ const KB_PER_GB = 1024 * 1024;
 export const SPAWN_MEMORY_FLOOR_KB = 5 * KB_PER_GB;
 
 /**
- * `MemAvailable` in kB from the text of `/proc/meminfo`, or `null` when the line is absent or is not a number. The
- * kernel's own estimate of what can be started without swapping -- NOT `MemFree`, which counts the page cache as used
- * and would hold a spawn on an idle host that has simply been busy reading files (7.4 GB of `buff/cache` on the reading
- * above).
- * @param {string} text @returns {number | null}
- */
-export function parseMemAvailableKb(text: string): number | null {
-  const line = /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(text);
-  return line === null ? null : Number(line[1]);
-}
-
-/** @param {number} kb @returns {string} */
-function inGb(kb: number): string {
-  return kb >= KB_PER_GB ? `${(kb / KB_PER_GB).toFixed(1)} GB` : `${Math.round(kb / KB_PER_MB)} MB`;
-}
-
-/**
- * The refusal for a reading below the floor, or `null` at or above it. PURE: it is given a reading and cannot fetch
- * one, so it cannot answer "I could not look", which is {@link spawnMemoryGate}'s to say aloud.
- *
- * THE SENTENCE NAMES THE READING, THE FLOOR AND WHERE THE READING CAME FROM, and says the floor is chosen, so a person
- * reading the tick log needs nothing else to judge whether the hold was right.
- * @param {{availableKb: number, floorKb: number}} reading @returns {string | null}
- */
-export function holdForMemory({ availableKb, floorKb }: { availableKb: number; floorKb: number; }): string | null {
-  if (availableKb >= floorKb) return null;
-  return `held for memory: the host's MemAvailable is ${inGb(availableKb)} (${availableKb} kB, from ${MEMINFO_PATH}), `
-    + `below the ${inGb(floorKb)} floor (${floorKb} kB, CHOSEN -- not yet measured, #2508); a new instance would add a `
-    + "process to a host the kernel may already be choosing victims on, so the order is offered again next tick";
-}
-
-/**
- * The reading, or WHY there is none -- never a number standing in for an unreadable file. A missing file (a non-Linux
- * host, a stub) and a file with no `MemAvailable` line are different faults and are told apart.
- * @param {{read?: (path: string) => string, path?: string}} [seams]
- * @returns {{availableKb: number} | {unavailable: string}}
- */
-export function readMemAvailable({ read = (p) => readFileSync(p, "utf8"), path = MEMINFO_PATH }: { read?: (path: string) => string; path?: string; } = {}): { availableKb: number; } | { unavailable: string; } {
-  let text;
-  try {
-    text = read(path);
-  } catch (err) {
-    return { unavailable: `${path} could not be read (${String(err instanceof Error ? err.message : err).split("\n")[0]})` };
-  }
-  const availableKb = parseMemAvailableKb(text);
-  return availableKb === null ? { unavailable: `${path} carries no MemAvailable line` } : { availableKb };
-}
-
-/**
  * The gate `wake.ts` asks before it starts a process: the refusal to quote, or `null` to go ahead. Each call READS
  * afresh -- a tick that starts two instances must not spend one reading twice.
  *
@@ -109,4 +60,53 @@ export function spawnMemoryGate({ read, path = process.env[MEMINFO_ENV] || MEMIN
     }
     return holdForMemory({ availableKb: reading.availableKb, floorKb });
   };
+}
+
+/**
+ * The reading, or WHY there is none -- never a number standing in for an unreadable file. A missing file (a non-Linux
+ * host, a stub) and a file with no `MemAvailable` line are different faults and are told apart.
+ * @param {{read?: (path: string) => string, path?: string}} [seams]
+ * @returns {{availableKb: number} | {unavailable: string}}
+ */
+export function readMemAvailable({ read = (p) => readFileSync(p, "utf8"), path = MEMINFO_PATH }: { read?: (path: string) => string; path?: string; } = {}): { availableKb: number; } | { unavailable: string; } {
+  let text;
+  try {
+    text = read(path);
+  } catch (err) {
+    return { unavailable: `${path} could not be read (${String(err instanceof Error ? err.message : err).split("\n")[0]})` };
+  }
+  const availableKb = parseMemAvailableKb(text);
+  return availableKb === null ? { unavailable: `${path} carries no MemAvailable line` } : { availableKb };
+}
+
+/**
+ * `MemAvailable` in kB from the text of `/proc/meminfo`, or `null` when the line is absent or is not a number. The
+ * kernel's own estimate of what can be started without swapping -- NOT `MemFree`, which counts the page cache as used
+ * and would hold a spawn on an idle host that has simply been busy reading files (7.4 GB of `buff/cache` on the reading
+ * above).
+ * @param {string} text @returns {number | null}
+ */
+export function parseMemAvailableKb(text: string): number | null {
+  const line = /^MemAvailable:\s+(\d+)\s+kB\s*$/m.exec(text);
+  return line === null ? null : Number(line[1]);
+}
+
+/**
+ * The refusal for a reading below the floor, or `null` at or above it. PURE: it is given a reading and cannot fetch
+ * one, so it cannot answer "I could not look", which is {@link spawnMemoryGate}'s to say aloud.
+ *
+ * THE SENTENCE NAMES THE READING, THE FLOOR AND WHERE THE READING CAME FROM, and says the floor is chosen, so a person
+ * reading the tick log needs nothing else to judge whether the hold was right.
+ * @param {{availableKb: number, floorKb: number}} reading @returns {string | null}
+ */
+export function holdForMemory({ availableKb, floorKb }: { availableKb: number; floorKb: number; }): string | null {
+  if (availableKb >= floorKb) return null;
+  return `held for memory: the host's MemAvailable is ${inGb(availableKb)} (${availableKb} kB, from ${MEMINFO_PATH}), `
+    + `below the ${inGb(floorKb)} floor (${floorKb} kB, CHOSEN -- not yet measured, #2508); a new instance would add a `
+    + "process to a host the kernel may already be choosing victims on, so the order is offered again next tick";
+}
+
+/** @param {number} kb @returns {string} */
+function inGb(kb: number): string {
+  return kb >= KB_PER_GB ? `${(kb / KB_PER_GB).toFixed(1)} GB` : `${Math.round(kb / KB_PER_MB)} MB`;
 }

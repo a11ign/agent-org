@@ -28,40 +28,10 @@ export type TicketKind = Readonly<{ repo: string | null; labels: readonly string
 /** The repository named on the description's own `**Repository:** <repo>` line, which the board's ticket writers end a description with. */
 const REPOSITORY_LINE = /^\*\*Repository:\*\*\s*`?([\w.-]+)`?\s*$/m;
 
-/** A ticket's kind: the repository its project names, else the one its description's `**Repository:**` line names, as one of `clones`; and its labels' names. PURE. */
-export function kindOf(ticket: Pick<Ticket, "projectSummary" | "description" | "labels">, clones: readonly string[]): TicketKind {
-  const named = REPOSITORY_LINE.exec(ticket.description)?.[1];
-  const repo = repoOfProject(ticket.projectSummary, clones) ?? (named !== undefined && clones.includes(named) ? named : null);
-  return { repo, labels: (ticket.labels ?? []).map(({ name }) => name) };
-}
-
 /** The repository and labels a batch's tickets all share. */
 type SharedKind = Readonly<{ repo: string; labels: readonly string[] }>;
 
-/** The repository and labels every one of `kinds` shares, or null when they are not all in one known repository. PURE. */
-function sharedKind(kinds: readonly TicketKind[]): SharedKind | null {
-  const [first, ...rest] = kinds;
-  if (first?.repo == null || rest.some(({ repo }) => repo !== first.repo)) return null;
-  return { repo: first.repo, labels: first.labels.filter((label) => rest.every(({ labels }) => labels.includes(label))) };
-}
-
 type Group = { model: string; effort: string; label: string; passed: number; n: number };
-
-/** The reviewed runs of `label` in `repo`, by model and effort. PURE. */
-function groupsOf(records: readonly OutcomeRecord[], repo: string, label: string): Group[] {
-  const groups = new Map<string, Group>();
-  for (const record of records) {
-    if (!record.repos.includes(repo) || !record.labels.includes(label)) continue;
-    const passed = firstPassOf(record);
-    if (passed === null) continue;
-    const at = `${record.model}/${record.effort}`;
-    const group = groups.get(at) ?? { model: record.model, effort: record.effort, label, passed: 0, n: 0 };
-    group.n += 1;
-    if (passed) group.passed += 1;
-    groups.set(at, group);
-  }
-  return [...groups.values()];
-}
 
 /** The better of two groups: the higher first-pass rate, then the larger sample. PURE. */
 const better = (a: Group, b: Group): Group => {
@@ -81,6 +51,13 @@ export function suggestionOf(records: readonly OutcomeRecord[], kinds: readonly 
   return shared === null ? null : suggestionFor(records, shared, options);
 }
 
+/** The repository and labels every one of `kinds` shares, or null when they are not all in one known repository. PURE. */
+function sharedKind(kinds: readonly TicketKind[]): SharedKind | null {
+  const [first, ...rest] = kinds;
+  if (first?.repo == null || rest.some(({ repo }) => repo !== first.repo)) return null;
+  return { repo: first.repo, labels: first.labels.filter((label) => rest.every(({ labels }) => labels.includes(label))) };
+}
+
 /** The suggestion for tickets of the `shared` kind, from the outcome log's `records`, or null when no model and effort has `minSample` reviewed runs of a label they share. PURE. */
 function suggestionFor(records: readonly OutcomeRecord[], shared: SharedKind, { minSample }: SuggestOptions): Suggestion | null {
   const runs = latestOutcomes(records);
@@ -94,8 +71,34 @@ function suggestionFor(records: readonly OutcomeRecord[], shared: SharedKind, { 
   };
 }
 
+/** The reviewed runs of `label` in `repo`, by model and effort. PURE. */
+function groupsOf(records: readonly OutcomeRecord[], repo: string, label: string): Group[] {
+  const groups = new Map<string, Group>();
+  for (const record of records) {
+    if (!record.repos.includes(repo) || !record.labels.includes(label)) continue;
+    const passed = firstPassOf(record);
+    if (passed === null) continue;
+    const at = `${record.model}/${record.effort}`;
+    const group = groups.get(at) ?? { model: record.model, effort: record.effort, label, passed: 0, n: 0 };
+    group.n += 1;
+    if (passed) group.passed += 1;
+    groups.set(at, group);
+  }
+  return [...groups.values()];
+}
+
 /** The outcome log as last parsed, and the file's size and change time then. */
 let parsed: Readonly<{ path: string; size: number; mtimeMs: number; records: readonly OutcomeRecord[] }> | null = null;
+
+type SuggestionInput = Readonly<{ stateDir: string; tickets: readonly Ticket[]; clones: readonly string[] } & SuggestOptions>;
+
+/** What `/api/suggestion` answers for `tickets`, read from the outcome log in `stateDir`. Throws, naming the line, when the log cannot be read: an unreadable log is an error, not "no suggestion". */
+export function suggestionView({ stateDir, tickets, clones, minSample }: SuggestionInput): SuggestionView {
+  const shared = sharedKind(tickets.map((ticket) => kindOf(ticket, clones)));
+  // Tickets with no kind in common are not matched to any run, so the log is not read for them.
+  if (shared === null || shared.labels.length === 0) return { suggestion: null };
+  return { suggestion: suggestionFor(outcomesAt(outcomesPath(stateDir)), shared, { minSample }) };
+}
 
 /**
  * The outcome log at `path`, parsed again only when its size or change time moved: the footer asks on each change of the selection, and the request thread answers every other read too.
@@ -110,12 +113,9 @@ function outcomesAt(path: string): readonly OutcomeRecord[] {
   return records;
 }
 
-type SuggestionInput = Readonly<{ stateDir: string; tickets: readonly Ticket[]; clones: readonly string[] } & SuggestOptions>;
-
-/** What `/api/suggestion` answers for `tickets`, read from the outcome log in `stateDir`. Throws, naming the line, when the log cannot be read: an unreadable log is an error, not "no suggestion". */
-export function suggestionView({ stateDir, tickets, clones, minSample }: SuggestionInput): SuggestionView {
-  const shared = sharedKind(tickets.map((ticket) => kindOf(ticket, clones)));
-  // Tickets with no kind in common are not matched to any run, so the log is not read for them.
-  if (shared === null || shared.labels.length === 0) return { suggestion: null };
-  return { suggestion: suggestionFor(outcomesAt(outcomesPath(stateDir)), shared, { minSample }) };
+/** A ticket's kind: the repository its project names, else the one its description's `**Repository:**` line names, as one of `clones`; and its labels' names. PURE. */
+export function kindOf(ticket: Pick<Ticket, "projectSummary" | "description" | "labels">, clones: readonly string[]): TicketKind {
+  const named = REPOSITORY_LINE.exec(ticket.description)?.[1];
+  const repo = repoOfProject(ticket.projectSummary, clones) ?? (named !== undefined && clones.includes(named) ? named : null);
+  return { repo, labels: (ticket.labels ?? []).map(({ name }) => name) };
 }

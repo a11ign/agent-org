@@ -66,7 +66,7 @@ function tick({ rows, prs = [], lastMerge = 600 }: { rows: Row[] | null; prs?: R
   return { clock: orders.filter((order: { subject: string }) => order.subject === SUBJECT), said };
 }
 
-// --- the failing case, and the controls that differ from it by one thing -----------------------------------------------
+// --- the failing case, and the controls that differ from it by one thing
 
 test("POSITIVE CONTROL: three open rows (parked, date-held, backlog), no claim and no PR for 121 minutes, trips and names the oldest row and its state", () => {
   const { clock } = tick({ rows: threeRows(121) });
@@ -113,7 +113,7 @@ test("the clock starts at the NEWEST row opening: rows older than 120 minutes bu
   assert.deepEqual(tick({ rows }).clock, []);
 });
 
-// --- which row, and whose move -----------------------------------------------------------------------------------------
+// --- which row, and whose move
 
 test("the oldest row's state is said: parked, date-held, backlog, blocked by #n, ready-unclaimed, and who owes the next move", () => {
   const cases: [string, Row, RegExp, RegExp][] = [
@@ -155,7 +155,7 @@ test("the order is keyed on the milestone and the named row, so a changed named 
   assert.match(first.discriminator, /101/);
 });
 
-// --- clear, and why ----------------------------------------------------------------------------------------------------
+// --- clear, and why
 
 test("no milestone marked `Primary: yes`: no order, and the reading says why", () => {
   assert.deepEqual(tick({ rows: threeRows(300, ORDINARY) }).clock, []);
@@ -175,7 +175,7 @@ test("`Primary: yes` is a line of its own: a description that merely mentions it
   assert.deepEqual(tick({ rows: threeRows(300, mention) }).clock, []);
 });
 
-// --- unknown is never clear --------------------------------------------------------------------------------------------
+// --- unknown is never clear
 
 test("an unreadable open-row list is an UNKNOWN reading on stderr, never a clear one", () => {
   const { clock, said } = tick({ rows: null });

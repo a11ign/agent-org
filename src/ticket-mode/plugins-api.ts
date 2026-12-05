@@ -95,23 +95,6 @@ const runSecurity: SecretDeps["security"] = (input) => new Promise((done) => {
   child.stdin.end(input);
 });
 
-/** What a secret is stored through: this machine's home, platform, user and `security`, unless the seam names a test's own. */
-function secretDepsOf(hostPath: string, catalog: Catalog, seam: PluginsSeam): SecretDeps {
-  const own = seam.secrets ?? {};
-  return { hostPath, projectPath: seam.projectPath, catalog, outgoing: seam.outgoing, home: own.home ?? homedir(), agentOrgHome: own.agentOrgHome ?? agentOrgHome(),
-    platform: own.platform ?? process.platform, user: own.user ?? process.env.USER, uid: own.uid ?? process.getuid?.() ?? -1, security: own.security ?? runSecurity };
-}
-
-/** Stores the secret; a refusal, whatever said it, leaves with the value scrubbed out. */
-async function storeScrubbed(request: SecretRequest, deps: SecretDeps): Promise<Stored> {
-  try {
-    const stored = await storeSecret(request, deps);
-    return { ...stored, said: withoutValue(request.value)(stored.said) };
-  } catch (error) {
-    throw new SecretRefusal(withoutValue(request.value)(messageOf(error)));
-  }
-}
-
 /**
  * A check row with the value scrubbed out of what it says, since a plugin's check may quote what it read. Its repair is dropped (A11-500): it is something to run in the process that diagnosed, never a field
  * the page is sent.
@@ -133,62 +116,6 @@ type Held = Readonly<{ checked: Checked; at: number; text: string | null; asks: 
 const boardLog = (line: string): void => { process.stderr.write(`ticket:serve: ${line}\n`); };
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
-
-/** The text of the host file, or null when it cannot be read. */
-function readText(path: string): string | null {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
-}
-
-/** Why the reader refuses the host file, or null when it reads: the plugins are then shown as their defaults, and the page says so. */
-function hostNote(text: string | null, catalog: Catalog): string | null {
-  if (text === null) return "the host file cannot be read, so the plugins are shown as their defaults";
-  try {
-    resolveProviders(JSON.parse(text), catalog);
-    return null;
-  } catch (error) {
-    return `the host file is refused, so the plugins are shown as their defaults: ${messageOf(error)}`;
-  }
-}
-
-/** The bases of the files a change may write: the host file, and the project's declaration when this machine has one. */
-async function basesOf(options: Readonly<{ hostPath: string; projectPath?: string }>): Promise<Partial<Record<EditFile, string>>> {
-  const bases: Partial<Record<EditFile, string>> = {};
-  for (const file of ["host.json", "project.json"] as const) {
-    try {
-      bases[file] = await baseOf(options, file);
-    } catch {
-      // A file that cannot be read has no base, and nothing is written to it.
-    }
-  }
-  return bases;
-}
-
-/**
- * What the host file says now of the keys the Claude plugins are checked against. A file that does not parse as a whole (for any key, not only the plugins') falls back to the settings the board
- * started with, so the list shown is then the one the board started with, not the file's.
- */
-function settingsOfText(text: string | null, started: TicketSettings, catalog: Catalog): TicketSettings {
-  try {
-    return text === null ? started : parseTicketSettings(JSON.parse(text), undefined, undefined, catalog);
-  } catch {
-    return started;
-  }
-}
-
-/** The Claude plugins as the page draws them, from what `pluginProblems` found: each one's install, its fix sentence, the contract it declares and its contract rows. */
-export function claudePluginsOf({ states, contracts, rows }: PluginProblems): ClaudePlugins {
-  return {
-    readable: states.readable,
-    plugins: states.plugins.map(({ plugin, installs, loads, why }) => {
-      const declared = contracts.find(({ entry }) => entry === plugin);
-      return { entry: plugin, name: declared?.name ?? pluginName(plugin), loads, why, installs, contract: declared?.contract ?? null, rows: rows.filter((row) => row.plugin === plugin) };
-    }),
-  };
-}
 
 /**
  * The page's plugins: `read` and `act`, and `check` to run the checks now. With `warm` (the board, at its start) the first run of the checks starts when this is made, so the first read
@@ -213,10 +140,31 @@ export function pluginsApi(options: Readonly<{ hostPath: string; settings: Ticke
   const sourcesOf = (text: string | null): HealthSources => ({ catalog, providers: providersOfText(text, catalog), blocks: PROVIDER_BLOCKS, deps, load: (providers, cat, pluginDeps) => load(providers, cat, pluginDeps),
     messaging, version: seam.version ?? toolVersionOf(), limitMs });
 
-  /** What the checks find on the host file's `text`: the board's in child processes, a test's stand-in modules here. */
-  async function checksOn(text: string | null): Promise<Checked> {
+  const stale = (text: string | null): boolean => held === null || held.text !== text || held.asks !== asks || now() - held.at >= FRESH_MS;
+
+  /**
+   * The account of every plugin: loaded from the host file as it is now, with the last checks. Never waits on the checks; starts them again when they are stale, or when `check` asks for
+   * fresh ones.
+   */
+  async function read(options: Readonly<{ check?: boolean }> = {}): Promise<PluginsAnswer> {
+    if (options.check === true) askAgain();
+    const text = readText(hostPath);
+    // The bases are the files as they were when the plugins were read: a file that changes after is then refused by the next action, not passed on stale information.
+    const bases = await basesOf({ hostPath, projectPath: seam.projectPath });
     const sources = sourcesOf(text);
-    return outOfProcess === null ? checkPlugins(sources, await loadPlugins(sources)) : checkEnabled(sources, outOfProcess);
+    const loaded = await loadPlugins(sources);
+    if (stale(text)) void check();
+    const last = held;
+    const health = healthOf(sources, loaded, last?.checked ?? UNCHECKED);
+    const current = settingsOfText(text, settings, catalog);
+    const claude = claudePluginsOf(pluginProblems({ wanted: current.plugins, folder: ticketFolder(current, "<ticket>"), host: hostFactsOf(current) }, seam.claude));
+    return { ...health, claude, attention: attentionOf(health, claude), note: hostNote(text, catalog), bases, checkedAt: last === null ? null : new Date(last.at).toISOString(), checking: running !== null };
+  }
+
+  /** Starts the checks unless they are running: one run at a time, and a caller meanwhile shares it. */
+  function check(scrub?: (text: string) => string): Promise<void> {
+    running ??= runChecks(scrub).finally(() => { running = null; });
+    return running;
   }
 
   /**
@@ -236,37 +184,16 @@ export function pluginsApi(options: Readonly<{ hostPath: string; settings: Ticke
     }
   }
 
-  /** Starts the checks unless they are running: one run at a time, and a caller meanwhile shares it. */
-  function check(scrub?: (text: string) => string): Promise<void> {
-    running ??= runChecks(scrub).finally(() => { running = null; });
-    return running;
+  /** What the checks find on the host file's `text`: the board's in child processes, a test's stand-in modules here. */
+  async function checksOn(text: string | null): Promise<Checked> {
+    const sources = sourcesOf(text);
+    return outOfProcess === null ? checkPlugins(sources, await loadPlugins(sources)) : checkEnabled(sources, outOfProcess);
   }
-
-  const stale = (text: string | null): boolean => held === null || held.text !== text || held.asks !== asks || now() - held.at >= FRESH_MS;
 
   /** Asks for fresh checks: they start now, or, when a run is under way, once it ends, since it started before the ask. */
   function askAgain(): void {
     asks += 1;
     void Promise.resolve(running).then(() => (stale(readText(hostPath)) ? check() : undefined));
-  }
-
-  /**
-   * The account of every plugin: loaded from the host file as it is now, with the last checks. Never waits on the checks; starts them again when they are stale, or when `check` asks for
-   * fresh ones.
-   */
-  async function read(options: Readonly<{ check?: boolean }> = {}): Promise<PluginsAnswer> {
-    if (options.check === true) askAgain();
-    const text = readText(hostPath);
-    // The bases are the files as they were when the plugins were read: a file that changes after is then refused by the next action, not passed on stale information.
-    const bases = await basesOf({ hostPath, projectPath: seam.projectPath });
-    const sources = sourcesOf(text);
-    const loaded = await loadPlugins(sources);
-    if (stale(text)) void check();
-    const last = held;
-    const health = healthOf(sources, loaded, last?.checked ?? UNCHECKED);
-    const current = settingsOfText(text, settings, catalog);
-    const claude = claudePluginsOf(pluginProblems({ wanted: current.plugins, folder: ticketFolder(current, "<ticket>"), host: hostFactsOf(current) }, seam.claude));
-    return { ...health, claude, attention: attentionOf(health, claude), note: hostNote(text, catalog), bases, checkedAt: last === null ? null : new Date(last.at).toISOString(), checking: running !== null };
   }
 
   /** Does what the body asks, and answers what it did. A refusal is thrown with the CLI's sentence, and nothing is written. The checks are run again after it. */
@@ -294,6 +221,79 @@ export function pluginsApi(options: Readonly<{ hostPath: string; settings: Ticke
 
   if (options.warm === true) void check();
   return { read, act, check, secret };
+}
+
+/** The Claude plugins as the page draws them, from what `pluginProblems` found: each one's install, its fix sentence, the contract it declares and its contract rows. */
+export function claudePluginsOf({ states, contracts, rows }: PluginProblems): ClaudePlugins {
+  return {
+    readable: states.readable,
+    plugins: states.plugins.map(({ plugin, installs, loads, why }) => {
+      const declared = contracts.find(({ entry }) => entry === plugin);
+      return { entry: plugin, name: declared?.name ?? pluginName(plugin), loads, why, installs, contract: declared?.contract ?? null, rows: rows.filter((row) => row.plugin === plugin) };
+    }),
+  };
+}
+
+/**
+ * What the host file says now of the keys the Claude plugins are checked against. A file that does not parse as a whole (for any key, not only the plugins') falls back to the settings the board
+ * started with, so the list shown is then the one the board started with, not the file's.
+ */
+function settingsOfText(text: string | null, started: TicketSettings, catalog: Catalog): TicketSettings {
+  try {
+    return text === null ? started : parseTicketSettings(JSON.parse(text), undefined, undefined, catalog);
+  } catch {
+    return started;
+  }
+}
+
+/** The bases of the files a change may write: the host file, and the project's declaration when this machine has one. */
+async function basesOf(options: Readonly<{ hostPath: string; projectPath?: string }>): Promise<Partial<Record<EditFile, string>>> {
+  const bases: Partial<Record<EditFile, string>> = {};
+  for (const file of ["host.json", "project.json"] as const) {
+    try {
+      bases[file] = await baseOf(options, file);
+    } catch {
+      // A file that cannot be read has no base, and nothing is written to it.
+    }
+  }
+  return bases;
+}
+
+/** Why the reader refuses the host file, or null when it reads: the plugins are then shown as their defaults, and the page says so. */
+function hostNote(text: string | null, catalog: Catalog): string | null {
+  if (text === null) return "the host file cannot be read, so the plugins are shown as their defaults";
+  try {
+    resolveProviders(JSON.parse(text), catalog);
+    return null;
+  } catch (error) {
+    return `the host file is refused, so the plugins are shown as their defaults: ${messageOf(error)}`;
+  }
+}
+
+/** The text of the host file, or null when it cannot be read. */
+function readText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/** Stores the secret; a refusal, whatever said it, leaves with the value scrubbed out. */
+async function storeScrubbed(request: SecretRequest, deps: SecretDeps): Promise<Stored> {
+  try {
+    const stored = await storeSecret(request, deps);
+    return { ...stored, said: withoutValue(request.value)(stored.said) };
+  } catch (error) {
+    throw new SecretRefusal(withoutValue(request.value)(messageOf(error)));
+  }
+}
+
+/** What a secret is stored through: this machine's home, platform, user and `security`, unless the seam names a test's own. */
+function secretDepsOf(hostPath: string, catalog: Catalog, seam: PluginsSeam): SecretDeps {
+  const own = seam.secrets ?? {};
+  return { hostPath, projectPath: seam.projectPath, catalog, outgoing: seam.outgoing, home: own.home ?? homedir(), agentOrgHome: own.agentOrgHome ?? agentOrgHome(),
+    platform: own.platform ?? process.platform, user: own.user ?? process.env.USER, uid: own.uid ?? process.getuid?.() ?? -1, security: own.security ?? runSecurity };
 }
 
 export type PluginsApi = ReturnType<typeof pluginsApi>;

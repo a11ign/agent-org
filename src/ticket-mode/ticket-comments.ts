@@ -55,32 +55,6 @@ export async function readTicketComments(source: Pick<TicketSource, "readComment
 /** A comment's time, for ordering: one the tracker gave in no form `Date.parse` reads sorts first, so the order stays consistent. PURE. */
 const timeOf = ({ createdAt }: TicketComment): number => Date.parse(createdAt) || 0;
 
-/** The people's comments, oldest first, the newest {@link MAX_COMMENTS} of them within {@link MAX_COMMENTS_CHARS}, and the ones left out. PURE. */
-function bounded(comments: readonly TicketComment[]): { shown: TicketComment[]; dropped: TicketComment[] } {
-  const people = comments.filter(({ body }) => !isBoardComment(body)).sort((a, b) => timeOf(a) - timeOf(b));
-  const shown: TicketComment[] = [];
-  let chars = 0;
-  for (const comment of [...people].reverse()) {
-    const size = Math.min(comment.body.length, MAX_COMMENT_CHARS);
-    if (shown.length > 0 && (shown.length === MAX_COMMENTS || chars + size > MAX_COMMENTS_CHARS)) break;
-    shown.unshift(comment);
-    chars += size;
-  }
-  return { shown, dropped: people.slice(0, people.length - shown.length) };
-}
-
-/** One comment as the brief shows it: its author and date in bold, then its body quoted, cut at {@link MAX_COMMENT_CHARS} with the cut said. PURE. */
-function commentText({ author, createdAt, body }: TicketComment, url: string): string {
-  const cut = body.length > MAX_COMMENT_CHARS ? `\n\n(cut: ${body.length - MAX_COMMENT_CHARS} more characters; read the whole comment at ${url})` : "";
-  return `**${author}, ${createdAt}:**\n\n${quoted(body.slice(0, MAX_COMMENT_CHARS))}${cut}`;
-}
-
-/** What the plan or the pull request body must say of the comments. PURE. */
-function accountRule(audience: CommentsAudience): string {
-  const where = audience === "plan" ? "Your plan carries a `## Comments acted on` section" : "Your pull request body carries a `Comments acted on` section";
-  return `${where}: each comment you acted on, by its author and date, and what it changed; each one you set aside, and why. When no comment bears on the work, the section says so.`;
-}
-
 /** What the brief's reader is told to read the comments before doing. PURE. */
 const firstStep = (audience: CommentsAudience): string => (audience === "plan" ? "plan" : "change anything");
 
@@ -106,4 +80,30 @@ Read every comment before you ${firstStep(audience)}. They are oldest first. A l
 
 ${shown.map((comment) => commentText(comment, url)).join("\n\n")}
 `;
+}
+
+/** What the plan or the pull request body must say of the comments. PURE. */
+function accountRule(audience: CommentsAudience): string {
+  const where = audience === "plan" ? "Your plan carries a `## Comments acted on` section" : "Your pull request body carries a `Comments acted on` section";
+  return `${where}: each comment you acted on, by its author and date, and what it changed; each one you set aside, and why. When no comment bears on the work, the section says so.`;
+}
+
+/** One comment as the brief shows it: its author and date in bold, then its body quoted, cut at {@link MAX_COMMENT_CHARS} with the cut said. PURE. */
+function commentText({ author, createdAt, body }: TicketComment, url: string): string {
+  const cut = body.length > MAX_COMMENT_CHARS ? `\n\n(cut: ${body.length - MAX_COMMENT_CHARS} more characters; read the whole comment at ${url})` : "";
+  return `**${author}, ${createdAt}:**\n\n${quoted(body.slice(0, MAX_COMMENT_CHARS))}${cut}`;
+}
+
+/** The people's comments, oldest first, the newest {@link MAX_COMMENTS} of them within {@link MAX_COMMENTS_CHARS}, and the ones left out. PURE. */
+function bounded(comments: readonly TicketComment[]): { shown: TicketComment[]; dropped: TicketComment[] } {
+  const people = comments.filter(({ body }) => !isBoardComment(body)).sort((a, b) => timeOf(a) - timeOf(b));
+  const shown: TicketComment[] = [];
+  let chars = 0;
+  for (const comment of [...people].reverse()) {
+    const size = Math.min(comment.body.length, MAX_COMMENT_CHARS);
+    if (shown.length > 0 && (shown.length === MAX_COMMENTS || chars + size > MAX_COMMENTS_CHARS)) break;
+    shown.unshift(comment);
+    chars += size;
+  }
+  return { shown, dropped: people.slice(0, people.length - shown.length) };
 }

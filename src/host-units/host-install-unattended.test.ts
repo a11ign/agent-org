@@ -113,7 +113,7 @@ test("A11-354: a person's `host:install` keeps a replaced unit beside the new co
   assert.equal(f.installedNames().filter((name) => name.startsWith(`${SERVICE}.bak-`)).length, 1);
 });
 
-// --- the identity files: the launcher and the workers README ------------------------------------------------------------------------------
+// --- the identity files: the launcher and the workers README
 
 /** A host with a scratch home and a bin directory holding the launcher a person edited by hand, and a workers directory holding the README they edited. */
 function identityFixture() {
@@ -161,7 +161,7 @@ test("A11-354: a copy of the same text is not kept twice, and a file that is alr
   assert.ok(f.install().includes(f.launcher), "NEGATIVE CONTROL: a person's install without `onlyChanged` still rewrites a current file");
 });
 
-// --- host-install-pending ---------------------------------------------------------------------------------------------------------------------
+// --- host-install-pending
 
 /** A host whose `tool` is a checkout that is not there, with or without the installed tool's `current` link under its home. */
 function pendingFixture(installedTool: boolean) {
@@ -183,7 +183,7 @@ test("A11-354: a host that runs the installed tool never asks the stale tool che
   assert.ok(pendingFixture(false).asked.length > 0, "NEGATIVE CONTROL: a host that runs the checkout still asks it, so the silence above is the installed tool's doing");
 });
 
-// --- the steps are independent -----------------------------------------------------------------------------------------------------------------
+// --- the steps are independent
 
 test("A11-354: a step that fails is said and does not keep the next from running", () => {
   const ran: string[] = [];
@@ -197,7 +197,7 @@ test("A11-354: a step that fails is said and does not keep the next from running
   assert.deepEqual(said, failed, "and the failure is said");
 });
 
-// --- the update runs it, from the release that is current --------------------------------------------------------------------------------------
+// --- the update runs it, from the release that is current
 
 /** A release's `host/` directory: the tmp-prune pair, the service with `description` as its Description. */
 function shipsUnits(description: string): Record<string, string> {
@@ -273,7 +273,7 @@ test("A11-354: what the install said is the update's log, and a failure is an er
   assert.equal(currentVersionName(f.tool), "v0.1.0", "the tool moved");
 });
 
-// --- what a review of the first version found -------------------------------------------------------------------------------------------------
+// --- what a review of the first version found
 
 test("A11-354: a manager that fails after the files were written puts them back, so the next pass writes them again and tries again", () => {
   const f = hostFixture();

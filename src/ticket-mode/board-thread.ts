@@ -34,48 +34,6 @@ export type RequestThread = Readonly<{
     & ((event: "error", listener: (error: Error) => void) => unknown);
 }>;
 
-/** The snapshot of `board` as it is now, with the terminal address last worked out and the board thread's health. */
-export function snapshotOf(board: Pick<ThreadBoard, "store" | "pool" | "update">, terminal: string | null, health: HealthView, at: number, figures: HealthFigures | null = null): BoardSnapshot {
-  const { pool } = board;
-  return { queue: board.store.get(), held: pool.held?.() ?? null, pullReviews: pool.pullReviews?.() ?? {}, claimWarning: pool.claimWarning?.() ?? null, hostAlerts: pool.hostAlerts?.() ?? [], reviewerState: pool.reviewerState?.() ?? null,
-    terminal, update: board.update(), loop: health.loop.board, blocking: health.blocking, githubCalls: health.githubCalls, figures, at };
-}
-
-/** The rolling health figures of `board` as they are at `at`, or null when its pool keeps none (A11-363). */
-export function figuresOf(board: Pick<ThreadBoard, "pool">, health: HealthView, at: number, startedAt: number): HealthFigures | null {
-  return board.pool.figures === undefined ? null : healthFigures(health.measured, board.pool.figures(), startedAt, at);
-}
-
-/**
- * The answer to a forwarded request: the board routes on the page's copies of the tickets it names and on no others, the board's own routes answer it, and what they left for
- * those tickets goes back. The board keeps no copy between calls, so an old one never stands in for the page's or the tracker's. A route that throws is a 400 with its sentence,
- * as a request on the board's own socket was.
- */
-export async function answerCall(board: Pick<ThreadBoard, "api" | "known">, call: CallMessage): Promise<Extract<ToRequests, { kind: "answer" }>> {
-  board.known.tickets.clear();
-  board.known.claims.clear();
-  applyCopies(board.known, call.known);
-  const keys = call.known.tickets.map(([key]) => key);
-  let answer: [number, unknown];
-  try {
-    answer = await board.api(call.method, call.path, call.body, new URLSearchParams(call.query));
-  } catch (err) {
-    answer = [400, { error: String((err as Error)?.message ?? err) }];
-  }
-  return { kind: "answer", id: call.id, status: answer[0], value: answer[1], known: copiesOf(board.known, keys) };
-}
-
-/** Whether a death at `now` may still be followed by a start: RESTARTS deaths within RESTART_WINDOW_MS are, one more is not. */
-export function restartBudget(now: () => number = Date.now): () => boolean {
-  const deaths: number[] = [];
-  return () => {
-    const at = now();
-    deaths.push(at);
-    while (deaths.length > 0 && deaths[0] <= at - RESTART_WINDOW_MS) deaths.shift();
-    return deaths.length <= RESTARTS;
-  };
-}
-
 export type BoardThreadDeps = Readonly<{
   board: ThreadBoard;
   /** The board thread's health: its loop and the spawns that held it. */
@@ -174,4 +132,46 @@ export function startBoardThread(deps: BoardThreadDeps): Readonly<{ queueChanged
   refreshTerminal();
   every(postSnapshot, SNAPSHOT_MS);
   return { queueChanged: postSnapshot, stop };
+}
+
+/** Whether a death at `now` may still be followed by a start: RESTARTS deaths within RESTART_WINDOW_MS are, one more is not. */
+export function restartBudget(now: () => number = Date.now): () => boolean {
+  const deaths: number[] = [];
+  return () => {
+    const at = now();
+    deaths.push(at);
+    while (deaths.length > 0 && deaths[0] <= at - RESTART_WINDOW_MS) deaths.shift();
+    return deaths.length <= RESTARTS;
+  };
+}
+
+/**
+ * The answer to a forwarded request: the board routes on the page's copies of the tickets it names and on no others, the board's own routes answer it, and what they left for
+ * those tickets goes back. The board keeps no copy between calls, so an old one never stands in for the page's or the tracker's. A route that throws is a 400 with its sentence,
+ * as a request on the board's own socket was.
+ */
+export async function answerCall(board: Pick<ThreadBoard, "api" | "known">, call: CallMessage): Promise<Extract<ToRequests, { kind: "answer" }>> {
+  board.known.tickets.clear();
+  board.known.claims.clear();
+  applyCopies(board.known, call.known);
+  const keys = call.known.tickets.map(([key]) => key);
+  let answer: [number, unknown];
+  try {
+    answer = await board.api(call.method, call.path, call.body, new URLSearchParams(call.query));
+  } catch (err) {
+    answer = [400, { error: String((err as Error)?.message ?? err) }];
+  }
+  return { kind: "answer", id: call.id, status: answer[0], value: answer[1], known: copiesOf(board.known, keys) };
+}
+
+/** The rolling health figures of `board` as they are at `at`, or null when its pool keeps none (A11-363). */
+export function figuresOf(board: Pick<ThreadBoard, "pool">, health: HealthView, at: number, startedAt: number): HealthFigures | null {
+  return board.pool.figures === undefined ? null : healthFigures(health.measured, board.pool.figures(), startedAt, at);
+}
+
+/** The snapshot of `board` as it is now, with the terminal address last worked out and the board thread's health. */
+export function snapshotOf(board: Pick<ThreadBoard, "store" | "pool" | "update">, terminal: string | null, health: HealthView, at: number, figures: HealthFigures | null = null): BoardSnapshot {
+  const { pool } = board;
+  return { queue: board.store.get(), held: pool.held?.() ?? null, pullReviews: pool.pullReviews?.() ?? {}, claimWarning: pool.claimWarning?.() ?? null, hostAlerts: pool.hostAlerts?.() ?? [], reviewerState: pool.reviewerState?.() ?? null,
+    terminal, update: board.update(), loop: health.loop.board, blocking: health.blocking, githubCalls: health.githubCalls, figures, at };
 }

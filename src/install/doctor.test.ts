@@ -66,24 +66,6 @@ const ghFake = (listing = GH_LISTING, stacks: (repo: string) => Answer = () => (
     return stacks(args[1].split("/").slice(1, 3).join("/"));
   };
 
-/**
- * The programs the Linear plugin's checks run, as the doctor tests see them (A11-159): `security` prints `key` (or fails, for null), and `claude mcp list` prints `mcp` (or cannot run,
- * for null). Any other program cannot start.
- */
-function execOf({ key = KEY, mcp = MCP_LIST, gh = ghFake(), origin = null, codex = "/home/me/.local/bin/codex", codexStatus = 0 }: { key?: string | null; mcp?: string | null; gh?: (args: readonly string[]) => Answer; origin?: string | null;
-  /** Where `which codex` finds Codex, or null for none; and the exit status of `codex login status`, or null for a Codex that cannot run it (A11-161: the atomic reviewer's checks run both). */
-  codex?: string | null; codexStatus?: number | null } = {}): DoctorDeps["exec"] {
-  return (file, args) => {
-    if (file === "gh") return gh(args);
-    if (file === "which" && args[0] === "codex") return codex === null ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${codex}\n`, stderr: "" };
-    if (file === "codex" && args.join(" ") === "login status") return { status: codexStatus, stdout: "", stderr: "" };
-    if (file === "git" && args.includes("get-url")) return origin === null ? { status: 1, stdout: "", stderr: "no origin" } : { status: 0, stdout: `${origin}\n`, stderr: "" };
-    if (file === "security" && args[0] === "find-generic-password") return key === null ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
-    if (file === "claude" && args.join(" ") === "mcp list") return mcp === null ? { status: null, stdout: "", stderr: "claude: command not found" } : { status: 0, stdout: mcp, stderr: "" };
-    return { status: null, stdout: "", stderr: `${file} cannot start` };
-  };
-}
-
 /** The reviewer's helpers as a doctor test sees them: the gate loads (or refuses with `refusal`), and no module is read. */
 const gateLoads = (refusal: string | null = null): ReviewerHelpers => ({ ...gateHelpers(), loadGate: async () => undefined, gateRefusal: () => refusal });
 
@@ -101,35 +83,6 @@ const linearLabels = (labels: readonly string[] = ["Ticket mode"]): typeof fetch
   const data = query.includes("issueLabels") ? { issueLabels: { nodes: labels.map((name) => ({ name, isGroup: false })) } } : { teams: { nodes: [{ id: "t1", key: "FAKE" }] } };
   return new Response(JSON.stringify({ data }), { status: 200 });
 };
-
-function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
-  return withoutCallsCount({
-    env: { AGENT_ORG_HOST: "/home/me/.agent-org/host.json", HOME: "/home/me", CODEX_HOME }, home: "/home/me",
-    nodeVersion: () => "v24.7.0", which: (name) => `/home/me/.local/bin/${name}`,
-    readFile: () => HOST, exec: execOf(), mode: () => 0o600, serviceState: () => "running", answers: async (port) => port === 4800 || port === 4801,
-    pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
-    healthy: async (port) => port === 7318, unitProblem: () => null,
-    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null), fetch: linearLabels(),
-    hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
-    platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
-    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
-    uiBuild: () => ({ found: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", declared: true, looked: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", version: "v0.280.0" }),
-    runs: () => [], longWaits: () => [], boardFigures: async () => null, reliabilityWatches: () => null, watchdog: () => null, instanceVersion: () => "v0.280.0", pluginCopies: () => [], releaseTags: () => [],
-    plugins: () => ({ states: { readable: true, plugins: [] }, unreachable: [], rows: [], contracts: [] }), reviewing: gateLoads(),
-    declaredRepositories: async () => [], reviewerRefusals: () => [], flakes: () => ({ limit: 3, days: 7, tests: [] }), chromium: () => BROWSERS_READY, agentOrgPlugins: fakeAgentOrgPlugins(), now: () => NOW,
-    shellCommand: () => ({ kind: "file", said: SHIM, launcher: SHIM, copyRoot: "/home/me/.agent-org/tool/current", defined: { file: SHIM, line: null }, comparison: { kind: "installed" }, noInstall: false }),
-    ...over,
-  });
-}
-
-/**
- * The Linear plugin's calls count (A11-359) is absent on these installs, as on a board that has not called Linear yet: a fake `readFile` that answers every path
- * with one text would hand the doctor a host file as the count, which it rightly fails as unknown.
- */
-function withoutCallsCount(made: DoctorDeps): DoctorDeps {
-  const read = made.readFile;
-  return { ...made, readFile: (path) => { if (path.endsWith("/linear-calls.json")) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" }); return read(path); } };
-}
 
 const byName = (checks: Awaited<ReturnType<typeof diagnose>>) => Object.fromEntries(checks.map((check) => [check.name, check]));
 
@@ -429,6 +382,53 @@ const status = (over: Partial<UpdateStatus> = {}): UpdateStatus => ({
 });
 const present = (over: Partial<UpdateStatus> = {}): StatusFile => ({ kind: "status", status: status(over) });
 const lagOf = async (over: Partial<DoctorDeps>) => byName(await diagnose(deps({ releaseTags: () => RELEASES, ...over })))["update lag"];
+
+function deps(over: Partial<DoctorDeps> = {}): DoctorDeps {
+  return withoutCallsCount({
+    env: { AGENT_ORG_HOST: "/home/me/.agent-org/host.json", HOME: "/home/me", CODEX_HOME }, home: "/home/me",
+    nodeVersion: () => "v24.7.0", which: (name) => `/home/me/.local/bin/${name}`,
+    readFile: () => HOST, exec: execOf(), mode: () => 0o600, serviceState: () => "running", answers: async (port) => port === 4800 || port === 4801,
+    pnpmVersion: () => ({ version: "10.34.5", via: "npm exec" as const }),
+    healthy: async (port) => port === 7318, unitProblem: () => null,
+    probe: async ({ port }) => (port === 4800 || port === 4801 ? 200 : null), fetch: linearLabels(),
+    hostPlace: async () => ({ kind: "unreadable", reason: "this test reads no host place" }),
+    platform: "linux", arch: "x64", herdrPlace: () => UNIT_PLACE, updateStatus: () => ({ kind: "absent" }), drain: () => ({ kind: "none" }),
+    herdrIntegrations: integrationsSaying(INTEGRATIONS), herdrVersion: () => "herdr 0.9.3", herdrPlugins: () => null, herdrStatus: () => ({ kind: "absent" }),
+    uiBuild: () => ({ found: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", declared: true, looked: "/home/me/.agent-org/tool/versions/v0.280.0/ui-build", version: "v0.280.0" }),
+    runs: () => [], longWaits: () => [], boardFigures: async () => null, reliabilityWatches: () => null, watchdog: () => null, instanceVersion: () => "v0.280.0", pluginCopies: () => [], releaseTags: () => [],
+    plugins: () => ({ states: { readable: true, plugins: [] }, unreachable: [], rows: [], contracts: [] }), reviewing: gateLoads(),
+    declaredRepositories: async () => [], reviewerRefusals: () => [], flakes: () => ({ limit: 3, days: 7, tests: [] }), chromium: () => BROWSERS_READY, agentOrgPlugins: fakeAgentOrgPlugins(), now: () => NOW,
+    shellCommand: () => ({ kind: "file", said: SHIM, launcher: SHIM, copyRoot: "/home/me/.agent-org/tool/current", defined: { file: SHIM, line: null }, comparison: { kind: "installed" }, noInstall: false }),
+    ...over,
+  });
+}
+
+/**
+ * The Linear plugin's calls count (A11-359) is absent on these installs, as on a board that has not called Linear yet: a fake `readFile` that answers every path
+ * with one text would hand the doctor a host file as the count, which it rightly fails as unknown.
+ */
+function withoutCallsCount(made: DoctorDeps): DoctorDeps {
+  const read = made.readFile;
+  return { ...made, readFile: (path) => { if (path.endsWith("/linear-calls.json")) throw Object.assign(new Error(`ENOENT: ${path}`), { code: "ENOENT" }); return read(path); } };
+}
+
+/**
+ * The programs the Linear plugin's checks run, as the doctor tests see them (A11-159): `security` prints `key` (or fails, for null), and `claude mcp list` prints `mcp` (or cannot run,
+ * for null). Any other program cannot start.
+ */
+function execOf({ key = KEY, mcp = MCP_LIST, gh = ghFake(), origin = null, codex = "/home/me/.local/bin/codex", codexStatus = 0 }: { key?: string | null; mcp?: string | null; gh?: (args: readonly string[]) => Answer; origin?: string | null;
+  /** Where `which codex` finds Codex, or null for none; and the exit status of `codex login status`, or null for a Codex that cannot run it (A11-161: the atomic reviewer's checks run both). */
+  codex?: string | null; codexStatus?: number | null } = {}): DoctorDeps["exec"] {
+  return (file, args) => {
+    if (file === "gh") return gh(args);
+    if (file === "which" && args[0] === "codex") return codex === null ? { status: 1, stdout: "", stderr: "" } : { status: 0, stdout: `${codex}\n`, stderr: "" };
+    if (file === "codex" && args.join(" ") === "login status") return { status: codexStatus, stdout: "", stderr: "" };
+    if (file === "git" && args.includes("get-url")) return origin === null ? { status: 1, stdout: "", stderr: "no origin" } : { status: 0, stdout: `${origin}\n`, stderr: "" };
+    if (file === "security" && args[0] === "find-generic-password") return key === null ? { status: 44, stdout: "", stderr: "could not be found" } : { status: 0, stdout: `${key}\n`, stderr: "" };
+    if (file === "claude" && args.join(" ") === "mcp list") return mcp === null ? { status: null, stdout: "", stderr: "claude: command not found" } : { status: 0, stdout: mcp, stderr: "" };
+    return { status: null, stdout: "", stderr: `${file} cannot start` };
+  };
+}
 
 test("A11-90: doctor fails an update status file it cannot read or parse, rather than passing it as no status", async () => {
   const unreadable = await lagOf({ updateStatus: () => ({ kind: "unreadable", why: "EACCES: permission denied" }) });
@@ -1653,6 +1653,13 @@ test("A11-363: doctor warns that the watchdog's record cannot be read, rather th
 // A11-500: each fixable row carries the repair that runs its fix, through the injected seams, and `repairAll` runs it. A row whose fix is a person's names its escalation item.
 const DONE = { status: 0, stdout: "", stderr: "" };
 
+/** What `doctor --fix` runs on a machine read as `over`, and the lines it says. */
+async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false, context = "doctor" }: { host?: string; runsLive?: boolean; context?: RepairContext } = {}): Promise<{ calls: string[]; lines: string[] }> {
+  const { calls, seams } = recordingSeams(host);
+  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context, dryRun: false, runsLive: () => runsLive });
+  return { calls, lines };
+}
+
 /** Seams that record what each repair would run, as one line each, and answer that it worked. */
 function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
   const calls: string[] = [];
@@ -1668,13 +1675,6 @@ function recordingSeams(host = HOST): { calls: string[]; seams: RepairSeams } {
       cloneRepository: async (repo) => { calls.push(`clone ${repo}`); return repo.split("/")[1]; },
     },
   };
-}
-
-/** What `doctor --fix` runs on a machine read as `over`, and the lines it says. */
-async function repairedOn(over: Partial<DoctorDeps>, { host = HOST, runsLive = false, context = "doctor" }: { host?: string; runsLive?: boolean; context?: RepairContext } = {}): Promise<{ calls: string[]; lines: string[] }> {
-  const { calls, seams } = recordingSeams(host);
-  const lines = await repairAll(await diagnose(deps({ ...over, repairs: seams })), { context, dryRun: false, runsLive: () => runsLive });
-  return { calls, lines };
 }
 
 test("A11-500: a healthy machine has nothing to repair", async () => {

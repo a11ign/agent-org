@@ -30,6 +30,42 @@ const NOW = Date.parse("2026-10-02T09:00:00Z");
 const scratch = mkdtempSync(join(tmpdir(), "messaging-watch-provider-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+/** A GitHub reader with one row labelled for the chairman, which the watch no longer turns into a request (A11-502): the summary is what these runs send. */
+const github = /** @type {any} */ ({
+  issuesLabelled: async (/** @type {{ label: string }} */ query: { label: string; }) => (query.label === "needs:chairman"
+    ? [{ number: 2885, title: "Row 2885 needs a decision", url: `https://github.com/${REPO}/issues/2885`, comments: [] }] : []),
+  issueComments: async () => [],
+  mergedPullsSince: async () => [],
+  redPulls: async () => [],
+});
+
+/** Runs `main` over a host built with `options`, with a fresh fake Telegram: the Telegram, and what the run returned. */
+async function runHost(options: Parameters<typeof host>[0]) {
+  const world = host(options);
+  const telegram = fakeTelegram();
+  const result = await run(world, telegram.fetchImpl);
+  return { telegram, result };
+}
+
+/** @param {{ root: string, home: string }} world @param {typeof fetch} fetchImpl */
+async function run({ root, home }: { root: string; home: string; }, fetchImpl: typeof fetch) {
+  const sink = { out: /** @type {string[]} */ ([]), err: /** @type {string[]} */ ([]) };
+  const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github, fetch: fetchImpl, now: () => NOW, out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
+  return { code, ...sink, lines: [...sink.out, ...sink.err].join("\n") };
+}
+
+/** A Telegram that answers every `sendMessage`. `requests` is the URLs it received and `bodies` the payloads. */
+function fakeTelegram() {
+  const requests: string[] = /** @type {string[]} */ ([]);
+  const bodies: any[] = /** @type {Record<string, any>[]} */ ([]);
+  const fetchImpl = /** @type {typeof fetch} */ (/** @type {unknown} */ (async (/** @type {string} */ url: string, /** @type {{ body?: string }} */ init: { body?: string; }) => {
+    requests.push(url);
+    bodies.push(JSON.parse(init?.body ?? "{}"));
+    return { ok: true, status: 200, headers: new Headers(), json: async () => ({ ok: true, result: { message_id: requests.length } }), text: async () => "" };
+  }));
+  return { requests, bodies, fetchImpl };
+}
+
 /**
  * A checkout whose `messaging` key is on, and a home holding the two files that key names.
  * @param {{ tokenMode?: number, paired?: boolean, summary?: { at?: string, timezone?: string }, announcements?: { content?: string, mode?: number, written?: boolean } }} [options]
@@ -61,42 +97,6 @@ function host({ tokenMode = OWNER_ONLY, paired = true, summary = undefined, anno
     chmodSync(join(secrets, "telegram-announcements"), announcements.mode ?? OWNER_ONLY);
   }
   return { root, home };
-}
-
-/** A GitHub reader with one row labelled for the chairman, which the watch no longer turns into a request (A11-502): the summary is what these runs send. */
-const github = /** @type {any} */ ({
-  issuesLabelled: async (/** @type {{ label: string }} */ query: { label: string; }) => (query.label === "needs:chairman"
-    ? [{ number: 2885, title: "Row 2885 needs a decision", url: `https://github.com/${REPO}/issues/2885`, comments: [] }] : []),
-  issueComments: async () => [],
-  mergedPullsSince: async () => [],
-  redPulls: async () => [],
-});
-
-/** A Telegram that answers every `sendMessage`. `requests` is the URLs it received and `bodies` the payloads. */
-function fakeTelegram() {
-  const requests: string[] = /** @type {string[]} */ ([]);
-  const bodies: any[] = /** @type {Record<string, any>[]} */ ([]);
-  const fetchImpl = /** @type {typeof fetch} */ (/** @type {unknown} */ (async (/** @type {string} */ url: string, /** @type {{ body?: string }} */ init: { body?: string; }) => {
-    requests.push(url);
-    bodies.push(JSON.parse(init?.body ?? "{}"));
-    return { ok: true, status: 200, headers: new Headers(), json: async () => ({ ok: true, result: { message_id: requests.length } }), text: async () => "" };
-  }));
-  return { requests, bodies, fetchImpl };
-}
-
-/** @param {{ root: string, home: string }} world @param {typeof fetch} fetchImpl */
-async function run({ root, home }: { root: string; home: string; }, fetchImpl: typeof fetch) {
-  const sink = { out: /** @type {string[]} */ ([]), err: /** @type {string[]} */ ([]) };
-  const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github, fetch: fetchImpl, now: () => NOW, out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
-  return { code, ...sink, lines: [...sink.out, ...sink.err].join("\n") };
-}
-
-/** Runs `main` over a host built with `options`, with a fresh fake Telegram: the Telegram, and what the run returned. */
-async function runHost(options: Parameters<typeof host>[0]) {
-  const world = host(options);
-  const telegram = fakeTelegram();
-  const result = await run(world, telegram.fetchImpl);
-  return { telegram, result };
 }
 
 describe("main with the registry it SHIPS (no `providers` argument)", () => {

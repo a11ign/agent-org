@@ -105,7 +105,7 @@ export function openPullsOfBranch({ repo, branch, run }: { repo: string; branch:
     { number: pull.number, armed: pull.autoMergeRequest != null, headRefOid: pull.headRefOid, reviewDecision: "reviewDecision" in pull ? (pull.reviewDecision ?? "") : null }));
 }
 
-// --- the merge queue's dispatcher ----------------------------------------------------------------------------------------------------
+// --- the merge queue's dispatcher
 
 const QUEUE_FIELDS = "number,title,headRefName,mergeable,mergeStateStatus,isDraft,statusCheckRollup";
 

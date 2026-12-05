@@ -39,48 +39,10 @@ export type LocalReviewDeps = Readonly<{
 /** What the command says, and how it exits: 0 convinced, 1 not convinced, 2 no verdict or nothing reviewed. */
 export type LocalReviewResult = Readonly<{ code: 0 | 1 | 2; out: string }>;
 
-/**
- * The reviewer's prompt for a local diff (PURE): the review method, the ticket as the spec, the diff and the tree, and the verdict line it ends with. It states no expected verdict.
- * @param {{ skill: string, brief: string, diff: string, base: string, head: string }} files
- * @returns {string}
- */
-export function localReviewPrompt({ skill, brief, diff, base, head }: { skill: string; brief: string; diff: string; base: string; head: string }): string {
-  return [
-    `Review a worker's change before its pull request is opened, by the review method in ${skill} (the \`row-review\` skill). No pull request exists yet: post nothing, run no \`gh\` command and change nothing.`,
-    `- The ticket it is for: the \`## The ticket\` section of ${brief}, with the acceptance criteria and Decisions it states, and the plan files that file lists, are the spec. The rest of that file is the worker's own instructions, not the spec.`,
-    `- The diff, ${base} to the worker's commit ${head}: ${diff}`,
-    "- The worker's tree is the current directory, read-only: search it with `git grep` or `grep -rn`.",
-    "No check was run for you; read the tests the change adds or relies on.",
-    "Number each finding and say whether it blocks the pull request. The worker fixes each blocking finding before it opens the pull request.",
-    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
-  ].join("\n");
-}
-
 const firstLine = (error: unknown): string => (error instanceof Error ? error.message : String(error)).split("\n")[0];
 
 /** The exit code a verdict is: 0 convinced, 1 not convinced, 2 none. */
 const codeOf = (verdict: LocalVerdict): 0 | 1 | 2 => (verdict === "convinced" ? 0 : verdict === "not convinced" ? 1 : 2);
-
-/**
- * The `origin/<branch>` the diff is read against, by `pr:open`'s own rule (`baseFrom`), so the review is of the diff `pr:open` checks. `diffBaseOf` reads `git` synchronously, which ticket mode
- * may not, so `origin/HEAD` is read here through the asynchronous `git`.
- */
-export async function localBaseOf(git: LocalReviewDeps["git"], named: string | null): Promise<string> {
-  if (named !== null) return baseFrom(named, null);
-  try {
-    return baseFrom(null, await git(ORIGIN_HEAD_ARGS));
-  } catch {
-    return baseFrom(null, null);  // no `origin/HEAD` to read: `main`, as pr:open reads it
-  }
-}
-
-/** Why the tree cannot be reviewed as it is (uncommitted changes, or nothing to review), or null when it can. */
-async function unreviewable(git: LocalReviewDeps["git"], base: string, diff: string): Promise<string | null> {
-  if ((await git(["status", "--porcelain", "--untracked-files=no"])).trim() !== "") {
-    return "this worktree has uncommitted changes to tracked files. Commit them first: the review is recorded against a commit, and pr:open checks that commit";
-  }
-  return diff.trim() === "" ? `nothing to review: ${base}...HEAD is empty` : null;
-}
 
 /**
  * THE REVIEW: the worktree's committed diff against `base` is written beside the run's outcome file, the reviewer is asked about it, and its reply and verdict are recorded for this tree at
@@ -108,6 +70,44 @@ export async function runLocalReview(deps: LocalReviewDeps): Promise<LocalReview
     return { code: 2, out: `ticket:review-local: no verdict at ${short(head)}: ${reply.problem}. Say so under \`## Local review\` in the pull request body.\n` };
   }
   return recordReply(deps, { tree, dir, record, reply: reply.text });
+}
+
+/** Why the tree cannot be reviewed as it is (uncommitted changes, or nothing to review), or null when it can. */
+async function unreviewable(git: LocalReviewDeps["git"], base: string, diff: string): Promise<string | null> {
+  if ((await git(["status", "--porcelain", "--untracked-files=no"])).trim() !== "") {
+    return "this worktree has uncommitted changes to tracked files. Commit them first: the review is recorded against a commit, and pr:open checks that commit";
+  }
+  return diff.trim() === "" ? `nothing to review: ${base}...HEAD is empty` : null;
+}
+
+/**
+ * The `origin/<branch>` the diff is read against, by `pr:open`'s own rule (`baseFrom`), so the review is of the diff `pr:open` checks. `diffBaseOf` reads `git` synchronously, which ticket mode
+ * may not, so `origin/HEAD` is read here through the asynchronous `git`.
+ */
+export async function localBaseOf(git: LocalReviewDeps["git"], named: string | null): Promise<string> {
+  if (named !== null) return baseFrom(named, null);
+  try {
+    return baseFrom(null, await git(ORIGIN_HEAD_ARGS));
+  } catch {
+    return baseFrom(null, null);  // no `origin/HEAD` to read: `main`, as pr:open reads it
+  }
+}
+
+/**
+ * The reviewer's prompt for a local diff (PURE): the review method, the ticket as the spec, the diff and the tree, and the verdict line it ends with. It states no expected verdict.
+ * @param {{ skill: string, brief: string, diff: string, base: string, head: string }} files
+ * @returns {string}
+ */
+export function localReviewPrompt({ skill, brief, diff, base, head }: { skill: string; brief: string; diff: string; base: string; head: string }): string {
+  return [
+    `Review a worker's change before its pull request is opened, by the review method in ${skill} (the \`row-review\` skill). No pull request exists yet: post nothing, run no \`gh\` command and change nothing.`,
+    `- The ticket it is for: the \`## The ticket\` section of ${brief}, with the acceptance criteria and Decisions it states, and the plan files that file lists, are the spec. The rest of that file is the worker's own instructions, not the spec.`,
+    `- The diff, ${base} to the worker's commit ${head}: ${diff}`,
+    "- The worker's tree is the current directory, read-only: search it with `git grep` or `grep -rn`.",
+    "No check was run for you; read the tests the change adds or relies on.",
+    "Number each finding and say whether it blocks the pull request. The worker fixes each blocking finding before it opens the pull request.",
+    "Finish with one last line, exactly `VERDICT: convinced` or `VERDICT: not convinced`, and nothing after it.",
+  ].join("\n");
 }
 
 /** The reviewer's reply, or why it could not run: a failure is a record of its own, not a crash of the command. */

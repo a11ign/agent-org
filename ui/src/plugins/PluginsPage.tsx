@@ -24,6 +24,17 @@ import { useChanges, type Changes } from "./use-changes.ts";
 
 const BLANK_COUNTS: Readonly<Record<Tab, number | null>> = { integrations: null, claude: null };
 
+const INTEGRATIONS_WORDS = "One plugin is active for each concern. A secret typed here is stored on the instance's machine and never shown again; one with no field is set on the host with the command shown. A change here applies after the instance restarts.";
+
+type Views = Readonly<{ tab: Tab; setTab: (tab: Tab) => void; open: string | null; setOpen: (concern: string | null) => void }>;
+
+type LoadedProps = Readonly<{ answer: PluginsAnswer; unknown: boolean; view: SettingsView | null; viewWords: string; changes: Changes; editing: Omit<Editing, "remote">; onRetry: () => void; onReadAgain: () => void; flowBanner: ReactNode } & Views>;
+
+/** The Plugins page, inside the shell and the plugins read the island provides. */
+export function PluginsPage() {
+  return useShell().connectionsReady ? <Content /> : <div className="plugins"><Header /><Reading /></div>;
+}
+
 /** The h1 and the sentence under it that tell the two kinds of plugin apart: they are on every state of the page. */
 function Header() {
   return (
@@ -44,50 +55,6 @@ function Reading() {
       <PluginTabs tab="integrations" counts={BLANK_COUNTS} onChoose={() => undefined} />
       <PluginsSkeleton />
     </>
-  );
-}
-
-const INTEGRATIONS_WORDS = "One plugin is active for each concern. A secret typed here is stored on the instance's machine and never shown again; one with no field is set on the host with the command shown. A change here applies after the instance restarts.";
-
-/** The Integrations tab: a card for each concern, then the packages the registry refused. */
-function Integrations({ answer, open, onOpen }: Readonly<{ answer: PluginsAnswer; open: string | null; onOpen: (concern: string | null) => void }>) {
-  return (
-    <div className="plugin-tab">
-      <p className="plugin-lede">{INTEGRATIONS_WORDS}</p>
-      <div className="plugin-cards">
-        {answer.concerns.map((concern) => <ConcernCard key={concern.concern} concern={concern} open={open === concern.concern} onToggle={() => onOpen(open === concern.concern ? null : concern.concern)} />)}
-        {answer.refused.map(({ plugin, failure }) => <RefusedPackage key={plugin} plugin={plugin} failure={failure} />)}
-      </div>
-    </div>
-  );
-}
-
-type Views = Readonly<{ tab: Tab; setTab: (tab: Tab) => void; open: string | null; setOpen: (concern: string | null) => void }>;
-
-type LoadedProps = Readonly<{ answer: PluginsAnswer; unknown: boolean; view: SettingsView | null; viewWords: string; changes: Changes; editing: Omit<Editing, "remote">; onRetry: () => void; onReadAgain: () => void; flowBanner: ReactNode } & Views>;
-
-/** The page once the plugins are read: the banners that say how the last change went, the two tabs, and the tab chosen. */
-function Loaded({ answer, unknown, view, viewWords, changes, editing, onRetry, onReadAgain, flowBanner, tab, setTab, open, setOpen }: LoadedProps) {
-  const { connection } = useShell();
-  const remote = connection === null || isLocal(connection) ? null : remoteNote(connectionLabel(connection));
-  const controls = remote === null && answer.note === null;
-  const instance = unknown ? (connection?.name ?? "") : null;
-  const unchecked = instance !== null ? notChecked(instance) : answer.checkedAt === null ? NOT_CHECKED_YET : null;
-  const page = { answer, instance, unchecked, controls, changes, view, viewWords, editing: { ...editing, remote: controls ? null : (remote ?? answer.note) } };
-  const age = checkedWords(answer, Date.now());
-  return (
-    <PageProvider value={page}>
-      {age === null ? null : <p className="plugins-checked">{age}</p>}
-      {unknown ? <UnknownBanner instance={connection?.name ?? ""} onRetry={onRetry} /> : null}
-      <NoticeBanner notice={changes.notice} busy={changes.busy} onReadAgain={onReadAgain} />
-      {flowBanner}
-      {remote === null ? null : <p className="plugins-remote">{remote}</p>}
-      {answer.note === null ? null : <HostNote note={answer.note} />}
-      <PluginTabs tab={tab} counts={{ integrations: answer.concerns.length, claude: answer.claude.plugins.length }} onChoose={setTab} />
-      <div role="tabpanel" id={panelId(tab)} aria-labelledby={tabId(tab)} className="plugin-panel-tab">
-        {tab === "integrations" ? <Integrations answer={answer} open={open} onOpen={setOpen} /> : <ClaudeTab />}
-      </div>
-    </PageProvider>
   );
 }
 
@@ -142,7 +109,40 @@ function Content() {
   );
 }
 
-/** The Plugins page, inside the shell and the plugins read the island provides. */
-export function PluginsPage() {
-  return useShell().connectionsReady ? <Content /> : <div className="plugins"><Header /><Reading /></div>;
+/** The page once the plugins are read: the banners that say how the last change went, the two tabs, and the tab chosen. */
+function Loaded({ answer, unknown, view, viewWords, changes, editing, onRetry, onReadAgain, flowBanner, tab, setTab, open, setOpen }: LoadedProps) {
+  const { connection } = useShell();
+  const remote = connection === null || isLocal(connection) ? null : remoteNote(connectionLabel(connection));
+  const controls = remote === null && answer.note === null;
+  const instance = unknown ? (connection?.name ?? "") : null;
+  const unchecked = instance !== null ? notChecked(instance) : answer.checkedAt === null ? NOT_CHECKED_YET : null;
+  const page = { answer, instance, unchecked, controls, changes, view, viewWords, editing: { ...editing, remote: controls ? null : (remote ?? answer.note) } };
+  const age = checkedWords(answer, Date.now());
+  return (
+    <PageProvider value={page}>
+      {age === null ? null : <p className="plugins-checked">{age}</p>}
+      {unknown ? <UnknownBanner instance={connection?.name ?? ""} onRetry={onRetry} /> : null}
+      <NoticeBanner notice={changes.notice} busy={changes.busy} onReadAgain={onReadAgain} />
+      {flowBanner}
+      {remote === null ? null : <p className="plugins-remote">{remote}</p>}
+      {answer.note === null ? null : <HostNote note={answer.note} />}
+      <PluginTabs tab={tab} counts={{ integrations: answer.concerns.length, claude: answer.claude.plugins.length }} onChoose={setTab} />
+      <div role="tabpanel" id={panelId(tab)} aria-labelledby={tabId(tab)} className="plugin-panel-tab">
+        {tab === "integrations" ? <Integrations answer={answer} open={open} onOpen={setOpen} /> : <ClaudeTab />}
+      </div>
+    </PageProvider>
+  );
+}
+
+/** The Integrations tab: a card for each concern, then the packages the registry refused. */
+function Integrations({ answer, open, onOpen }: Readonly<{ answer: PluginsAnswer; open: string | null; onOpen: (concern: string | null) => void }>) {
+  return (
+    <div className="plugin-tab">
+      <p className="plugin-lede">{INTEGRATIONS_WORDS}</p>
+      <div className="plugin-cards">
+        {answer.concerns.map((concern) => <ConcernCard key={concern.concern} concern={concern} open={open === concern.concern} onToggle={() => onOpen(open === concern.concern ? null : concern.concern)} />)}
+        {answer.refused.map(({ plugin, failure }) => <RefusedPackage key={plugin} plugin={plugin} failure={failure} />)}
+      </div>
+    </div>
+  );
 }

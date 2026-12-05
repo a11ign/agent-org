@@ -18,6 +18,15 @@ const SHELL_PREFIXES = new Set(["if", "then", "elif", "else", "while", "until", 
 const SHELL_ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 
 /**
+ * Does this shell script spawn `gh`? By BASENAME, so `/usr/bin/gh` counts and `gh-real` does not.
+ * @param {string} text @returns {boolean}
+ */
+export function shellSpawnsGh(text: string): boolean {
+  return shellCommandWords(text)
+    .some((word) => basename(word.replace(/^['"]|['"]$/g, "")) === "gh");
+}
+
+/**
  * EVERY WORD A SHELL WOULD RUN AS A COMMAND NAME, and nothing else -- #1998.
  *
  * `SPAWNS_GH` asks a JAVASCRIPT question (`execFileSync("gh", ...)`), and a shell script spawns `gh` by
@@ -45,13 +54,4 @@ export function shellCommandWords(text: string): string[] {
 function commandWord(fragment: string): string {
   return fragment.trim().split(/\s+/).filter(Boolean)
     .find((word) => !SHELL_PREFIXES.has(word) && !SHELL_ASSIGNMENT.test(word)) ?? "";
-}
-
-/**
- * Does this shell script spawn `gh`? By BASENAME, so `/usr/bin/gh` counts and `gh-real` does not.
- * @param {string} text @returns {boolean}
- */
-export function shellSpawnsGh(text: string): boolean {
-  return shellCommandWords(text)
-    .some((word) => basename(word.replace(/^['"]|['"]$/g, "")) === "gh");
 }

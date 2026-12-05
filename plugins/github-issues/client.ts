@@ -28,21 +28,6 @@ const send = (client: Client, url: string, init: RequestInit): Promise<Response>
   once: init.method === "POST",
 });
 
-/**
- * Calls `method path` of GitHub's REST API with `body` as JSON, and answers the parsed answer (null for an empty one). THROWS an error carrying the status for any answer that is not 2xx,
- * so a caller tells a missing issue (404) from a refusal by `isStatus`.
- */
-export async function callGitHub<T>(client: Client, method: string, path: string, body?: unknown): Promise<T> {
-  const response = await send(client, `${GITHUB_API}${path}`, {
-    method,
-    headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${client.token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-  });
-  const text = await response.text();
-  if (!response.ok) throw answered(`GitHub answered ${response.status} to ${method} ${path}: ${text.slice(0, MESSAGE_CHARS)}`, response.status);
-  return (text === "" ? null : JSON.parse(text)) as T;
-}
-
 /** How much of a refusal's body its error carries. */
 const MESSAGE_CHARS = 200;
 
@@ -57,4 +42,19 @@ export async function fetchAllPages<T>(client: Client, path: string): Promise<T[
     all.push(...items);
     if (items.length < PAGE_SIZE) return all;
   }
+}
+
+/**
+ * Calls `method path` of GitHub's REST API with `body` as JSON, and answers the parsed answer (null for an empty one). THROWS an error carrying the status for any answer that is not 2xx,
+ * so a caller tells a missing issue (404) from a refusal by `isStatus`.
+ */
+export async function callGitHub<T>(client: Client, method: string, path: string, body?: unknown): Promise<T> {
+  const response = await send(client, `${GITHUB_API}${path}`, {
+    method,
+    headers: { Accept: "application/vnd.github+json", Authorization: `Bearer ${client.token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw answered(`GitHub answered ${response.status} to ${method} ${path}: ${text.slice(0, MESSAGE_CHARS)}`, response.status);
+  return (text === "" ? null : JSON.parse(text)) as T;
 }

@@ -13,16 +13,6 @@ import { filingLabels } from "./tracker-writes.ts";
 const ok = (name: string, detail: string): PluginCheck => ({ name, ok: true, detail, fix: null });
 const failed = (name: string, detail: string, fix: string): PluginCheck => ({ name, ok: false, detail, fix });
 
-/** The key as the Keychain or the file gives it, through the deps' seams: `security` prints it on stdout, and a program that fails is a missing key. */
-export function keyOf(source: KeySource, deps: Pick<PluginDeps, "exec" | "readFile">): string {
-  const security = (args: string[]): string => {
-    const result = deps.exec("security", args);
-    if (result.status !== 0) throw new Error(result.stderr);
-    return result.stdout;
-  };
-  return readLinearKey(source, security, deps.readFile);
-}
-
 /** The key is readable from where the block says, and a key file is readable by no one else. */
 export function keyCheck(settings: PluginSettings, deps: PluginDeps): PluginCheck {
   let source: KeySource;
@@ -46,14 +36,18 @@ export function keyCheck(settings: PluginSettings, deps: PluginDeps): PluginChec
   return ok("tracker key", `readable from ${where}`);
 }
 
+/** The key as the Keychain or the file gives it, through the deps' seams: `security` prints it on stdout, and a program that fails is a missing key. */
+export function keyOf(source: KeySource, deps: Pick<PluginDeps, "exec" | "readFile">): string {
+  const security = (args: string[]): string => {
+    const result = deps.exec("security", args);
+    if (result.status !== 0) throw new Error(result.stderr);
+    return result.stdout;
+  };
+  return readLinearKey(source, security, deps.readFile);
+}
+
 /** `claude mcp list` connects to each server, so it is given a minute, as doctor always gave it. */
 const MCP_LIST_MS = 60_000;
-
-/** What `claude mcp list` printed, or null when it could not run. */
-function mcpList(deps: Pick<PluginDeps, "exec">): string | null {
-  const result = deps.exec("claude", ["mcp", "list"], { timeoutMs: MCP_LIST_MS });
-  return result.status === 0 ? result.stdout : null;
-}
 
 /** Linear's MCP, which workers and planners read their tickets through, connected for Claude Code. */
 export function mcpCheck(deps: PluginDeps): PluginCheck {
@@ -66,14 +60,14 @@ export function mcpCheck(deps: PluginDeps): PluginCheck {
     : failed("linear mcp", line.trim(), "`claude mcp get linear` says why; a key that changed is fixed by `claude mcp remove linear --scope user`, then `agent-org onboard`");
 }
 
+/** What `claude mcp list` printed, or null when it could not run. */
+function mcpList(deps: Pick<PluginDeps, "exec">): string | null {
+  const result = deps.exec("claude", ["mcp", "list"], { timeoutMs: MCP_LIST_MS });
+  return result.status === 0 ? result.stdout : null;
+}
+
 /** What a person does when the calls count cannot be read: the board writes it afresh after its next call to Linear. */
 const UNKNOWN_FIX = `remove the file; the board writes ${CALLS_FILE} afresh with its next call to Linear, and the row reads the rate again`;
-
-/** The calls count's row, failed with `detail`, and the repair {@link UNKNOWN_FIX} asks of a person, where the deps give repairs (A11-500): the file moved aside, so the board writes it afresh and nothing is lost. */
-function unknownCalls(name: string, detail: string, path: string, repairs: PluginRepairs | undefined): PluginCheck {
-  const row = failed(name, detail, UNKNOWN_FIX);
-  return repairs === undefined ? row : { ...row, repair: repairs.guarded(`move ${path} aside, so the board writes it afresh`, () => `moved ${path} to ${repairs.moveAside(path)}`) };
-}
 
 /** Whether a read failed because the file is not there (ENOENT), as against a file that is there and could not be read. */
 const isMissing = (err: unknown): boolean =>
@@ -103,6 +97,12 @@ export function callsCheck(deps: Pick<PluginDeps, "readFile" | "stateDir" | "rep
     : ok(name, said);
 }
 
+/** The calls count's row, failed with `detail`, and the repair {@link UNKNOWN_FIX} asks of a person, where the deps give repairs (A11-500): the file moved aside, so the board writes it afresh and nothing is lost. */
+function unknownCalls(name: string, detail: string, path: string, repairs: PluginRepairs | undefined): PluginCheck {
+  const row = failed(name, detail, UNKNOWN_FIX);
+  return repairs === undefined ? row : { ...row, repair: repairs.guarded(`move ${path} aside, so the board writes it afresh`, () => `moved ${path} to ${repairs.moveAside(path)}`) };
+}
+
 /** The setting the ticket label is read from, as the row and its fix name it. */
 const LABEL_SETTING = "tickets.providers.tracker.ticketLabel";
 
@@ -116,35 +116,9 @@ export const ticketLabelOf = (settings: PluginSettings): string | null =>
 /** The team a ticket with no parent is filed in, and the labels it can give one: one name per label, so a name the team and the workspace both hold is there twice. */
 type FilingLabels = Readonly<{ team: string; labels: readonly string[] }>;
 
-/**
- * Whether the labels leave exactly one candidate for {@link TICKET_MODE_LABEL}: one label of exactly that name, and no other that differs from it only in case or spaces. Two candidates (the team's and the
- * workspace's, or `Ticket mode` beside `ticket mode`) are a choice of which label tickets are filed with, which no command knows (A11-500). PURE.
- */
-export function oneTicketModeLabel(labels: readonly string[]): boolean {
-  const candidates = labels.filter((name) => name.trim().toLowerCase() === TICKET_MODE_LABEL.toLowerCase());
-  return candidates.length === 1 && candidates[0] === TICKET_MODE_LABEL;
-}
-
 /** {@link FilingLabels}, read from Linear with the block's key. THROWS when the key cannot be read, no team is left to file in, or Linear refuses. */
 const labelsOf = (settings: PluginSettings, deps: PluginDeps): Promise<FilingLabels> =>
   filingLabels(rowCalls({ key: keyOf(keySource(settings.key), deps), request: deps.freshFetch ?? deps.fetch }), deps.pick);
-
-/**
- * The `ticket label` row's repair (A11-500): the setting written as {@link TICKET_MODE_LABEL}, through core's host-file writer, which keeps the old file beside it. A tracker block that names no provider is onboard's to
- * write whole, and a label set since the row was read is left as it is.
- */
-function labelRepair(repairs: PluginRepairs): Repair {
-  return repairs.guarded(`write ${LABEL_SETTING} as ${TICKET_MODE_LABEL}`, () => {
-    const backup = repairs.editHostFile((host) => {
-      const tracker = (host.tickets as { providers?: { tracker?: unknown } } | undefined)?.providers?.tracker;
-      if (typeof tracker !== "object" || tracker === null || typeof (tracker as { provider?: unknown }).provider !== "string") {
-        throw new Error("the host file has no tracker block that names its provider to put the label in: run `agent-org onboard`, which writes it");
-      }
-      return ticketLabelOf(tracker as PluginSettings) === null ? [{ path: ["tickets", "providers", "tracker", "ticketLabel"], value: TICKET_MODE_LABEL }] : [];
-    });
-    return backup === null ? `${LABEL_SETTING} is set already, so nothing was written` : `wrote ${LABEL_SETTING} as ${TICKET_MODE_LABEL}, and the old host file is kept at ${backup}`;
-  });
-}
 
 /**
  * The label `file_ticket` gives every ticket it files (A11-500): it fails when `ticketLabel` is unset or names a label the team a ticket is filed in lacks, since `file_ticket` then refuses every call, and it names the
@@ -171,4 +145,30 @@ export async function labelCheck(settings: PluginSettings, deps: PluginDeps): Pr
   }
   return labels.includes(label) ? ok(name, `${label}, which team ${team} has`)
     : failed(name, `${LABEL_SETTING} is ${label}, which team ${team} lacks, so \`file_ticket\` refuses every ticket: ${listed}`, `set ${LABEL_SETTING} to one of team ${team}'s labels, or add a label named ${label} to the team`);
+}
+
+/**
+ * The `ticket label` row's repair (A11-500): the setting written as {@link TICKET_MODE_LABEL}, through core's host-file writer, which keeps the old file beside it. A tracker block that names no provider is onboard's to
+ * write whole, and a label set since the row was read is left as it is.
+ */
+function labelRepair(repairs: PluginRepairs): Repair {
+  return repairs.guarded(`write ${LABEL_SETTING} as ${TICKET_MODE_LABEL}`, () => {
+    const backup = repairs.editHostFile((host) => {
+      const tracker = (host.tickets as { providers?: { tracker?: unknown } } | undefined)?.providers?.tracker;
+      if (typeof tracker !== "object" || tracker === null || typeof (tracker as { provider?: unknown }).provider !== "string") {
+        throw new Error("the host file has no tracker block that names its provider to put the label in: run `agent-org onboard`, which writes it");
+      }
+      return ticketLabelOf(tracker as PluginSettings) === null ? [{ path: ["tickets", "providers", "tracker", "ticketLabel"], value: TICKET_MODE_LABEL }] : [];
+    });
+    return backup === null ? `${LABEL_SETTING} is set already, so nothing was written` : `wrote ${LABEL_SETTING} as ${TICKET_MODE_LABEL}, and the old host file is kept at ${backup}`;
+  });
+}
+
+/**
+ * Whether the labels leave exactly one candidate for {@link TICKET_MODE_LABEL}: one label of exactly that name, and no other that differs from it only in case or spaces. Two candidates (the team's and the
+ * workspace's, or `Ticket mode` beside `ticket mode`) are a choice of which label tickets are filed with, which no command knows (A11-500). PURE.
+ */
+export function oneTicketModeLabel(labels: readonly string[]): boolean {
+  const candidates = labels.filter((name) => name.trim().toLowerCase() === TICKET_MODE_LABEL.toLowerCase());
+  return candidates.length === 1 && candidates[0] === TICKET_MODE_LABEL;
 }

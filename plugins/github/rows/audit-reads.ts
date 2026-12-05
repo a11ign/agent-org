@@ -23,27 +23,18 @@ export function reportedOpenIssueNumbersOf({ repo, run }: { repo: string; run: R
   return { numbers };
 }
 
-/** The entries of a `--json` list read: the parsed list, or the words for an answer that is not JSON or not a list. */
-function entriesOf(raw: string, what: string): { entries: unknown[] } | AuditUnreadable {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return unreadable(`gh's ${what} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
+export function issueListingOf({ repo, state, limit, fields, milestone, what, run }: {
+  repo: string; state: "open" | "closed" | "all"; limit: number; fields: readonly ListedIssueField[]; milestone?: string; what: string; run: RowsRun;
+}): ListedPage<ListedIssue> {
+  const read = entriesOf(run(["issue", "list", "--repo", repo, "--state", state, "--limit", String(limit), "--json", fields.join(","), ...(milestone === undefined ? [] : ["--milestone", milestone])]), what);
+  if (!("entries" in read)) return read;
+  const rows: ListedIssue[] = [];
+  for (const entry of read.entries) {
+    const listed = listedIssueOf(entry, fields);
+    if ("unreadable" in listed) return listed;
+    rows.push(listed);
   }
-  if (!Array.isArray(parsed)) return unreadable(`gh's ${what} response was not a list -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
-  return { entries: parsed };
-}
-
-/** The names of a row's labels, or the words for a label that has none. */
-function labelNamesOf(number: unknown, labels: unknown[]): string[] | AuditUnreadable {
-  const names: string[] = [];
-  for (const label of labels) {
-    const name = (label as { name?: unknown })?.name;
-    if (typeof name !== "string") return unreadable(`issue #${number} has a label with no name -- refusing to guess. Got: ${JSON.stringify(label)}`);
-    names.push(name);
-  }
-  return names;
+  return { rows };
 }
 
 /** The fields asked for that the entry carries, each as it gave it; the labels as their names. */
@@ -64,18 +55,27 @@ function listedIssueOf(entry: unknown, fields: readonly ListedIssueField[]): Lis
   return listed as ListedIssue;
 }
 
-export function issueListingOf({ repo, state, limit, fields, milestone, what, run }: {
-  repo: string; state: "open" | "closed" | "all"; limit: number; fields: readonly ListedIssueField[]; milestone?: string; what: string; run: RowsRun;
-}): ListedPage<ListedIssue> {
-  const read = entriesOf(run(["issue", "list", "--repo", repo, "--state", state, "--limit", String(limit), "--json", fields.join(","), ...(milestone === undefined ? [] : ["--milestone", milestone])]), what);
-  if (!("entries" in read)) return read;
-  const rows: ListedIssue[] = [];
-  for (const entry of read.entries) {
-    const listed = listedIssueOf(entry, fields);
-    if ("unreadable" in listed) return listed;
-    rows.push(listed);
+/** The names of a row's labels, or the words for a label that has none. */
+function labelNamesOf(number: unknown, labels: unknown[]): string[] | AuditUnreadable {
+  const names: string[] = [];
+  for (const label of labels) {
+    const name = (label as { name?: unknown })?.name;
+    if (typeof name !== "string") return unreadable(`issue #${number} has a label with no name -- refusing to guess. Got: ${JSON.stringify(label)}`);
+    names.push(name);
   }
-  return { rows };
+  return names;
+}
+
+/** The entries of a `--json` list read: the parsed list, or the words for an answer that is not JSON or not a list. */
+function entriesOf(raw: string, what: string): { entries: unknown[] } | AuditUnreadable {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return unreadable(`gh's ${what} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
+  }
+  if (!Array.isArray(parsed)) return unreadable(`gh's ${what} response was not a list -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
+  return { entries: parsed };
 }
 
 export function pullListingOf({ repo, state, limit, fields, what, run }: {
@@ -90,6 +90,16 @@ export function pullListingOf({ repo, state, limit, fields, what, run }: {
 function carried(entry: unknown, fields: readonly string[]): Record<string, unknown> {
   const raw = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
   return Object.fromEntries(fields.filter((field) => field in raw).map((field) => [field, raw[field]]));
+}
+
+export function closingReferencesOf({ repo, numbers, run }: { repo: string; numbers: number[]; run: RowsRun }): { references: Map<number, ClosingReference[]> } | AuditUnreadable {
+  const read = aliasedRepoNodes<ClosingReference[]>({ repo, alias: "i", numbers, response: "closing-references", run,
+    select: (n) => `issue(number: ${n}) { number closedByPullRequestsReferences(first: 20) { nodes { number state mergedAt } } }`,
+    readNodes: (issue) => {
+      const nodes = issue.closedByPullRequestsReferences?.nodes;
+      return Array.isArray(nodes) ? nodes.map((r: any) => ({ number: r.number, state: r.state, mergedAt: r.mergedAt ?? null })) : [];
+    } });
+  return "values" in read ? { references: read.values } : read;
 }
 
 /**
@@ -119,16 +129,6 @@ function aliasedRepoNodes<Value>({ repo, alias, numbers, select, response, run, 
     values.set(read.number, readNodes(read, i) as Value);
   }
   return { values };
-}
-
-export function closingReferencesOf({ repo, numbers, run }: { repo: string; numbers: number[]; run: RowsRun }): { references: Map<number, ClosingReference[]> } | AuditUnreadable {
-  const read = aliasedRepoNodes<ClosingReference[]>({ repo, alias: "i", numbers, response: "closing-references", run,
-    select: (n) => `issue(number: ${n}) { number closedByPullRequestsReferences(first: 20) { nodes { number state mergedAt } } }`,
-    readNodes: (issue) => {
-      const nodes = issue.closedByPullRequestsReferences?.nodes;
-      return Array.isArray(nodes) ? nodes.map((r: any) => ({ number: r.number, state: r.state, mergedAt: r.mergedAt ?? null })) : [];
-    } });
-  return "values" in read ? { references: read.values } : read;
 }
 
 export function latestReopenedAtOf({ repo, numbers, run }: { repo: string; numbers: number[]; run: RowsRun }): { reopenedAt: Map<number, string | null> } | AuditUnreadable {

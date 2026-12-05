@@ -31,6 +31,15 @@ const isRecord = (value: unknown): value is AnswerRecord => {
   return typeof key === "string" && typeof ask === "string" && typeof at === "number" && typeof result === "string" && typeof answeredAt === "number";
 };
 
+/** The seam a run's wait is read with: the result recorded for each ask of the declaration made at `at`, read from disk each time. It THROWS when the file cannot be read. */
+export const sessionResultsFrom = (stateDir: string, keys: readonly string[], at: number): ((ask: string) => string | null) =>
+  (ask) => resultOf(loadAnswers(sessionAnswersPath(stateDir)), keys, ask, at);
+
+/** What the session answered to `ask`, as given for the declaration made at `at` by a run of any of `keys` (a batch's tickets share one), or null for none. PURE. */
+export function resultOf(file: AnswersFile, keys: readonly string[], ask: string, at: number): string | null {
+  return file.answers.find((answer) => keys.includes(answer.key) && answer.ask === ask && answer.at === at)?.result ?? null;
+}
+
 /** The answers on disk, or none when there is no file. A file that cannot be read THROWS: read as no answers, it would be written over, and every answer in it lost. */
 export function loadAnswers(path: string): AnswersFile {
   if (!existsSync(path)) return { answers: [] };
@@ -40,23 +49,6 @@ export function loadAnswers(path: string): AnswersFile {
   return { answers };
 }
 
-/** Replace the file whole: write beside it, then rename over it. */
-function saveAnswers(path: string, file: AnswersFile): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const next = `${path}.next`;
-  writeFileSync(next, `${JSON.stringify(file, null, 2)}\n`);
-  renameSync(next, path);
-}
-
-/** What the session answered to `ask`, as given for the declaration made at `at` by a run of any of `keys` (a batch's tickets share one), or null for none. PURE. */
-export function resultOf(file: AnswersFile, keys: readonly string[], ask: string, at: number): string | null {
-  return file.answers.find((answer) => keys.includes(answer.key) && answer.ask === ask && answer.at === at)?.result ?? null;
-}
-
-/** The seam a run's wait is read with: the result recorded for each ask of the declaration made at `at`, read from disk each time. It THROWS when the file cannot be read. */
-export const sessionResultsFrom = (stateDir: string, keys: readonly string[], at: number): ((ask: string) => string | null) =>
-  (ask) => resultOf(loadAnswers(sessionAnswersPath(stateDir)), keys, ask, at);
-
 /** A run waiting on one ask of the session: the ticket it is named by, every ticket of the run (a batch has several), where it is, its pull requests, the ask, and when the worker declared it. */
 export type WaitingRun = Readonly<{ key: string; keys: readonly string[]; url: string; pullRequests: readonly string[]; ask: string; at: number }>;
 
@@ -64,6 +56,19 @@ export type WaitingRun = Readonly<{ key: string; keys: readonly string[]; url: s
 const stillWaiting = (note: WorkingNote): boolean => note.woke === undefined && note.stalled !== true && note.repeat !== true;
 
 const pullRequestsOf = (entry: Entry): string[] => (entry.review ?? (entry.outcome !== undefined && "prs" in entry.outcome ? entry.outcome.prs : [])).map(({ url }) => url);
+
+/** The asks the session has not answered yet, by any ticket of the run. PURE. */
+export const unansweredRuns = (queue: Queue, file: AnswersFile): WaitingRun[] => waitingRuns(queue).filter((run) => resultOf(file, run.keys, run.ask, run.at) === null);
+
+/** The asks of the session that the queue's runs wait on, one for each ask of each run (a batch is one run, named by its first ticket), in the order declared. PURE. */
+export function waitingRuns(queue: Queue): WaitingRun[] {
+  return runsOf(queue).flatMap(([first, ...rest]) => {
+    const note = first.working;
+    if (note === undefined || !stillWaiting(note)) return [];
+    const keys = [first, ...rest].map((member) => member.ticket.key);
+    return (note.waits ?? []).flatMap((wait) => wait.kind === "session" ? [{ key: first.ticket.key, keys, url: first.ticket.url, pullRequests: pullRequestsOf(first), ask: wait.ask, at: note.at }] : []);
+  });
+}
 
 /** The entries of the queue that make up one run each: a batch's tickets together, named by the first, and every other ticket alone. PURE. */
 function runsOf(queue: Queue): Entry[][] {
@@ -77,31 +82,10 @@ function runsOf(queue: Queue): Entry[][] {
   return runs;
 }
 
-/** The asks of the session that the queue's runs wait on, one for each ask of each run (a batch is one run, named by its first ticket), in the order declared. PURE. */
-export function waitingRuns(queue: Queue): WaitingRun[] {
-  return runsOf(queue).flatMap(([first, ...rest]) => {
-    const note = first.working;
-    if (note === undefined || !stillWaiting(note)) return [];
-    const keys = [first, ...rest].map((member) => member.ticket.key);
-    return (note.waits ?? []).flatMap((wait) => wait.kind === "session" ? [{ key: first.ticket.key, keys, url: first.ticket.url, pullRequests: pullRequestsOf(first), ask: wait.ask, at: note.at }] : []);
-  });
-}
-
-/** The asks the session has not answered yet, by any ticket of the run. PURE. */
-export const unansweredRuns = (queue: Queue, file: AnswersFile): WaitingRun[] => waitingRuns(queue).filter((run) => resultOf(file, run.keys, run.ask, run.at) === null);
-
 const ROUTE = /^\/api\/session-asks\/([A-Za-z0-9_-]+)\/answer$/;
 
 /** What the route needs of the board: where its state is, its clock and its queue. */
 export type SessionAnswersBoard = Readonly<{ stateDir: string; now: () => number; queue: () => Queue }>;
-
-/** The answer a request names. A malformed one THROWS, which the board answers with 400 and the sentence. */
-function answerOf(body: Json): { ask: string; result: string } {
-  if (typeof body.ask !== "string" || body.ask.trim() === "") throw new Error("ask must be the ask, exactly as GET /api/session-asks listed it");
-  if (typeof body.result !== "string" || body.result.trim() === "") throw new Error("result must be one line or more saying what the session saw");
-  if (body.result.length > MAX_RESULT_CHARS) throw new Error(`result takes up to ${MAX_RESULT_CHARS} characters, you wrote ${body.result.length}`);
-  return { ask: body.ask, result: body.result.trim() };
-}
 
 /** Whether a note declares a wait on exactly this ask. */
 const declaresAsk = (note: WorkingNote | undefined, ask: string): note is WorkingNote => note?.waits?.some((wait) => wait.kind === "session" && wait.ask === ask) === true;
@@ -127,4 +111,20 @@ export function sessionAnswerRoute(board: SessionAnswersBoard, method: string, p
   if (!stillWaiting(note)) return [409, { error: `${key}'s wait on that ask has ended: the worker was told, and declares it again if it still needs it` }];
   saveAnswers(file, { answers: [...held.answers, { key, ask, at: note.at, result, answeredAt: board.now() }] });
   return [200, { key, ask, result }];
+}
+
+/** The answer a request names. A malformed one THROWS, which the board answers with 400 and the sentence. */
+function answerOf(body: Json): { ask: string; result: string } {
+  if (typeof body.ask !== "string" || body.ask.trim() === "") throw new Error("ask must be the ask, exactly as GET /api/session-asks listed it");
+  if (typeof body.result !== "string" || body.result.trim() === "") throw new Error("result must be one line or more saying what the session saw");
+  if (body.result.length > MAX_RESULT_CHARS) throw new Error(`result takes up to ${MAX_RESULT_CHARS} characters, you wrote ${body.result.length}`);
+  return { ask: body.ask, result: body.result.trim() };
+}
+
+/** Replace the file whole: write beside it, then rename over it. */
+function saveAnswers(path: string, file: AnswersFile): void {
+  mkdirSync(dirname(path), { recursive: true });
+  const next = `${path}.next`;
+  writeFileSync(next, `${JSON.stringify(file, null, 2)}\n`);
+  renameSync(next, path);
 }

@@ -24,6 +24,10 @@ const FOLDER = /^[A-Za-z0-9][\w.-]*$/;
 /** The repositories of the organisation, live and not archived, or why they could not be read. */
 export type OrgReading = Readonly<{ repositories: readonly HostRepository[] }> | Readonly<{ unreadable: string }>;
 
+/** The repository each clone is of, by the host file's key for it. A clone that is not a main checkout of the code host's repository has none. */
+const originsOf = (clones: Clones, codeHost: CodeHost): ReadonlyMap<string, HostRepository> =>
+  new Map(Object.entries(clones).flatMap(([key, path]) => { const origin = originOf(path, codeHost); return origin === null ? [] : [[key, origin] as const]; }));
+
 /** `origin` of the checkout at `path`, as the code host names its repository, or null: not a main checkout, no `origin`, or another host's address. Reads `.git/config`, so it starts no process. */
 function originOf(path: string, codeHost: CodeHost): HostRepository | null {
   try {
@@ -35,22 +39,22 @@ function originOf(path: string, codeHost: CodeHost): HostRepository | null {
   }
 }
 
-/** The repository each clone is of, by the host file's key for it. A clone that is not a main checkout of the code host's repository has none. */
-const originsOf = (clones: Clones, codeHost: CodeHost): ReadonlyMap<string, HostRepository> =>
-  new Map(Object.entries(clones).flatMap(([key, path]) => { const origin = originOf(path, codeHost); return origin === null ? [] : [[key, origin] as const]; }));
-
 const same = (a: string, b: string): boolean => a.toLowerCase() === b.toLowerCase();
 
 /**
- * The organisations the machine's clones belong to: the owners of their `origin` remotes, in the order the clones are listed. An owner of a single clone is one only when it is the only owner: a clone of a person's fork beside
- * the organisation's own does not make the person's account an organisation whose every repository the board would clone.
+ * Every live repository of the organisations the machine's clones belong to. Unreadable, with the reason, when the code host lists none, there is no clone to name an organisation, or a list could not be read: a
+ * caller never takes that for "the organisation has no more repositories".
  */
-export function ownersOf(clones: Clones, codeHost: CodeHost): readonly string[] {
-  const owners = [...originsOf(clones, codeHost).values()].map(({ fullName }) => fullName.split("/")[0]);
-  const once = owners.filter((owner, at) => owners.findIndex((other) => same(other, owner)) === at);
-  const clonesOf = (owner: string): number => owners.filter((other) => same(other, owner)).length;
-  const several = once.filter((owner) => clonesOf(owner) > 1);
-  return once.length > 1 && several.length > 0 ? several : once;
+export function readOrganisation(clones: Clones, codeHost: CodeHost): OrgReading {
+  const found = listingOf(clones, codeHost);
+  if ("unreadable" in found) return found;
+  return organisationFrom(found.owners, found.owners.map((login) => found.listing.readRepositories({ login, kind: "organisation" })));
+}
+
+/** The organisation from its owners' lists, `null` where a list could not be read: unreadable naming the first such owner. */
+function organisationFrom(owners: readonly string[], lists: readonly (readonly HostRepository[] | null)[]): OrgReading {
+  const failed = owners.find((_owner, at) => lists[at] === null);
+  return failed !== undefined ? { unreadable: `the repositories of ${failed} could not be listed` } : { repositories: lists.flatMap((list) => list ?? []) };
 }
 
 /** What listing the organisation starts from: the code host's `repositories` group and the owners of the machine's clones, or why neither can be had. */
@@ -62,20 +66,16 @@ function listingOf(clones: Clones, codeHost: CodeHost): Readonly<{ listing: Code
   return { listing, owners };
 }
 
-/** The organisation from its owners' lists, `null` where a list could not be read: unreadable naming the first such owner. */
-function organisationFrom(owners: readonly string[], lists: readonly (readonly HostRepository[] | null)[]): OrgReading {
-  const failed = owners.find((_owner, at) => lists[at] === null);
-  return failed !== undefined ? { unreadable: `the repositories of ${failed} could not be listed` } : { repositories: lists.flatMap((list) => list ?? []) };
-}
-
 /**
- * Every live repository of the organisations the machine's clones belong to. Unreadable, with the reason, when the code host lists none, there is no clone to name an organisation, or a list could not be read: a
- * caller never takes that for "the organisation has no more repositories".
+ * The organisations the machine's clones belong to: the owners of their `origin` remotes, in the order the clones are listed. An owner of a single clone is one only when it is the only owner: a clone of a person's fork beside
+ * the organisation's own does not make the person's account an organisation whose every repository the board would clone.
  */
-export function readOrganisation(clones: Clones, codeHost: CodeHost): OrgReading {
-  const found = listingOf(clones, codeHost);
-  if ("unreadable" in found) return found;
-  return organisationFrom(found.owners, found.owners.map((login) => found.listing.readRepositories({ login, kind: "organisation" })));
+export function ownersOf(clones: Clones, codeHost: CodeHost): readonly string[] {
+  const owners = [...originsOf(clones, codeHost).values()].map(({ fullName }) => fullName.split("/")[0]);
+  const once = owners.filter((owner, at) => owners.findIndex((other) => same(other, owner)) === at);
+  const clonesOf = (owner: string): number => owners.filter((other) => same(other, owner)).length;
+  const several = once.filter((owner) => clonesOf(owner) > 1);
+  return once.length > 1 && several.length > 0 ? several : once;
 }
 
 /**
@@ -93,6 +93,11 @@ export async function readOrganisationAsync(clones: Clones, codeHost: CodeHost):
   return organisationFrom(owners, lists);
 }
 
+/** The repositories of `live` that the host file holds no clone of. */
+export function unclonedOf(live: readonly HostRepository[], clones: Clones, codeHost: CodeHost): readonly HostRepository[] {
+  return live.filter((repository) => cloneKeyOf(repository, clones, codeHost) === null);
+}
+
 /**
  * The key the host file holds the repository under, or null when it holds no clone of it: its name, unless that key's clone says it is another repository, else the key of a clone whose origin is it (a repository the host calls
  * `main-app` is the clone of `acme/web`).
@@ -103,11 +108,6 @@ export function cloneKeyOf(repository: HostRepository, clones: Clones, codeHost:
   if (Object.hasOwn(clones, repository.name) && (named === undefined || same(named.fullName, repository.fullName))) return repository.name;
   for (const [key, origin] of origins) if (same(origin.fullName, repository.fullName)) return key;
   return null;
-}
-
-/** The repositories of `live` that the host file holds no clone of. */
-export function unclonedOf(live: readonly HostRepository[], clones: Clones, codeHost: CodeHost): readonly HostRepository[] {
-  return live.filter((repository) => cloneKeyOf(repository, clones, codeHost) === null);
 }
 
 /**
@@ -131,27 +131,8 @@ function liveCloneKeyed(key: string, live: readonly HostRepository[], clones: Cl
   return origin === undefined ? null : live.find((repository) => same(repository.fullName, origin.fullName)) ?? null;
 }
 
-/** The folder the machine keeps its clones in: the one most of them are in, the first listed on a tie. Null with no clone. */
-export function cloneRoot(clones: Clones): string | null {
-  const parents = Object.values(clones).map((path) => dirname(path));
-  const count = (parent: string): number => parents.filter((other) => other === parent).length;
-  return parents.reduce<string | null>((best, parent) => (best === null || count(parent) > count(best) ? parent : best), null);
-}
-
 /** The https address `git clone` takes for the repository: the form of the existing clones' `origin`. */
 export const remoteOf = (repository: HostRepository): string => `https://github.com/${repository.fullName}.git`;
-
-/**
- * Adds `name` -> `path` to the `clones` of the host file at `hostFile`, as a splice that keeps every other byte, written whole beside the file and renamed over it. A host file that is a link is written where the link points, so the link
- * stays one.
- */
-export function addCloneToHostFile(hostFile: string, name: string, path: string): void {
-  const real = realpathSync(hostFile);
-  const next = spliceJson(readFileSync(real, "utf8"), [{ path: ["clones", name], value: path }]);
-  const temporary = `${real}.${process.pid}.tmp`;
-  writeFileSync(temporary, next, { mode: statSync(real).mode & PERMISSION_BITS });
-  renameSync(temporary, real);
-}
 
 /** What the board needs to clone a repository: the machine's clones as a mutable record the pool's settings share, the host file to record it in, `git`, and how long a clone may take. */
 export type CloneSeams = Readonly<{ clones: Record<string, string>; hostFile: string | undefined; codeHost: CodeHost; git: Git; timeoutMs?: number }>;
@@ -167,11 +148,30 @@ export const CLONE_TIMEOUT_MS = 600_000;
 /** The staging folders a `git clone` is still writing to, until that git process has ended: a clone the board stopped waiting for is still running, and a second clone must not start in its folder. */
 const cloningNow = new Set<string>();
 
-/** `work`, or a rejection once `ms` have passed. The work is not stopped: see {@link cloneIntoStaging}. */
-function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(new Error(`${what} took more than ${spanWords(ms)}`)); }, ms); });
-  return Promise.race([work, limit]).finally(() => { clearTimeout(timer); });
+/**
+ * The key `repository` is held under, cloning it first when the host file holds no clone of it: into a staging folder beside the others, renamed to the repository's folder once git is done (a clone cut short by a restart leaves only
+ * the staging folder, which is never taken for a clone), then recorded in the host file and in `clones`. THROWS with the reason when it cannot (a name no folder can be made from, a folder that is taken by something else, no folder to
+ * clone into, a clone that git refuses or that takes too long, a host file that cannot be written). A clone made and then not recorded is found by its folder by the next call, which records it.
+ */
+export async function ensureCloned(repository: HostRepository, { clones, hostFile, codeHost, git, timeoutMs = CLONE_TIMEOUT_MS }: CloneSeams): Promise<string> {
+  const held = cloneKeyOf(repository, clones, codeHost);
+  if (held !== null) return held;
+  const folder = repository.name.replace(/^\.+/, "");
+  const root = cloneRoot(clones);
+  if (!FOLDER.test(folder) || basename(folder) !== folder) throw new Error(`${repository.fullName} cannot be cloned: ${JSON.stringify(repository.name)} is not a name a folder can be made from`);
+  if (root === null) throw new Error(`${repository.fullName} cannot be cloned: the host file holds no clone to say where this machine keeps them`);
+  if (hostFile === undefined) throw new Error(`${repository.fullName} cannot be cloned: the board does not know its host file, so it could not record the clone`);
+  const path = join(root, folder);
+  if (existsSync(path)) {
+    // A folder an earlier clone made and the host file never got: it is this repository's when its origin says so, and it is never cloned over.
+    const origin = originOf(path, codeHost);
+    if (origin === null || !same(origin.fullName, repository.fullName)) throw new Error(`${repository.fullName} cannot be cloned: ${path} exists and is not a clone of it`);
+  } else {
+    await cloneIntoStaging(repository, { root, staging: join(root, `.${folder}.cloning`), path, git, timeoutMs });
+  }
+  addCloneToHostFile(hostFile, repository.name, path);
+  clones[repository.name] = path;
+  return repository.name;
 }
 
 /**
@@ -198,28 +198,28 @@ async function cloneIntoStaging(repository: HostRepository, { root, staging, pat
   }
 }
 
+/** `work`, or a rejection once `ms` have passed. The work is not stopped: see {@link cloneIntoStaging}. */
+function within<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const limit = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(new Error(`${what} took more than ${spanWords(ms)}`)); }, ms); });
+  return Promise.race([work, limit]).finally(() => { clearTimeout(timer); });
+}
+
 /**
- * The key `repository` is held under, cloning it first when the host file holds no clone of it: into a staging folder beside the others, renamed to the repository's folder once git is done (a clone cut short by a restart leaves only
- * the staging folder, which is never taken for a clone), then recorded in the host file and in `clones`. THROWS with the reason when it cannot (a name no folder can be made from, a folder that is taken by something else, no folder to
- * clone into, a clone that git refuses or that takes too long, a host file that cannot be written). A clone made and then not recorded is found by its folder by the next call, which records it.
+ * Adds `name` -> `path` to the `clones` of the host file at `hostFile`, as a splice that keeps every other byte, written whole beside the file and renamed over it. A host file that is a link is written where the link points, so the link
+ * stays one.
  */
-export async function ensureCloned(repository: HostRepository, { clones, hostFile, codeHost, git, timeoutMs = CLONE_TIMEOUT_MS }: CloneSeams): Promise<string> {
-  const held = cloneKeyOf(repository, clones, codeHost);
-  if (held !== null) return held;
-  const folder = repository.name.replace(/^\.+/, "");
-  const root = cloneRoot(clones);
-  if (!FOLDER.test(folder) || basename(folder) !== folder) throw new Error(`${repository.fullName} cannot be cloned: ${JSON.stringify(repository.name)} is not a name a folder can be made from`);
-  if (root === null) throw new Error(`${repository.fullName} cannot be cloned: the host file holds no clone to say where this machine keeps them`);
-  if (hostFile === undefined) throw new Error(`${repository.fullName} cannot be cloned: the board does not know its host file, so it could not record the clone`);
-  const path = join(root, folder);
-  if (existsSync(path)) {
-    // A folder an earlier clone made and the host file never got: it is this repository's when its origin says so, and it is never cloned over.
-    const origin = originOf(path, codeHost);
-    if (origin === null || !same(origin.fullName, repository.fullName)) throw new Error(`${repository.fullName} cannot be cloned: ${path} exists and is not a clone of it`);
-  } else {
-    await cloneIntoStaging(repository, { root, staging: join(root, `.${folder}.cloning`), path, git, timeoutMs });
-  }
-  addCloneToHostFile(hostFile, repository.name, path);
-  clones[repository.name] = path;
-  return repository.name;
+export function addCloneToHostFile(hostFile: string, name: string, path: string): void {
+  const real = realpathSync(hostFile);
+  const next = spliceJson(readFileSync(real, "utf8"), [{ path: ["clones", name], value: path }]);
+  const temporary = `${real}.${process.pid}.tmp`;
+  writeFileSync(temporary, next, { mode: statSync(real).mode & PERMISSION_BITS });
+  renameSync(temporary, real);
+}
+
+/** The folder the machine keeps its clones in: the one most of them are in, the first listed on a tie. Null with no clone. */
+export function cloneRoot(clones: Clones): string | null {
+  const parents = Object.values(clones).map((path) => dirname(path));
+  const count = (parent: string): number => parents.filter((other) => other === parent).length;
+  return parents.reduce<string | null>((best, parent) => (best === null || count(parent) > count(best) ? parent : best), null);
 }

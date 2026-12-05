@@ -66,7 +66,7 @@ const redWorld = (over: { main?: unknown[]; others?: unknown[]; log?: string; at
 });
 const run = (over: Record<string, unknown>) => ({ name: "CI", conclusion: "failure", head_branch: "main", updated_at: HOUR_AGO, ...over });
 
-// ---- the facts ----------------------------------------------------------------------------------------------
+// ---- the facts
 
 test("readCiFailure: the facts are CODE's reading of GitHub, each with its own control", () => {
   const pr = { repo: REPO, number: 77, head8: "abcdef12" };
@@ -94,6 +94,7 @@ test("readCiFailure: a head that moved, or a red check that is not an Actions jo
 
 afterEach(() => forgetActivation());
 
+const regionRow = (world: ReturnType<typeof depthWorld>["world"], number: number, region: string) => fakeRow(world, number, { body: `## Region\n\n\`\`\`\n${region}\n\`\`\`\n` });
 /** The fake code host (A11-160, step 9) the depth state is read from, and a `gh` that must never run: the code host answers from its world. */
 function depthWorld() {
   const host = createFakeCodeHost();
@@ -101,7 +102,6 @@ function depthWorld() {
   const gh = (args: string[]): string => { throw new Error(`the code host answers; no gh is run (${args.join(" ")})`); };
   return { world: host.rowsWorld, gh };
 }
-const regionRow = (world: ReturnType<typeof depthWorld>["world"], number: number, region: string) => fakeRow(world, number, { body: `## Region\n\n\`\`\`\n${region}\n\`\`\`\n` });
 
 // WHAT IS ASKED of GitHub (the three REST paths, the page size) and how the pull request's counts are read are the plugin's (`plugins/github/rows/readouts-rows.test.ts`).
 test("readDepthState: the paths, the lines and the Region of every row the pull request closes", () => {
@@ -142,7 +142,7 @@ test("depthEffort: light is low, full is high, normal is the profile's own", () 
   assert.deepEqual(["light", "normal", "full", undefined].map((d) => depthEffort(d as never)), ["low", undefined, "high", undefined]);
 });
 
-// ---- the seams, with a fake provider ------------------------------------------------------------------------
+// ---- the seams, with a fake provider
 
 const HOST = parseHostConfig(JSON.stringify({
   schema: 1, home: "/h", binDir: "/h/bin", primary: "a", projects: [{ id: "a", checkout: "/h/a" }],
@@ -224,7 +224,7 @@ test("withReviewDepth: an engineer's order is never read, and an unreadable diff
   assert.equal(thrown[0].prompt, REVIEW_ORDER.prompt);
 });
 
-// ---- the wake ENTRY, as a process ---------------------------------------------------------------------------
+// ---- the wake ENTRY, as a process
 
 /** A herdr that has no workspaces and opens one, as `wake-reviewer-instance.test.ts`'s entry test does. */
 function stubs(dir: string, ghCases: string) {

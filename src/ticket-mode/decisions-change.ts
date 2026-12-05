@@ -53,16 +53,16 @@ ${change.added.length === 0 ? "A decision was taken out; nothing is added for th
 /** The text of a line as it is compared when a reply quotes it: its list, quote and heading marks off, its spacing and case ignored. PURE. */
 const plain = (text: string): string => text.replace(/^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?/, "").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim().toLowerCase();
 
-/** The lines of the change a reply must quote: the new ones, headings aside (a heading only names the entry), or the headings when that is all there is. PURE. */
-export function linesToQuote(added: readonly string[]): string[] {
-  const body = added.filter((line) => !HEADING.test(line.trim()));
-  return body.length > 0 ? body : [...added];
-}
-
 /** The new lines `reply` does not quote, each as written in the ticket. A reply is searched with its quote marks, backticks and spacing ignored. PURE. */
 export function unquotedLines(added: readonly string[], reply: string): string[] {
   const haystack = plain(reply.split("\n").map((line) => line.replace(/^\s*(?:>\s*)+/, "")).join(" "));
   return linesToQuote(added).filter((line) => !haystack.includes(plain(line)));
+}
+
+/** The lines of the change a reply must quote: the new ones, headings aside (a heading only names the entry), or the headings when that is all there is. PURE. */
+export function linesToQuote(added: readonly string[]): string[] {
+  const body = added.filter((line) => !HEADING.test(line.trim()));
+  return body.length > 0 ? body : [...added];
 }
 
 /** The refusal of a reply that quotes too little of the change, naming the first lines it left out. PURE. */

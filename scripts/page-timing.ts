@@ -33,52 +33,13 @@ export type ReadOf = (path: string) => Promise<readonly [number, unknown]>;
 type PageTimes = Readonly<{ times: readonly number[]; failed: ReadonlySet<string> }>;
 export type Timing = Readonly<{ runs: number; pages: Readonly<Record<string, PageTimes>>; sizes: ReadonlyMap<string, number> }>;
 
-/** A page's reads, made at once; its time is the slowest's. */
-async function timePage(readOf: ReadOf, paths: readonly string[]) {
-  const started = performance.now();
-  const reads = await Promise.all(paths.map(async (path) => {
-    const [status, value] = await readOf(path);
-    return { path, status, bytes: Buffer.byteLength(JSON.stringify(value)) };
-  }));
-  return { ms: performance.now() - started, reads };
-}
-
 /** A run's page: the shell's reads, and the run's own full read (A11-270). */
 export const runPage = (key: string): readonly string[] => [...SHELL, `/api/queue/${encodeURIComponent(key)}`];
-
-/** Every page's reads (`pages`: the pages above unless a test names its own), `runs` times over, one page after another. */
-export async function timePages(readOf: ReadOf, runs: number, pages: Readonly<Record<string, readonly string[]>> = PAGES): Promise<Timing> {
-  const timed = Object.fromEntries(Object.keys(pages).map((page) => [page, { times: [] as number[], failed: new Set<string>() }]));
-  const sizes = new Map<string, number>();
-  for (let run = 0; run < runs; run += 1) {
-    for (const [page, paths] of Object.entries(pages)) {
-      const { ms, reads } = await timePage(readOf, paths);
-      timed[page].times.push(ms);
-      for (const { path, status, bytes } of reads) {
-        if (status !== 200) timed[page].failed.add(`${path} ${status}`);
-        else sizes.set(path, bytes);
-      }
-    }
-  }
-  return { runs, pages: timed, sizes };
-}
 
 /** The nearest-rank percentile of `sorted`. */
 export const percentile = (sorted: readonly number[], p: number): number => sorted[Math.max(0, Math.ceil((p / 100) * sorted.length) - 1)];
 const ms = (value: number): string => `${Math.round(value)}`.padStart(7);
 const size = (bytes: number): string => (bytes >= 1_000_000 ? `${(bytes / 1_000_000).toFixed(2)} MB` : `${(bytes / 1000).toFixed(1)} KB`);
-
-/** The report: a line per page with its first run, p50 and p95 in ms and any read that did not answer 200, then each read's size. */
-export function reportOf(timing: Timing, heading: string): string {
-  const lines = [`${heading}, ${timing.runs} runs of each page`, `${"page".padEnd(10)}${"first".padStart(7)}${"p50".padStart(7)}${"p95".padStart(7)}  ms`];
-  for (const [page, { times, failed }] of Object.entries(timing.pages)) {
-    const sorted = [...times].sort((a, b) => a - b);
-    const failures = failed.size === 0 ? "" : `  not 200: ${[...failed].join(", ")}`;
-    lines.push(`${page.padEnd(10)}${ms(times[0])}${ms(percentile(sorted, 50))}${ms(percentile(sorted, 95))}${failures}`);
-  }
-  lines.push(`sizes: ${[...timing.sizes].map(([path, bytes]) => `${path} ${size(bytes)}`).join(", ")}`);
-  return lines.join("\n");
-}
 
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { connection: { type: "string" }, runs: { type: "string", default: "20" } } });
@@ -101,6 +62,45 @@ async function main(): Promise<void> {
   } finally {
     connections.close();
   }
+}
+
+/** The report: a line per page with its first run, p50 and p95 in ms and any read that did not answer 200, then each read's size. */
+export function reportOf(timing: Timing, heading: string): string {
+  const lines = [`${heading}, ${timing.runs} runs of each page`, `${"page".padEnd(10)}${"first".padStart(7)}${"p50".padStart(7)}${"p95".padStart(7)}  ms`];
+  for (const [page, { times, failed }] of Object.entries(timing.pages)) {
+    const sorted = [...times].sort((a, b) => a - b);
+    const failures = failed.size === 0 ? "" : `  not 200: ${[...failed].join(", ")}`;
+    lines.push(`${page.padEnd(10)}${ms(times[0])}${ms(percentile(sorted, 50))}${ms(percentile(sorted, 95))}${failures}`);
+  }
+  lines.push(`sizes: ${[...timing.sizes].map(([path, bytes]) => `${path} ${size(bytes)}`).join(", ")}`);
+  return lines.join("\n");
+}
+
+/** Every page's reads (`pages`: the pages above unless a test names its own), `runs` times over, one page after another. */
+export async function timePages(readOf: ReadOf, runs: number, pages: Readonly<Record<string, readonly string[]>> = PAGES): Promise<Timing> {
+  const timed = Object.fromEntries(Object.keys(pages).map((page) => [page, { times: [] as number[], failed: new Set<string>() }]));
+  const sizes = new Map<string, number>();
+  for (let run = 0; run < runs; run += 1) {
+    for (const [page, paths] of Object.entries(pages)) {
+      const { ms, reads } = await timePage(readOf, paths);
+      timed[page].times.push(ms);
+      for (const { path, status, bytes } of reads) {
+        if (status !== 200) timed[page].failed.add(`${path} ${status}`);
+        else sizes.set(path, bytes);
+      }
+    }
+  }
+  return { runs, pages: timed, sizes };
+}
+
+/** A page's reads, made at once; its time is the slowest's. */
+async function timePage(readOf: ReadOf, paths: readonly string[]) {
+  const started = performance.now();
+  const reads = await Promise.all(paths.map(async (path) => {
+    const [status, value] = await readOf(path);
+    return { path, status, bytes: Buffer.byteLength(JSON.stringify(value)) };
+  }));
+  return { ms: performance.now() - started, reads };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

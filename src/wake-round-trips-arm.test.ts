@@ -26,7 +26,7 @@ const readyOrder = (row: number) => ({ session: "engineers", cause: "ready-row-u
 const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
 const spawnedOrder = (row: number) => addressed(readyOrder(row), `worker-${row}`, { spawned: claimed(row) });
 
-// --- (1) independence ------------------------------------------------------------------------------------------------------------------------
+// --- (1) independence
 
 test("#4182 over rows 4000 to 4099 each of the four cells holds exactly 25 rows, and the cells are the ones CELLS names", () => {
   const counts = new Map<string, number>();
@@ -46,7 +46,7 @@ test("#4182 the same row is the same arm on every call, and tripsArmOf is not ar
   assert.equal(agreeing.length, 50, "NEGATIVE CONTROL: the two assignments agree on half the rows, not on all (a copy of armOf) or none (its inverse)");
 });
 
-// --- (2) the paragraph's place -----------------------------------------------------------------------------------------------------------------
+// --- (2) the paragraph's place
 
 test("#4182 the paragraph is the LAST text of a batched order, after the calm paragraph on a row that is both, and in no control order", () => {
   const both = spawnedOrder(CELLS.calmBatched);
@@ -85,7 +85,7 @@ test("#4182 an order that is not a row's first contact carries neither paragraph
   }
 });
 
-// --- (3) through deliver, and the ledger ---------------------------------------------------------------------------------------------------------
+// --- (3) through deliver, and the ledger
 
 const herdr = () => {
   const calls: string[][] = [];

@@ -24,22 +24,6 @@ export type LeaseResult = Readonly<{ held: false; leaseId: string }> | Readonly<
 
 type LeaseRecord = { runId: string; at: number };
 
-/** One file name per item: the tracker, scope and number, with anything but a letter, digit, dot or dash replaced so a scope's `/` cannot leave the directory. */
-export function leasePath(stateDir: string, ref: ItemRef): string {
-  const safe = (s: string): string => s.replace(/[^A-Za-z0-9.-]/g, "_");
-  return join(stateDir, LEASE_DIR, `${safe(ref.tracker)}~${safe(ref.scope)}~${ref.id}.json`);
-}
-
-function readLease(path: string): LeaseRecord | null {
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LeaseRecord>;
-    if (typeof parsed.runId === "string" && typeof parsed.at === "number" && Number.isFinite(parsed.at)) return { runId: parsed.runId, at: parsed.at };
-  } catch {
-    // missing or unreadable: handled by the caller as "no live lease" only when the file is absent; see leaseItem.
-  }
-  return null;
-}
-
 /**
  * Takes the item's lease for `runId`. `{ held: true, by }` when another run's lease is live. The same run asking again renews its own lease.
  * An unreadable lease file is treated as stale (a half-written file must not hold an item for ever), and a lease dated in the future is live
@@ -75,6 +59,22 @@ export function leaseItem(stateDir: string, ref: ItemRef, runId: string, nowMs: 
       // already gone: nothing to release.
     }
   }
+}
+
+function readLease(path: string): LeaseRecord | null {
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LeaseRecord>;
+    if (typeof parsed.runId === "string" && typeof parsed.at === "number" && Number.isFinite(parsed.at)) return { runId: parsed.runId, at: parsed.at };
+  } catch {
+    // missing or unreadable: handled by the caller as "no live lease" only when the file is absent; see leaseItem.
+  }
+  return null;
+}
+
+/** One file name per item: the tracker, scope and number, with anything but a letter, digit, dot or dash replaced so a scope's `/` cannot leave the directory. */
+export function leasePath(stateDir: string, ref: ItemRef): string {
+  const safe = (s: string): string => s.replace(/[^A-Za-z0-9.-]/g, "_");
+  return join(stateDir, LEASE_DIR, `${safe(ref.tracker)}~${safe(ref.scope)}~${ref.id}.json`);
 }
 
 /** Creates `lock` exclusively; a lock older than LEASE_MS is a crashed taker's and is removed once before trying again. */

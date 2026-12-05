@@ -83,6 +83,11 @@ function memoryOf(reading: Reading, now: number): { nudgedAt?: number; goneSince
   return null;
 }
 
+/** @param {string} path @param {StallState} state @param {(path: string, data: string) => void} [writer] */
+export function writeStallState(path: string, state: StallState, writer: (path: string, data: string) => void = writeFileSync) {
+  writeJsonObject(path, state, writer);
+}
+
 /**
  * Write a memory ATOMICALLY (a temp file and a rename), because two processes read these files -- the gate and the tick -- and a
  * half-written one must read as the previous one, and never as an empty object.
@@ -96,12 +101,7 @@ export function writeJsonObject(path: string, state: object, writer: (path: stri
   renameSync(`${path}.tmp`, path);
 }
 
-/** @param {string} path @param {StallState} state @param {(path: string, data: string) => void} [writer] */
-export function writeStallState(path: string, state: StallState, writer: (path: string, data: string) => void = writeFileSync) {
-  writeJsonObject(path, state, writer);
-}
-
-// --- THE ORDERS -----------------------------------------------------------------------------------------------------
+// --- THE ORDERS
 
 /** @param {number} ms */
 const minutes = (ms: number) => Math.round(ms / MINUTE_MS);
@@ -116,27 +116,90 @@ export type ReleaseRequest = { row: number, tracker?: string, session: string, w
 export type StallOrder = { session: string, cause: string, subject: string, discriminator: string, prompt: string, causeKey: string, title?: string, release?: ReleaseRequest, resume?: boolean };
 
 /**
- * The nudge to an IDLE holder (#2999): the same cause, key and delivery as {@link nudgeOrder}'s -- so the ledger, the offer window and the
- * second reading's release are ONE mechanism -- with the text that spells the wait fields. A holder re-offered the nudge (not yet delivered)
- * is told the floor, `IDLE_CLAIMANT_MINUTES`, because only the first reading knew how long it had been idle.
- * @param {ClaimFacts} facts @param {number} nudgedAt @param {number} idleMs @returns {StallOrder}
+ * When the wake ledger last recorded `key` as DELIVERED, or `null`: the line `<epochMs>\t<causeKey>[...]` the tick writes once herdr has accepted the
+ * prompt, with a `VOIDED` line (a delivery a restart killed) taking one back. THE LEDGER'S FORMAT IS `wake.ts`'s, which this leaf cannot import, so
+ * the test writes a line with the real `ledgerLine` and reads it here: a change of format breaks that test and not the release.
+ * @param {string} raw the ledger's text @param {string} key @returns {number | null}
  */
-function idleNudgeOrder(facts: ClaimFacts, nudgedAt: number, idleMs: number, nudge = 1): StallOrder {
-  const what = { row: facts.row, branch: facts.branch, idleMinutes: minutes(idleMs), releaseMinutes: minutes(STALL_INTERVAL_MS), canRelease: facts.openPrs === 0 };
-  const built = facts.nothing !== true;
-  // (agent-org#743) a holder idle on a RED pull request of its own is told which checks and to fix them, whatever it declared; any other holder with a pull request
-  // open is told the count beside the text it always had (those three are pinned, and their "nothing is released" sentence is the one the count amends)
-  const red = built ? redOwnPrs(withRedChecks(facts.ownPrs)) : [];
-  const counted = built && facts.openPrs > 0;
+export function nudgeDeliveredAt(raw: string, key: string): number | null {
+  const times: number[] = [];
+  for (const line of raw.split("\n")) {
+    const fields = line.trim().split("\t");
+    const at = Number(fields[0]);
+    if (!Number.isFinite(at)) continue;
+    if (fields[1] === "VOIDED" && fields[2] === key) {
+      const index = times.lastIndexOf(Number(fields[3]));
+      times.splice(index === -1 ? times.length - 1 : index, 1);
+    } else if (fields[1] === key) times.push(at);
+  }
+  return times.length === 0 ? null : Math.max(...times);
+}
+
+/**
+ * The orders this tick's readings imply: a nudge for a row FIRST found stalled and for one still inside the offer window
+ * of its nudge, and a release for a second reading, a blocked claim and a merged one. ONE ORDER PER ROW.
+ *
+ * @param {{ facts: ClaimFacts, reading: Reading }[] | undefined} readings @param {number} now
+ * @returns {StallOrder[]}
+ */
+export function claimStalledOrders(readings: { facts: ClaimFacts; reading: Reading; }[] | undefined, now: number, { accountPaused = pausedNow(now) !== null }: { accountPaused?: boolean; } = {}): StallOrder[] {
+  const orders: StallOrder[] = [];
+  for (const { facts, reading } of readings ?? []) {
+    if (reading.kind === "nudge" && reading.idle) orders.push(idleNudgeOrder(facts, now, reading.idleMs, reading.count));
+    else if (reading.kind === "nudge") orders.push(nudgeOrder(facts, now, reading.lastMoveAt));
+    // OFFERED UNTIL DELIVERED, and then never again: the ledger holds a delivered key for one wake window only, so an offer that outlived the
+    // delivery would send it a second time.
+    else if (reading.kind === "nudged" && reading.deliveredAt === null) {
+      const floor = idleLimitMs({ built: facts.nothing !== true, prs: withRedChecks(facts.ownPrs), ...(facts.declared !== undefined ? { declared: facts.declared } : {}) });
+      orders.push(reading.idle ? idleNudgeOrder(facts, reading.nudgedAt, floor, reading.count) : nudgeOrder(facts, reading.nudgedAt, reading.lastMoveAt));
+    } else if (reading.kind === "release" && !accountPaused) orders.push(releaseOrder(facts, reading)); // agent-org#1307: a claim is kept while the account is limited
+  }
+  return orders;
+}
+
+/**
+ * The release, as an order `wake.ts` PERFORMS. It carries every fact the performer needs and the prompt is only what a
+ * log line says: a release is not a question, and no session is asked anything.
+ * @param {Pick<ClaimFacts, "row" | "session" | "branch" | "worktree">} facts @param {Extract<Reading, { kind: "release" }>} reading @returns {StallOrder}
+ */
+function releaseOrder(facts: Pick<ClaimFacts, "row" | "session" | "branch" | "worktree">, reading: Extract<Reading, { kind: "release"; }>): StallOrder {
+  const release: ReleaseRequest = { row: facts.row, session: facts.session, why: reading.why, branch: facts.branch, worktree: facts.worktree,
+    idleMinutes: reading.idleMs === null ? null : minutes(reading.idleMs), nudgedAt: reading.nudgedAt,
+    ...(reading.interrupt === true ? { interrupt: true } : {}),
+    ...(reading.count === undefined ? {} : { nudges: reading.count }),
+    ...(reading.edges === undefined ? {} : { edges: reading.edges }),
+    ...(reading.waiting === undefined ? {} : { waiting: reading.waiting }),
+    ...(reading.mergedPr === undefined ? {} : { mergedPr: reading.mergedPr, answer: "product-manager",
+      ...(reading.mergedPrRepoKey === undefined ? {} : { mergedPrRepoKey: reading.mergedPrRepoKey }),
+      ...(reading.mergedPrHead === undefined ? {} : { mergedPrHead: reading.mergedPrHead }) }),
+    // HELD, NOT POOLED (#3048): a gone holder's open PR is the work, so the row goes to `product-manager` and `ready` is not restored.
+    ...(reading.openPrs === undefined || reading.openPrs.length === 0 ? {} : { openPrs: reading.openPrs, answer: "product-manager",
+      ...(reading.openPrRepoKeys === undefined ? {} : { openPrRepoKeys: reading.openPrRepoKeys }) }) };
+  const said = reading.why === "stalled" && reading.count !== undefined
+      ? `${reading.count} nudges went unanswered (idle again after each, and no commit, no pull request and no head moved after any); its open pull request is left as it is`
+    : reading.why === "stalled" && reading.idle ? `idle with no wait field and nothing moved for ${release.idleMinutes} minutes, and the nudge was not answered`
+    : reading.why === "stalled" ? `nothing moved for ${release.idleMinutes} minutes and the nudge was not answered`
+    : reading.why === "closed" ? `#${facts.row} is CLOSED${reading.interrupt === true ? ` while ${facts.session} is mid-turn on it, so the instance is interrupted` : ""}`
+    : reading.why === "blocked" ? `blocked by ${(reading.edges ?? []).map((n) => `#${n}`).join(", ")} and the holder holds nothing`
+    : reading.why === "wait" ? `${reading.waiting ?? "a declared wait"}, and the holder holds nothing`
+    : reading.why === "gone" ? `${facts.session} no longer exists in herdr's own listing${release.openPrs === undefined ? ""
+      : `, and ${openPrMentions(release)} is still open (the row is held for product-manager, not returned to the pool)`}`
+    : `${mergedPrMention(release)} merged and the row stayed open`;
   return {
-    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `idle-nudge-${nudgedAt}`,
-    // #458: a holder the stopped clock applies to is told to CONTINUE; the text is chosen from the same facts the reading was
-    prompt: red.length > 0 ? redCheckNudgePrompt({ row: facts.row, branch: facts.branch, idleMinutes: what.idleMinutes, red, nudge })
-      : (facts.declared !== undefined && built ? declareNudgePrompt({ ...what, declared: facts.declared })
-        : isStoppedHolder({ built, prs: facts.ownPrs }) ? stoppedNudgePrompt(what) : idleNudgePrompt(what)) + (counted ? `\n${unansweredNudgeNote(nudge)}` : ""),
-    causeKey: nudgeKey(facts.session, facts.row, nudgedAt), resume: true,
-    ...(facts.title === undefined ? {} : { title: facts.title }),
+    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `release-${reading.why}`,
+    prompt: `RELEASE the claim on #${facts.row} held by ${facts.session}: ${said}.`,
+    causeKey: `${facts.session}/${CLAIM_STALLED}/row-${facts.row}/release-${reading.why}`, release,
   };
+}
+
+/** @param {{ mergedPr?: number, mergedPrRepoKey?: string }} release a release whose `why` is "merged" @returns {string} */
+export function mergedPrMention(release: { mergedPr?: number; mergedPrRepoKey?: string; }): string {
+  return prMention(Number(release.mergedPr), release.mergedPrRepoKey);
+}
+
+/** @param {{ openPrs?: number[], openPrRepoKeys?: (string | undefined)[] }} release @returns {string} its open pull requests, comma-joined, each with its repository */
+export function openPrMentions(release: { openPrs?: number[]; openPrRepoKeys?: (string | undefined)[]; }): string {
+  return (release.openPrs ?? []).map((n, i) => prMention(n, release.openPrRepoKeys?.[i])).join(", ");
 }
 
 /**
@@ -180,99 +243,54 @@ export function nudgeKey(session: string, row: number, nudgedAt: number) {
 }
 
 /**
- * When the wake ledger last recorded `key` as DELIVERED, or `null`: the line `<epochMs>\t<causeKey>[...]` the tick writes once herdr has accepted the
- * prompt, with a `VOIDED` line (a delivery a restart killed) taking one back. THE LEDGER'S FORMAT IS `wake.ts`'s, which this leaf cannot import, so
- * the test writes a line with the real `ledgerLine` and reads it here: a change of format breaks that test and not the release.
- * @param {string} raw the ledger's text @param {string} key @returns {number | null}
+ * The nudge to an IDLE holder (#2999): the same cause, key and delivery as {@link nudgeOrder}'s -- so the ledger, the offer window and the
+ * second reading's release are ONE mechanism -- with the text that spells the wait fields. A holder re-offered the nudge (not yet delivered)
+ * is told the floor, `IDLE_CLAIMANT_MINUTES`, because only the first reading knew how long it had been idle.
+ * @param {ClaimFacts} facts @param {number} nudgedAt @param {number} idleMs @returns {StallOrder}
  */
-export function nudgeDeliveredAt(raw: string, key: string): number | null {
-  const times: number[] = [];
-  for (const line of raw.split("\n")) {
-    const fields = line.trim().split("\t");
-    const at = Number(fields[0]);
-    if (!Number.isFinite(at)) continue;
-    if (fields[1] === "VOIDED" && fields[2] === key) {
-      const index = times.lastIndexOf(Number(fields[3]));
-      times.splice(index === -1 ? times.length - 1 : index, 1);
-    } else if (fields[1] === key) times.push(at);
-  }
-  return times.length === 0 ? null : Math.max(...times);
-}
-
-/** @param {{ mergedPr?: number, mergedPrRepoKey?: string }} release a release whose `why` is "merged" @returns {string} */
-export function mergedPrMention(release: { mergedPr?: number; mergedPrRepoKey?: string; }): string {
-  return prMention(Number(release.mergedPr), release.mergedPrRepoKey);
-}
-
-/** @param {{ openPrs?: number[], openPrRepoKeys?: (string | undefined)[] }} release @returns {string} its open pull requests, comma-joined, each with its repository */
-export function openPrMentions(release: { openPrs?: number[]; openPrRepoKeys?: (string | undefined)[]; }): string {
-  return (release.openPrs ?? []).map((n, i) => prMention(n, release.openPrRepoKeys?.[i])).join(", ");
-}
-
-/**
- * The release, as an order `wake.ts` PERFORMS. It carries every fact the performer needs and the prompt is only what a
- * log line says: a release is not a question, and no session is asked anything.
- * @param {Pick<ClaimFacts, "row" | "session" | "branch" | "worktree">} facts @param {Extract<Reading, { kind: "release" }>} reading @returns {StallOrder}
- */
-function releaseOrder(facts: Pick<ClaimFacts, "row" | "session" | "branch" | "worktree">, reading: Extract<Reading, { kind: "release"; }>): StallOrder {
-  const release: ReleaseRequest = { row: facts.row, session: facts.session, why: reading.why, branch: facts.branch, worktree: facts.worktree,
-    idleMinutes: reading.idleMs === null ? null : minutes(reading.idleMs), nudgedAt: reading.nudgedAt,
-    ...(reading.interrupt === true ? { interrupt: true } : {}),
-    ...(reading.count === undefined ? {} : { nudges: reading.count }),
-    ...(reading.edges === undefined ? {} : { edges: reading.edges }),
-    ...(reading.waiting === undefined ? {} : { waiting: reading.waiting }),
-    ...(reading.mergedPr === undefined ? {} : { mergedPr: reading.mergedPr, answer: "product-manager",
-      ...(reading.mergedPrRepoKey === undefined ? {} : { mergedPrRepoKey: reading.mergedPrRepoKey }),
-      ...(reading.mergedPrHead === undefined ? {} : { mergedPrHead: reading.mergedPrHead }) }),
-    // HELD, NOT POOLED (#3048): a gone holder's open PR is the work, so the row goes to `product-manager` and `ready` is not restored.
-    ...(reading.openPrs === undefined || reading.openPrs.length === 0 ? {} : { openPrs: reading.openPrs, answer: "product-manager",
-      ...(reading.openPrRepoKeys === undefined ? {} : { openPrRepoKeys: reading.openPrRepoKeys }) }) };
-  const said = reading.why === "stalled" && reading.count !== undefined
-      ? `${reading.count} nudges went unanswered (idle again after each, and no commit, no pull request and no head moved after any); its open pull request is left as it is`
-    : reading.why === "stalled" && reading.idle ? `idle with no wait field and nothing moved for ${release.idleMinutes} minutes, and the nudge was not answered`
-    : reading.why === "stalled" ? `nothing moved for ${release.idleMinutes} minutes and the nudge was not answered`
-    : reading.why === "closed" ? `#${facts.row} is CLOSED${reading.interrupt === true ? ` while ${facts.session} is mid-turn on it, so the instance is interrupted` : ""}`
-    : reading.why === "blocked" ? `blocked by ${(reading.edges ?? []).map((n) => `#${n}`).join(", ")} and the holder holds nothing`
-    : reading.why === "wait" ? `${reading.waiting ?? "a declared wait"}, and the holder holds nothing`
-    : reading.why === "gone" ? `${facts.session} no longer exists in herdr's own listing${release.openPrs === undefined ? ""
-      : `, and ${openPrMentions(release)} is still open (the row is held for product-manager, not returned to the pool)`}`
-    : `${mergedPrMention(release)} merged and the row stayed open`;
+function idleNudgeOrder(facts: ClaimFacts, nudgedAt: number, idleMs: number, nudge = 1): StallOrder {
+  const what = { row: facts.row, branch: facts.branch, idleMinutes: minutes(idleMs), releaseMinutes: minutes(STALL_INTERVAL_MS), canRelease: facts.openPrs === 0 };
+  const built = facts.nothing !== true;
+  // (agent-org#743) a holder idle on a RED pull request of its own is told which checks and to fix them, whatever it declared; any other holder with a pull request
+  // open is told the count beside the text it always had (those three are pinned, and their "nothing is released" sentence is the one the count amends)
+  const red = built ? redOwnPrs(withRedChecks(facts.ownPrs)) : [];
+  const counted = built && facts.openPrs > 0;
   return {
-    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `release-${reading.why}`,
-    prompt: `RELEASE the claim on #${facts.row} held by ${facts.session}: ${said}.`,
-    causeKey: `${facts.session}/${CLAIM_STALLED}/row-${facts.row}/release-${reading.why}`, release,
+    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `idle-nudge-${nudgedAt}`,
+    // #458: a holder the stopped clock applies to is told to CONTINUE; the text is chosen from the same facts the reading was
+    prompt: red.length > 0 ? redCheckNudgePrompt({ row: facts.row, branch: facts.branch, idleMinutes: what.idleMinutes, red, nudge })
+      : (facts.declared !== undefined && built ? declareNudgePrompt({ ...what, declared: facts.declared })
+        : isStoppedHolder({ built, prs: facts.ownPrs }) ? stoppedNudgePrompt(what) : idleNudgePrompt(what)) + (counted ? `\n${unansweredNudgeNote(nudge)}` : ""),
+    causeKey: nudgeKey(facts.session, facts.row, nudgedAt), resume: true,
+    ...(facts.title === undefined ? {} : { title: facts.title }),
   };
 }
 
-/**
- * The orders this tick's readings imply: a nudge for a row FIRST found stalled and for one still inside the offer window
- * of its nudge, and a release for a second reading, a blocked claim and a merged one. ONE ORDER PER ROW.
- *
- * @param {{ facts: ClaimFacts, reading: Reading }[] | undefined} readings @param {number} now
- * @returns {StallOrder[]}
- */
-export function claimStalledOrders(readings: { facts: ClaimFacts; reading: Reading; }[] | undefined, now: number, { accountPaused = pausedNow(now) !== null }: { accountPaused?: boolean; } = {}): StallOrder[] {
-  const orders: StallOrder[] = [];
-  for (const { facts, reading } of readings ?? []) {
-    if (reading.kind === "nudge" && reading.idle) orders.push(idleNudgeOrder(facts, now, reading.idleMs, reading.count));
-    else if (reading.kind === "nudge") orders.push(nudgeOrder(facts, now, reading.lastMoveAt));
-    // OFFERED UNTIL DELIVERED, and then never again: the ledger holds a delivered key for one wake window only, so an offer that outlived the
-    // delivery would send it a second time.
-    else if (reading.kind === "nudged" && reading.deliveredAt === null) {
-      const floor = idleLimitMs({ built: facts.nothing !== true, prs: withRedChecks(facts.ownPrs), ...(facts.declared !== undefined ? { declared: facts.declared } : {}) });
-      orders.push(reading.idle ? idleNudgeOrder(facts, reading.nudgedAt, floor, reading.count) : nudgeOrder(facts, reading.nudgedAt, reading.lastMoveAt));
-    } else if (reading.kind === "release" && !accountPaused) orders.push(releaseOrder(facts, reading)); // agent-org#1307: a claim is kept while the account is limited
-  }
-  return orders;
-}
-
-// --- THE LEDGER AND THE RESTART NOTICE (#458) --------------------------------------------------------------------------------------------
+// --- THE LEDGER AND THE RESTART NOTICE (#458)
 
 /**
  * The failure ledger's class key for a claimed worker that stopped (epic #4437). It is a constant of this file and not an entry of the ledger's seeded
  * `FAILURE_KINDS`: those files are #4452's and #4475's, and adding the key there is a one-line follow-up after they merge.
  */
 export const CLAIMED_WORKER_STALLED = "claimed-worker-stalled";
+
+/**
+ * Append this tick's nudges to the failure ledger. NEVER THROWS INTO THE TICK (a recorder that stopped the tick would be the outage it records), and a
+ * refused append is REPORTED by `recordFailures` and comes back as `refused`, never swallowed. `record` is the seam a test writes nowhere through.
+ * @param {{ readings: { facts: ClaimFacts, reading: Reading }[] | undefined, now: number, logPath: string, record?: typeof recordFailures, report?: (line: string) => void }} tick
+ * @returns {RecordResult}
+ */
+export function recordStalledNudges({ readings, now, logPath, record = recordFailures, report = (line) => process.stderr.write(`${line}\n`) }: {
+        readings: { facts: ClaimFacts; reading: Reading; }[] | undefined; now: number; logPath: string; record?: typeof recordFailures; report?: (line: string) => void;
+    }): RecordResult {
+  try {
+    return record({ logPath, events: stalledNudgeEvents(readings, now), now, report });
+  } catch (cause) {
+    const refused = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
+    report(`${CLAIMED_WORKER_STALLED}: NOT RECORDED: ${refused}`);
+    return { appended: 0, skipped: 0, refused };
+  }
+}
 
 /**
  * ONE EVENT PER UNANSWERED NUDGE, `<session>/#<row>/<nudge time>` (the nudge time in epoch ms, the spelling `nudgeKey` and the wake ledger carry, so a line
@@ -300,48 +318,8 @@ export function stalledNudgeEvents(readings: { facts: ClaimFacts; reading: Readi
   });
 }
 
-/**
- * Append this tick's nudges to the failure ledger. NEVER THROWS INTO THE TICK (a recorder that stopped the tick would be the outage it records), and a
- * refused append is REPORTED by `recordFailures` and comes back as `refused`, never swallowed. `record` is the seam a test writes nowhere through.
- * @param {{ readings: { facts: ClaimFacts, reading: Reading }[] | undefined, now: number, logPath: string, record?: typeof recordFailures, report?: (line: string) => void }} tick
- * @returns {RecordResult}
- */
-export function recordStalledNudges({ readings, now, logPath, record = recordFailures, report = (line) => process.stderr.write(`${line}\n`) }: {
-        readings: { facts: ClaimFacts; reading: Reading; }[] | undefined; now: number; logPath: string; record?: typeof recordFailures; report?: (line: string) => void;
-    }): RecordResult {
-  try {
-    return record({ logPath, events: stalledNudgeEvents(readings, now), now, report });
-  } catch (cause) {
-    const refused = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
-    report(`${CLAIMED_WORKER_STALLED}: NOT RECORDED: ${refused}`);
-    return { appended: 0, skipped: 0, refused };
-  }
-}
-
 /** The memory of the restart notice, beside the nudge's: `{ "<session>/<row>": "<agent session id the holder was last told about>" }`. */
 export const AGENT_SESSIONS_FILE = "agent-sessions.json";
-
-/** `<session>/claim-stalled/row-<n>/restart-<id>`: one per restart of one holder's session, spelled like {@link nudgeKey} so the ledger reads it the same way. */
-export function restartNoticeKey(session: string, row: number, agentSession: string) {
-  return `${session}/${CLAIM_STALLED}/row-${row}/restart-${agentSession}`;
-}
-
-/**
- * THE ORDER TO A HOLDER WHOSE SESSION RESTARTED: its background tasks went with the old process, so the completion notice it is waiting for will never
- * come. The `claim-stalled` cause, like every "go back to your work" order here, so it is delivered and counted by the machinery that already is.
- * @param {ClaimFacts} facts @param {string} agentSession @returns {StallOrder}
- */
-function restartNoticeOrder(facts: ClaimFacts, agentSession: string): StallOrder {
-  return {
-    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `restart-${agentSession}`,
-    prompt: `#${facts.row} IS YOURS AND YOUR SESSION RESTARTED: every background task you started before the restart is LOST, and no completion notice `
-      + "will ever arrive for it.\n"
-      + `RE-READ the row, its pull request and its checks, then CONTINUE from where \`${facts.branch ?? "its branch"}\` stands: re-run what was running, push `
-      + "what is unpushed. This is sent once for this restart.",
-    causeKey: restartNoticeKey(facts.session, facts.row, agentSession), resume: true,
-    ...(facts.title === undefined ? {} : { title: facts.title }),
-  };
-}
 
 /**
  * WHO WAS TOLD THEIR TASKS ARE LOST, from the holder's agent-session id changing. NOT "the session started after its claim": a dispatch CLAIMS FIRST and
@@ -379,7 +357,29 @@ export function restartNotices({ readings, sessions, acked, delivered }: {
   return { orders, after };
 }
 
-// --- A CLOSED ROW'S CLAIM (#3535) -----------------------------------------------------------------------------------------
+/** `<session>/claim-stalled/row-<n>/restart-<id>`: one per restart of one holder's session, spelled like {@link nudgeKey} so the ledger reads it the same way. */
+export function restartNoticeKey(session: string, row: number, agentSession: string) {
+  return `${session}/${CLAIM_STALLED}/row-${row}/restart-${agentSession}`;
+}
+
+/**
+ * THE ORDER TO A HOLDER WHOSE SESSION RESTARTED: its background tasks went with the old process, so the completion notice it is waiting for will never
+ * come. The `claim-stalled` cause, like every "go back to your work" order here, so it is delivered and counted by the machinery that already is.
+ * @param {ClaimFacts} facts @param {string} agentSession @returns {StallOrder}
+ */
+function restartNoticeOrder(facts: ClaimFacts, agentSession: string): StallOrder {
+  return {
+    session: facts.session, cause: "claim-stalled", subject: `row-${facts.row}`, discriminator: `restart-${agentSession}`,
+    prompt: `#${facts.row} IS YOURS AND YOUR SESSION RESTARTED: every background task you started before the restart is LOST, and no completion notice `
+      + "will ever arrive for it.\n"
+      + `RE-READ the row, its pull request and its checks, then CONTINUE from where \`${facts.branch ?? "its branch"}\` stands: re-run what was running, push `
+      + "what is unpushed. This is sent once for this restart.",
+    causeKey: restartNoticeKey(facts.session, facts.row, agentSession), resume: true,
+    ...(facts.title === undefined ? {} : { title: facts.title }),
+  };
+}
+
+// --- A CLOSED ROW'S CLAIM (#3535)
 
 /** a pull request GitHub says closed the row: ANY of them, in any tracked repository */
 export type ClosingPr = { number: number, headRefName?: string, title?: string };
@@ -464,7 +464,7 @@ function closedClaimOrder(row: ClosedClaimedRow, { agents, repo, isInstance, log
     ...(isInstance(session) && holder?.status === "working" ? { interrupt: true } : {}) });
 }
 
-// --- THE HOST EVENTS ------------------------------------------------------------------------------------------------
+// --- THE HOST EVENTS
 
 /**
  * When `herdr.service` last STARTED, as epoch ms -- or `null` for anything that is not a time (the unit is not active, the

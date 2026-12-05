@@ -43,26 +43,9 @@ const PROJECT_FILE = ".agent-org/project.json";
 const HOST_VARIABLE = "AGENT_ORG_HOST";
 
 const scratchDirs: string[] = [];
-function scratch(): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "installed-layout-")));
-  scratchDirs.push(dir);
-  return dir;
-}
 test.after(() => {
   for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true });
 });
-
-/** The environment a project's shell has WITHOUT the two things the installed tool must not need. */
-function cleanEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = sandboxGitEnv();
-  delete env.NODE_PATH;
-  delete env[HOST_VARIABLE];
-  return env;
-}
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", env: cleanEnv() });
-}
 
 /** The smallest declaration the tool's modules read at import: a project of nobody's, so nothing here is a11ign's. */
 const DECLARATION = {
@@ -81,19 +64,52 @@ const DECLARATION = {
   },
 };
 
-/** A git repository that DECLARES a project. */
-function projectRepository(): string {
-  const dir = scratch();
-  git(dir, "init", "-q", "-b", "main");
-  mkdirSync(join(dir, ".agent-org"));
-  writeFileSync(join(dir, PROJECT_FILE), JSON.stringify(DECLARATION));
-  return dir;
-}
-
 /** A git repository that declares NOTHING. */
 function bareRepository(): string {
   const dir = scratch();
   git(dir, "init", "-q", "-b", "main");
+  return dir;
+}
+function scratch(): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "installed-layout-")));
+  scratchDirs.push(dir);
+  return dir;
+}
+
+function git(cwd: string, ...args: string[]): string {
+  return execFileSync("git", ["-c", "user.email=t@example.test", "-c", "user.name=t", ...args], { cwd, encoding: "utf8", env: cleanEnv() });
+}
+
+/** The environment a project's shell has WITHOUT the two things the installed tool must not need. */
+function cleanEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = sandboxGitEnv();
+  delete env.NODE_PATH;
+  delete env[HOST_VARIABLE];
+  return env;
+}
+
+/** An empty project, with or without its own `typescript`, that has `agent-org` installed from the tagged repository. */
+function installedProject({ withTypescript }: { withTypescript: boolean }) {
+  const project = projectRepository();
+  // The tool declares `@a11ign/toolchain` (a11ign/agent-org#522) and `pnpm` runs `--offline`, so the dependency is resolved from the one this checkout
+  // has installed, by an override, and not from a registry mirror this machine may not hold.
+  // `playwright-core` (ticket A11-151), `@clack/prompts` (A11-186) and `smol-toml` (A11-221) are the tool's runtime dependencies too, so they are overridden the same way.
+  const overrides = { "@a11ign/toolchain": `link:${installedToolchain()}`, "playwright-core": `link:${installedPlaywrightCore()}`, "@clack/prompts": `link:${installedClackPrompts()}`, "smol-toml": `link:${installedSmolToml()}` };
+  writeFileSync(join(project, "package.json"), JSON.stringify({ name: "acme-widgets", version: "1.0.0", private: true, pnpm: { overrides } }));
+  const typescript = withTypescript ? [`typescript@file:${fixtureTypescript()}`] : [];
+  const added = pnpm(project, "add", "--offline", "-D", ...typescript, `agent-org@git+file://${taggedTool()}#semver:^0.1.0`);
+  return { project, added };
+}
+
+function pnpm(cwd: string, ...args: string[]) {
+  return spawnSync("pnpm", [...args], { cwd, encoding: "utf8", env: cleanEnv(), timeout: PNPM_TIMEOUT_MS });
+}
+
+/** A `typescript` package that is a version and the members the resolver requires (#3729), so "which one did the tool read" has an answer no real compiler could give. */
+function fixtureTypescript(): string {
+  const dir = scratch();
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "typescript", version: FIXTURE_TYPESCRIPT, main: "index.js" }));
+  writeFileSync(join(dir, "index.js"), `module.exports = { version: ${JSON.stringify(FIXTURE_TYPESCRIPT)}, ScriptTarget: { Latest: 99 }, createSourceFile() {}, forEachChild() {} };\n`);
   return dir;
 }
 
@@ -110,29 +126,13 @@ function taggedTool(): string {
   return repository;
 }
 
-/** A `typescript` package that is a version and the members the resolver requires (#3729), so "which one did the tool read" has an answer no real compiler could give. */
-function fixtureTypescript(): string {
+/** A git repository that DECLARES a project. */
+function projectRepository(): string {
   const dir = scratch();
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "typescript", version: FIXTURE_TYPESCRIPT, main: "index.js" }));
-  writeFileSync(join(dir, "index.js"), `module.exports = { version: ${JSON.stringify(FIXTURE_TYPESCRIPT)}, ScriptTarget: { Latest: 99 }, createSourceFile() {}, forEachChild() {} };\n`);
+  git(dir, "init", "-q", "-b", "main");
+  mkdirSync(join(dir, ".agent-org"));
+  writeFileSync(join(dir, PROJECT_FILE), JSON.stringify(DECLARATION));
   return dir;
-}
-
-function pnpm(cwd: string, ...args: string[]) {
-  return spawnSync("pnpm", [...args], { cwd, encoding: "utf8", env: cleanEnv(), timeout: PNPM_TIMEOUT_MS });
-}
-
-/** An empty project, with or without its own `typescript`, that has `agent-org` installed from the tagged repository. */
-function installedProject({ withTypescript }: { withTypescript: boolean }) {
-  const project = projectRepository();
-  // The tool declares `@a11ign/toolchain` (a11ign/agent-org#522) and `pnpm` runs `--offline`, so the dependency is resolved from the one this checkout
-  // has installed, by an override, and not from a registry mirror this machine may not hold.
-  // `playwright-core` (ticket A11-151), `@clack/prompts` (A11-186) and `smol-toml` (A11-221) are the tool's runtime dependencies too, so they are overridden the same way.
-  const overrides = { "@a11ign/toolchain": `link:${installedToolchain()}`, "playwright-core": `link:${installedPlaywrightCore()}`, "@clack/prompts": `link:${installedClackPrompts()}`, "smol-toml": `link:${installedSmolToml()}` };
-  writeFileSync(join(project, "package.json"), JSON.stringify({ name: "acme-widgets", version: "1.0.0", private: true, pnpm: { overrides } }));
-  const typescript = withTypescript ? [`typescript@file:${fixtureTypescript()}`] : [];
-  const added = pnpm(project, "add", "--offline", "-D", ...typescript, `agent-org@git+file://${taggedTool()}#semver:^0.1.0`);
-  return { project, added };
 }
 
 /** `project-config.ts` resolves its checkout when it is IMPORTED, so a tree with no project cannot import it: seed a host for the import alone.
@@ -225,7 +225,7 @@ test("what a project gets: src/bin.ts, host/, LICENSE, README.md, the guide page
   assert.ok(existsSync(join(dir, "src")) && readdirSync(join(dir, "src")).length > MIN_INSTALLED_SRC_ENTRIES, "the installed src/ is nearly empty: the positive control for the line above");
 });
 
-// ---- the layout table ------------------------------------------------------------------------------------------------------------------
+// ---- the layout table
 
 /** A host file whose primary project is `checkout`. */
 function hostNaming(checkout: string): string {
@@ -306,7 +306,7 @@ for (const [layout, tool, cwd] of [
   });
 }
 
-// ---- where `typescript` is looked for ------------------------------------------------------------------------------------------------------
+// ---- where `typescript` is looked for
 
 /** `resolve-typescript.ts` copied into a scratch tool tree (so its own `node_modules` is the one this test lays out), and imported. */
 async function resolverIn(toolTree: string) {

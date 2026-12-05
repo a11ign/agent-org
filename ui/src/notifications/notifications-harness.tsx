@@ -32,6 +32,15 @@ export const keeping = (view: WriterBoard["view"]): InstanceAnswers["post"] => (
 /** Stands between the page and its `fetch`, to hold or watch a call. */
 type Wrap = (base: ReturnType<typeof standFetch>) => Fetch;
 
+/** The page with its panel open, once the bell counts the finished requests the board lists. */
+export async function panelOver(runs: readonly Run[], more?: Parameters<typeof writerBoard>[1], page: Page = "tickets", wrap?: Wrap, config?: Parameters<typeof writerBoard>[2]) {
+  const opened = await pageIn(page, runs, more, wrap, config);
+  const count = runs.filter((run) => run.phase === "finished").length;
+  await waitFor(() => expect(screen.getByRole("button", { name: `Notifications, ${count}` })).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: `Notifications, ${count}` }));
+  return opened;
+}
+
 /** A page of the shell, with a ticket search to hold the focus, over a board whose writer lists `runs`. `view` is what the board answers next. */
 export async function pageIn(page: Page, runs: readonly Run[] = [], more: Parameters<typeof writerBoard>[1] = (view) => ({ post: keeping(view) }), wrap: Wrap = (fetchWith) => fetchWith, config?: Parameters<typeof writerBoard>[2]) {
   const board = writerBoard(runs, more, config);
@@ -46,15 +55,6 @@ export async function pageIn(page: Page, runs: readonly Run[] = [], more: Parame
   await waitFor(() => expect(base.paths.some((path) => path.endsWith("/api/writer"))).toBe(true));
   await waitFor(() => expect(screen.getByRole("button", { name: /^Notifications, \d+$/ })).toBeTruthy());
   return { ...view, base, board };
-}
-
-/** The page with its panel open, once the bell counts the finished requests the board lists. */
-export async function panelOver(runs: readonly Run[], more?: Parameters<typeof writerBoard>[1], page: Page = "tickets", wrap?: Wrap, config?: Parameters<typeof writerBoard>[2]) {
-  const opened = await pageIn(page, runs, more, wrap, config);
-  const count = runs.filter((run) => run.phase === "finished").length;
-  await waitFor(() => expect(screen.getByRole("button", { name: `Notifications, ${count}` })).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: `Notifications, ${count}` }));
-  return opened;
 }
 
 export const bell = () => screen.getByRole("button", { name: /^Notifications, \d+$/ });

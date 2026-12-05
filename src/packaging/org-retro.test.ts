@@ -44,7 +44,7 @@ const HUMAN_CHANGE = { key: "pr:2883", number: 2883, title: "a hand fix", at: "2
 const HAND_FIXES_ONE = readHandFixLedger({ read: () => [HUMAN_CHANGE], now: new Date(NOW) });
 const HAND_FIXES_REFUSED = readHandFixLedger({ read: () => { throw new Error("gh: HTTP 403"); }, now: new Date(NOW) });
 
-// --- the journal fixture: `journalctl -o short-iso`, one tick = systemd's start line + the node lines --------------------------------------------
+// --- the journal fixture: `journalctl -o short-iso`, one tick = systemd's start line + the node lines
 
 const row = (when: string, unit: string, message: string) => `${when} agents ${unit}[1]: ${message}`;
 const tick = (when: string, lines: string[]) =>
@@ -77,7 +77,7 @@ test("claim-stall voidings: only the reasons that are a claim that stopped movin
   assert.deepEqual(releases, { voided: 2, byReason: { gone: 2 }, otherReleases: { blocked: 1 } }, "#1 merged is a row finishing, and blocked is a declared wait: neither is a voiding");
 });
 
-// --- the ledger fixture: the SHAPE the live wake ledger has, `<epochMs>\t<causeKey>[\t<recipient>]`, markers carrying their key second ------------
+// --- the ledger fixture: the SHAPE the live wake ledger has, `<epochMs>\t<causeKey>[\t<recipient>]`, markers carrying their key second
 
 const ledgerLine = (iso: string, ...fields: string[]) => `${[at(iso), ...fields].join("\t")}\n`;
 const LEDGER = [
@@ -99,7 +99,7 @@ test("stalls and org-health offers are read from the ledger's DELIVERIES inside 
   assert.deepEqual(stats.healthBySignal, { "merge-gap": 2, "red-age": 1 });
 });
 
-// --- merged PRs, red PRs, tokens ----------------------------------------------------------------------------------------------------------------
+// --- merged PRs, red PRs, tokens
 
 const MERGED = [
   { number: 1, createdAt: "2026-10-01T10:00:00Z", mergedAt: "2026-10-01T10:30:00Z" }, // 30 min
@@ -128,7 +128,7 @@ test("red-PR age: from the earliest failing check of its NEWEST run per name; me
   assert.deepEqual(redPrStats([], NOW), { count: 0, medianMinutes: null, oldest: null, held: [] });
 });
 
-// --- #2954: a PR red ON PURPOSE is not a broken one, and the hand-fix line is a reading, not a file ------------------------------------------------
+// --- #2954: a PR red ON PURPOSE is not a broken one, and the hand-fix line is a reading, not a file
 
 const labelled = (labels: string[], checks: ReturnType<typeof check>[]) => ({ number: 2883, labels: labels.map((name) => ({ name })), statusCheckRollup: checks });
 const HOLD = "hold:product-manager";
@@ -180,7 +180,7 @@ test("the hand-fix line is the ledger's own: one human-authored change prints 1,
   assert.doesNotMatch(refused, /HAND FIXES[^\n]*: 0\b/);
 });
 
-// --- THE CLASS: every file the report reads from the state directory is a file somebody writes ---------------------------------------------------
+// --- THE CLASS: every file the report reads from the state directory is a file somebody writes
 
 const AGENT_ORG_SRC = new URL("../", import.meta.url);
 /** The scan's own subject: it reads files and is not the writer it looks for. Excluded in CODE, here, and not by an entry in a list it also matches. */
@@ -238,7 +238,7 @@ test("tokens: every token the model handled in the window, cache reads included,
   assert.match(renderReport(report), /Tokens per merged PR: 367 \(1,100 tokens over 2 turns/, "1,100 / 3 merged = 366.67");
 });
 
-// --- the whole report from the fixture window ------------------------------------------------------------------------------------------------------
+// --- the whole report from the fixture window
 
 test("the report computes each number from the fixture window with its hand-checked answer", () => {
   const text = renderReport(buildReport({ merged: MERGED, openPrs: OPEN_PRS, journal: JOURNAL, ledger: LEDGER, turns: TURNS, handFixes: HAND_FIXES_ONE }, NOW));
@@ -268,7 +268,7 @@ test("zero merges with a PR list that READ fine, and zero tokens-per-PR, never d
   assert.match(text, /Red PRs now: 0/, "a list that read and holds no red PR is a real zero");
 });
 
-// --- THE POSITIVE CONTROL: the 2026-10-01 window --------------------------------------------------------------------------------------------------
+// --- THE POSITIVE CONTROL: the 2026-10-01 window
 
 test("POSITIVE CONTROL: the 2026-10-01 window (zero merges, #2824 refused for 211 ticks) reports a stall and a non-zero idle-minute figure", () => {
   const TICKS = 211;
@@ -281,7 +281,7 @@ test("POSITIVE CONTROL: the 2026-10-01 window (zero merges, #2824 refused for 21
   assert.match(text, /Idle minutes while a claimable row existed: 422 \(211 of 211 ticks/);
 });
 
-// --- the offer: once per UTC date ------------------------------------------------------------------------------------------------------------------
+// --- the offer: once per UTC date
 
 const OFFER_NOW = at("2026-10-02T01:00:00Z");
 const LATER_SAME_DATE = at("2026-10-02T17:30:00Z");
@@ -332,7 +332,7 @@ test("a report that throws offers nothing and says so on stderr, rather than sto
   assert.match(said.join(""), /org-retro: could not build today's retrospective \(boom\) -- no org-retrospective order this tick\./);
 });
 
-// --- the prompt, the role text, the classification --------------------------------------------------------------------------------------------------
+// --- the prompt, the role text, the classification
 
 test("the prompt carries the numbers, the class-fix instruction and the #928 destination", () => {
   const order = retrospectiveOrder("2026-10-02", "THE NUMBERS");
@@ -392,7 +392,7 @@ test("`org-retrospective` is a declared JUDGMENT cause with a profile, and not a
   assert.equal(PROFILES[RETRO_CAUSE]?.kind, "claude");
 });
 
-// --- #2955: THE REPORT HAS A YESTERDAY -----------------------------------------------------------------------------------------------------------
+// --- #2955: THE REPORT HAS A YESTERDAY
 
 /** The hand-checked yesterday: `ceo`'s 2026-10-02 retrospective numbers (#928), every one a literal. */
 const YESTERDAY = { date: "2026-10-01", numbers: { prsMerged: 46, medianOpenToMergeMinutes: 37, idleMinutes: 470, orgStalledWakes: 1, claimStalledWakes: 4, claimStallVoidings: 4,
@@ -533,7 +533,7 @@ test("a manual run of the CLI reads the previous line and writes nothing", () =>
   assert.deepEqual(readdirSync(stateDir), [READINGS_FILE], "not even another file");
 });
 
-// --- #4957: WORKER-HOURS IDLE ON A CLAIMED ROW, on every declared tracker -------------------------------------------------------------------------
+// --- #4957: WORKER-HOURS IDLE ON A CLAIMED ROW, on every declared tracker
 
 /** A project with TWO trackers and one code repository, and the fake code host over it: six of the holders sit on the second tracker, so a read of the home tracker alone reads 60. */
 const TWO_TRACKERS = { tracker: [{ key: "a11ign", repo: "a11ign/a11ign" }, { key: "agent-org", repo: "a11ign/agent-org" }], code: [{ key: "a11ign", repo: "a11ign/a11ign" }] } as never;

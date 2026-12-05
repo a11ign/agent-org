@@ -35,93 +35,8 @@ const FINAL_DOOR_EXITS: readonly number[] = [2, 3, 5];
 /** How many changed paths a discard report names before it says how many more there were. */
 const REPORTED_PATHS = 20;
 
-/** The first line of a file, read from its first 512 bytes, or null when it cannot be read. */
-function firstLineOfFile(path: string): string | null {
-  let fd: number | null = null;
-  try {
-    fd = openSync(path, "r");
-    const buffer = Buffer.alloc(512);
-    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8").split("\n", 1)[0];
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-/** The files directly in `dir`, by path, and none when it cannot be listed. */
-function filesIn(dir: string): string[] {
-  try {
-    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(dir, entry.name));
-  } catch {
-    return [];
-  }
-}
-
-/** The folders directly in `dir` a reviewer's files may be in: not dot-folders, and not `node_modules`. */
-function foldersIn(dir: string): string[] {
-  try {
-    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
-      .map((entry) => join(dir, entry.name));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * THE VERDICT FILE A REVIEWER WROTE FOR `head` (A11-83). The role file asks the reviewer to write its verdict to a file and post it through the door, and names no path, so the file is found by
- * what it says: the newest file, at the checkout's top or one folder down, whose first line is the verdict line for pull request `number` at `head` (`headMatches`, a prefix either way). Null
- * when there is none.
- */
-export function verdictFileIn(tree: string, number: number, head: string, verdict: ReviewerBoard["verdict"]): string | null {
-  let found: { path: string; at: number } | null = null;
-  for (const path of [...filesIn(tree), ...foldersIn(tree).flatMap(filesIn)]) {
-    const line = firstLineOfFile(path);
-    if (line === null || !line.startsWith(`**Review of #${number} at `)) continue;
-    const read = verdict.reviewVerdict(line);
-    if ((read.verdict !== "convinced" && read.verdict !== "not-convinced") || !verdict.headMatches(read.head, head)) continue;
-    let at: number;
-    try {
-      at = statSync(path).mtimeMs;
-    } catch {
-      continue;  // removed since it was listed: not a file to post
-    }
-    if (found === null || at > found.at) found = { path, at };
-  }
-  return found?.path ?? null;
-}
-
-/**
- * The log line a retire writes for the uncommitted changes its checkout is removed with: the first {@link REPORTED_PATHS} paths, then how many more there were. Null when there were none.
- */
-function discardReport({ label, pr, head, path, paths }: { label: string; pr: string; head: string; path: string; paths: readonly string[] }): string | null {
-  if (paths.length === 0) return null;
-  const shown = paths.slice(0, REPORTED_PATHS).join(", ");
-  const more = paths.length > REPORTED_PATHS ? ` and ${paths.length - REPORTED_PATHS} more` : "";
-  return `reviewer teardown: ${label} for ${pr} at ${head} had ${paths.length} uncommitted change(s) in ${path}, discarded with the checkout: ${shown}${more}`;
-}
-
-/** The pull request's repository (`owner/name`) and number, or null for a url that is none. */
-function pullOf(url: string): { repository: string; number: number } | null {
-  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/.exec(url);
-  return match === null ? null : { repository: match[1], number: Number(match[2]) };
-}
-
 /** The host's checkouts by repository name (`host.json`'s `clones`), which carry no owner: a name is one of this org's repositories. */
 type Clones = Readonly<Record<string, string>>;
-
-/**
- * The seat key and checkout of a repository the host clones and the project does not declare (PURE). Its key is `keys`' for its clone's name (`cloneKeys`: made from the name, so a dotted name such as
- * `a11ign.github.io` has one, and distinct from every other clone's and every declared key); its owner must be `owner`, the primary's, since `clones` carries names only. Null for a repository that is
- * none of these. A clone named as a declared key is that declared repository's checkout (`clones` is by key), not a clone of a repository of that name, so it is refused.
- */
-export function clonedSeatOf(repository: string, { owner, clones, codes, keys }: { owner: string; clones: Clones; codes: readonly { key: string; repo: string }[]; keys: ReadonlyMap<string, string> }): { key: string; clone: string } | { refusal: string } | null {
-  const [repoOwner, name] = repository.split("/");
-  if (repoOwner !== owner || !Object.hasOwn(clones, name)) return null;
-  const clash = codes.find((code) => code.key === name);
-  if (clash !== undefined) return { refusal: `the project declares \`${name}\` as the key of ${clash.repo}, so the host's clone \`${name}\` is that repository's checkout and not ${repository}'s` };
-  return { key: keys.get(name)!, clone: clones[name] };
-}
 
 /**
  * A reviewer's seat for a pull request: its label, number and repository key. A repository the host clones and the project does not declare also names its `repository` and its `clone`, which the
@@ -135,97 +50,8 @@ type Context = Readonly<{ helpers: ReviewerHelpers; seams: Seams; trustAnswers: 
 /** What holds a seat: a call of the port that has not settled. */
 type SeatWork = "starting" | "closing" | "retiring";
 
-/**
- * Runs `work` with the seat held for `doing`, and lets it go however `work` ends. The loop runs between the steps of a start, a close or a retire, so a second call for the seat could begin in the middle of the first: callers ask
- * `holding` before they hold (A11-379).
- */
-async function holdingSeat<T>(context: Context, label: string, doing: SeatWork, work: () => Promise<T>): Promise<T> {
-  context.holding.set(label, doing);
-  try {
-    return await work();
-  } finally {
-    context.holding.delete(label);
-  }
-}
-
-/**
- * Runs `git` work against a clone after the work begun against it before. A synchronous start was one uninterrupted block, so two pull requests of one repository never ran `git fetch` and `git worktree add` or `remove` against its clone at the same
- * time; the steps of two starts now interleave, and git's own locks on the clone would refuse one of them (A11-379).
- */
-function onClone<T>(context: Context, seat: Seat, work: () => Promise<T>): Promise<T> {
-  const clone = seat.clone ?? "";
-  const run = (context.checkouts.get(clone) ?? Promise.resolve()).then(work, work);
-  context.checkouts.set(clone, run.catch(() => undefined));
-  return run;
-}
-
 const boardOf = ({ helpers }: Context) => helpers.board();
 const gateOf = ({ helpers }: Context): ReviewerGate => helpers.gate();
-
-/** The key of a repository the project declares: `""` for the primary's, `null` for one it does not declare. */
-function repoKeyOf(context: Context, repository: string): string | null {
-  const { config, identity } = gateOf(context);
-  if (repository === identity.REPO) return "";
-  return config.homeProjectDeclaration().code.find((code) => code.repo === repository)?.key ?? null;
-}
-
-/** The reviewer key of each of the host's clones, by the clone's name: made from the name, and distinct from the project's declared keys (A11-259). */
-function cloneKeysOf(context: Context): ReadonlyMap<string, string> {
-  const { clones, attribution } = boardOf(context);
-  return attribution.cloneKeys(clones, gateOf(context).config.homeProjectDeclaration().code.map((code) => code.key));
-}
-
-/** The repository a key names: the reverse of {@link repoKeyOf} and {@link clonedSeatOf}, and `null` for a key neither the project declares nor the host clones. The clone's name is the repository's real name. */
-function repositoryOfKey(context: Context, key: string): string | null {
-  const { config, identity } = gateOf(context);
-  if (key === "") return identity.REPO;
-  const declared = config.homeProjectDeclaration().code.find((code) => code.key === key)?.repo;
-  if (declared !== undefined) return declared;
-  const cloned = [...cloneKeysOf(context)].find(([, cloneKey]) => cloneKey === key)?.[0];
-  return cloned === undefined ? null : `${identity.REPO.split("/")[0]}/${cloned}`;
-}
-
-/** The reviewer's seat for a pull request: `reviewer-<n>` in the primary, `reviewer-<key>-<n>` elsewhere, or a refusal naming why it has none. */
-function seatOf(context: Context, url: string): Seat | { refusal: string } {
-  const pull = pullOf(url);
-  if (pull === null) return { refusal: `no reviewer for ${url}: it is not a pull request url` };
-  const key = repoKeyOf(context, pull.repository);
-  const { attribution } = boardOf(context);
-  if (key !== null) return { label: attribution.reviewerSeat({ repoKey: key, number: pull.number }), number: pull.number, key };
-  const { config, identity } = gateOf(context);
-  const cloned = clonedSeatOf(pull.repository, { owner: identity.REPO.split("/")[0], clones: boardOf(context).clones, codes: config.homeProjectDeclaration().code, keys: cloneKeysOf(context) });
-  if (cloned === null) return { refusal: `no reviewer for ${url}: ${pull.repository} is not a repository the project declares (\`code\` in .agent-org/project.json) and the host does not clone it (\`clones\` in host.json)` };
-  if ("refusal" in cloned) return { refusal: `no reviewer for ${url}: ${cloned.refusal}` };
-  return { label: attribution.reviewerSeat({ repoKey: cloned.key, number: pull.number }), number: pull.number, key: cloned.key, repository: pull.repository, clone: cloned.clone };
-}
-
-/** What a cloned-only seat's checkout is made in: its clone, which the gate would otherwise take from the declaration. Nothing for any other seat. */
-function rootOf(seat: Seat): { repoRoot?: string } {
-  return seat.clone === undefined ? {} : { repoRoot: seat.clone };
-}
-
-/** The environment a cloned-only seat's reviewer runs with: the repository its verdict door posts to, which the declaration would otherwise name. Nothing for any other seat. */
-function repositoryEnvOf(context: Context, seat: Seat): Record<string, string> {
-  const { host } = gateOf(context);
-  return seat.repository === undefined ? {} : { GH_REPO: seat.repository, [host.HOST_CONFIG_ENV]: host.hostConfigPath() };
-}
-
-/**
- * The environment a reviewer runs with, laid over the reviewer role's (`reviewerEnvironment`): its seat's repository, and the instance's name, which the verdict door writes its finished claim with
- * (A11-149). A door run without it writes no claim.
- */
-function reviewerEnvOf(context: Context, seat: Seat): Record<string, string> {
-  return { ...repositoryEnvOf(context, seat), AGENT_ORG_INSTANCE: boardOf(context).instance };
-}
-
-/**
- * The environment the verdict door is run with for a repost (A11-485): the reviewer's own, with `GH_REPO` named by the pull request whatever the seat. A seat that is not cloned-only carries no repository, and the door
- * then reads it from the project declaration: where that cannot be read, the door refused the repost for good ("the repository is unknown") although the pull request's URL names the repository the whole time.
- */
-function repostEnvOf(context: Context, seat: Seat, pr: string): Record<string, string> {
-  const repository = pullOf(pr)?.repository;
-  return { ...(repository === undefined ? {} : { GH_REPO: repository }), ...reviewerEnvOf(context, seat) };
-}
 
 /**
  * The seams the port runs through, each defaulting to the gate's own function. A default is resolved WHEN IT IS USED, not when the port is made: the plugin is built at activation, before the
@@ -286,58 +112,105 @@ export function atomicReviewerPort(helpers: ReviewerHelpers, seams: Seams = {}):
   };
 }
 
-/** The herdr call the gate's functions make: the org's session is retargeted to the tickets' session here, and nothing else about the call changes. */
-function herdrOf(context: Context): (args: string[]) => Promise<string> {
-  const { session, runAsync } = boardOf(context);
-  return (args) => runAsync(args[0] === "--session" && args[1] === boardOf(context).herdr.ORG_SESSION ? ["--session", session, ...args.slice(2)] : args);
+/** The reviewer's seat for a pull request: `reviewer-<n>` in the primary, `reviewer-<key>-<n>` elsewhere, or a refusal naming why it has none. */
+function seatOf(context: Context, url: string): Seat | { refusal: string } {
+  const pull = pullOf(url);
+  if (pull === null) return { refusal: `no reviewer for ${url}: it is not a pull request url` };
+  const key = repoKeyOf(context, pull.repository);
+  const { attribution } = boardOf(context);
+  if (key !== null) return { label: attribution.reviewerSeat({ repoKey: key, number: pull.number }), number: pull.number, key };
+  const { config, identity } = gateOf(context);
+  const cloned = clonedSeatOf(pull.repository, { owner: identity.REPO.split("/")[0], clones: boardOf(context).clones, codes: config.homeProjectDeclaration().code, keys: cloneKeysOf(context) });
+  if (cloned === null) return { refusal: `no reviewer for ${url}: ${pull.repository} is not a repository the project declares (\`code\` in .agent-org/project.json) and the host does not clone it (\`clones\` in host.json)` };
+  if ("refusal" in cloned) return { refusal: `no reviewer for ${url}: ${cloned.refusal}` };
+  return { label: attribution.reviewerSeat({ repoKey: cloned.key, number: pull.number }), number: pull.number, key: cloned.key, repository: pull.repository, clone: cloned.clone };
 }
 
-/** The agents herdr lists in the tickets' session, or null when it lists none it can read. */
-function listedOf(context: Context): Promise<ListedAgent[] | null> {
-  const { session, runAsync } = boardOf(context);
-  return boardOf(context).herdr.readAgentsAsync(runAsync, { session });
+/** The pull request's repository (`owner/name`) and number, or null for a url that is none. */
+function pullOf(url: string): { repository: string; number: number } | null {
+  const match = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9][0-9]*)(?:[/?#].*)?$/.exec(url);
+  return match === null ? null : { repository: match[1], number: Number(match[2]) };
 }
 
 /**
- * What a seat's reviewer is sent (A11-156): the gate's own verdict prompt for the seat's repository, with the ticket's Done-when and the post-merge rule after it, or, for a re-review of a head that
- * already has this reviewer's block, the re-review brief in its place (the gate's prompt says the head has no verdict, which is no longer true of it).
+ * The seat key and checkout of a repository the host clones and the project does not declare (PURE). Its key is `keys`' for its clone's name (`cloneKeys`: made from the name, so a dotted name such as
+ * `a11ign.github.io` has one, and distinct from every other clone's and every declared key); its owner must be `owner`, the primary's, since `clones` carries names only. Null for a repository that is
+ * none of these. A clone named as a declared key is that declared repository's checkout (`clones` is by key), not a clone of a repository of that name, so it is refused.
  */
-function promptWords(context: Context, seat: { label: string; key: string }, state: ReviewState, { pr: url, head }: ReviewerRef, brief: ReviewBrief | undefined): string {
-  const { orders } = gateOf(context);
-  const pr = { ...state.view, repoKey: seat.key };
-  if (brief?.rereview !== undefined) {
-    return rereviewWords({ number: Number(state.view.number), head, pr: url, roleFile: orders.reviewerRoleFile(pr), replies: brief.rereview.replies, ...(brief.rereview.body === undefined ? {} : { body: brief.rereview.body }), ...(brief.rereview.decisions === undefined ? {} : { decided: brief.rereview.decisions }), ...(brief.rereview.planDecisions === undefined ? {} : { planChanged: brief.rereview.planDecisions }), ...(brief.rereview.unsupported === undefined ? {} : { unsupported: brief.rereview.unsupported }), doneWhen: brief.doneWhen, ...(brief.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief.step === undefined ? {} : { step: brief.step }), ...(brief.closing === undefined ? {} : { closing: brief.closing }), ...(state.unrequiredRed === undefined ? {} : { unrequiredRed: state.unrequiredRed }) });
+export function clonedSeatOf(repository: string, { owner, clones, codes, keys }: { owner: string; clones: Clones; codes: readonly { key: string; repo: string }[]; keys: ReadonlyMap<string, string> }): { key: string; clone: string } | { refusal: string } | null {
+  const [repoOwner, name] = repository.split("/");
+  if (repoOwner !== owner || !Object.hasOwn(clones, name)) return null;
+  const clash = codes.find((code) => code.key === name);
+  if (clash !== undefined) return { refusal: `the project declares \`${name}\` as the key of ${clash.repo}, so the host's clone \`${name}\` is that repository's checkout and not ${repository}'s` };
+  return { key: keys.get(name)!, clone: clones[name] };
+}
+
+/** The key of a repository the project declares: `""` for the primary's, `null` for one it does not declare. */
+function repoKeyOf(context: Context, repository: string): string | null {
+  const { config, identity } = gateOf(context);
+  if (repository === identity.REPO) return "";
+  return config.homeProjectDeclaration().code.find((code) => code.repo === repository)?.key ?? null;
+}
+
+/** The reviewer key of each of the host's clones, by the clone's name: made from the name, and distinct from the project's declared keys (A11-259). */
+function cloneKeysOf(context: Context): ReadonlyMap<string, string> {
+  const { clones, attribution } = boardOf(context);
+  return attribution.cloneKeys(clones, gateOf(context).config.homeProjectDeclaration().code.map((code) => code.key));
+}
+
+/**
+ * THE VERDICT FILE A REVIEWER WROTE FOR `head` (A11-83). The role file asks the reviewer to write its verdict to a file and post it through the door, and names no path, so the file is found by
+ * what it says: the newest file, at the checkout's top or one folder down, whose first line is the verdict line for pull request `number` at `head` (`headMatches`, a prefix either way). Null
+ * when there is none.
+ */
+export function verdictFileIn(tree: string, number: number, head: string, verdict: ReviewerBoard["verdict"]): string | null {
+  let found: { path: string; at: number } | null = null;
+  for (const path of [...filesIn(tree), ...foldersIn(tree).flatMap(filesIn)]) {
+    const line = firstLineOfFile(path);
+    if (line === null || !line.startsWith(`**Review of #${number} at `)) continue;
+    const read = verdict.reviewVerdict(line);
+    if ((read.verdict !== "convinced" && read.verdict !== "not-convinced") || !verdict.headMatches(read.head, head)) continue;
+    let at: number;
+    try {
+      at = statSync(path).mtimeMs;
+    } catch {
+      continue;  // removed since it was listed: not a file to post
+    }
+    if (found === null || at > found.at) found = { path, at };
   }
-  return reviewWords(orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled")), brief, state.unrequiredRed);
+  return found?.path ?? null;
 }
 
-/** Sends the seat's agent its prompt (`promptWords`). */
-async function sendPrompt(context: Context, seat: { label: string; key: string }, state: ReviewState, ref: ReviewerRef, brief: ReviewBrief | undefined): Promise<{ sent: true } | { refusal: string }> {
-  const words = promptWords(context, seat, state, ref, brief);
-  const board = boardOf(context);
-  const { session, runAsync } = board;
+/** The first line of a file, read from its first 512 bytes, or null when it cannot be read. */
+function firstLineOfFile(path: string): string | null {
+  let fd: number | null = null;
   try {
-    await runAsync(["--session", session, "agent", "prompt", board.herdr.agentName(seat.label), words]);
-    return { sent: true };
-  } catch (err) {
-    return { refusal: err instanceof Error ? err.message.split("\n")[0] : String(err) };
+    fd = openSync(path, "r");
+    const buffer = Buffer.alloc(512);
+    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8").split("\n", 1)[0];
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) closeSync(fd);
   }
 }
 
-/** Closes every workspace under a seat's label, as the gate's teardown does; a refusal names what would not close. */
-async function closeAll(context: Context, pr: string, label: string): Promise<Readonly<{ state: "closed" }> | Readonly<{ refusal: string }>> {
-  const problems: string[] = [];
-  const closed = await gateOf(context).wake.closeReviewerAsync(label, { run: herdrOf(context), warn: (line) => problems.push(line) });
-  return closed ? { state: "closed" } : { refusal: `no close for ${pr}: ${problems.join(" ") || `${label} would not close`}` };
+/** The files directly in `dir`, by path, and none when it cannot be listed. */
+function filesIn(dir: string): string[] {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(dir, entry.name));
+  } catch {
+    return [];
+  }
 }
 
-/** The uncommitted paths in a checkout, none when it is gone. A `status` that fails is a refusal: a tree that could not be read is kept, never removed. */
-async function uncommittedOf(context: Context, path: string): Promise<{ paths: string[] } | { refusal: string }> {
-  if (!existsOf(context)(path)) return { paths: [] };
+/** The folders directly in `dir` a reviewer's files may be in: not dot-folders, and not `node_modules`. */
+function foldersIn(dir: string): string[] {
   try {
-    return { paths: await uncommittedPathsOf(context)(path) };
-  } catch (err) {
-    return { refusal: `the changes in ${path} could not be read, so it is kept (${boardOf(context).herdr.firstLine(err)})` };
+    return readdirSync(dir, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && entry.name !== "node_modules")
+      .map((entry) => join(dir, entry.name));
+  } catch {
+    return [];
   }
 }
 
@@ -346,39 +219,14 @@ async function liveReviewer(context: Context, { pr, head }: ReviewerRef): Promis
   return !("refusal" in seat) && boardOf(context).heads.get(seat.label) === head && ((await listedOf(context))?.some((agent) => agent.label === seat.label) ?? false);
 }
 
-/**
- * Writes a status under the claim's context on `sha` in `repo`, as the reviewer role: the identity the door posts as, whose token is minted in the checkout first. The one writer of a claim and of
- * its release (A11-149).
- */
-function claimWriterOf(context: Context, seat: Seat, { repo, sha, tree }: { repo: string; sha: string; tree: string }): (description: string) => Promise<void> {
-  const environment = gateOf(context).wake.reviewerEnvironment(seat.label, repositoryEnvOf(context, seat), tree);
-  return async (description) => {
-    const refusal = await codeHostOf(context).writeReviewClaim({ repository: repo, head: sha, description, environment });
-    if (refusal !== null) throw new Error(refusal);
-  };
+/** The agents herdr lists in the tickets' session, or null when it lists none it can read. */
+function listedOf(context: Context): Promise<ListedAgent[] | null> {
+  const { session, runAsync } = boardOf(context);
+  return boardOf(context).herdr.readAgentsAsync(runAsync, { session });
 }
 
 /** What claiming a head came to: the reviewer may start (`tookOver` names an expired claim it took over, `unclaimed` that it starts WITHOUT a claim and why), or the refusal that starts none (`unclaimed` when the claim is why). */
 type Claimed = Readonly<{ tookOver: string | null; unclaimed?: string }> | Readonly<{ refusal: string; unclaimed?: string }>;
-
-/**
- * Writes down which other instances a listing of a head's claim entries shows (A11-172): any status under the claim's context by another instance, whatever its head, says it is there, and that is what lets
- * an instance whose own claim cannot be written tell it is alone. Entries past the lease are dropped from the record, since they say nothing now.
- */
-function noteOthersSeen(context: Context, entries: readonly Readonly<{ id: number; description: string; created: number }>[]): void {
-  const { claims, instance, seen } = boardOf(context);
-  for (const [other, at] of claims.othersSeenIn({ entries, instance })) seen.set(other, Math.max(at, seen.get(other) ?? at));
-  const now = nowOf(context);
-  for (const [other, at] of seen) if (now - at >= claims.REVIEW_LEASE_MS) seen.delete(other);
-}
-
-/** The claim entries of a head, read through the code host, with the other instances they show noted. THROWS the code host's reason when they could not be read. */
-async function claimEntriesOf(context: Context, { repo, sha }: { repo: string; sha: string }): Promise<readonly Readonly<{ id: number; description: string; created: number }>[]> {
-  const read = await codeHostOf(context).readReviewClaims(repo, sha);
-  if ("unreadable" in read) throw new Error(read.unreadable);
-  noteOthersSeen(context, read.entries);
-  return read.entries;
-}
 
 /** When any other instance was last seen under the claim's context on any head, or null for none (A11-172). */
 const otherSeenOf = (context: Context): number | null => {
@@ -386,71 +234,8 @@ const otherSeenOf = (context: Context): number | null => {
   return times.length === 0 ? null : Math.max(...times);
 };
 
-/**
- * Claims the head for this instance before its reviewer starts (A11-149). A mint that fails is a refusal, as a claim that cannot be written is. Returns the takeover note when an expired claim
- * was taken over, or the refusal that starts nothing: another instance holds the head, the review is posted, or the claim could not be made.
- *
- * A WRITE GITHUB REFUSED (A11-172), when no other instance holds the head and none has been seen within the lease, is no refusal: this instance is the only one there is, so nobody can review the head
- * twice, and the reviewer starts without a claim (`unclaimed` says why, for the board). Nothing was written, so nothing is released. With a second instance in sight it is a refusal, as it was.
- */
-async function claimOf(context: Context, seat: Seat, { pr, head, tree, rereview }: { pr: string; head: string; tree: string; rereview: boolean }): Promise<Claimed> {
-  const pull = pullOf(pr);
-  if (pull === null) return { refusal: `no reviewer for ${pr}: it is not a pull request url` };
-  const minted = await mintOf(context, tree);
-  if (minted !== null) return { refusal: `no reviewer for ${pr}: ${minted}` };
-  const { repository } = pull;
-  const board = boardOf(context);
-  const { claims } = board;
-  const answer = await claims.claimHead({
-    instance: board.instance, now: nowOf(context),
-    read: () => claimEntriesOf(context, { repo: repository, sha: head }),
-    write: claimWriterOf(context, seat, { repo: repository, sha: head, tree }),
-    rereview,
-    otherSeen: () => otherSeenOf(context),
-  });
-  switch (answer.outcome) {
-    case "won": return { tookOver: answer.tookOver };
-    case "alone": return { tookOver: null, unclaimed: answer.reason };
-    case "held": return { refusal: `another instance (\`${answer.instance}\`) holds the review of ${pr} at ${head.slice(0, 8)} since ${new Date(answer.since).toISOString()}; its lease ends ${new Date(answer.since + claims.REVIEW_LEASE_MS).toISOString()}` };
-    case "finished": return { refusal: `no reviewer for ${pr}: its review at ${head.slice(0, 8)} is already posted (${answer.description})` };
-    case "unclaimed":
-      // A claim whose read-back failed may be on GitHub already: released, so it does not hold the head for its whole lease.
-      await releaseClaim(context, seat, { pr, head, tree });
-      return { refusal: `no reviewer for ${pr}: its claim at ${head.slice(0, 8)} could not be made (${answer.reason}), so none is started`, unclaimed: answer.reason };
-  }
-}
-
-/**
- * Gives up this instance's claim on a head whose reviewer did not start (A11-149), so another instance may take the head now rather than when the lease ends. Best effort: a release that cannot be
- * written leaves the claim to expire with its lease, which is the state a release is for avoiding and no worse.
- */
-async function releaseClaim(context: Context, seat: Seat, { pr, head, tree }: { pr: string; head: string; tree: string }): Promise<void> {
-  const pull = pullOf(pr);
-  if (pull === null) return;
-  try {
-    await claimWriterOf(context, seat, { repo: pull.repository, sha: head, tree })(boardOf(context).claims.releasedDescriptionOf({ instance: boardOf(context).instance, now: nowOf(context) }));
-  } catch {
-    // Left to expire with its lease, as the comment above says.
-  }
-}
-
 /** The code host the board reads each pull request through: its head, its reviews, its trust and whether its checks settled. */
 const codeHostOf = (context: Context): CodeHost => boardOf(context).codeHost();
-
-/**
- * Trusts the clone a review checkout belongs to in Codex's config, so Codex does not stop on its "Trust this folder?" dialog (A11-221). The reason no reviewer starts when the config cannot be used
- * (Codex could not start on it either), or null: an entry added, one already there, a root the host file does not name, or a checkout with no clone root all go ahead.
- */
-async function trustCodexFor(context: Context, { pr, tree }: { pr: string; tree: string }): Promise<string | null> {
-  const codex = context.seams.codexTrust;
-  if (codex === undefined) return null;
-  const root = await codex.rootOf(tree);
-  if (root === null) return null;
-  const answer = codex.ensure(root);
-  if (answer.kind === "refused") return `no reviewer for ${pr}: ${answer.reason}`;
-  if (answer.kind === "added") codex.log(`codex now trusts ${answer.root}: the reviewer of ${pr} starts in it`);
-  return null;
-}
 
 /**
  * A START IN FLIGHT HOLDS ITS SEAT (A11-379). The loop runs between the steps of a start, so two sweeps, or a sweep and `ticket:review`, could start the same seat at once: a second start of a seat whose start has not settled is refused, which the pool
@@ -462,6 +247,19 @@ async function startReviewerOnce(context: Context, ref: ReviewerRef, brief: Revi
   const doing = context.holding.get(seat.label);
   if (doing !== undefined) return { refusal: `no reviewer for ${ref.pr}: a reviewer for it is still ${doing}` };
   return holdingSeat(context, seat.label, "starting", () => startReviewer(context, ref, brief, seat));
+}
+
+/**
+ * Runs `work` with the seat held for `doing`, and lets it go however `work` ends. The loop runs between the steps of a start, a close or a retire, so a second call for the seat could begin in the middle of the first: callers ask
+ * `holding` before they hold (A11-379).
+ */
+async function holdingSeat<T>(context: Context, label: string, doing: SeatWork, work: () => Promise<T>): Promise<T> {
+  context.holding.set(label, doing);
+  try {
+    return await work();
+  } finally {
+    context.holding.delete(label);
+  }
 }
 
 async function startReviewer(context: Context, ref: ReviewerRef, brief: ReviewBrief | undefined, seat: Seat): ReturnType<ReviewerPort["start"]> {
@@ -501,6 +299,162 @@ async function startReviewer(context: Context, ref: ReviewerRef, brief: ReviewBr
   }
   board.heads.set(seat.label, head);
   return { label: seat.label, ...(claimed.tookOver === null ? {} : { tookOver: claimed.tookOver }), ...(claimed.unclaimed === undefined ? {} : { unclaimed: claimed.unclaimed }) };
+}
+
+/**
+ * Trusts the clone a review checkout belongs to in Codex's config, so Codex does not stop on its "Trust this folder?" dialog (A11-221). The reason no reviewer starts when the config cannot be used
+ * (Codex could not start on it either), or null: an entry added, one already there, a root the host file does not name, or a checkout with no clone root all go ahead.
+ */
+async function trustCodexFor(context: Context, { pr, tree }: { pr: string; tree: string }): Promise<string | null> {
+  const codex = context.seams.codexTrust;
+  if (codex === undefined) return null;
+  const root = await codex.rootOf(tree);
+  if (root === null) return null;
+  const answer = codex.ensure(root);
+  if (answer.kind === "refused") return `no reviewer for ${pr}: ${answer.reason}`;
+  if (answer.kind === "added") codex.log(`codex now trusts ${answer.root}: the reviewer of ${pr} starts in it`);
+  return null;
+}
+
+/**
+ * Gives up this instance's claim on a head whose reviewer did not start (A11-149), so another instance may take the head now rather than when the lease ends. Best effort: a release that cannot be
+ * written leaves the claim to expire with its lease, which is the state a release is for avoiding and no worse.
+ */
+async function releaseClaim(context: Context, seat: Seat, { pr, head, tree }: { pr: string; head: string; tree: string }): Promise<void> {
+  const pull = pullOf(pr);
+  if (pull === null) return;
+  try {
+    await claimWriterOf(context, seat, { repo: pull.repository, sha: head, tree })(boardOf(context).claims.releasedDescriptionOf({ instance: boardOf(context).instance, now: nowOf(context) }));
+  } catch {
+    // Left to expire with its lease, as the comment above says.
+  }
+}
+
+/**
+ * Writes a status under the claim's context on `sha` in `repo`, as the reviewer role: the identity the door posts as, whose token is minted in the checkout first. The one writer of a claim and of
+ * its release (A11-149).
+ */
+function claimWriterOf(context: Context, seat: Seat, { repo, sha, tree }: { repo: string; sha: string; tree: string }): (description: string) => Promise<void> {
+  const environment = gateOf(context).wake.reviewerEnvironment(seat.label, repositoryEnvOf(context, seat), tree);
+  return async (description) => {
+    const refusal = await codeHostOf(context).writeReviewClaim({ repository: repo, head: sha, description, environment });
+    if (refusal !== null) throw new Error(refusal);
+  };
+}
+
+/** The environment a cloned-only seat's reviewer runs with: the repository its verdict door posts to, which the declaration would otherwise name. Nothing for any other seat. */
+function repositoryEnvOf(context: Context, seat: Seat): Record<string, string> {
+  const { host } = gateOf(context);
+  return seat.repository === undefined ? {} : { GH_REPO: seat.repository, [host.HOST_CONFIG_ENV]: host.hostConfigPath() };
+}
+
+/**
+ * Claims the head for this instance before its reviewer starts (A11-149). A mint that fails is a refusal, as a claim that cannot be written is. Returns the takeover note when an expired claim
+ * was taken over, or the refusal that starts nothing: another instance holds the head, the review is posted, or the claim could not be made.
+ *
+ * A WRITE GITHUB REFUSED (A11-172), when no other instance holds the head and none has been seen within the lease, is no refusal: this instance is the only one there is, so nobody can review the head
+ * twice, and the reviewer starts without a claim (`unclaimed` says why, for the board). Nothing was written, so nothing is released. With a second instance in sight it is a refusal, as it was.
+ */
+async function claimOf(context: Context, seat: Seat, { pr, head, tree, rereview }: { pr: string; head: string; tree: string; rereview: boolean }): Promise<Claimed> {
+  const pull = pullOf(pr);
+  if (pull === null) return { refusal: `no reviewer for ${pr}: it is not a pull request url` };
+  const minted = await mintOf(context, tree);
+  if (minted !== null) return { refusal: `no reviewer for ${pr}: ${minted}` };
+  const { repository } = pull;
+  const board = boardOf(context);
+  const { claims } = board;
+  const answer = await claims.claimHead({
+    instance: board.instance, now: nowOf(context),
+    read: () => claimEntriesOf(context, { repo: repository, sha: head }),
+    write: claimWriterOf(context, seat, { repo: repository, sha: head, tree }),
+    rereview,
+    otherSeen: () => otherSeenOf(context),
+  });
+  switch (answer.outcome) {
+    case "won": return { tookOver: answer.tookOver };
+    case "alone": return { tookOver: null, unclaimed: answer.reason };
+    case "held": return { refusal: `another instance (\`${answer.instance}\`) holds the review of ${pr} at ${head.slice(0, 8)} since ${new Date(answer.since).toISOString()}; its lease ends ${new Date(answer.since + claims.REVIEW_LEASE_MS).toISOString()}` };
+    case "finished": return { refusal: `no reviewer for ${pr}: its review at ${head.slice(0, 8)} is already posted (${answer.description})` };
+    case "unclaimed":
+      // A claim whose read-back failed may be on GitHub already: released, so it does not hold the head for its whole lease.
+      await releaseClaim(context, seat, { pr, head, tree });
+      return { refusal: `no reviewer for ${pr}: its claim at ${head.slice(0, 8)} could not be made (${answer.reason}), so none is started`, unclaimed: answer.reason };
+  }
+}
+
+/** The claim entries of a head, read through the code host, with the other instances they show noted. THROWS the code host's reason when they could not be read. */
+async function claimEntriesOf(context: Context, { repo, sha }: { repo: string; sha: string }): Promise<readonly Readonly<{ id: number; description: string; created: number }>[]> {
+  const read = await codeHostOf(context).readReviewClaims(repo, sha);
+  if ("unreadable" in read) throw new Error(read.unreadable);
+  noteOthersSeen(context, read.entries);
+  return read.entries;
+}
+
+/**
+ * Writes down which other instances a listing of a head's claim entries shows (A11-172): any status under the claim's context by another instance, whatever its head, says it is there, and that is what lets
+ * an instance whose own claim cannot be written tell it is alone. Entries past the lease are dropped from the record, since they say nothing now.
+ */
+function noteOthersSeen(context: Context, entries: readonly Readonly<{ id: number; description: string; created: number }>[]): void {
+  const { claims, instance, seen } = boardOf(context);
+  for (const [other, at] of claims.othersSeenIn({ entries, instance })) seen.set(other, Math.max(at, seen.get(other) ?? at));
+  const now = nowOf(context);
+  for (const [other, at] of seen) if (now - at >= claims.REVIEW_LEASE_MS) seen.delete(other);
+}
+
+/** The herdr call the gate's functions make: the org's session is retargeted to the tickets' session here, and nothing else about the call changes. */
+function herdrOf(context: Context): (args: string[]) => Promise<string> {
+  const { session, runAsync } = boardOf(context);
+  return (args) => runAsync(args[0] === "--session" && args[1] === boardOf(context).herdr.ORG_SESSION ? ["--session", session, ...args.slice(2)] : args);
+}
+
+/** Sends the seat's agent its prompt (`promptWords`). */
+async function sendPrompt(context: Context, seat: { label: string; key: string }, state: ReviewState, ref: ReviewerRef, brief: ReviewBrief | undefined): Promise<{ sent: true } | { refusal: string }> {
+  const words = promptWords(context, seat, state, ref, brief);
+  const board = boardOf(context);
+  const { session, runAsync } = board;
+  try {
+    await runAsync(["--session", session, "agent", "prompt", board.herdr.agentName(seat.label), words]);
+    return { sent: true };
+  } catch (err) {
+    return { refusal: err instanceof Error ? err.message.split("\n")[0] : String(err) };
+  }
+}
+
+/**
+ * What a seat's reviewer is sent (A11-156): the gate's own verdict prompt for the seat's repository, with the ticket's Done-when and the post-merge rule after it, or, for a re-review of a head that
+ * already has this reviewer's block, the re-review brief in its place (the gate's prompt says the head has no verdict, which is no longer true of it).
+ */
+function promptWords(context: Context, seat: { label: string; key: string }, state: ReviewState, { pr: url, head }: ReviewerRef, brief: ReviewBrief | undefined): string {
+  const { orders } = gateOf(context);
+  const pr = { ...state.view, repoKey: seat.key };
+  if (brief?.rereview !== undefined) {
+    return rereviewWords({ number: Number(state.view.number), head, pr: url, roleFile: orders.reviewerRoleFile(pr), replies: brief.rereview.replies, ...(brief.rereview.body === undefined ? {} : { body: brief.rereview.body }), ...(brief.rereview.decisions === undefined ? {} : { decided: brief.rereview.decisions }), ...(brief.rereview.planDecisions === undefined ? {} : { planChanged: brief.rereview.planDecisions }), ...(brief.rereview.unsupported === undefined ? {} : { unsupported: brief.rereview.unsupported }), doneWhen: brief.doneWhen, ...(brief.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief.step === undefined ? {} : { step: brief.step }), ...(brief.closing === undefined ? {} : { closing: brief.closing }), ...(state.unrequiredRed === undefined ? {} : { unrequiredRed: state.unrequiredRed }) });
+  }
+  return reviewWords(orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled")), brief, state.unrequiredRed);
+}
+
+/**
+ * The environment a reviewer runs with, laid over the reviewer role's (`reviewerEnvironment`): its seat's repository, and the instance's name, which the verdict door writes its finished claim with
+ * (A11-149). A door run without it writes no claim.
+ */
+function reviewerEnvOf(context: Context, seat: Seat): Record<string, string> {
+  return { ...repositoryEnvOf(context, seat), AGENT_ORG_INSTANCE: boardOf(context).instance };
+}
+
+/** What a cloned-only seat's checkout is made in: its clone, which the gate would otherwise take from the declaration. Nothing for any other seat. */
+function rootOf(seat: Seat): { repoRoot?: string } {
+  return seat.clone === undefined ? {} : { repoRoot: seat.clone };
+}
+
+/**
+ * Runs `git` work against a clone after the work begun against it before. A synchronous start was one uninterrupted block, so two pull requests of one repository never ran `git fetch` and `git worktree add` or `remove` against its clone at the same
+ * time; the steps of two starts now interleave, and git's own locks on the clone would refuse one of them (A11-379).
+ */
+function onClone<T>(context: Context, seat: Seat, work: () => Promise<T>): Promise<T> {
+  const clone = seat.clone ?? "";
+  const run = (context.checkouts.get(clone) ?? Promise.resolve()).then(work, work);
+  context.checkouts.set(clone, run.catch(() => undefined));
+  return run;
 }
 
 async function settledReviewer(context: Context, { pr, head }: ReviewerRef): Promise<ReviewerSettled> {
@@ -574,6 +528,15 @@ async function repostReviewerVerdict(context: Context, { pr, head }: ReviewerRef
   }
 }
 
+/**
+ * The environment the verdict door is run with for a repost (A11-485): the reviewer's own, with `GH_REPO` named by the pull request whatever the seat. A seat that is not cloned-only carries no repository, and the door
+ * then reads it from the project declaration: where that cannot be read, the door refused the repost for good ("the repository is unknown") although the pull request's URL names the repository the whole time.
+ */
+function repostEnvOf(context: Context, seat: Seat, pr: string): Record<string, string> {
+  const repository = pullOf(pr)?.repository;
+  return { ...(repository === undefined ? {} : { GH_REPO: repository }), ...reviewerEnvOf(context, seat) };
+}
+
 async function repromptReviewer(context: Context, ref: ReviewerRef, brief: ReviewBrief | undefined): Promise<PromptAnswer> {
   const { pr } = ref;
   const seat = seatOf(context, pr);
@@ -603,6 +566,13 @@ async function closeHeld(context: Context, seat: Seat, { pr, head }: ReviewerRef
   if (holders.some((agent) => agent.status === "working")) return { state: "busy" };
   // The checkout is kept: a head that moves re-points it, and the next reviewer for this seat uses it.
   return closeAll(context, pr, seat.label);
+}
+
+/** Closes every workspace under a seat's label, as the gate's teardown does; a refusal names what would not close. */
+async function closeAll(context: Context, pr: string, label: string): Promise<Readonly<{ state: "closed" }> | Readonly<{ refusal: string }>> {
+  const problems: string[] = [];
+  const closed = await gateOf(context).wake.closeReviewerAsync(label, { run: herdrOf(context), warn: (line) => problems.push(line) });
+  return closed ? { state: "closed" } : { refusal: `no close for ${pr}: ${problems.join(" ") || `${label} would not close`}` };
 }
 
 async function retireReviewer(context: Context, pr: string): Promise<RetireAnswer> {
@@ -635,12 +605,42 @@ async function retireHeld(context: Context, seat: Seat, pr: string): Promise<Ret
   return { retired: true, report: discardReport({ label: seat.label, pr, head, path, paths: uncommitted.paths }) };
 }
 
+/** The uncommitted paths in a checkout, none when it is gone. A `status` that fails is a refusal: a tree that could not be read is kept, never removed. */
+async function uncommittedOf(context: Context, path: string): Promise<{ paths: string[] } | { refusal: string }> {
+  if (!existsOf(context)(path)) return { paths: [] };
+  try {
+    return { paths: await uncommittedPathsOf(context)(path) };
+  } catch (err) {
+    return { refusal: `the changes in ${path} could not be read, so it is kept (${boardOf(context).herdr.firstLine(err)})` };
+  }
+}
+
+/**
+ * The log line a retire writes for the uncommitted changes its checkout is removed with: the first {@link REPORTED_PATHS} paths, then how many more there were. Null when there were none.
+ */
+function discardReport({ label, pr, head, path, paths }: { label: string; pr: string; head: string; path: string; paths: readonly string[] }): string | null {
+  if (paths.length === 0) return null;
+  const shown = paths.slice(0, REPORTED_PATHS).join(", ");
+  const more = paths.length > REPORTED_PATHS ? ` and ${paths.length - REPORTED_PATHS} more` : "";
+  return `reviewer teardown: ${label} for ${pr} at ${head} had ${paths.length} uncommitted change(s) in ${path}, discarded with the checkout: ${shown}${more}`;
+}
+
 async function listedPullUrls(context: Context): Promise<string[]> {
   return ((await listedOf(context)) ?? []).flatMap((agent) => {
     const instance = boardOf(context).attribution.reviewerInstance(agent.label);
     const repository = instance === null ? null : repositoryOfKey(context, instance.key);
     return instance === null || repository === null ? [] : [`https://github.com/${repository}/pull/${instance.number}`];
   });
+}
+
+/** The repository a key names: the reverse of {@link repoKeyOf} and {@link clonedSeatOf}, and `null` for a key neither the project declares nor the host clones. The clone's name is the repository's real name. */
+function repositoryOfKey(context: Context, key: string): string | null {
+  const { config, identity } = gateOf(context);
+  if (key === "") return identity.REPO;
+  const declared = config.homeProjectDeclaration().code.find((code) => code.key === key)?.repo;
+  if (declared !== undefined) return declared;
+  const cloned = [...cloneKeysOf(context)].find(([, cloneKey]) => cloneKey === key)?.[0];
+  return cloned === undefined ? null : `${identity.REPO.split("/")[0]}/${cloned}`;
 }
 
 /** The reviewer's token mint in a checkout, as the gate's own refresh makes it (A11-83): the reason it cannot, or null when the reviewer has a token. */

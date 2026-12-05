@@ -16,18 +16,6 @@ import { main, runAutoUpdateNow, SERVICE_NAMES, ServiceRefusal, startService, TO
 
 const done = (stdout = ""): RunResult => ({ status: 0, stdout, stderr: "" });
 
-function setup(platform: NodeJS.Platform = "linux", host: Record<string, unknown> = { tickets: { herdrSession: "work" } }) {
-  const home = tmpDir("svc-");
-  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), JSON.stringify(host)], ["/opt/bin/herdr", ""], ["/opt/bin/bun", ""]]);
-  const calls: string[] = [];
-  const services: ServiceDeps = {
-    platform, env: { PATH: "/opt/bin:/usr/bin", GH_CONFIG_DIR: "/gh" }, home, uid: 501, node: "/opt/node/bin/node", toolRoot: join(home, ".agent-org", "tool", "current"), commands: COMMANDS, user: "alice",
-    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
-    run: (file, args) => { calls.push([file, ...args].join(" ")); return done(); },
-  };
-  return { services, files, calls, home };
-}
-
 /** The unit text with the section `[Unit]` and the `[Service]` lines, as systemd reads them. */
 const lines = (text: string) => text.split("\n");
 
@@ -198,6 +186,18 @@ function mover(place: HerdrPlace, options: { live?: number | null } = {}) {
     services: wired, liveRuns: () => (options.live === undefined ? 2 : options.live), placeOf: () => current, wait: async () => undefined,
   };
   return { deps, calls, files };
+}
+
+function setup(platform: NodeJS.Platform = "linux", host: Record<string, unknown> = { tickets: { herdrSession: "work" } }) {
+  const home = tmpDir("svc-");
+  const files = new Map<string, string>([[join(home, ".agent-org", "host.json"), JSON.stringify(host)], ["/opt/bin/herdr", ""], ["/opt/bin/bun", ""]]);
+  const calls: string[] = [];
+  const services: ServiceDeps = {
+    platform, env: { PATH: "/opt/bin:/usr/bin", GH_CONFIG_DIR: "/gh" }, home, uid: 501, node: "/opt/node/bin/node", toolRoot: join(home, ".agent-org", "tool", "current"), commands: COMMANDS, user: "alice",
+    exists: (path) => files.has(path), read: (path) => files.get(path) ?? null, write: (path, text) => { files.set(path, text); },
+    run: (file, args) => { calls.push([file, ...args].join(" ")); return done(); },
+  };
+  return { services, files, calls, home };
 }
 
 test("start herdr refuses while a server runs outside the unit, saying how many runs are live, and starts nothing", async () => {

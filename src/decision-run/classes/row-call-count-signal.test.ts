@@ -103,7 +103,7 @@ test("NEGATIVE CONTROL: a prompt naming no count posts the reason alone, which s
   assert.equal(rowCallCountAssessedCalls([{ body: post.text }]), null);
 });
 
-// --- the tier question, through `serveOrdersByRun` so the thresholds are `tierFor`'s own ------------------------------------------------------
+// --- the tier question, through `serveOrdersByRun` so the thresholds are `tierFor`'s own
 
 async function tierOf(order: ServeOrder, decide?: NonNullable<Parameters<typeof serveOrdersByRun>[1]["decide"]>): Promise<{ tier: string | undefined; asked: string[] }> {
   const projectDir = fresh();
