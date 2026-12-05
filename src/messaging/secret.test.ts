@@ -22,7 +22,7 @@ let next = 0;
 
 /** @param {string} content @param {number} mode @returns {string} the path of a file holding it, at exactly that mode */
 function fileWith(content: string, mode: number): string {
-  const path = join(scratch, `secret-${next++}`);
+  const path = freshPath("secret");
   writeFileSync(path, content);
   chmodSync(path, mode);
   return path;
@@ -65,13 +65,13 @@ describe("the permission rule (done-when 2)", () => {
 
   test("a symbolic link is refused even when its target is a perfect 0600 file", () => {
     const target = fileWith(`${TOKEN}\n`, 0o600);
-    const link = join(scratch, `link-${next++}`);
+    const link = freshPath("link");
     symlinkSync(target, link);
     assert.match(refusal(() => readSecretFile(link)).message, /symbolic link/);
   });
 
   test("a directory, a missing file, an empty file and a multi-word file are each refused", () => {
-    const directory = join(scratch, `dir-${next++}`);
+    const directory = freshPath("dir");
     mkdirSync(directory, { mode: 0o600 });
     assert.match(refusal(() => readSecretFile(directory)).message, /not a regular file/);
     assert.match(refusal(() => readSecretFile(join(scratch, "does-not-exist"))).message, /cannot be opened \(ENOENT\)/);
@@ -137,3 +137,10 @@ describe("a failed fetch is surfaced with the token removed (done-when 3)", () =
     assert.equal(await ok(FIXTURE), "response");
   });
 });
+
+/** @param stem the name's start @returns a path in the scratch directory that no other test has used: `<stem>-<n>`, counting from 0 */
+function freshPath(stem: string): string {
+  const path = join(scratch, `${stem}-${next}`);
+  next += 1;
+  return path;
+}

@@ -250,7 +250,7 @@ describe("a condition that cannot be read is cannot-ask (acceptance 5)", () => {
 
 describe("an entry with a missing or malformed field is refused by name (acceptance 6)", () => {
   /** @param {unknown} entry @param {RegExp} entryName @param {string} field */
-  function refused(entry: unknown, entryName: RegExp, field: string) {
+  function assertRefused(entry: unknown, entryName: RegExp, field: string) {
     assert.throws(() => parseMilestones({ milestones: [entry] }, "f.json"),
       (error) => error instanceof MilestonesRefusal && entryName.test(error.entry) && error.field === field && error.message.startsWith("f.json: "), `${JSON.stringify(entry)} should be refused at ${field}`);
   }
@@ -262,26 +262,26 @@ describe("an entry with a missing or malformed field is refused by name (accepta
     assert.deepEqual(parseMilestones({ milestones: [] }), [], "an empty list is no moments, not a refusal");
   });
 
-  test("a missing `key` is refused, naming the entry by its position", () => refused({ what: SPLIT.what, when: SPLIT.when }, /^milestones\[0\]$/, "key"));
-  test("a missing `what` is refused, naming the entry by its key", () => refused({ key: "k", when: SPLIT.when }, /^milestones\[0\] \(k\)$/, "what"));
-  test("a missing `when` is refused, naming the entry by its key", () => refused({ key: "k", what: "w" }, /\(k\)$/, "when"));
+  test("a missing `key` is refused, naming the entry by its position", () => assertRefused({ what: SPLIT.what, when: SPLIT.when }, /^milestones\[0\]$/, "key"));
+  test("a missing `what` is refused, naming the entry by its key", () => assertRefused({ key: "k", when: SPLIT.when }, /^milestones\[0\] \(k\)$/, "what"));
+  test("a missing `when` is refused, naming the entry by its key", () => assertRefused({ key: "k", what: "w" }, /\(k\)$/, "when"));
   test("a blank `what`, a key with whitespace and a `when` that is not an object are each refused", () => {
-    refused({ key: "k", what: "  ", when: SPLIT.when }, /\(k\)$/, "what");
-    refused({ key: "a key", what: "w", when: SPLIT.when }, /^milestones\[0\]$/, "key");
-    refused({ key: "k", what: "w", when: "2701 closed" }, /\(k\)$/, "when");
+    assertRefused({ key: "k", what: "  ", when: SPLIT.when }, /\(k\)$/, "what");
+    assertRefused({ key: "a key", what: "w", when: SPLIT.when }, /^milestones\[0\]$/, "key");
+    assertRefused({ key: "k", what: "w", when: "2701 closed" }, /\(k\)$/, "when");
   });
   test("a `when` that names two subjects, none, or a condition that is not `true` is refused", () => {
-    refused({ key: "k", what: "w", when: { row: 1, pr: 2, closed: true } }, /\(k\)$/, "when");
-    refused({ key: "k", what: "w", when: { closed: true } }, /\(k\)$/, "when");
-    refused({ key: "k", what: "w", when: { row: 1, closed: false } }, /\(k\)$/, "when.closed");
-    refused({ key: "k", what: "w", when: { row: 1 } }, /\(k\)$/, "when.closed");
-    refused({ key: "k", what: "w", when: { pr: 1, closed: true } }, /\(k\)$/, "when.closed");
-    refused({ key: "k", what: "w", when: { row: -3, closed: true } }, /\(k\)$/, "when.row");
-    refused({ key: "k", what: "w", when: { row: 1, closed: true, repo: "not a repo" } }, /\(k\)$/, "when.repo");
-    refused({ key: "k", what: "w", when: { release: "" } }, /\(k\)$/, "when.release");
+    assertRefused({ key: "k", what: "w", when: { row: 1, pr: 2, closed: true } }, /\(k\)$/, "when");
+    assertRefused({ key: "k", what: "w", when: { closed: true } }, /\(k\)$/, "when");
+    assertRefused({ key: "k", what: "w", when: { row: 1, closed: false } }, /\(k\)$/, "when.closed");
+    assertRefused({ key: "k", what: "w", when: { row: 1 } }, /\(k\)$/, "when.closed");
+    assertRefused({ key: "k", what: "w", when: { pr: 1, closed: true } }, /\(k\)$/, "when.closed");
+    assertRefused({ key: "k", what: "w", when: { row: -3, closed: true } }, /\(k\)$/, "when.row");
+    assertRefused({ key: "k", what: "w", when: { row: 1, closed: true, repo: "not a repo" } }, /\(k\)$/, "when.repo");
+    assertRefused({ key: "k", what: "w", when: { release: "" } }, /\(k\)$/, "when.release");
   });
   test("an unknown key on an entry is refused (a typo is not a silent default); an underscore key is prose", () => {
-    refused({ key: "k", what: "w", when: SPLIT.when, whn: {} }, /\(k\)$/, "whn");
+    assertRefused({ key: "k", what: "w", when: SPLIT.when, whn: {} }, /\(k\)$/, "whn");
     assert.equal(parseMilestones({ milestones: [{ _why: "ceo, 2026-10-04", ...SPLIT }] }).length, 1);
   });
   test("a duplicate key, a non-array `milestones` and a file that is not an object are refused", () => {

@@ -459,11 +459,13 @@ export function unverifiedFilingFields(after: {
   // #1962: the out-of-release LABEL is read back for the same reason #1011 reads the milestone back --
   // `gh` accepting `--label` is not evidence the label is on the row, and this pair is exactly the pair
   // the tracker compares. Half of it landing silently is the drift, not a smaller version of it.
-  if (expected.releaseLabel != null && !after.labels.some((l) => sameLabel(l, expected.releaseLabel ?? ""))) {
-    missing.push(`the \`${expected.releaseLabel}\` label`);
+  const releaseLabel = expected.releaseLabel ?? null;
+  if (releaseLabel !== null && !after.labels.some((l) => sameLabel(l, releaseLabel))) {
+    missing.push(`the \`${releaseLabel}\` label`);
   }
-  if (expected.kindLabel != null && !after.labels.some((l) => sameLabel(l, expected.kindLabel ?? ""))) {
-    missing.push(`the \`${expected.kindLabel}\` label`); // #4123: the mark that makes the closing pull request owe a `Class:` line
+  const kindLabel = expected.kindLabel ?? null;
+  if (kindLabel !== null && !after.labels.some((l) => sameLabel(l, kindLabel))) {
+    missing.push(`the \`${kindLabel}\` label`); // #4123: the mark that makes the closing pull request owe a `Class:` line
   }
   const missingLanes = expected.laneLabels.filter((l) => !after.labels.includes(l));
   if (missingLanes.length > 0) missing.push(`${missingLanes.map((l) => `\`${l}\``).join("/")} label(s)`);

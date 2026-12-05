@@ -168,7 +168,7 @@ export function examinePr(pr: QueuedPr, now: number, runGit: (args: string[]) =>
     superseded?: { number: number; reason: string; };
     neverScheduled?: { number: number; reason: string; }; examined: boolean;
 } {
-  const armed = pr.autoMergeRequest != null;
+  const armed = pr.autoMergeRequest !== null && pr.autoMergeRequest !== undefined;
   // #498's own bug: the FIRST matching run in the rollup, not the newest by timestamp. One imported function,
   // not a hand-rolled `.find()` that can drift from it.
   const gateConclusion = newestConclusion(pr.statusCheckRollup, "gate");

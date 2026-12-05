@@ -8,6 +8,7 @@ import { test } from "node:test";
 
 import { ConformanceError, runProviderConformance } from "./provider-contract.ts";
 import { FULL_CAPABILITIES, createFakeProvider } from "./fake-provider.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /** @param {unknown} provider @returns {Promise<string[]>} the names of the checks that failed */
 async function failedChecks(provider: unknown): Promise<string[]> {
@@ -57,7 +58,7 @@ test("a provider that declares neither edit nor pin passes, and their three chec
   assert.deepEqual(skipped.map((entry) => entry.reason).sort(), ["capabilities.edit is not declared", "capabilities.edit is not declared", "capabilities.pin is not declared"]);
   for (const check of asked) assert.equal(passed.includes(check), false, `${check} was skipped and must not also be a pass`);
   // A provider written before the two capabilities existed declares neither key at all, and is held to the same.
-  const { edit, pin, ...older } = FULL_CAPABILITIES;
+  const older = withoutKeys(FULL_CAPABILITIES, "edit", "pin");
   assert.deepEqual((await runProviderConformance(broken(() => ({ capabilities: older })))).skipped.map((entry) => entry.check).sort(), asked);
 });
 
@@ -84,10 +85,10 @@ test("FAILS a declaration of edit or pin that is not a boolean", async () => {
 test("the fake provider's edit rewrites what the chairman would read, and its pin adds to the pinned list once", async () => {
   const fake = createFakeProvider();
   const { messageRef } = await fake.send({ text: "ask: publish?" });
-  assert.deepEqual(await fake.edit({ messageRef, text: "✅ ask: publish? — published" }), { messageRef, unchanged: false });
-  assert.equal(fake.sent[0].text, "✅ ask: publish? — published");
-  assert.deepEqual(fake.edits, [{ messageRef, from: "ask: publish?", to: "✅ ask: publish? — published" }]);
-  assert.deepEqual(await fake.edit({ messageRef, text: "✅ ask: publish? — published" }), { messageRef, unchanged: true });
+  assert.deepEqual(await fake.edit({ messageRef, text: "ticked: ask: publish? — published" }), { messageRef, unchanged: false });
+  assert.equal(fake.sent[0].text, "ticked: ask: publish? — published");
+  assert.deepEqual(fake.edits, [{ messageRef, from: "ask: publish?", to: "ticked: ask: publish? — published" }]);
+  assert.deepEqual(await fake.edit({ messageRef, text: "ticked: ask: publish? — published" }), { messageRef, unchanged: true });
   assert.equal(fake.edits.length, 1, "an edit that changed nothing is not recorded as one");
   await fake.pin({ messageRef });
   await fake.pin({ messageRef });

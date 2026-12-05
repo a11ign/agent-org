@@ -168,8 +168,12 @@ describe("an ask keeps a record, written when it is first sent, keyed by its row
   });
 });
 
+test("the tick is the one check-mark character (U+2705) the chat already shows on resolved asks", () => {
+  assert.deepEqual([...TICK].map((character) => character.codePointAt(0)), [0x2705]);
+});
+
 describe("the message is ticked in place when the row's state changes, and nothing is sent", () => {
-  test("removing needs:chairman resolves the ask on the NEXT tick: the original is edited to ✅ outcome — first line, no second message", async () => {
+  test("removing needs:chairman resolves the ask on the NEXT tick: the original is edited to the tick, the outcome and the first line, no second message", async () => {
     const run = world();
     await run.tick([3]);
     const original = run.provider.sent[0].text;
@@ -367,7 +371,7 @@ describe("an edit that fails does not leave a resolved ask unticked AND unannoun
 
 describe("CONTROL: the resolve assertion goes red when the edit is replaced by a send", () => {
   /** What the resolve test above claims, as a function of a world that has an open ask and has been ticked once more with the label gone. */
-  async function resolveClaims(run: World) {
+  async function assertResolvesInPlace(run: World) {
     await run.tick([3]);
     const sentBefore = run.provider.sent.length;
     await run.tick([]);
@@ -376,12 +380,12 @@ describe("CONTROL: the resolve assertion goes red when the edit is replaced by a
   }
 
   test("the honest provider satisfies it", async () => {
-    await resolveClaims(world());
+    await assertResolvesInPlace(world());
   });
 
   test("a provider whose edit SENDS a new message instead does not", async () => {
     const run = world();
     run.provider.edit = async ({ text }: { messageRef: string; text: string }) => ({ messageRef: (await run.provider.send({ text })).messageRef, unchanged: false });
-    await assert.rejects(resolveClaims(run), /no second message/);
+    await assert.rejects(assertResolvesInPlace(run), /no second message/);
   });
 });

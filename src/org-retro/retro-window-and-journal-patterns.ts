@@ -344,10 +344,12 @@ type MergedMark = { updatedAt: string; rows: Record<string, unknown>[]; };
 /**
  * `keep` is set by `readRetroReads` (the daily pass only) and writes the memory as it is read (agent-org#1089): a cut gate leaves what it read for the next tick.
  * `budget` is the class being read this tick, set by `readRetroClasses` and never by a manual run (`ClassBudget`).
+ * `holdMark` and `holdText` put a mark or a text in `marks` or `contents`, the only writes a reader makes to them.
  */
 export type RetroReads = {
   marks: Record<string, MergedMark>; contents: Record<string, string>; unreadable: boolean;
   walked: Set<string>; used: Set<string>; fullReads: string[]; keep?: () => void; budget?: ClassBudget;
+  holdMark: (key: string, mark: MergedMark) => void; holdText: (key: string, text: string) => void;
 };
 
 /**
@@ -418,7 +420,7 @@ function readMergedPrs({ repo, since, read, select, memory }: { repo: string; si
     const rows = [...byNumber.values()].filter((row) => Date.parse(String(row.mergedAt)) >= since);
     if (rows.length >= LIST_LIMIT) return null;
     const newest = fresh.reduce((max, row) => (String(row.updatedAt) > max ? String(row.updatedAt) : max), "");
-    memory.marks[key] = { updatedAt: newest || (marked ? mark.updatedAt : new Date(since).toISOString()), rows: rows as Record<string, unknown>[] };
+    memory.holdMark(key, { updatedAt: newest || (marked ? mark.updatedAt : new Date(since).toISOString()), rows: rows as Record<string, unknown>[] });
     memory.walked.add(key);
     memory.keep?.(); // a cut gate keeps this mark for the next tick (agent-org#1089)
     return rows;
@@ -438,9 +440,18 @@ function readMergedUpdatedSince({ repo, select, run, since, maxPages }: { repo: 
   return readRowsSince({ ask, run }).map(asListJson);
 }
 
-/** An empty memory: a manual run's (which writes nothing), a test's, and the one a tick starts from when the state entry is missing or unreadable. */
-export function freshRetroReads({ unreadable = false }: { unreadable?: boolean; } = {}): RetroReads {
-  return { marks: {}, contents: {}, unreadable, walked: new Set(), used: new Set(), fullReads: [] };
+/**
+ * A memory for this tick: an empty one (a manual run's, which writes nothing, a test's, and the one a tick starts from when the state entry is missing or
+ * unreadable), or one holding copies of the `kept` marks and contents the state entry held.
+ */
+export function freshRetroReads({ unreadable = false, kept = { marks: {}, contents: {} } }: { unreadable?: boolean; kept?: Pick<RetroReads, "marks" | "contents">; } = {}): RetroReads {
+  const marks = { ...kept.marks };
+  const contents = { ...kept.contents };
+  return {
+    marks, contents, unreadable, walked: new Set(), used: new Set(), fullReads: [],
+    holdMark: (key, mark) => { marks[key] = mark; },
+    holdText: (key, text) => { contents[key] = text; },
+  };
 }
 
 /** One tracker's open rows, each with its claim record's branch (and, for a claimed one, its claim's time). `null` when either list was refused. */
@@ -531,7 +542,7 @@ function acceptanceOf({ repo, path, oid, readFile, readAcceptance, memory }: { r
   if (cached !== undefined) return cached;
   const text = readAcceptance({ repo, path, oid, readFile });
   if (text !== null) {
-    memory.contents[key] = text;
+    memory.holdText(key, text);
     memory.keep?.(); // kept as it is read: a gate cut before the next file keeps this one (agent-org#1089)
   }
   return text;

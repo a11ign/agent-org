@@ -15,6 +15,7 @@ import {
 } from "./provider-low-confidence.ts";
 import { bodyFromArgv, fileRefusalReason } from "./row-file/issue-body-and-region-checks.ts";
 import { tmpDirForFile } from "./lib/tmp-fixture.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 import { HOME_CHECKOUT } from "./project-config.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
@@ -264,7 +265,7 @@ test("a question is settled only with at least 20 decisions at or under 30%: too
 });
 
 function cli(args: string[], env: Record<string, string> = {}) {
-  const { AGENT_ORG_HOST: _host, ...rest } = process.env;
+  const rest = withoutKeys(process.env, "AGENT_ORG_HOST");
   const result = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8", env: { ...rest, ...env } });
   return { status: result.status, out: result.stdout, err: result.stderr };
 }

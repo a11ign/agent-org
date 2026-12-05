@@ -55,7 +55,7 @@ const HOST = (() => {
 if (!process.env.AGENT_ORG_HOST) process.env.AGENT_ORG_HOST = HOST;
 const {
   DOOMED_PREFIX, FIXTURE_PREFIXES, FIXTURE_WINDOW_MS, MAX_REMOVALS_PER_RUN, PAUSE_BETWEEN_REMOVALS_MS,
-  agedFamilyOf, agedPaths, classifyEntry, cliFamilies, doomedPaths, familyOf, newestMtimeMs, processStrings, fixturePaths, formatDryRunReport, formatAppliedReport, pruneTmp: pruneTmpWithClaims, removeFromLeaves,
+  agedFamilyOf, agedPaths, classifyEntry, cliFamilies, doomedPaths, familyOf, newestMtimeMs, processStrings, fixturePaths, formatDryRunReport, formatAppliedReport, pruneTmp: pruneTmpWithClaims, RemovalBudget, removeFromLeaves,
 } = await import("./prune-tmp.ts");
 const { installTmpfiles } = await import("./host-units.ts");
 const { toolForm } = await import("./host-units/shipped-unit-texts-and-declarations.ts");
@@ -336,7 +336,7 @@ test("#3849: removeFromLeaves takes ONE entry per call of budget 1, children bef
   const standing = (): number => (existsSync(tree) ? 1 + countEntries(tree) : 0);
   let before = standing();
   let steps = 0;
-  while (!removeFromLeaves(tree, { left: 1 }, noPause)) {
+  while (!removeFromLeaves(tree, new RemovalBudget(1), noPause)) {
     steps += 1;
     assert.equal(standing(), before - 1, `step ${steps} removed exactly one entry`);
     before = standing();

@@ -197,7 +197,10 @@ export function confidenceReading(lines: readonly unknown[], { now, windowMs, de
     if (parsed.kind === "unreadable") unreadable.push(index + 1);
     if (parsed.kind !== "decision" || parsed.decision.at < since || parsed.decision.at > now) return;
     decisions += 1;
-    for (const [question, answer] of parsed.decision.answers) addAnswer(tallyFor(tallies, parsed.decision.use, question), answer, parsed.decision.at);
+    for (const [question, answer] of parsed.decision.answers) {
+      const key = JSON.stringify([parsed.decision.use, question]);
+      tallies.set(key, withAnswer(tallies.get(key) ?? emptyTally(parsed.decision.use, question), answer, parsed.decision.at));
+    }
   });
   const rows = [...tallies.values()]
     .map((tally) => rowOf(tally, declaredFloor))
@@ -251,23 +254,22 @@ function floorIn(reason: unknown): number | undefined {
   return named === undefined ? undefined : Number(named);
 }
 
-function tallyFor(tallies: Map<string, Tally>, use: string, question: string): Tally {
-  const key = JSON.stringify([use, question]);
-  let tally = tallies.get(key);
-  if (tally === undefined) {
-    tally = { use, question, asked: 0, underFloor: 0, otherFallback: 0, confidences: [], floor: undefined };
-    tallies.set(key, tally);
-  }
-  return tally;
+/** The tally of `use`'s `question`, which nobody has answered yet. PURE. */
+function emptyTally(use: string, question: string): Tally {
+  return { use, question, asked: 0, underFloor: 0, otherFallback: 0, confidences: [], floor: undefined };
 }
 
-function addAnswer(tally: Tally, answer: AnswerReading, at: number): void {
-  tally.asked += 1;
-  if (answer.confidence !== undefined) tally.confidences.push(answer.confidence);
-  if (answer.underFloor) tally.underFloor += 1;
-  else if (answer.fellBack) tally.otherFallback += 1;
-  // The latest floor wins: a floor that was moved is the one now in force.
-  if (answer.floor !== undefined && (tally.floor === undefined || at >= tally.floor.at)) tally.floor = { value: answer.floor, at };
+/** `tally` with one more `answer`, given at `at`, counted in. PURE. */
+function withAnswer(tally: Tally, answer: AnswerReading, at: number): Tally {
+  return {
+    ...tally,
+    asked: tally.asked + 1,
+    confidences: answer.confidence === undefined ? tally.confidences : [...tally.confidences, answer.confidence],
+    underFloor: answer.underFloor ? tally.underFloor + 1 : tally.underFloor,
+    otherFallback: !answer.underFloor && answer.fellBack ? tally.otherFallback + 1 : tally.otherFallback,
+    // The latest floor wins: a floor that was moved is the one now in force.
+    floor: answer.floor !== undefined && (tally.floor === undefined || at >= tally.floor.at) ? { value: answer.floor, at } : tally.floor,
+  };
 }
 
 function rowOf(tally: Tally, declaredFloor: number | undefined): ConfidenceRow {

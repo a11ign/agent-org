@@ -2,7 +2,7 @@
 // the ledger's vocabulary and the audience names and nothing else, with the provider, the clock and the ledger writer all INJECTED.
 //
 // **THE CHAIRMAN'S RULE (#928, 2026-10-10): AN UNTICKED MESSAGE IS BY DEFINITION STILL OPEN.** The old lifecycle "cleared" an ask with a SECOND
-// message, so the chat only grew. Here the resolved ask is EDITED in place to `✅ <outcome> — <its first line>` and nothing is sent, and one
+// message, so the chat only grew. Here the resolved ask is EDITED in place to `<TICK> <outcome> — <its first line>` and nothing is sent, and one
 // pinned message lists what is still open, rewritten only when the SET changes (an edit that moved nothing is a wasted call, and a ring).
 //
 // **THE LEDGER IS THE RECORD, AS EVERYWHERE IN THIS DIRECTORY.** An ask is `{askId, messageRef, row, state, outcome}` and it is not a second
@@ -28,7 +28,8 @@ import { AUDIENCE } from "./provider-contract.ts";
 
 /** The key the pinned list's lines are written under: not a kind of event, so no watcher can ever emit it. */
 export const LIST_KEY = "asks:list";
-export const TICK = "✅";
+/** The mark a resolved ask's message starts with: the check-mark emoji (U+2705) the chat shows, written by its code point. */
+export const TICK = String.fromCodePoint(0x2705);
 
 const ELLIPSIS = "…";
 const OUTCOME_SEPARATOR = " — ";
@@ -197,7 +198,7 @@ async function tickResolved({ provider, state, kept, maxText, append }: AsksEffe
   return true;
 }
 
-/** `✅ <outcome> — <first line>`, cut to `maxText` at the FIRST LINE: the tick and the outcome are what the edit exists to say. */
+/** `<TICK> <outcome> — <first line>`, cut to `maxText` at the FIRST LINE: the tick and the outcome are what the edit exists to say. */
 export function tickedText({ outcome, firstLine, maxText }: { outcome: string; firstLine: string; maxText: number; }): string {
   const head = `${TICK} ${fit(outcome, maxText - TICK.length - 1)}`;
   const room = maxText - head.length - OUTCOME_SEPARATOR.length;
@@ -265,9 +266,15 @@ export function applyAskLine(state: AsksState, line: Line, audienceOf: AudienceO
 }
 
 function applyListLine(list: AsksState["list"], line: Line): void {
-  if (line.status === STATUS.sent) Object.assign(list, { messageRef: line.providerMessageId, pinnedRef: null, fingerprint: line.fingerprint ?? null });
-  else if (line.status === STATUS.edited) list.fingerprint = line.fingerprint ?? null;
-  else if (line.status === STATUS.pinned) list.pinnedRef = line.providerMessageId;
+  Object.assign(list, listChangedBy(line));
+}
+
+/** What `line`, a line of the pinned list, changes on it: a new message starts it over, an edit changes what it says, a pin names the pinned message. PURE. */
+function listChangedBy(line: Line): Partial<AsksState["list"]> {
+  if (line.status === STATUS.sent) return { messageRef: line.providerMessageId, pinnedRef: null, fingerprint: line.fingerprint ?? null };
+  if (line.status === STATUS.edited) return { fingerprint: line.fingerprint ?? null };
+  if (line.status === STATUS.pinned) return { pinnedRef: line.providerMessageId };
+  return {};
 }
 
 function addMessage(state: AsksState, line: Line): void {

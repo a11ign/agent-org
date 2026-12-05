@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { after, describe, test } from "node:test";
 
 import { MESSAGING_AUDIENCE_MISUSE_KIND, parseFailureLedger } from "../failure-ledger.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 import { EXCERPT_LENGTH, HALF, REQUEST_MARKERS, announcementAsks, asksSomething, auditLines, auditMessaging, misuseOf } from "./audit.ts";
 import { createMessenger } from "./core.ts";
 import { createFakeProvider } from "./fake-provider.ts";
@@ -45,7 +46,7 @@ function paths() {
 
 function appendTo(path: string, lines: Line[]) {
   const ledger = createLedger({ path, now: () => START });
-  for (const { ts: _ts, ...line } of lines) ledger.append(line);
+  for (const line of lines) ledger.append(withoutKeys(line, "ts"));
 }
 
 const halvesOf = (line: Line) => misuseOf(line).map((misuse) => misuse.half);
@@ -87,7 +88,7 @@ describe("an announcement that asks the chairman something is flagged", () => {
   });
 
   test("a line from before `audience` existed is classified by its kind", () => {
-    const { audience: _audience, ...legacy } = announcement({ text: "Ready to ship?" });
+    const legacy = withoutKeys(announcement({ text: "Ready to ship?" }), "audience");
     assert.deepEqual(halvesOf(legacy), [HALF.question]);
   });
 });

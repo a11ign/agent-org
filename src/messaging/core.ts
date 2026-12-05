@@ -15,7 +15,7 @@
 // answers, and the first sign would be a missing ask.
 //
 // **AN ASK KEEPS A RECORD, AND IS TICKED IN PLACE (a11ign/a11ign#4745, `asks.ts`).** Where the provider can edit AND pin, an ask is never reminded by
-// message and its resolution EDITS the message it was sent as (`✅ <outcome> — <first line>`) instead of sending a "cleared" one, and one pinned
+// message and its resolution EDITS the message it was sent as (`<TICK> <outcome> — <first line>`, `TICK` being the check mark) instead of sending a "cleared" one, and one pinned
 // message lists what is still open. Where it cannot, every ask is reminded and cleared by message exactly as above: an ask that is neither ticked
 // nor listed is visible only through its reminders. An ask names a row (or its kind declares why it has none), or it is refused at send.
 //
@@ -231,7 +231,8 @@ export function planNotification(event: MessagingEvent, record: KeyRecord | unde
 function planWhatToDo(event: MessagingEvent, record: KeyRecord | undefined, nowMs: number, config: Config): Plan {
   const open = record?.open ?? false;
   // The episode already ended: a stale observation of it (same `firstSeenAt`, or earlier) is not a recurrence.
-  if (!open && record?.clearedAt != null && event.firstSeenAt <= record.clearedAt) return { action: "none", why: "already-cleared" };
+  const clearedAt = record?.clearedAt ?? null;
+  if (!open && clearedAt !== null && event.firstSeenAt <= clearedAt) return { action: "none", why: "already-cleared" };
   if (event.resolved) return planResolution(record, { open });
   const policy = config.kinds[event.kind];
   if (!open) {

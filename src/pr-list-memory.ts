@@ -14,6 +14,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Scope } from "./event-queue.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 /**
  * WHAT `view` MUST ASK FOR is the `--json` list of `openPrsArgs` in `work-gate.ts`, EXACTLY, plus `state`, so a patched entry and a listed one have
@@ -162,8 +163,7 @@ export function narrowedPrList({ repo, memory, scopes, view }: {
     if (seen?.number !== number) return { mode: "whole", reason: "view-failed", detail: `view #${number} answered ${JSON.stringify(seen?.number)}` };
     if (seen.state === "MERGED" || seen.state === "CLOSED") byNumber.delete(number);
     else if (seen.state === "OPEN") {
-      const { state: _state, ...entry } = seen;
-      byNumber.set(number, entry as PrEntry);
+      byNumber.set(number, withoutKeys(seen, "state") as PrEntry);
     } else return { mode: "whole", reason: "view-failed", detail: `view #${number} has state ${JSON.stringify(seen.state)}` };
   }
   const prs = [...byNumber.values()].sort((a, b) => b.number - a.number);

@@ -120,7 +120,7 @@ export function createSessionQueue({ path, ledger, now, newId = () => `q-${rando
     list(): string[] {
       ledger.append({ direction: QUEUE_DIRECTION, op: "read", via: "list" });
       const seen = outcomes(ledger.read());
-      const open = readAsks(path).filter((ask) => seen.get(ask.id)?.done == null);
+      const open = readAsks(path).filter((ask) => (seen.get(ask.id)?.done ?? null) === null);
       return open.length === 0 ? ["nothing is open"] : open.map((ask) => `${ask.id}\t${seen.get(ask.id)?.taken ? "taken" : "open"}\t${ask.askedAt}\tapproved by message ${ask.approvedByMessage}\twhat: ${ask.what}\twhy: ${ask.why}\tresult wanted: ${ask.resultWanted}`);
     },
 
@@ -167,7 +167,7 @@ function outcomes(lines: Record<string, any>[]): Map<string, { taken: boolean; d
  */
 export function statusLine({ asks, lines }: { asks: Ask[]; lines: Record<string, any>[]; }): string {
   const seen = outcomes(lines);
-  const open = asks.filter((ask) => seen.get(ask.id)?.done == null);
+  const open = asks.filter((ask) => (seen.get(ask.id)?.done ?? null) === null);
   const read = lastRead(lines);
   const count = `${open.length} open`;
   if (read === null) return `${count}; the chairman's session has never read the queue`;

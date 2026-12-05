@@ -33,7 +33,7 @@ export const isFrame = (line: string): boolean => line !== "" && FRAME.test(line
 const isMenuTail = (line: string): boolean => line === "" || isFrame(line) || isHint(line);
 const isUnnumberedText = (line: Line | null | undefined): boolean => line !== null && line?.number === null && !line?.marker;
 const isParagraphLine = (line: string, parsedLine: Line | null | undefined): boolean => line !== "" && !isFrame(line)
-  && !(parsedLine?.marker === true || parsedLine?.number != null);
+  && !(parsedLine?.marker === true || (parsedLine?.number ?? null) !== null);
 
 const squeeze = (text: string, chars: number): string => text.replace(/\s+/g, " ").trim().slice(0, chars);
 
@@ -109,7 +109,7 @@ function selectorRun(lines: (Line | null)[], end: number): number[] | null {
 /** `1. a` `2. b` ... `n. z` ending at or above `end`, nothing but continuations between its last line and `end`. @returns the option lines' indices, first to last, or `null` */
 function numberedRun(lines: (Line | null)[], end: number): number[] | null {
   let last = end;
-  while (last >= 0 && lines[last]?.number == null) last--;
+  while (last >= 0 && (lines[last]?.number ?? null) === null) last--;
   if (last < 0) return null;
   const lastLine = lines[last] as Line;
   for (let at = last + 1; at <= end; at++) if (!continues(lines[at], lastLine)) return null;

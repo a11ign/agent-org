@@ -19,7 +19,7 @@ import {
   RUN_ROOT_ENV,
   createRunRoot,
   describeEntry,
-  enterFileDir,
+  makeFileDir,
   fileDirName,
   findLeaks,
   finishRun,
@@ -77,13 +77,14 @@ test("removeRunRoot with the TMPDIR-shaped inputs the incident came from: an emp
   assert.ok(existsSync(witness), "a refused removal leaves the base alone");
 });
 
-test("a file's directory is named from its path and read back out of it, and TMPDIR is pointed at it", async () => {
+test("a file's directory is made, named from its path and read back out of it", async () => {
   const base = freshBase("enter");
   const runRoot = await createRunRoot({ base, now: new Date("2026-10-06T12:00:00.000Z"), pid: 7 });
   assert.match(runRoot, /\/run-20261006T120000Z-7-[0-9a-f]{6}$/);
   const env: NodeJS.ProcessEnv = {};
-  const dir = await enterFileDir({ runRoot, testPath: "/p/src/a/b.test.ts", projectRoot: "/p", env, base });
-  assert.equal(env.TMPDIR, dir);
+  const dir = await makeFileDir({ runRoot, testPath: "/p/src/a/b.test.ts", projectRoot: "/p", env, base });
+  assert.deepEqual(env, {}, "the caller's environment is not changed: the setup file points TMPDIR at the directory");
+  assert.ok(existsSync(dir), "the directory is made");
   assert.equal(dir, join(runRoot, fileDirName("/p/src/a/b.test.ts", "/p")));
   assert.equal(testFileOf(fileDirName("/p/src/a/b.test.ts", "/p")), "src/a/b.test.ts");
   // The name goes into `file:` URLs and systemd unit lines in the tests that build them from TMPDIR, so it stays in host-config's UNIT_SAFE_PATH alphabet (no `%`).
@@ -91,8 +92,8 @@ test("a file's directory is named from its path and read back out of it, and TMP
     assert.match(fileDirName(`/p/${path}`, "/p"), /^[A-Za-z0-9_.@-]+$/);
     assert.equal(testFileOf(fileDirName(`/p/${path}`, "/p")), path);
   }
-  await assert.rejects(enterFileDir({ runRoot: undefined, testPath: "/p/x.test.ts", projectRoot: "/p", env, base }), /empty or unset/);
-  await assert.rejects(enterFileDir({ runRoot: "", testPath: "/p/x.test.ts", projectRoot: "/p", env, base }), /empty or unset/);
+  await assert.rejects(makeFileDir({ runRoot: undefined, testPath: "/p/x.test.ts", projectRoot: "/p", env, base }), /empty or unset/);
+  await assert.rejects(makeFileDir({ runRoot: "", testPath: "/p/x.test.ts", projectRoot: "/p", env, base }), /empty or unset/);
   await removeRunRoot(runRoot, base);
   assert.equal(existsSync(runRoot), false);
 });
@@ -101,10 +102,10 @@ test("findLeaks names a file whose directory holds something, not one whose dire
   const base = freshBase("leaks");
   const runRoot = await createRunRoot({ base });
   const env: NodeJS.ProcessEnv = {};
-  await enterFileDir({ runRoot, testPath: "/p/src/clean.test.ts", projectRoot: "/p", env, base });
-  const leakerDir = await enterFileDir({ runRoot, testPath: "/p/src/leaker.test.ts", projectRoot: "/p", env, base });
+  await makeFileDir({ runRoot, testPath: "/p/src/clean.test.ts", projectRoot: "/p", env, base });
+  const leakerDir = await makeFileDir({ runRoot, testPath: "/p/src/leaker.test.ts", projectRoot: "/p", env, base });
   for (const name of ["a", "b", "c", "d", "e", "f", "g"]) mkdirSync(join(leakerDir, name, "deep"), { recursive: true });
-  const cacheOnlyDir = await enterFileDir({ runRoot, testPath: "/p/src/cache-only.test.ts", projectRoot: "/p", env, base });
+  const cacheOnlyDir = await makeFileDir({ runRoot, testPath: "/p/src/cache-only.test.ts", projectRoot: "/p", env, base });
   for (const name of ["tsx-1000", "v8-compile-cache-1000", "node-compile-cache"]) mkdirSync(join(cacheOnlyDir, name));
   mkdirSync(join(leakerDir, "tsx-1000-mine"));
   mkdirSync(join(leakerDir, "node-compile-cache-mine"));
@@ -130,7 +131,7 @@ const touch = (path: string, msBeforeNow: number) => utimesSync(path, new Date(N
 async function leakerDir(name: string, testPath = "/p/src/leaker.test.ts"): Promise<{ base: string; runRoot: string; dir: string }> {
   const base = freshBase(name);
   const runRoot = await createRunRoot({ base });
-  const dir = await enterFileDir({ runRoot, testPath, projectRoot: "/p", env: {}, base });
+  const dir = await makeFileDir({ runRoot, testPath, projectRoot: "/p", env: {}, base });
   return { base, runRoot, dir };
 }
 
@@ -215,7 +216,7 @@ test("NEGATIVE CONTROL: an entry that vanishes between the directory read and th
 
 test("a tidy run and a directory holding only the runtime's caches report nothing and stay green; a leak is red by default and green under `report`", async () => {
   const tidy = await leakerDir("policy-tidy", "/p/src/tidy.test.ts");
-  const cacheOnly = await enterFileDir({ runRoot: tidy.runRoot, testPath: "/p/src/cache.test.ts", projectRoot: "/p", env: {}, base: tidy.base });
+  const cacheOnly = await makeFileDir({ runRoot: tidy.runRoot, testPath: "/p/src/cache.test.ts", projectRoot: "/p", env: {}, base: tidy.base });
   for (const name of ["tsx-1000", "v8-compile-cache-1000", "node-compile-cache"]) mkdirSync(join(cacheOnly, name));
   const written: string[] = [];
   const write = (line: string) => written.push(line);

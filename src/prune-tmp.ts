@@ -225,12 +225,31 @@ export type PruneReport = { tmpEntries: number | "unknown", examined: number, ca
 /** @type {(ms: number) => void} A synchronous sleep: the whole tool is synchronous, and the pause is the point of the run's shape. */
 const sleep: (ms: number) => void = (ms): void => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
+/** How many removals a run has left: each removal, and each path a dry run lists, spends one. */
+export class RemovalBudget {
+  #left: number;
+
+  constructor(left: number) {
+    this.#left = left;
+  }
+
+  /** Whether nothing is left to spend. */
+  isSpent(): boolean {
+    return this.#left <= 0;
+  }
+
+  /** Spends one removal. */
+  spend(): void {
+    this.#left -= 1;
+  }
+}
+
 /**
  * One path's turn: classify it, then (under `--apply`) remove it, putting the outcome in `report`.
  * @param {string} path
- * @param {{ tmpRoot: string, authorities: Authorities, budget: { left: number }, report: PruneReport, deps: Parameters<typeof pruneTmp>[1] & {} }} context
+ * @param {{ tmpRoot: string, authorities: Authorities, budget: RemovalBudget, report: PruneReport, deps: Parameters<typeof pruneTmp>[1] & {} }} context
  */
-function sweepOne(path: string, { tmpRoot, authorities, budget, report, deps }: { tmpRoot: string; authorities: Authorities; budget: { left: number; }; report: PruneReport; deps: Parameters<typeof pruneTmp>[1] & {}; }) {
+function sweepOne(path: string, { tmpRoot, authorities, budget, report, deps }: { tmpRoot: string; authorities: Authorities; budget: RemovalBudget; report: PruneReport; deps: Parameters<typeof pruneTmp>[1] & {}; }) {
   const { dryRun = true, remove, claim = claimRefusal, record = recordRemoval, pause = sleep } = deps;
   const verdict = classifyEntry(path, tmpRoot, authorities);
   if (verdict.verdict === "refuse") { report.refused.push(verdict); return; }
@@ -239,14 +258,14 @@ function sweepOne(path: string, { tmpRoot, authorities, budget, report, deps }: 
   const claimed = claimOnTrees(path, claim);
   if (claimed.refused) { report.refused.push({ ...verdict, verdict: "refuse", reason: claimed.reason }); return; }
   report.removable.push(verdict);
-  if (dryRun) { budget.left -= 1; return; }
+  if (dryRun) { budget.spend(); return; }
   const remover = remove ?? ((target) => removeFromLeaves(target, budget, pause));
   const outcome = removeRecorded(path, tmpRoot, { remove: remover, record, family: verdict.family });
   if (outcome.failure !== null) report.failed.push({ path, reason: outcome.failure });
   else if (outcome.finished) report.removed.push(path);
   else report.partial.push(outcome.path);
   // A remover that was handed in does not spend the budget itself, so a run over one still stops after `maxRemovals` paths.
-  if (remove !== undefined) budget.left -= 1;
+  if (remove !== undefined) budget.spend();
 }
 
 /**
@@ -570,7 +589,7 @@ function removeTree(path: string, tmpRoot: string, remove: ((path: string) => vo
     // `remove` walks a tree from its leaves and unlinks a symlink rather than following it, which matters here: a worktree's
     // `node_modules` is a SYMLINK into the primary checkout, and a recursive delete that followed one
     // would empty the primary (`prune-worktrees.ts`, #2012, reproduced with content behind the link).
-    const finished = (remove ?? ((entry) => removeFromLeaves(entry, { left: Infinity }, () => {})))(target) !== false;
+    const finished = (remove ?? ((entry) => removeFromLeaves(entry, new RemovalBudget(Infinity), () => {})))(target) !== false;
     return { failure: null, finished, path: target };
   } catch (error) {
     return { failure: (error as Error).message, finished: false, path: target };
@@ -589,10 +608,10 @@ function markDoomed(path: string): string {
  * a single `rmdir` over a very large tree that held a CPU for 26 s. Each removal takes one unit of `budget` and is followed by a pause;
  * when the budget is spent the walk stops at a leaf and answers `false`, and what is left is a smaller tree for the next run.
  *
- * @param {string} path @param {{ left: number }} budget @param {(ms: number) => void} pause
+ * @param {string} path @param {RemovalBudget} budget @param {(ms: number) => void} pause
  * @returns {boolean} whether the tree is gone
  */
-export function removeFromLeaves(path: string, budget: { left: number; }, pause: (ms: number) => void): boolean {
+export function removeFromLeaves(path: string, budget: RemovalBudget, pause: (ms: number) => void): boolean {
   if (!lstatSync(path).isDirectory()) return removeEntry(() => unlinkSync(path), budget, pause);
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     const child = join(path, entry.name);
@@ -603,10 +622,10 @@ export function removeFromLeaves(path: string, budget: { left: number; }, pause:
   return removeEntry(() => rmdirSync(path), budget, pause);
 }
 
-/** One removal call, or `false` when the budget has none left. @param {() => void} call @param {{ left: number }} budget @param {(ms: number) => void} pause */
-function removeEntry(call: () => void, budget: { left: number; }, pause: (ms: number) => void) {
-  if (budget.left <= 0) return false;
-  budget.left -= 1;
+/** One removal call, or `false` when the budget has none left. @param {() => void} call @param {RemovalBudget} budget @param {(ms: number) => void} pause */
+function removeEntry(call: () => void, budget: RemovalBudget, pause: (ms: number) => void) {
+  if (budget.isSpent()) return false;
+  budget.spend();
   call();
   pause(PAUSE_BETWEEN_REMOVALS_MS);
   return true;
@@ -761,7 +780,7 @@ export function pruneTmp(tmpRoot: string, deps: {
     claim?: typeof claimRefusal; record?: typeof recordRemoval; pause?: (ms: number) => void;
     maxRemovals?: number; maxExamined?: number; maxMs?: number; families?: Family["family"][]; uid?: number; owner?: (path: string) => PathStatus;
 } = {}): PruneReport {
-  const { dryRun = true, now = Date.now(), windowMs, fixtureWindowMs, env = process.env, run, procRoot, owner,
+  const { now = Date.now(), windowMs, fixtureWindowMs, env = process.env, run, procRoot, owner,
     maxRemovals = MAX_REMOVALS_PER_RUN, maxExamined = MAX_EXAMINED_PER_RUN, maxMs = MAX_RUN_MS, families, uid = process.getuid?.() } = deps;
   const wanted = (family: Family["family"]) => families === undefined || families.includes(family);
   // THE AGED FAMILY IS NEVER IN A RUN THAT NAMED NO FAMILIES: `--tmp=<dir>` can point this tool anywhere, and "every direct child that user owns and nobody has written for a day" is a sweep of whatever that is. It is asked for by name (`--timer`).
@@ -776,12 +795,12 @@ export function pruneTmp(tmpRoot: string, deps: {
   let openPrs: Set<number> | "unknown" | undefined;
   // The pull request list is read only when a review leftover is reached: a timer that sweeps fixtures must not spend the GraphQL pool every minute.
   const readOpenPrs = () => (openPrs ??= openPullRequests({ run }));
-  const budget = { left: maxRemovals };
+  const budget = new RemovalBudget(maxRemovals);
   const report: PruneReport = { tmpEntries: topRead === null ? "unknown" : topRead.length, examined: 0, candidates: queue.length, removable: [], refused: [], removed: [], partial: [], failed: [] };
   const stopAt = Date.now() + maxMs;
   const read = { other: 0, aged: 0 };
   for (const path of queue) {
-    if (budget.left <= 0 || Date.now() >= stopAt) break;
+    if (budget.isSpent() || Date.now() >= stopAt) break;
     const aged = agedFamilyOf(relativeUnder(path, tmpRoot) ?? "").family === "aged";
     // An entry's own mtime is a LOWER bound on its newest write, so one inside the window is young without reading below it. Those cost one `lstat` and no part of the read cap: with the cap spent on young entries sorted ahead of an old one, the old one would never be reached.
     if (aged && youngByItself(path, now, windowMs ?? ACTIVITY_WINDOW_MS)) {

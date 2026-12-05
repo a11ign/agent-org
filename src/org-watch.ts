@@ -562,7 +562,7 @@ function mainTipCommittedAt(repo: string, run: typeof defaultRun): string | null
  * @param {{ conclusion: string | null, created_at: string, databaseId?: number, id?: number }[]} runs
  */
 function splitByCompletion(runs: { conclusion: string | null; created_at: string; databaseId?: number; id?: number; }[]) {
-  const completed = runs.filter((r) => r.conclusion != null);
+  const completed = runs.filter((r) => r.conclusion !== null && r.conclusion !== undefined);
   return { completed, inFlight: runs.length - completed.length };
 }
 

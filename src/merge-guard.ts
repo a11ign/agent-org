@@ -60,20 +60,17 @@
 // `merge-queue.ts`, `row-claim.ts`, `workflow-run-liveness.ts`, and
 // `pre-push-armed-pr.test.ts` -- need no changes at all), and runs the CLI.
 import { pathToFileURL } from "node:url";
-import { realpathSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { realpathSync } from "node:fs";
 // RELATIVE, NOT the `@a11ign/screenreader-fleet/cli-flags` package specifier: that export map
 // points at `dist/`, so it needs both `node_modules` AND a completed build. This file is reachable
 // from a pre-install entry (see `pre-install-import-graph.test.ts`, which derives that population
 // rather than naming it), and there it dies on startup with ERR_MODULE_NOT_FOUND.
 import { refuseUnknownFlags, flagValue } from "./lib/cli-flags.ts";
 import { REPO } from "./project-identity.ts";
-import { HOME_CHECKOUT, PROJECT_DECLARATION_PATH } from "./project-config.ts";
-import { SESSION_PREFIX } from "./project-vocabulary.ts";
 
 import { reasonKind } from "./merge-guard/reason-kind.ts";
 import { delegates } from "./plugins/rows.ts";
-import { testsFirstReadsOf, type TestsFirstFacts } from "./ticket-port/tests-first-reads.ts";
+import { type TestsFirstFacts } from "./ticket-port/tests-first-reads.ts";
 import { gh, lookup, lookupRequiredContexts, lookupBranchTip, lookupCheckRuns, lookupClosingIssues,
   lookupApprovalFacts }
   from "./merge-guard/lookups.ts";
@@ -87,7 +84,6 @@ import {
 } from "./merge-guard/claimed-row-rule.ts";
 import { prHoldReasons } from "./merge-guard/pr-hold-rule.ts";
 import { approvalHeadReasons, type ApprovalFacts } from "./merge-guard/approval-head-rule.ts";
-import { holdersOf, HOLD_PREFIX } from "./pr-hold-state.ts";
 import { racesAnArmedMerge, lookupArmedPrStatus } from "./merge-guard/armed-race-rule.ts";
 import {
   appendJsonl, gitCommonDir, verdictLogPath, agreementLogPath, recordVerdict, latestVerdictFor,

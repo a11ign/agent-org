@@ -292,7 +292,7 @@ const goodReads = () => ({
 /** @param {{ github: any, startIso?: string }} input */
 function watched({ github, startIso = "2026-10-02T09:00:00Z" }: { github: any; startIso?: string; }) {
   let now = Date.parse(startIso);
-  const path = join(scratch, `watch-${nextLedger += 1}.jsonl`);
+  const path = freshLedgerPath("watch");
   const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
   const logged: string[] = /** @type {string[]} */ ([]);
   const pass = () => runWatch({ github, provider, ledger: createLedger({ path, now: () => now }), now: () => now, repo: REPO, summary: LONDON, log: (line) => logged.push(line) });
@@ -465,7 +465,7 @@ describe("a source that fails is skipped for the tick, and the others run", () =
 
   test("a source's note is logged ONCE per distinct reason across many passes", async () => {
     const bad = brief("**BRIEF for the chairman: x**\n<!-- chairman-options: A first -->");
-    const path = join(scratch, `notes-${nextLedger += 1}.jsonl`);
+    const path = freshLedgerPath("notes");
     const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
     const logged: string[] = [];
     let now = Date.parse("2026-10-02T05:00:00Z");
@@ -560,3 +560,9 @@ describe("main", () => {
     assert.equal(code, 1);
   });
 });
+
+/** @param stem the name's start @returns a ledger path in the scratch directory that no other test has used: `<stem>-<n>.jsonl` */
+function freshLedgerPath(stem: string): string {
+  nextLedger += 1;
+  return join(scratch, `${stem}-${nextLedger}.jsonl`);
+}
