@@ -76,7 +76,7 @@ function fakeGh(open: Open[], { outage = false } = {}) {
   return { calls: world.calls, world };
 }
 const readLog = (path: string): Record<string, unknown>[] => {
-  try { return readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l)); } catch { return []; }
+  try { return readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line)); } catch { return []; }
 };
 
 test("provider on, same change above the floor: REFUSED, both rows named, the way out given, the provider asked three questions of the pair", async () => {
@@ -189,12 +189,12 @@ test("a filer's `--distinct-from=<n>` takes that row out, is not asked about aga
   const refused = rig({ says: { sameChange: ["yes", 1] }, ledger: true });
   try {
     assert.ok((await duplicateRowCheck(refused.input)).refusal !== null);
-    assert.equal(refused.log().filter((l) => l.outcome === "refused").length, 1, "the refusal is logged");
+    assert.equal(refused.log().filter((entry) => entry.outcome === "refused").length, 1, "the refusal is logged");
     const followed = rig({ says: { sameChange: ["yes", 1] }, argv: [`${DISTINCT_FROM_FLAG}4535`], ledger: true });
     try {
       assert.deepEqual(await duplicateRowCheck(followed.input), { refusal: null, warnings: [] });
       assert.equal(followed.net.requests.length, 0, "the only candidate was named by the filer");
-      assert.equal(followed.log().filter((l) => l.outcome === "distinct-from-followed").length, 1);
+      assert.equal(followed.log().filter((entry) => entry.outcome === "distinct-from-followed").length, 1);
     } finally { rmSync(followed.dir as string, { recursive: true }); }
   } finally { rmSync(refused.dir as string, { recursive: true }); }
 });

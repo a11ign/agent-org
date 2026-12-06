@@ -106,9 +106,9 @@ export function readFilesystems({ mounts = WATCHED_MOUNTS, statfs = statfsSync,
         known.mounts.push(mount);
         continue;
       }
-      const s = statfs(mount);
-      byDevice.set(device, { mounts: [mount], bytesFree: s.bavail * s.bsize, bytesTotal: s.blocks * s.bsize,
-        inodesFree: s.ffree, inodesTotal: s.files === 0 ? null : s.files });
+      const stats = statfs(mount);
+      byDevice.set(device, { mounts: [mount], bytesFree: stats.bavail * stats.bsize, bytesTotal: stats.blocks * stats.bsize,
+        inodesFree: stats.ffree, inodesTotal: stats.files === 0 ? null : stats.files });
     } catch (err) {
       unreadable.push({ mount, reason: String((err as any)?.message ?? err).split("\n")[0] });
     }

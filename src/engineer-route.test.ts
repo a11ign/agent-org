@@ -163,13 +163,13 @@ test("fallbackRoute: at most 3 files and a command Acceptance is Sonnet/medium; 
 });
 
 test("provider ABSENT: the fallback route, the provider asked zero times, no key read", async () => {
-  const r = rig({ switches: ON });
-  const small = await routeEngineer(rowOf(), r.deps);
+  const rigged = rig({ switches: ON });
+  const small = await routeEngineer(rowOf(), rigged.deps);
   assert.deepEqual([small.route, small.via, small.profile?.model, small.profile?.effort, small.profile?.autocompactWindow], ["sonnet/medium", "fallback", "sonnet", "medium", AUTOCOMPACT_WINDOW_TOKENS]);
-  const big = await routeEngineer(rowOf({ body: bodyOf({ region: ["a", "b", "c", "d"] }) }), r.deps);
+  const big = await routeEngineer(rowOf({ body: bodyOf({ region: ["a", "b", "c", "d"] }) }), rigged.deps);
   assert.deepEqual([big.route, big.via, big.profile], ["sonnet/high", "fallback", null]);
-  assert.equal(r.calls(), 0);
-  assert.deepEqual(r.reads, []);
+  assert.equal(rigged.calls(), 0);
+  assert.deepEqual(rigged.reads, []);
 });
 
 /** What a provider-ABSENT route is, recorded from `origin/main` at 5f4b499 BEFORE the criteria became structured (#4752): the route, its profile, and the one log line it wrote. */
@@ -179,9 +179,9 @@ test("provider ABSENT: the route, its profile and its log line are byte-for-byte
   const shapes = [["src/a.ts", "src/a.test.ts"], ["src/"], ["a", "b", "c", "d"]];
   const seen = [];
   for (const region of shapes) {
-    const r = rig({ switches: ON });
-    const routed = await routeEngineer(rowOf({ body: bodyOf({ region }) }), r.deps);
-    seen.push({ region, routed, log: r.log(), calls: r.calls(), reads: r.reads });
+    const rigged = rig({ switches: ON });
+    const routed = await routeEngineer(rowOf({ body: bodyOf({ region }) }), rigged.deps);
+    seen.push({ region, routed, log: rigged.log(), calls: rigged.calls(), reads: rigged.reads });
   }
   assert.equal(JSON.stringify(seen), ABSENT_SNAPSHOT);
 });
@@ -192,8 +192,8 @@ test("provider on but KEY MISSING, USE OFF, REFUSING or TIMING OUT: each takes t
   const off = rig({ triage: JEV });
   const refusing = rig({ triage: JEV, switches: ON, body: { error: "refused" } });
   const failing = rig({ triage: JEV, switches: ON, throws: true });
-  for (const [name, r] of Object.entries({ keyMissing, off, refusing, failing })) {
-    const routed = await routeEngineer(rowOf(), r.deps);
+  for (const [name, rigged] of Object.entries({ keyMissing, off, refusing, failing })) {
+    const routed = await routeEngineer(rowOf(), rigged.deps);
     assert.deepEqual([routed.route, routed.via], ["sonnet/medium", "fallback"], name);
   }
   assert.equal(off.calls(), 0, "a use that is off asks nobody");
@@ -204,8 +204,8 @@ test("provider on but KEY MISSING, USE OFF, REFUSING or TIMING OUT: each takes t
 
 test("provider ON: clean answers are Haiku/high with the Haiku profile; a non-mechanical score 3 with subsystems no is Haiku/high (#4902); one unsure of subsystems is Sonnet/medium; a subsystem yes is Sonnet/high", async () => {
   const haiku = rig({ triage: JEV, switches: ON });
-  const h = await routeEngineer(rowOf(), haiku.deps);
-  assert.deepEqual([h.route, h.via, h.profile?.model, h.profile?.effort, h.profile?.autocompactWindow], ["haiku/high", "jev", HAIKU_MODEL_ID, "high", HAIKU_AUTOCOMPACT_WINDOW_TOKENS]);
+  const haikuRouted = await routeEngineer(rowOf(), haiku.deps);
+  assert.deepEqual([haikuRouted.route, haikuRouted.via, haikuRouted.profile?.model, haikuRouted.profile?.effort, haikuRouted.profile?.autocompactWindow], ["haiku/high", "jev", HAIKU_MODEL_ID, "high", HAIKU_AUTOCOMPACT_WINDOW_TOKENS]);
   const small = { mechanical: "no", subsystems: "no", score: 3 };
   const contained = await routeEngineer(rowOf(), rig({ triage: JEV, switches: ON, body: reply(small) }).deps);
   assert.deepEqual([contained.route, contained.via, contained.profile?.effort], ["haiku/high", "jev", "high"]);
@@ -219,10 +219,10 @@ test("provider ON: clean answers are Haiku/high with the Haiku profile; a non-me
 test("#4764 DONE-WHEN 1: a mechanical row the provider says the Acceptance does NOT cover (`covered: no`, as it said on 55 of 55 logged decisions) is routed to Haiku/high; the question is no longer asked", async () => {
   const body = reply({});
   const asked = { ...body, answers: { ...body.answers, covered: choice("no") } };
-  const r = rig({ triage: JEV, switches: ON, body: asked });
-  const routed = await routeEngineer(rowOf(), r.deps);
+  const rigged = rig({ triage: JEV, switches: ON, body: asked });
+  const routed = await routeEngineer(rowOf(), rigged.deps);
   assert.deepEqual([routed.route, routed.via, routed.profile?.model], ["haiku/high", "jev", HAIKU_MODEL_ID]);
-  assert.ok(!("covered" in (r.sent[0] as { questions: object }).questions), "the question is not put to the provider: its answer composed nothing");
+  assert.ok(!("covered" in (rigged.sent[0] as { questions: object }).questions), "the question is not put to the provider: its answer composed nothing");
   assert.deepEqual(Object.keys(QUESTIONS), ["mechanical", "subsystems", "debugging", "score"]);
 });
 
@@ -257,9 +257,9 @@ test("provider ON with ONE distribution not given: each question's absence compo
 test("#4875 DONE-WHEN 1: an answer UNDER THE CONFIDENCE FLOOR is not discarded -- every question at confidence 0.5 (under the floor of 0.9) composes the same route as every one at 0.95, and the log keeps what the floor replaced", async () => {
   const sure = rig({ triage: JEV, switches: ON, body: reply({}) });
   const unsure = rig({ triage: JEV, switches: ON, body: reply({ confidence: 0.5 }) });
-  const [a, b] = [await routeEngineer(rowOf(), sure.deps), await routeEngineer(rowOf(), unsure.deps)];
-  assert.deepEqual([a.route, b.route, b.via, b.reason], ["haiku/high", "haiku/high", "jev", undefined]);
-  const line = unsure.log().find((l) => l.answers !== undefined);
+  const [sureRouted, unsureRouted] = [await routeEngineer(rowOf(), sure.deps), await routeEngineer(rowOf(), unsure.deps)];
+  assert.deepEqual([sureRouted.route, unsureRouted.route, unsureRouted.via, unsureRouted.reason], ["haiku/high", "haiku/high", "jev", undefined]);
+  const line = unsure.log().find((entry) => entry.answers !== undefined);
   assert.deepEqual(Object.values(line.answers as Record<string, { fellBack: boolean }>).map((x) => x.fellBack), [true, true, true, true], "the floor still replaced every VALUE: the window and every other reader see what they saw");
   assert.deepEqual(line.answers.mechanical.probabilities, { yes: 0.75, no: 0.25 }, "and the distribution it replaced is on the record");
 });
@@ -285,11 +285,11 @@ const RECORDED_200 = { model: "jev-1.13.0", usage: { input_tokens: 426, output_t
   answers: { mechanical: RECORDED_MECHANICAL, subsystems: choice("no"), debugging: choice("no"), covered: choice("yes"), score: RECORDED_SCORE } };
 
 test("the routing request validates against the API's shape: the score carries `criteria` as an array of its five levels, each choice an object; the recorded 200 is read, not dropped", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: RECORDED_200, validates: true });
-  const routed = await routeEngineer(rowOf(), r.deps);
-  assert.equal(r.calls(), 1);
-  assert.equal(violation(r.sent[0]), null);
-  const { questions } = r.sent[0] as { questions: Record<string, { type: string; criteria: unknown }> };
+  const rigged = rig({ triage: JEV, switches: ON, body: RECORDED_200, validates: true });
+  const routed = await routeEngineer(rowOf(), rigged.deps);
+  assert.equal(rigged.calls(), 1);
+  assert.equal(violation(rigged.sent[0]), null);
+  const { questions } = rigged.sent[0] as { questions: Record<string, { type: string; criteria: unknown }> };
   assert.deepEqual(Object.keys(questions), Object.keys(QUESTIONS));
   assert.ok(Array.isArray(questions.score.criteria) && questions.score.criteria.length === 5, "the score's criteria is an array of five");
   assert.deepEqual(questions.score.criteria, QUESTIONS.score.type === "score" ? QUESTIONS.score.levels : null, "in the order the levels are scored, level 1 first");
@@ -297,7 +297,7 @@ test("the routing request validates against the API's shape: the score carries `
   // The provider answered: a zero-based 0.04 is level 1, and the row is NOT a fallback. The mechanical answer at 0.44 is under the 0.9 floor, so its VALUE was replaced -- but its
   // distribution, 72% yes, is what the route reads (#4875): this recorded 200 was a Sonnet/medium row under the floor and is a Haiku one on its probabilities.
   assert.equal(routed.via, "jev");
-  const line = r.log().find((l) => l.answers !== undefined);
+  const line = rigged.log().find((entry) => entry.answers !== undefined);
   assert.deepEqual([line.via, line.answers.score.value, line.answers.score.fellBack, line.answers.mechanical.fellBack], ["jev", 1, false, true]);
   assert.match(line.answers.mechanical.reason, /yes at 0\.44, under the floor 0\.9/);
   assert.deepEqual(line.answers.mechanical.probabilities, { yes: 0.72, no: 0.28 }, "the full distribution of a choice is in the decision record");
@@ -307,13 +307,13 @@ test("the routing request validates against the API's shape: the score carries `
 });
 
 test("CONTROL: the same request with the score's `criteria` left off is the API's HTTP 422, every question falls back with it, and the log says so", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: RECORDED_200, validates: true });
+  const rigged = rig({ triage: JEV, switches: ON, body: RECORDED_200, validates: true });
   const noLevels = { ...QUESTIONS, score: { ...QUESTIONS.score, levels: undefined as never } };
-  const d = await decide("model-routing", routeState(rowOf()), noLevels, r.deps);
-  assert.deepEqual([d.via, d.reason], ["none", "the API answered HTTP 422"]);
-  assert.match(violation(r.sent[0])!, /^score\.criteria/);
-  assert.deepEqual(Object.values(d.answers).map((a) => a.fellBack), [true, true, true, true], "one invalid question rejects the whole request");
-  assert.equal(r.log()[0].answers.mechanical.reason, "the API answered HTTP 422");
+  const decision = await decide("model-routing", routeState(rowOf()), noLevels, rigged.deps);
+  assert.deepEqual([decision.via, decision.reason], ["none", "the API answered HTTP 422"]);
+  assert.match(violation(rigged.sent[0])!, /^score\.criteria/);
+  assert.deepEqual(Object.values(decision.answers).map((a) => a.fellBack), [true, true, true, true], "one invalid question rejects the whole request");
+  assert.equal(rigged.log()[0].answers.mechanical.reason, "the API answered HTTP 422");
 });
 
 test("the recorded 200 with every answer over the floor composes a route the way the 1..5 levels say: level 1 and mechanical is Haiku/high", async () => {
@@ -369,17 +369,17 @@ test("#4875 DONE-WHEN 1: the absolute refusals hold at ANY probability -- lane:c
     ["no Acceptance command", rowOf({ body: bodyOf({ acceptance: null }) })],
   ];
   for (const [why, row] of refused) {
-    const r = rig({ triage: JEV, switches: ON, body: sure });
-    const routed = await routeEngineer(row, r.deps);
-    assert.deepEqual([routed.route, routed.via, routed.profile, r.calls()], ["sonnet/high", "refused", null, 0], why);
+    const rigged = rig({ triage: JEV, switches: ON, body: sure });
+    const routed = await routeEngineer(row, rigged.deps);
+    assert.deepEqual([routed.route, routed.via, routed.profile, rigged.calls()], ["sonnet/high", "refused", null, 0], why);
   }
   assert.equal((await routeEngineer(rowOf(), rig({ triage: JEV, switches: ON, body: sure }).deps)).route, "haiku/high", "the control: the same reply, on a row nothing refuses");
 });
 
 test("#4875 DONE-WHEN 1: the decision record keeps every question's FULL probabilities -- a choice's by option, the score's by 1-based level -- whether or not the floor replaced the value", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: reply(ROUTED["0.8 mechanical, P(score <= 2) 0.7"]) });
-  await routeEngineer(rowOf(), r.deps);
-  const { answers } = r.log().find((l) => l.answers !== undefined);
+  const rigged = rig({ triage: JEV, switches: ON, body: reply(ROUTED["0.8 mechanical, P(score <= 2) 0.7"]) });
+  await routeEngineer(rowOf(), rigged.deps);
+  const { answers } = rigged.log().find((entry) => entry.answers !== undefined);
   assert.deepEqual(answers.mechanical.probabilities, { yes: 0.8, no: 0.19999999999999996 });
   assert.deepEqual(Object.keys(answers.score.probabilities), ["1", "2", "3", "4", "5"], "a score's keys are the levels its `value` is on, not the API's zero-based positions");
   assert.deepEqual(Object.values(answers.score.probabilities), [0.3, 0.4, 0.2, 0.1, 0]);
@@ -388,8 +388,8 @@ test("#4875 DONE-WHEN 1: the decision record keeps every question's FULL probabi
 
 test("#4875 `decide` keeps a distribution only when it is one this question could have: unknown keys, a value over 1 or a total well over 1 drop it whole, and an empty record is not given", async () => {
   const ask = async (mechanical: unknown, score: unknown) => {
-    const r = rig({ triage: JEV, switches: ON, body: { answers: { ...reply({}).answers, mechanical, score } } });
-    return (await decide("model-routing", routeState(rowOf()), QUESTIONS, r.deps)).answers;
+    const rigged = rig({ triage: JEV, switches: ON, body: { answers: { ...reply({}).answers, mechanical, score } } });
+    return (await decide("model-routing", routeState(rowOf()), QUESTIONS, rigged.deps)).answers;
   };
   const choiceWith = (probabilities: unknown) => ({ type: "choice", choice: "yes", confidence: 0.95, probabilities });
   const scoreWith = (probabilities: unknown) => ({ type: "score", score: 1.04, confidence: 0.95, probabilities });
@@ -412,12 +412,12 @@ test("#4875 `decide` keeps a distribution only when it is one this question coul
 // --- overrides win ---
 
 test("`tier:haiku` decides before the provider is asked, and the provider's contrary answer does not move it", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: reply({ debugging: "yes" }) });
-  const labelled = await routeEngineer(rowOf({ labels: ["ready", "tier:haiku"] }), r.deps);
+  const rigged = rig({ triage: JEV, switches: ON, body: reply({ debugging: "yes" }) });
+  const labelled = await routeEngineer(rowOf({ labels: ["ready", "tier:haiku"] }), rigged.deps);
   assert.deepEqual([labelled.route, labelled.via, labelled.profile?.model], ["haiku/high", "override", HAIKU_MODEL_ID]);
-  assert.equal(r.calls(), 0);
-  assert.equal((await routeEngineer(rowOf(), r.deps)).route, "sonnet/high", "the control: the same row unlabelled is routed by the (contrary) answers");
-  assert.equal(r.calls(), 1);
+  assert.equal(rigged.calls(), 0);
+  assert.equal((await routeEngineer(rowOf(), rigged.deps)).route, "sonnet/high", "the control: the same row unlabelled is routed by the (contrary) answers");
+  assert.equal(rigged.calls(), 1);
 });
 
 test("`tier:haiku` keeps its refusals: lane:ceo, needs:chairman, a workflows Region and no command each give the ordinary profile, and the provider is not asked", async () => {
@@ -425,50 +425,50 @@ test("`tier:haiku` keeps its refusals: lane:ceo, needs:chairman, a workflows Reg
     { labels: ["tier:haiku", "lane:ceo"] }, { labels: ["tier:haiku", "needs:chairman"] },
     { labels: ["tier:haiku"], body: bodyOf({ region: [".github/workflows/ci.yml"] }) }, { labels: ["tier:haiku"], body: bodyOf({ acceptance: null }) },
   ];
-  const r = rig({ triage: JEV, switches: ON });
+  const rigged = rig({ triage: JEV, switches: ON });
   for (const over of refused) {
-    const routed = await routeEngineer(rowOf(over), r.deps);
+    const routed = await routeEngineer(rowOf(over), rigged.deps);
     assert.deepEqual([routed.route, routed.via, routed.profile], ["sonnet/high", "override", null], JSON.stringify(over));
   }
-  assert.equal(r.calls(), 0);
-  assert.equal((await routeEngineer(rowOf({ labels: ["tier:haiku"] }), r.deps)).route, "haiku/high", "the control: none of the four is the same row");
+  assert.equal(rigged.calls(), 0);
+  assert.equal((await routeEngineer(rowOf({ labels: ["tier:haiku"] }), rigged.deps)).route, "haiku/high", "the control: none of the four is the same row");
 });
 
 test("a row nothing may lower is never asked: lane:ceo, needs:chairman, a workflows Region, no command Acceptance, and not even the fallback's Sonnet/medium", async () => {
-  const r = rig({ triage: JEV, switches: ON });
+  const rigged = rig({ triage: JEV, switches: ON });
   for (const over of [{ labels: ["lane:ceo"] }, { labels: ["needs:chairman"] }, { body: bodyOf({ region: [".github/workflows/ci.yml"] }) }, { body: bodyOf({ acceptance: null }) }]) {
-    const routed = await routeEngineer(rowOf(over), r.deps);
+    const routed = await routeEngineer(rowOf(over), rigged.deps);
     assert.deepEqual([routed.route, routed.via], ["sonnet/high", "refused"], JSON.stringify(over));
   }
-  assert.equal(r.calls(), 0);
-  assert.equal((await routeEngineer(rowOf(), r.deps)).via, "jev", "the control: the unrefused row IS asked");
+  assert.equal(rigged.calls(), 0);
+  assert.equal((await routeEngineer(rowOf(), rigged.deps)).via, "jev", "the control: the unrefused row IS asked");
 });
 
 // --- the log ---
 
 /** The OUTCOME line, as against the REQUEST line (`answers`, and since #4754 `outcome: "asked"`): a request line's `outcome` is the provider having been asked, not a route. */
-const isOutcomeLine = (l: { outcome?: string; answers?: unknown }): boolean => l.outcome !== undefined && l.answers === undefined;
+const isOutcomeLine = (entry: { outcome?: string; answers?: unknown }): boolean => entry.outcome !== undefined && entry.answers === undefined;
 
 test("every route is a decision-log line, in the fallback, override, refused and provider cases, and the outcome lands beside it", async () => {
-  const r = rig({ triage: JEV, switches: ON });
+  const rigged = rig({ triage: JEV, switches: ON });
   const off = rig();
-  await routeEngineer(rowOf({ number: 1 }), r.deps);
-  await routeEngineer(rowOf({ number: 2, labels: ["tier:haiku"] }), r.deps);
-  await routeEngineer(rowOf({ number: 3, labels: ["lane:ceo"] }), r.deps);
+  await routeEngineer(rowOf({ number: 1 }), rigged.deps);
+  await routeEngineer(rowOf({ number: 2, labels: ["tier:haiku"] }), rigged.deps);
+  await routeEngineer(rowOf({ number: 3, labels: ["lane:ceo"] }), rigged.deps);
   await routeEngineer(rowOf({ number: 4 }), off.deps);
-  const routes = (lines: { id?: string; outcome?: string }[]) => lines.filter(isOutcomeLine).map((l) => [l.id, l.outcome]);
-  assert.deepEqual(routes(r.log()), [
+  const routes = (lines: { id?: string; outcome?: string }[]) => lines.filter(isOutcomeLine).map((entry) => [entry.id, entry.outcome]);
+  assert.deepEqual(routes(rigged.log()), [
     ["row-1", "route haiku/high window 130k via jev (the provider's probabilities: P(mechanical=yes)=0.975, P(subsystems=yes)=0.025, P(debugging=yes)=0.025, P(score<=3)=0.980) [fallback would be sonnet/medium]"],
     ["row-2", "route haiku/high window 130k via override (tier:haiku)"],
     ["row-3", "route sonnet/high window 200k via refused (the row carries lane:ceo)"]]);
   assert.deepEqual(routes(off.log()), [["row-4", "route sonnet/medium window 200k via fallback (no triage provider is declared)"]]);
   // A route the provider did not decide carries WHY on its outcome line: a refused row says what refused it, a fallback says why the provider did not decide.
-  const reasons = (lines: { outcome?: string; reason?: string }[]) => lines.filter(isOutcomeLine).map((l) => l.reason);
-  assert.deepEqual(reasons(r.log()), [undefined, undefined, "the row carries lane:ceo"]);
+  const reasons = (lines: { outcome?: string; reason?: string }[]) => lines.filter(isOutcomeLine).map((entry) => entry.reason);
+  assert.deepEqual(reasons(rigged.log()), [undefined, undefined, "the row carries lane:ceo"]);
   assert.deepEqual(reasons(off.log()), ["no triage provider is declared"]);
-  assert.ok(r.log().some((l) => l.use === "model-routing" && l.answers !== undefined), "the provider's own line (the answers) is there too");
-  recordRouteOutcome(1, "merged-first-pass", r.deps);
-  assert.deepEqual(routes(r.log()).at(-1), ["row-1", "merged-first-pass"]);
+  assert.ok(rigged.log().some((entry) => entry.use === "model-routing" && entry.answers !== undefined), "the provider's own line (the answers) is there too");
+  recordRouteOutcome(1, "merged-first-pass", rigged.deps);
+  assert.deepEqual(routes(rigged.log()).at(-1), ["row-1", "merged-first-pass"]);
 });
 
 // --- the wake wiring ---
@@ -487,7 +487,7 @@ test("routesForStarts: resolves the first ROUTE_AHEAD start orders by row, skips
 /** The ids and outcomes `routeEngineer` appended to the decision log beside this ledger, in order. */
 const routedIdsOf = (dir: string): string[] => {
   const logPath = decisionLogPathFrom(join(dir, "wake-ledger"));
-  return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((l) => l.use === "model-routing" && isOutcomeLine(l)).map((l) => `${l.id} ${String(l.outcome).split(" ").slice(0, 2).join(" ")}`);
+  return readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)).filter((entry) => entry.use === "model-routing" && isOutcomeLine(entry)).map((entry) => `${entry.id} ${String(entry.outcome).split(" ").slice(0, 2).join(" ")}`);
 };
 /** A row whose Region is five files, which the fallback routes Sonnet/high, and one whose Region is two, which it routes Sonnet/medium. */
 const WIDE_BODY = bodyOf({ region: ["src/a.ts", "src/b.ts", "src/c.ts", "src/d.ts", "src/e.ts"] });
@@ -576,7 +576,7 @@ function rig(opts: { triage?: unknown; switches?: string; body?: unknown; haikuS
     host: withTriage(opts.triage), fetch: opts.fetch === undefined ? fn : opts.fetch as typeof fetch, state: freshState(), timeoutMs: 50, diagnostic: () => {}, switchesPath: decisionSwitchesPath(dir), logPath, now: () => 1_000,
     readKey: (path) => { reads.push(path); return "tsk-FAKE"; }, haikuSwitchPath: haikuSwitch, routing: ABSENT_ROUTING,
   };
-  const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+  const log = () => (existsSync(logPath) ? readFileSync(logPath, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
   return { deps, calls: () => calls, sent, reads, log, logPath };
 }
 
@@ -610,10 +610,10 @@ function choiceReply(chosen: string, confidence: number, pYes?: number) {
 function violation(sent: unknown): string | null {
   const questions = (sent as { questions?: Record<string, { type?: string; instructions?: unknown }> } | null)?.questions;
   if (typeof questions !== "object" || questions === null) return "questions: required";
-  for (const [name, q] of Object.entries(questions)) {
-    if (typeof q?.instructions !== "string") return `${name}.instructions: required`;
-    if (q.type !== "score" && q.type !== "choice") return `${name}.type: not a question type`;
-    const found = mismatch(q, OPENAPI_QUESTIONS[q.type], name);
+  for (const [name, question] of Object.entries(questions)) {
+    if (typeof question?.instructions !== "string") return `${name}.instructions: required`;
+    if (question.type !== "score" && question.type !== "choice") return `${name}.type: not a question type`;
+    const found = mismatch(question, OPENAPI_QUESTIONS[question.type], name);
     if (found !== null) return found;
   }
   return null;
@@ -665,8 +665,8 @@ test("the outcome line reads `route <route> via <via> (<why>)`, and what <why> s
 });
 
 test("a route the provider did not decide: the work tick's journal line prints the same text the outcome line does", async () => {
-  const r = rig({ triage: JEV });
-  const routed = await routeEngineer(rowOf({ number: 10 }), r.deps);
+  const rigged = rig({ triage: JEV });
+  const routed = await routeEngineer(rowOf({ number: 10 }), rigged.deps);
   const written: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: string | Uint8Array) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
@@ -674,7 +674,7 @@ test("a route the provider did not decide: the work tick's journal line prints t
     spawnClaimer({ routes: new Map([[10, routed]]), switchPath: undefined, readRow: () => ({ labels: ["ready"], body: bodyOf() }) }).tier?.({ row: 10, branch: "b", worktree: "w", launchDir: "l" });
   } finally { process.stderr.write = write; }
   assert.deepEqual(written, [`wake: #10 routed sonnet/medium via fallback (the use is switched off).\n`]);
-  assert.equal(outcomeOf(r), "route sonnet/medium window 200k via fallback (the use is switched off)");
+  assert.equal(outcomeOf(rigged), "route sonnet/medium window 200k via fallback (the use is switched off)");
 });
 
 
@@ -689,9 +689,9 @@ test("every way the provider does not decide a route puts its reason on the outc
     ["a state too large", rig({ triage: JEV, switches: ON }), wide, "the state is too large to send"],
     ["a malformed answer", rig({ triage: JEV, switches: ON, body: { answers: {} } }), rowOf(), "the API's answer was not a choice with a confidence"],
   ];
-  for (const [label, r, row, reason] of cases) {
-    const routed = await routeEngineer(row, r.deps);
-    const outcome = r.log().filter(isOutcomeLine).at(-1);
+  for (const [label, rigged, row, reason] of cases) {
+    const routed = await routeEngineer(row, rigged.deps);
+    const outcome = rigged.log().filter(isOutcomeLine).at(-1);
     assert.equal(routed.via, "fallback", label);
     assert.equal(routed.reason, reason, label);
     assert.equal(outcome.reason, reason, `${label}: the outcome line carries it`);
@@ -726,20 +726,20 @@ test("routeCostReading: the provider's last 20 routes against the fallback's -- 
   assert.equal((routeCostReading(run(20, "haiku/high", "sonnet/medium")) as { costlier: boolean }).costlier, false, "cheaper is not costlier");
   assert.deepEqual(routeCostReading(run(19, "sonnet/high", "sonnet/medium")), { kind: "too-few", compared: 19 }, "the control: one short of 20 says nothing");
   // Dearer on ten rows and cheaper on ten is a provider working, not a regression: the means are equal.
-  const mixed = [...run(10, "sonnet/high", "sonnet/medium"), ...run(10, "haiku/high", "sonnet/medium")].map((l, i) => ({ ...l, id: `row-${i}` }));
+  const mixed = [...run(10, "sonnet/high", "sonnet/medium"), ...run(10, "haiku/high", "sonnet/medium")].map((entry, i) => ({ ...entry, id: `row-${i}` }));
   assert.equal((routeCostReading(mixed) as { costlier: boolean }).costlier, false);
 });
 
 test("routeCostReading: only the LAST 20 comparisons count, and a line with no fallback named, another use or another via is not a comparison", () => {
   // Thirty dear routes, then twenty even ones: the regression is fixed and the reading says so.
-  const recovered = [...run(30, "sonnet/high", "sonnet/medium"), ...run(20, "sonnet/medium", "sonnet/medium").map((l, i) => ({ ...l, id: `row-${100 + i}`, at: 100 + i }))];
+  const recovered = [...run(30, "sonnet/high", "sonnet/medium"), ...run(20, "sonnet/medium", "sonnet/medium").map((entry, i) => ({ ...entry, id: `row-${100 + i}`, at: 100 + i }))];
   assert.equal((routeCostReading(recovered) as { costlier: boolean }).costlier, false);
   assert.equal((routeCostReading([...recovered.slice(0, 30)]) as { costlier: boolean }).costlier, true, "the control: only the dear ones");
   // Nothing before #4764 carried the comparison, so a log of 20 of them is no reading, never a regression.
   assert.deepEqual(routeCostReading(run(20, "sonnet/high", null)), { kind: "too-few", compared: 0 });
-  const foreign = run(20, "sonnet/high", "sonnet/medium").map((l) => ({ ...l, use: "wake-triage" }));
+  const foreign = run(20, "sonnet/high", "sonnet/medium").map((entry) => ({ ...entry, use: "wake-triage" }));
   assert.deepEqual(routeCostReading(foreign), { kind: "too-few", compared: 0 });
-  const fallbackVia = run(20, "sonnet/high", "sonnet/medium").map((l) => ({ ...l, outcome: l.outcome.replace("via jev", "via fallback") }));
+  const fallbackVia = run(20, "sonnet/high", "sonnet/medium").map((entry) => ({ ...entry, outcome: entry.outcome.replace("via jev", "via fallback") }));
   assert.deepEqual(routeCostReading(fallbackVia), { kind: "too-few", compared: 0 }, "a fallback route is the fallback: nothing to compare");
   assert.deepEqual(routeCostReading(["not json", null, 7]), { kind: "too-few", compared: 0 });
 });
@@ -761,20 +761,20 @@ test("#4764 DONE-WHEN 1: the guard FIRES on a fixture -- twenty provider routes 
   assert.equal(existsSync(ledger), false, "nineteen routes: too few to say anything");
   const twentieth = await routeEngineer(rowOf({ number: 20 }), dear.deps);
   assert.deepEqual([twentieth.route, twentieth.via], ["sonnet/high", "jev"]);
-  assert.deepEqual(readFileSync(ledger, "utf8").trim().split("\n").map((l) => l.split("\t").filter((_, i) => i !== 1)), [[ROUTE_COSTLIER_THAN_FALLBACK, "model-routing-vs-fallback@1970-01-01"]]);
+  assert.deepEqual(readFileSync(ledger, "utf8").trim().split("\n").map((line) => line.split("\t").filter((_, i) => i !== 1)), [[ROUTE_COSTLIER_THAN_FALLBACK, "model-routing-vs-fallback@1970-01-01"]]);
   await routeEngineer(rowOf({ number: 21 }), dear.deps);
   assert.equal(readFileSync(ledger, "utf8").trim().split("\n").length, 1, "a standing regression is one line a day, not one per route");
   // The log beside each provider route names the fallback's would-be route; the same fallback's own line does not (it IS the route).
-  const outcomes = dear.log().filter(isOutcomeLine).map((l) => l.outcome as string);
+  const outcomes = dear.log().filter(isOutcomeLine).map((entry) => entry.outcome as string);
   assert.ok(outcomes.length === 21 && outcomes.every((o) => o.endsWith("[fallback would be sonnet/medium]")), outcomes[0]);
 });
 
 test("the guard's control: twenty provider routes that cost what the fallback would have, or less, raise nothing -- and an unreadable log is reported, never thrown", async () => {
   const even = rig({ triage: JEV, switches: ON, body: reply({ mechanical: "no", subsystems: "no", score: 3 }) });
   const cheap = rig({ triage: JEV, switches: ON });
-  for (let n = 1; n <= GUARD_DECISIONS + 1; n++) {
-    assert.equal((await routeEngineer(rowOf({ number: n }), even.deps)).route, "haiku/high");
-    await routeEngineer(rowOf({ number: n }), cheap.deps);
+  for (let rowNumber = 1; rowNumber <= GUARD_DECISIONS + 1; rowNumber++) {
+    assert.equal((await routeEngineer(rowOf({ number: rowNumber }), even.deps)).route, "haiku/high");
+    await routeEngineer(rowOf({ number: rowNumber }), cheap.deps);
   }
   assert.equal(existsSync(join(dirname(even.logPath), "failure-ledger")), false);
   assert.equal(existsSync(join(dirname(cheap.logPath), "failure-ledger")), false);
@@ -786,7 +786,7 @@ test("the guard's control: twenty provider routes that cost what the fallback wo
   broken.deps.diagnostic = (line: string) => { said.push(line); };
   const routed = await routeEngineer(rowOf(), broken.deps);
   assert.equal(routed.via, "jev");
-  assert.ok(said.some((l) => /route-cost guard could not read the decision log \(EIO\)/.test(l)), said.join("|"));
+  assert.ok(said.some((line) => /route-cost guard could not read the decision log \(EIO\)/.test(line)), said.join("|"));
 });
 
 // --- #4764 change 3 and #4752: the criteria are STRUCTURE, with examples from rows whose outcome is known ---
@@ -797,11 +797,11 @@ const MERGED = /^(\d+ files?, \+\d+ -\d+|no diff of its own: .+)$/;
 type SentQuestion = { type: string; instructions: string; criteria: any };
 
 async function postedQuestions(row: RouteRow = rowOf()): Promise<{ questions: Record<string, SentQuestion>; sent: unknown }> {
-  const r = rig({ triage: JEV, switches: ON, validates: true });
-  await routeEngineer(row, r.deps);
-  assert.equal(r.calls(), 1);
-  assert.equal(violation(r.sent[0]), null, "the API would take this request");
-  return { questions: (r.sent[0] as { questions: Record<string, SentQuestion> }).questions, sent: r.sent[0] };
+  const rigged = rig({ triage: JEV, switches: ON, validates: true });
+  await routeEngineer(row, rigged.deps);
+  assert.equal(rigged.calls(), 1);
+  assert.equal(violation(rigged.sent[0]), null, "the API would take this request");
+  return { questions: (rigged.sent[0] as { questions: Record<string, SentQuestion> }).questions, sent: rigged.sent[0] };
 }
 
 test("every score level is POSTED as an object -- a summary, its signals and examples -- the five in the order scored, and every example names a row of ours with what merged (#4752)", async () => {
@@ -809,16 +809,16 @@ test("every score level is POSTED as an object -- a summary, its signals and exa
   const { questions } = await postedQuestions();
   const levels: Record<string, unknown>[] = questions.score.criteria;
   assert.equal(levels.length, 5);
-  SCORE_LEVEL_DATA.forEach((level, i) => {
-    assert.ok(level.summary !== "" && level.signals.length >= 2 && level.examples.length >= 2, `level ${i + 1} has a summary, signals and examples`);
-    assert.deepEqual(Object.keys(levels[i]), ["summary", "signals", "examples"], `level ${i + 1} is structure, not a sentence`);
-    assert.equal(levels[i].summary, level.summary, `level ${i + 1} is where its position says`);
-    assert.deepEqual(levels[i].signals, level.signals);
-    assert.equal((levels[i].examples as string[]).length, level.examples.length);
-    level.examples.forEach((example, j) => {
+  SCORE_LEVEL_DATA.forEach((level, levelIndex) => {
+    assert.ok(level.summary !== "" && level.signals.length >= 2 && level.examples.length >= 2, `level ${levelIndex + 1} has a summary, signals and examples`);
+    assert.deepEqual(Object.keys(levels[levelIndex]), ["summary", "signals", "examples"], `level ${levelIndex + 1} is structure, not a sentence`);
+    assert.equal(levels[levelIndex].summary, level.summary, `level ${levelIndex + 1} is where its position says`);
+    assert.deepEqual(levels[levelIndex].signals, level.signals);
+    assert.equal((levels[levelIndex].examples as string[]).length, level.examples.length);
+    level.examples.forEach((example, exampleIndex) => {
       assert.match(example.row, ROW_REF);
       assert.match(example.merged, MERGED, `${example.row} says how big the merge that settled it was`);
-      assert.ok(example.what !== "" && (levels[i].examples as string[])[j].startsWith(`${example.row}: ${example.what}`), `${example.row} is sent, with what it changed`);
+      assert.ok(example.what !== "" && (levels[levelIndex].examples as string[])[exampleIndex].startsWith(`${example.row}: ${example.what}`), `${example.row} is sent, with what it changed`);
     });
   });
 });
@@ -884,10 +884,10 @@ test("fallbackWindow, one case per repository cut-off: one repository keeps its 
 });
 
 test("provider ABSENT: a large Region still gets its window, the route's profile carries it, and the outcome line says how it was sized", async () => {
-  const r = rig();
-  const routed = await routeEngineer(rowOf({ body: bodyOf({ region: files(LARGE_ROW_FILES) }) }), r.deps);
+  const rigged = rig();
+  const routed = await routeEngineer(rowOf({ body: bodyOf({ region: files(LARGE_ROW_FILES) }) }), rigged.deps);
   assert.deepEqual([routed.route, windowOf(routed), routed.profile?.autocompactWindow, routed.profile?.model], ["sonnet/high", LARGE_WINDOW_TOKENS, LARGE_WINDOW_TOKENS, "sonnet"]);
-  assert.equal(outcomeOf(r), `route sonnet/high window 400k (the Region names files=${LARGE_ROW_FILES} repositories=1) via fallback (no triage provider is declared)`);
+  assert.equal(outcomeOf(rigged), `route sonnet/high window 400k (the Region names files=${LARGE_ROW_FILES} repositories=1) via fallback (no triage provider is declared)`);
   const medium = await routeEngineer(rowOf({ body: bodyOf({ region: files(SMALL_ROW_FILES) }) }), rig().deps);
   assert.deepEqual([medium.route, windowOf(medium)], ["sonnet/medium", AUTOCOMPACT_WINDOW_TOKENS], "the control: a small row keeps today's window");
   const ordinaryRow = await routeEngineer(rowOf({ body: bodyOf({ region: files(SMALL_ROW_FILES + 1) }) }), rig().deps);
@@ -946,10 +946,10 @@ test("windowReadings and windowReportLines: the last route line per row, its ver
 });
 
 test("recordWindowTooSmall appends one outcome line beside the route's, which windowReadings then reads as the verdict", async () => {
-  const r = rig();
-  await routeEngineer(rowOf({ number: 77, body: bodyOf({ region: files(LARGE_ROW_FILES) }) }), r.deps);
-  recordWindowTooSmall(77, { window: "400k", compactions: 3 }, r.deps);
-  assert.deepEqual(windowReadings(r.log()).map((x) => [x.row, x.windowK, x.tooSmall]), [[77, 400, true]]);
+  const rigged = rig();
+  await routeEngineer(rowOf({ number: 77, body: bodyOf({ region: files(LARGE_ROW_FILES) }) }), rigged.deps);
+  recordWindowTooSmall(77, { window: "400k", compactions: 3 }, rigged.deps);
+  assert.deepEqual(windowReadings(rigged.log()).map((x) => [x.row, x.windowK, x.tooSmall]), [[77, 400, true]]);
 });
 
 // --- the route as ONE choice (#4904) ---
@@ -964,15 +964,15 @@ function routeReply(given: Record<string, number>, over: Given = {}) {
   const route = { type: "choice", choice: pick, confidence: confidenceOf(pMax, 3), probabilities: given };
   return { answers: { ...reply(over).answers, route } };
 }
-/** Probabilities over the three routes with `route` at `p` and the remainder split 2:1 over the others, so `route` is the likeliest for any p over 0.4. */
-function at(route: Route, p: number): Record<string, number> {
+/** Probabilities over the three routes with `route` at `probability` and the remainder split 2:1 over the others, so `route` is the likeliest for any `probability` over 0.4. */
+function at(route: Route, probability: number): Record<string, number> {
   const others = (["haiku/high", "sonnet/medium", "sonnet/high"] as Route[]).filter((r) => r !== route);
-  return { [route]: p, [others[0]]: (1 - p) * (2 / 3), [others[1]]: (1 - p) / 3 };
+  return { [route]: probability, [others[0]]: (1 - probability) * (2 / 3), [others[1]]: (1 - probability) / 3 };
 }
 async function choose(row: RouteRow, body: unknown, over: { routing?: RoutingDeclaration; haikuSwitch?: string; validates?: boolean } = {}) {
-  const r = rig({ triage: JEV, switches: ON, body, haikuSwitch: over.haikuSwitch, validates: over.validates });
-  const routed = await routeEngineer(row, { ...r.deps, routing: over.routing ?? CHOICE });
-  return { routed, r, picked: pickedOf(outcomeOf(r)) };
+  const rigged = rig({ triage: JEV, switches: ON, body, haikuSwitch: over.haikuSwitch, validates: over.validates });
+  const routed = await routeEngineer(row, { ...rigged.deps, routing: over.routing ?? CHOICE });
+  return { routed, rigged, picked: pickedOf(outcomeOf(rigged)) };
 }
 
 test("#4904 DONE-WHEN 1: a Haiku/high pick at P=0.55 routes Haiku over a Sonnet/medium fallback, and at 0.45 it does not -- the cheaper threshold is 0.5", async () => {
@@ -1006,7 +1006,7 @@ test("#4904 DONE-WHEN 1: an off-list answer is the fallback with the reason inva
   const noHaiku = { ...CHOICE, routes: ["sonnet/medium", "sonnet/high"] as RoutingDeclaration["routes"] };
   const left = await choose(rowOf(), routeReply(at("haiku/high", 0.9)), { routing: noHaiku });
   assert.deepEqual([left.routed.route, left.picked?.because], ["sonnet/medium", "invalid-option"], "Haiku is not an option of this project's question");
-  assert.deepEqual(Object.keys((left.r.sent[0] as { questions: { route: { criteria: object } } }).questions.route.criteria), ["sonnet/medium", "sonnet/high"]);
+  assert.deepEqual(Object.keys((left.rigged.sent[0] as { questions: { route: { criteria: object } } }).questions.route.criteria), ["sonnet/medium", "sonnet/high"]);
   assert.equal((await choose(rowOf(), routeReply(at("haiku/high", 0.9)))).routed.route, "haiku/high", "the control: the same reply under all three routes is taken");
 });
 
@@ -1023,34 +1023,34 @@ test("#4904 DONE-WHEN 1: no provider leaves the fallback unchanged, in either mo
 });
 
 test("#4904 DONE-WHEN 1: tier:sonnet-high beats Jev, tier:sonnet-medium too, and the provider is not asked; two labels give the dearer", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: routeReply(at("haiku/high", 0.95)) });
-  const deps = { ...r.deps, routing: CHOICE };
+  const rigged = rig({ triage: JEV, switches: ON, body: routeReply(at("haiku/high", 0.95)) });
+  const deps = { ...rigged.deps, routing: CHOICE };
   const high = await routeEngineer(rowOf({ labels: ["ready", "tier:sonnet-high"] }), deps);
   assert.deepEqual([high.route, high.via, high.profile], ["sonnet/high", "override", null]);
   const medium = await routeEngineer(FOUR_FILES(), { ...deps }).then(() => routeEngineer({ ...FOUR_FILES(), labels: ["tier:sonnet-medium"] }, deps));
   assert.deepEqual([medium.route, medium.via, medium.profile?.effort], ["sonnet/medium", "override", "medium"]);
   const both = await routeEngineer(rowOf({ labels: ["tier:haiku", "tier:sonnet-high"] }), deps);
   assert.equal(both.route, "sonnet/high");
-  assert.equal(r.calls(), 1, "only the unlabelled FOUR_FILES row was asked");
+  assert.equal(rigged.calls(), 1, "only the unlabelled FOUR_FILES row was asked");
   assert.equal((await routeEngineer(rowOf({ labels: ["tier:haiku"] }), deps)).route, "haiku/high", "tier:haiku is still every project's");
   // The control: a label for a route this project did not configure is no label.
   const noHaiku = { ...CHOICE, routes: ["sonnet/medium", "sonnet/high"] as RoutingDeclaration["routes"] };
-  const ignored = await routeEngineer(rowOf({ labels: ["tier:haiku"] }), { ...r.deps, routing: noHaiku });
+  const ignored = await routeEngineer(rowOf({ labels: ["tier:haiku"] }), { ...rigged.deps, routing: noHaiku });
   assert.notEqual(ignored.via, "override");
 });
 
 test("#4904 DONE-WHEN 1: a refused row is not lowered by a label -- tier:sonnet-medium, tier:sonnet-high and tier:haiku each give Sonnet/high with the refusal, and the provider is not asked", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: routeReply(at("haiku/high", 0.95)) });
+  const rigged = rig({ triage: JEV, switches: ON, body: routeReply(at("haiku/high", 0.95)) });
   const refused: Partial<RouteRow>[] = [{ labels: ["lane:ceo"] }, { labels: ["needs:chairman"] }, { body: bodyOf({ region: [".github/workflows/ci.yml"] }) }, { body: bodyOf({ acceptance: null }) }];
   for (const label of ["tier:sonnet-medium", "tier:sonnet-high", "tier:haiku"]) {
     for (const over of refused) {
       const row = rowOf({ ...over, labels: [...(over.labels ?? []), label] });
-      const routed = await routeEngineer(row, { ...r.deps, routing: CHOICE });
+      const routed = await routeEngineer(row, { ...rigged.deps, routing: CHOICE });
       assert.deepEqual([routed.route, routed.via, routed.profile], ["sonnet/high", "override", null], `${label} ${JSON.stringify(over)}`);
       assert.match(routed.reason!, new RegExp(`^${label} was refused`));
     }
   }
-  assert.equal(r.calls(), 0);
+  assert.equal(rigged.calls(), 0);
 });
 
 test("#4904 DONE-WHEN 1: `traits` mode reproduces today's routes -- the four decide, no route question is sent, and an absent block is the same", async () => {
@@ -1059,13 +1059,13 @@ test("#4904 DONE-WHEN 1: `traits` mode reproduces today's routes -- the four dec
   for (const body of bodies) {
     const absent = rig({ triage: JEV, switches: ON, body });
     const traits = rig({ triage: JEV, switches: ON, body });
-    const a = await routeEngineer(rowOf(), { ...absent.deps, routing: ABSENT_ROUTING });
-    const t = await routeEngineer(rowOf(), { ...traits.deps, routing: { ...CHOICE, question: "traits" } });
-    assert.deepEqual(t, a);
+    const absentRouted = await routeEngineer(rowOf(), { ...absent.deps, routing: ABSENT_ROUTING });
+    const traitsRouted = await routeEngineer(rowOf(), { ...traits.deps, routing: { ...CHOICE, question: "traits" } });
+    assert.deepEqual(traitsRouted, absentRouted);
     assert.equal(outcomeOf(traits), outcomeOf(absent));
     assert.ok(!outcomeOf(traits).includes("[pick"), "a traits line has no route bracket");
     assert.ok(!("route" in (traits.sent[0] as { questions: object }).questions));
-    routes.push(t.route);
+    routes.push(traitsRouted.route);
   }
   assert.deepEqual(routes, ["haiku/high", "haiku/high", "sonnet/medium", "sonnet/high", "sonnet/high"]);
   // A project that dropped Haiku from its routes moves a composed Haiku UP to the next configured route, never down.
@@ -1078,20 +1078,20 @@ test("#4904 in `choice` mode the four are still ASKED and still LOGGED, and no l
   assert.equal(dear.routed.route, "sonnet/high", "the four say Haiku and the route question says Sonnet/high");
   const cheap = await choose(rowOf(), routeReply(at("haiku/high", 0.9), { debugging: "yes", subsystems: "yes" }));
   assert.equal(cheap.routed.route, "haiku/high", "the four say Sonnet/high and the route question says Haiku");
-  const sent = (cheap.r.sent[0] as { questions: Record<string, unknown> }).questions;
+  const sent = (cheap.rigged.sent[0] as { questions: Record<string, unknown> }).questions;
   assert.deepEqual(Object.keys(sent), ["mechanical", "subsystems", "debugging", "score", "route"], "one call, the four and the route");
-  const request = cheap.r.log().find((l) => l.answers !== undefined);
+  const request = cheap.rigged.log().find((entry) => entry.answers !== undefined);
   assert.deepEqual(Object.keys(request.answers), ["mechanical", "subsystems", "debugging", "score", "route"], "the request line keeps every answer for route-accuracy");
-  assert.equal(cheap.r.calls(), 1);
+  assert.equal(cheap.rigged.calls(), 1);
 });
 
 test("#4904 DONE-WHEN 2: a decision line carries every route's probability, the pick, the route that ran, the reason and the call's duration -- and `route-outcome`'s reader gets them back", async () => {
-  const r = rig({ triage: JEV, switches: ON, body: routeReply({ "haiku/high": 0.4, "sonnet/medium": 0.25, "sonnet/high": 0.35 }) });
+  const rigged = rig({ triage: JEV, switches: ON, body: routeReply({ "haiku/high": 0.4, "sonnet/medium": 0.25, "sonnet/high": 0.35 }) });
   let clock = 1_000;
-  r.deps.now = () => { const t = clock; clock += 40; return t; };
-  const routed = await routeEngineer(rowOf(), { ...r.deps, routing: CHOICE });
+  rigged.deps.now = () => { const t = clock; clock += 40; return t; };
+  const routed = await routeEngineer(rowOf(), { ...rigged.deps, routing: CHOICE });
   assert.equal(routed.route, "sonnet/medium", "0.4 is under the 0.5 a cheaper pick needs");
-  const line = outcomeOf(r);
+  const line = outcomeOf(rigged);
   assert.match(line, /\[pick haiku\/high; ran sonnet\/medium; because low-confidence; P haiku\/high=0\.400 sonnet\/medium=0\.250 sonnet\/high=0\.350; \d+ms\]$/);
   assert.ok(!line.includes("[fallback would be"), "a route the fallback took is not a comparison: the cost guard counts jev lines only");
   const read = pickedOf(line);
@@ -1099,7 +1099,7 @@ test("#4904 DONE-WHEN 2: a decision line carries every route's probability, the 
   assert.ok((read?.ms ?? 0) >= 40, "the call's duration, from the injected clock");
   assert.equal(pickedOf("route sonnet/medium window 200k via fallback (x)"), null, "a line from before #4904 has no bracket");
   // The probabilities are also on the request line, as the provider gave them.
-  const request = r.log().find((l) => l.answers !== undefined);
+  const request = rigged.log().find((entry) => entry.answers !== undefined);
   assert.deepEqual(request.answers.route.probabilities, { "haiku/high": 0.4, "sonnet/medium": 0.25, "sonnet/high": 0.35 });
 });
 
@@ -1112,9 +1112,9 @@ test("#4904 every reason is on the line: jev, low-confidence, invalid-option, ov
     [{ labels: ["lane:ceo"] }, undefined],
   ];
   for (const [over, body] of cases) {
-    const { r, picked } = await choose(rowOf(over), body ?? reply({}));
+    const { rigged, picked } = await choose(rowOf(over), body ?? reply({}));
     reasons.push(picked!.because);
-    outcomes.push(outcomeOf(r));
+    outcomes.push(outcomeOf(rigged));
   }
   const failed = rig({ triage: JEV, switches: ON, throws: true });
   await routeEngineer(rowOf(), { ...failed.deps, routing: CHOICE });
@@ -1126,13 +1126,13 @@ test("#4904 every reason is on the line: jev, low-confidence, invalid-option, ov
 });
 
 test("#4904 the route question is POSTED valid: an option per configured route of `what`, `signals`, `not_for` and 2-3 examples, the cheapest-route instruction, and the API accepts the request", async () => {
-  const { r, routed } = await choose(rowOf(), routeReply(at("haiku/high", 0.9)), { validates: true });
+  const { rigged, routed } = await choose(rowOf(), routeReply(at("haiku/high", 0.9)), { validates: true });
   assert.equal(routed.via, "jev", "the API's shape check passed, so the reply was read and not an HTTP 422 fallback");
-  const q = (r.sent[0] as { questions: { route: { type: string; instructions: string; criteria: Record<string, { what: string; signals: string[]; not_for: string; examples: string[] }> } } }).questions.route;
-  assert.equal(q.type, "choice");
-  assert.match(q.instructions, /cheapest route that finishes this row in one pass, with no move up to a stronger route/);
-  assert.deepEqual(Object.keys(q.criteria), ["haiku/high", "sonnet/medium", "sonnet/high"]);
-  for (const [route, option] of Object.entries(q.criteria)) {
+  const question = (rigged.sent[0] as { questions: { route: { type: string; instructions: string; criteria: Record<string, { what: string; signals: string[]; not_for: string; examples: string[] }> } } }).questions.route;
+  assert.equal(question.type, "choice");
+  assert.match(question.instructions, /cheapest route that finishes this row in one pass, with no move up to a stronger route/);
+  assert.deepEqual(Object.keys(question.criteria), ["haiku/high", "sonnet/medium", "sonnet/high"]);
+  for (const [route, option] of Object.entries(question.criteria)) {
     assert.ok(option.what.length > 0 && option.not_for.length > 0 && option.signals.length > 0, route);
     assert.ok(option.examples.length >= 2 && option.examples.length <= 3, `${route}: ${option.examples.length} examples`);
     assert.ok(option.examples.every((e) => /#\d+/.test(e)), `${route}: every example names a row of ours`);
@@ -1156,12 +1156,12 @@ test("#4904 a Haiku pick the switch refuses is the fallback it would have had --
 
 test("#4904 with #756: another tracker's row is asked and logged under its OWN id in `choice` mode -- the route question's request line and the outcome line both read row-<key>-<n>", async () => {
   const keyed = await choose(rowOf({ key: "agent-org" }), routeReply(at("haiku/high", 0.8)));
-  const ids = [...new Set(keyed.r.log().filter((line: { use?: string }) => line.use === "model-routing").map((line: { id: string }) => line.id))];
+  const ids = [...new Set(keyed.rigged.log().filter((line: { use?: string }) => line.use === "model-routing").map((line: { id: string }) => line.id))];
   assert.deepEqual(ids, ["row-agent-org-4999"], "no line was filed under the first tracker's row-4999");
   assert.equal(keyed.routed.route, "haiku/high");
   // The control: the first tracker's own row keeps row-<n>.
   const own = await choose(rowOf(), routeReply(at("haiku/high", 0.8)));
-  assert.deepEqual([...new Set(own.r.log().filter((line: { use?: string }) => line.use === "model-routing").map((line: { id: string }) => line.id))], ["row-4999"]);
+  assert.deepEqual([...new Set(own.rigged.log().filter((line: { use?: string }) => line.use === "model-routing").map((line: { id: string }) => line.id))], ["row-4999"]);
 });
 
 // --- #4990: the provider is asked ONCE per row body, and a reused start is one short line ---
@@ -1169,24 +1169,24 @@ const DAY_MS = 86_400_000;
 
 test("#4990: a second start of the same unchanged row asks the provider zero times, runs the first start's route, and logs `route reused` that the confidence reading does not count", async () => {
   for (const routing of [ABSENT_ROUTING, CHOICE]) {
-    const r = rig({ triage: JEV, switches: ON, body: routeReply(at("sonnet/high", 0.9)) });
-    const first = await routeEngineer(rowOf(), { ...r.deps, routing });
-    const before = confidenceReading(r.log(), { now: 1_000, windowMs: DAY_MS });
-    const second = await routeEngineer(rowOf(), { ...r.deps, routing });
-    assert.equal(r.calls(), 1, `${routing.question}: the first start asked, the second did not`);
+    const rigged = rig({ triage: JEV, switches: ON, body: routeReply(at("sonnet/high", 0.9)) });
+    const first = await routeEngineer(rowOf(), { ...rigged.deps, routing });
+    const before = confidenceReading(rigged.log(), { now: 1_000, windowMs: DAY_MS });
+    const second = await routeEngineer(rowOf(), { ...rigged.deps, routing });
+    assert.equal(rigged.calls(), 1, `${routing.question}: the first start asked, the second did not`);
     assert.deepEqual(second, first, `${routing.question}: the reused route is the logged one`);
-    assert.equal(outcomeOf(r), "route reused", routing.question);
-    assert.deepEqual(confidenceReading(r.log(), { now: 1_000, windowMs: DAY_MS }), before, `${routing.question}: the reused line counts for nothing`);
+    assert.equal(outcomeOf(rigged), "route reused", routing.question);
+    assert.deepEqual(confidenceReading(rigged.log(), { now: 1_000, windowMs: DAY_MS }), before, `${routing.question}: the reused line counts for nothing`);
   }
 });
 
 test("#4990: a changed label or a changed Region asks again, and a start the provider did not answer is never remembered", async () => {
-  const r = rig({ triage: JEV, switches: ON });
-  await routeEngineer(rowOf(), r.deps);
-  await routeEngineer(rowOf({ labels: ["ready", "area:docs"] }), r.deps);
-  assert.equal(r.calls(), 2, "a changed label asks again");
-  await routeEngineer(rowOf({ labels: ["ready", "area:docs"], body: bodyOf({ region: ["src/a.ts", "src/b.ts", "src/c.ts"] }) }), r.deps);
-  assert.equal(r.calls(), 3, "a changed Region asks again");
+  const rigged = rig({ triage: JEV, switches: ON });
+  await routeEngineer(rowOf(), rigged.deps);
+  await routeEngineer(rowOf({ labels: ["ready", "area:docs"] }), rigged.deps);
+  assert.equal(rigged.calls(), 2, "a changed label asks again");
+  await routeEngineer(rowOf({ labels: ["ready", "area:docs"], body: bodyOf({ region: ["src/a.ts", "src/b.ts", "src/c.ts"] }) }), rigged.deps);
+  assert.equal(rigged.calls(), 3, "a changed Region asks again");
   const failing = rig({ triage: JEV, switches: ON, throws: true });
   await routeEngineer(rowOf(), failing.deps);
   await routeEngineer(rowOf(), failing.deps);
@@ -1199,8 +1199,8 @@ const DEFAULTING = JSON.stringify({ "model-routing": true, "routing.haikuDefault
 const TESTS_FIRST = (): RouteRow => rowOf({ body: bodyOf({ region: ["src/a.ts", "src/a.test.ts"] }) });
 const NO_TEST_FILE = (): RouteRow => rowOf({ body: bodyOf({ region: ["src/a.ts", "src/b.ts"] }) });
 async function chooseDefaulting(row: RouteRow, body: unknown, over: { switches?: string; routing?: RoutingDeclaration } = {}) {
-  const r = rig({ triage: JEV, switches: over.switches ?? DEFAULTING, body });
-  return { routed: await routeEngineer(row, { ...r.deps, routing: over.routing ?? CHOICE }), r };
+  const rigged = rig({ triage: JEV, switches: over.switches ?? DEFAULTING, body });
+  return { routed: await routeEngineer(row, { ...rigged.deps, routing: over.routing ?? CHOICE }), rigged };
 }
 
 test("#5110 DONE-WHEN 1: a Tests-first row with P(sonnet/high)=0.6 routes Haiku, and with 0.75 it routes Sonnet -- the veto bar is 0.7, with the flag on", async () => {

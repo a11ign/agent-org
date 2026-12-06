@@ -113,7 +113,7 @@ export function claimFacts(recordText: string, row: number): ClaimRecord {
  */
 export function transcriptCounts(text: string): { turns: number | null; compactions: number | null } {
   let compactions = 0;
-  for (const line of text.split("\n").filter((l) => l.trim() !== "")) {
+  for (const line of text.split("\n").filter((entry) => entry.trim() !== "")) {
     try {
       if (JSON.parse(line)?.isCompactSummary === true) compactions += 1;
     } catch {

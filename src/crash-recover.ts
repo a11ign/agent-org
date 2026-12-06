@@ -117,11 +117,11 @@ export function withLaunchFlags(ports: Ports, tool: string): Ports {
     },
     hostPath: () => hostConfig.hostConfigPath(),
     flagsFor: (action) => {
-      const p = action.profile;
-      if (action.role === "seat") return release.seatStartFlags({ model: p.model, effort: p.effort, autocompact: p.autocompact });
-      const model = p.model ?? "sonnet";
+      const launch = action.profile;
+      if (action.role === "seat") return release.seatStartFlags({ model: launch.model, effort: launch.effort, autocompact: launch.autocompact });
+      const model = launch.model ?? "sonnet";
       const window = /haiku/.test(model) ? profile.HAIKU_AUTOCOMPACT_WINDOW_TOKENS : profile.AUTOCOMPACT_WINDOW_TOKENS;
-      return profile.agentArgs({ kind: "claude", model, effort: p.effort ?? "high", autocompactWindow: window }, {});
+      return profile.agentArgs({ kind: "claude", model, effort: launch.effort ?? "high", autocompactWindow: window }, {});
     },
   };
 }
@@ -252,13 +252,13 @@ export async function recover(ports: Ports): Promise<Report> {
   return report;
 }
 
-export function announcement(r: Report): string {
-  const gitMoved = r.git.reduce((n, g) => n + g.moved, 0);
+export function announcement(report: Report): string {
+  const gitMoved = report.git.reduce((n, g) => n + g.moved, 0);
   return [
-    `The agents host restarted after an unclean shutdown (${r.detection.reasons.join("; ")}).`,
-    `Restored ${r.restored.length} truncated file(s); moved ${gitMoved} empty git file(s) aside${r.git.some((g) => g.fsck === "failed") ? " (fsck FAILED on some)" : ""}.`,
-    `Resumed ${r.resumed.length} pane(s), closed ${r.closed.length} reviewer pane(s), could not resume ${r.skipped.length}.`,
-    r.repeat ? "This is the second hard crash in seven days." : "",
+    `The agents host restarted after an unclean shutdown (${report.detection.reasons.join("; ")}).`,
+    `Restored ${report.restored.length} truncated file(s); moved ${gitMoved} empty git file(s) aside${report.git.some((g) => g.fsck === "failed") ? " (fsck FAILED on some)" : ""}.`,
+    `Resumed ${report.resumed.length} pane(s), closed ${report.closed.length} reviewer pane(s), could not resume ${report.skipped.length}.`,
+    report.repeat ? "This is the second hard crash in seven days." : "",
   ].filter(Boolean).join("\n");
 }
 
@@ -387,16 +387,16 @@ function shellWord(text: string): string {
 export function planPaneActions({ agents, seatProfiles, traced }: {
   agents: HerdrAgent[]; seatProfiles: ReadonlyMap<string, LaunchProfile>; traced: ReadonlyMap<string, LaunchProfile>;
 }): PaneAction[] {
-  return agents.filter((a) => !a.agent).map((a): PaneAction => {
-    if (a.name.startsWith("reviewer-")) return { kind: "close", name: a.name, paneId: a.pane_id };
-    const session = a.agent_session;
+  return agents.filter((a) => !a.agent).map((agent): PaneAction => {
+    if (agent.name.startsWith("reviewer-")) return { kind: "close", name: agent.name, paneId: agent.pane_id };
+    const session = agent.agent_session;
     if (session?.agent !== "claude" || !SHA_PATTERN.test(session.value ?? "")) {
-      return { kind: "skip", name: a.name, why: `no resumable claude session (${session?.agent ?? "none"} ${session?.value ?? ""})`.trim() };
+      return { kind: "skip", name: agent.name, why: `no resumable claude session (${session?.agent ?? "none"} ${session?.value ?? ""})`.trim() };
     }
     const sessionId = session.value as string;
-    if (SEATS.includes(a.name)) return { kind: "resume", name: a.name, paneId: a.pane_id, sessionId, role: "seat", profile: seatProfiles.get(a.name) ?? {} };
-    if (a.name.startsWith("worker-")) return { kind: "resume", name: a.name, paneId: a.pane_id, sessionId, role: "worker", profile: traced.get(sessionId) ?? {} };
-    return { kind: "skip", name: a.name, why: "not a seat, a worker or a reviewer" };
+    if (SEATS.includes(agent.name)) return { kind: "resume", name: agent.name, paneId: agent.pane_id, sessionId, role: "seat", profile: seatProfiles.get(agent.name) ?? {} };
+    if (agent.name.startsWith("worker-")) return { kind: "resume", name: agent.name, paneId: agent.pane_id, sessionId, role: "worker", profile: traced.get(sessionId) ?? {} };
+    return { kind: "skip", name: agent.name, why: "not a seat, a worker or a reviewer" };
   });
 }
 

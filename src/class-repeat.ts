@@ -480,7 +480,7 @@ function queueUnclassedRows(run: RowsRun, repo: string, tick: MatchTick): void {
     if (listed === null) return log("class-repeat: the closed rows could not be read as a listing, so no incident was matched to a class (#4633)\n");
     const asked = readRemembered<Asked>(tick.statePath, log);
     const settled = settleOutcomes(asked, new Map(listed.map((row) => [row.number, row])), tick);
-    const batch = listed.filter((row) => row.labels.includes(DEFECT_LABEL) && !row.labels.some((l) => l.startsWith(CLASS_LABEL_PREFIX)) && asked[String(row.number)] === undefined)
+    const batch = listed.filter((row) => row.labels.includes(DEFECT_LABEL) && !row.labels.some((label) => label.startsWith(CLASS_LABEL_PREFIX)) && asked[String(row.number)] === undefined)
       .slice(0, MAX_ASKED_PER_TICK).map(({ number, title }) => ({ number, title }));
     for (const row of batch) asked[String(row.number)] = { at: tick.now, label: null };
     if (settled || batch.length > 0) writeRemembered(tick.statePath, asked, log);

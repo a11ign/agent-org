@@ -153,24 +153,24 @@ test("#2163: it is a JUDGMENT cause, not a START cause, and its profile exists a
 
 test("#2163: the tick says on stderr what is low, returns the order, and says nothing when healthy", () => {
   const said: string[] = [];
-  const orders = diskHeadroomTick({ read: () => ({ low: LOW_INODES, unreadable: [] }), log: (l) => said.push(l) });
+  const orders = diskHeadroomTick({ read: () => ({ low: LOW_INODES, unreadable: [] }), log: (line) => said.push(line) });
   assert.equal(orders.length, 1);
   assert.deepEqual(said, ["DISK LOW: / + /tmp  FREE INODES: 0 of 1,000 (0.0%)\n"]);
 
   const quiet: string[] = [];
-  assert.deepEqual(diskHeadroomTick({ read: () => ({ low: [], unreadable: [] }), log: (l) => quiet.push(l) }), []);
+  assert.deepEqual(diskHeadroomTick({ read: () => ({ low: [], unreadable: [] }), log: (line) => quiet.push(line) }), []);
   assert.deepEqual(quiet, [], "healthy is silent on stderr too");
 });
 
 test("#2163: an unreadable mount is said on stderr and yields no order; a reader that throws does not stop the gate", () => {
   const said: string[] = [];
   const orders = diskHeadroomTick({ read: () => ({ low: [], unreadable: [{ mount: "/gone", reason: "ENOENT" }] }),
-    log: (l) => said.push(l) });
+    log: (line) => said.push(line) });
   assert.deepEqual(orders, []);
   assert.match(said[0], /could not read \/gone \(ENOENT\) -- neither reported low nor counted healthy/);
 
   const crashed: string[] = [];
-  assert.deepEqual(diskHeadroomTick({ read: () => { throw new Error("statfs exploded\nstack"); }, log: (l) => crashed.push(l) }), []);
+  assert.deepEqual(diskHeadroomTick({ read: () => { throw new Error("statfs exploded\nstack"); }, log: (line) => crashed.push(line) }), []);
   assert.match(crashed[0], /could not run \(statfs exploded\) -- no order this tick/);
 });
 
@@ -207,7 +207,7 @@ function gateProcess({ ghWorks }: { ghWorks: boolean }) {
     writeFileSync(join(dir, "preload.cjs"), PRELOAD);
     const ran = spawnSync(process.execPath, ["--require", join(dir, "preload.cjs"), GATE_ENTRY], { encoding: "utf8",
       env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}` } });
-    const orders = ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { cause: string });
+    const orders = ran.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { cause: string });
     return { ran, orders };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -255,7 +255,7 @@ function wakeProcess(lock: "none" | "wake-emitted" | "wake-ledger") {
     writeFileSync(herdrLog, "");
     const ran = spawnSync(process.execPath, [WAKE_ENTRY, `--ledger=${join(dir, "wake-ledger")}`], { encoding: "utf8",
       input: `${JSON.stringify(ORDER)}\n`, env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}`, [SETTLE_TEST_CLOCK_ENV]: "0" } });
-    const prompts = readFileSync(herdrLog, "utf8").split("\n").filter((l) => l.includes("agent prompt ceo") && !l.includes("/clear"));
+    const prompts = readFileSync(herdrLog, "utf8").split("\n").filter((line) => line.includes("agent prompt ceo") && !line.includes("/clear"));
     return { ran, prompts: prompts.length };
   } finally {
     rmSync(dir, { recursive: true, force: true });

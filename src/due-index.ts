@@ -28,9 +28,9 @@ export type DueIndexRead =
 
 const VERSION = 1;
 
-const isEntry = (e: unknown): e is DueEntry => {
-  if (typeof e !== "object" || e === null) return false;
-  const { number, dueAtMs, kind } = e as Record<string, unknown>;
+const isEntry = (candidate: unknown): candidate is DueEntry => {
+  if (typeof candidate !== "object" || candidate === null) return false;
+  const { number, dueAtMs, kind } = candidate as Record<string, unknown>;
   return Number.isInteger(number) && typeof dueAtMs === "number" && Number.isFinite(dueAtMs) && (DUE_KINDS as readonly unknown[]).includes(kind);
 };
 

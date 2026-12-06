@@ -234,11 +234,11 @@ function readProbabilities(question: Question, raw: unknown): Record<string, num
   const entries = isRecord(raw) ? Object.entries(raw) : [];
   if (entries.length === 0) return undefined;
   const kept: Record<string, number> = {};
-  for (const [key, p] of entries) {
+  for (const [key, probability] of entries) {
     const at = probabilityKey(question, key);
-    const isUnusable = at === undefined || typeof p !== "number" || !(p >= 0 && p <= 1);
+    const isUnusable = at === undefined || typeof probability !== "number" || !(probability >= 0 && probability <= 1);
     if (isUnusable) return undefined;
-    kept[at] = p;
+    kept[at] = probability;
   }
   return Object.values(kept).reduce((sum, p) => sum + p, 0) > 1 + PROBABILITY_SLACK ? undefined : kept;
 }

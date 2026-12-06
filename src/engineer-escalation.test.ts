@@ -228,136 +228,136 @@ function rig(opts: { records?: string[]; closeFails?: boolean; unreadable?: bool
   const verbs = () => herdr.map((a) => a.slice(2, 4).join(" "));
   const decisionLog = () => {
     const path = decisionLogPathFrom(ledgerPath);
-    return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+    return existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
   };
   const record = () => readFileSync(claimOrdersPath(ledgerPath), "utf8");
   return { deps, herdr, world, written, verbs, decisionLog, record, ledgerPath, live: opts.live ?? [SESSION] };
 }
 
 test("SEAM: a Haiku worker whose pull request failed CI twice is ended, restarted on Sonnet in its own worktree, and told why", () => {
-  const h = rig();
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig();
+  const got = performEscalations(rigged.live, rigged.deps);
 
   assert.equal(got.lines.length, 1, got.lines.join("\n"));
   assert.match(got.lines[0], /^ESCALATED #4999: `worker-4999` started #4999 on Haiku and its pull request has failed CI 2 times/);
   assert.deepEqual(got.busied, [SESSION], "it is working now, so no order of this tick is routed to it");
 
-  assert.ok(h.verbs().indexOf("workspace close") >= 0 && h.verbs().indexOf("workspace create") > h.verbs().indexOf("workspace close"), `the old pane goes before the new one opens: ${h.verbs().join(" | ")}`);
-  const close = h.herdr.find((a) => a.slice(2, 4).join(" ") === "workspace close");
+  assert.ok(rigged.verbs().indexOf("workspace close") >= 0 && rigged.verbs().indexOf("workspace create") > rigged.verbs().indexOf("workspace close"), `the old pane goes before the new one opens: ${rigged.verbs().join(" | ")}`);
+  const close = rigged.herdr.find((a) => a.slice(2, 4).join(" ") === "workspace close");
   assert.equal(close?.at(-1), "wOLD");
-  const create = h.herdr.find((a) => a.slice(2, 4).join(" ") === "workspace create")?.join(" ") ?? "";
+  const create = rigged.herdr.find((a) => a.slice(2, 4).join(" ") === "workspace create")?.join(" ") ?? "";
   assert.match(create, new RegExp(`--label ${SESSION}( |$)`), "the same address");
   assert.match(create, new RegExp(`--cwd ${WORKTREE}( |$)`), "the same worktree: nothing is re-claimed, so nothing is re-created");
-  const start = h.herdr.find((a) => a.slice(2, 4).join(" ") === "agent start")?.join(" ") ?? "";
+  const start = rigged.herdr.find((a) => a.slice(2, 4).join(" ") === "agent start")?.join(" ") ?? "";
   assert.match(start, /sonnet/i, `started on Sonnet: ${start}`);
   assert.doesNotMatch(start, /haiku/i);
   assert.match(start, /high/, "at high effort");
 
-  const prompt = h.herdr.find((a) => a.slice(2, 4).join(" ") === "agent prompt");
+  const prompt = rigged.herdr.find((a) => a.slice(2, 4).join(" ") === "agent prompt");
   assert.equal(prompt?.[4], SESSION);
   assert.match(String(prompt?.[5]), /RESTART ON SONNET/);
   assert.match(String(prompt?.[5]), new RegExp(`worktree \`${WORKTREE}\` on branch \`${BRANCH}\``));
 });
 
 test("SEAM: the claim is neither released nor re-won -- no `row-claim`, no label edit, no `decline`", () => {
-  const h = rig();
-  performEscalations(h.live, h.deps);
-  const everything = JSON.stringify([...h.herdr, ...h.written()]);
+  const rigged = rig();
+  performEscalations(rigged.live, rigged.deps);
+  const everything = JSON.stringify([...rigged.herdr, ...rigged.written()]);
   assert.doesNotMatch(everything, /row-claim|decline|--remove-label|--add-label/);
-  assert.equal(h.written().length, 1, "one thing was written to the row: a comment");
-  assert.deepEqual(h.world.rows.get(ROW)!.labels, [], "and no label was touched");
+  assert.equal(rigged.written().length, 1, "one thing was written to the row: a comment");
+  assert.deepEqual(rigged.world.rows.get(ROW)!.labels, [], "and no label was touched");
 });
 
 test("SEAM: the escalation is a decision-log line (`model-escalation`, `via: none`) and a row comment, not an order", () => {
-  const h = rig();
-  performEscalations(h.live, h.deps);
-  const logged = h.decisionLog();
+  const rigged = rig();
+  performEscalations(rigged.live, rigged.deps);
+  const logged = rigged.decisionLog();
   assert.equal(logged.length, 1);
   assert.deepEqual({ use: logged[0].use, id: logged[0].id, via: logged[0].via, outcome: logged[0].outcome }, { use: "model-escalation", id: `row-${ROW}`, via: "none", outcome: "escalate" });
-  const [comment] = h.written();
+  const [comment] = rigged.written();
   assert.match(comment, /restarted on Sonnet\/high/);
   assert.match(comment, /via: none/);
-  assert.equal(claimFacts(h.record(), ROW).escalated, true, "and the record holds the once");
+  assert.equal(claimFacts(rigged.record(), ROW).escalated, true, "and the record holds the once");
 });
 
 test("SEAM: ONCE PER ROW -- the next tick finds the escalation in the record and does nothing", () => {
-  const h = rig();
-  performEscalations(h.live, h.deps);
-  const before = h.herdr.length;
-  const again = performEscalations(h.live, h.deps);
+  const rigged = rig();
+  performEscalations(rigged.live, rigged.deps);
+  const before = rigged.herdr.length;
+  const again = performEscalations(rigged.live, rigged.deps);
   assert.deepEqual(again, { lines: [], busied: [] });
-  assert.equal(h.herdr.length, before, "no herdr call the second time");
-  assert.equal(h.decisionLog().length, 1);
+  assert.equal(rigged.herdr.length, before, "no herdr call the second time");
+  assert.equal(rigged.decisionLog().length, 1);
 });
 
 test("SEAM: a Sonnet start over every cap is left alone -- no call, no line, no record", () => {
-  const h = rig({ records: [arm(SESSION, ROW, SONNET), red(ROW, "a"), red(ROW, "b"), red(ROW, "c")], counts: { turns: 9999, compactions: 99 } });
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig({ records: [arm(SESSION, ROW, SONNET), red(ROW, "a"), red(ROW, "b"), red(ROW, "c")], counts: { turns: 9999, compactions: 99 } });
+  const got = performEscalations(rigged.live, rigged.deps);
   assert.deepEqual(got, { lines: [], busied: [] });
-  assert.equal(h.herdr.length, 0);
-  assert.equal(h.written().length, 0);
-  assert.deepEqual(h.decisionLog(), []);
+  assert.equal(rigged.herdr.length, 0);
+  assert.equal(rigged.written().length, 0);
+  assert.deepEqual(rigged.decisionLog(), []);
 });
 
 test("SEAM: a Haiku worker under every cap is left alone", () => {
-  const h = rig({ records: [arm(SESSION, ROW, HAIKU), red(ROW, "a")] });
-  assert.deepEqual(performEscalations(h.live, h.deps), { lines: [], busied: [] });
-  assert.equal(h.herdr.length, 0);
+  const rigged = rig({ records: [arm(SESSION, ROW, HAIKU), red(ROW, "a")] });
+  assert.deepEqual(performEscalations(rigged.live, rigged.deps), { lines: [], busied: [] });
+  assert.equal(rigged.herdr.length, 0);
 });
 
 test("SEAM: the turn cap and the compaction cap each restart a worker with no red at all", () => {
   for (const counts of [{ turns: ESCALATE_TURNS, compactions: 0 }, { turns: 5, compactions: ESCALATE_COMPACTIONS }]) {
-    const h = rig({ records: [arm(SESSION, ROW, HAIKU)], counts });
-    assert.match(performEscalations(h.live, h.deps).lines[0], /^ESCALATED #4999/);
+    const rigged = rig({ records: [arm(SESSION, ROW, HAIKU)], counts });
+    assert.match(performEscalations(rigged.live, rigged.deps).lines[0], /^ESCALATED #4999/);
   }
 });
 
 test("SEAM: a worker that is not live is not escalated, whatever its record says", () => {
-  const h = rig({ live: ["worker-1"] });
-  assert.deepEqual(performEscalations(h.live, h.deps), { lines: [], busied: [] });
+  const rigged = rig({ live: ["worker-1"] });
+  assert.deepEqual(performEscalations(rigged.live, rigged.deps), { lines: [], busied: [] });
 });
 
 test("SEAM: a pane that will not close writes NOTHING, so the escalation is still unspent next tick", () => {
-  const h = rig({ closeFails: true });
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig({ closeFails: true });
+  const got = performEscalations(rigged.live, rigged.deps);
   assert.match(got.lines[0], /^NOT ESCALATED #4999/);
   assert.deepEqual(got.busied, []);
-  assert.equal(claimFacts(h.record(), ROW).escalated, false);
-  assert.deepEqual(h.decisionLog(), []);
-  assert.equal(h.written().length, 0);
-  assert.equal(h.verbs().includes("workspace create"), false, "no second process beside the first");
+  assert.equal(claimFacts(rigged.record(), ROW).escalated, false);
+  assert.deepEqual(rigged.decisionLog(), []);
+  assert.equal(rigged.written().length, 0);
+  assert.equal(rigged.verbs().includes("workspace create"), false, "no second process beside the first");
 });
 
 test("SEAM: a restart the host refuses AFTER the old pane closed leaves the escalation recorded, so the next start of the row is Sonnet", () => {
-  const h = rig({ createFails: true });
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig({ createFails: true });
+  const got = performEscalations(rigged.live, rigged.deps);
   assert.match(got.lines[0], /^ESCALATED #4999: .*NOT RESTARTED/);
   assert.deepEqual(got.busied, [], "nothing is running under the label, so it is not marked working");
-  assert.equal(claimFacts(h.record(), ROW).escalated, true);
-  assert.equal(escalatedRoutes(h.record(), new Map()).get(ROW)?.profile, null, "and the gate's respawn reads the ordinary profile, never the label's Haiku");
+  assert.equal(claimFacts(rigged.record(), ROW).escalated, true);
+  assert.equal(escalatedRoutes(rigged.record(), new Map()).get(ROW)?.profile, null, "and the gate's respawn reads the ordinary profile, never the label's Haiku");
 });
 
 test("SEAM: a new pane that never becomes ready is closed and the CLAIM IS STILL NOT RELEASED (the abandon path's release is a no-op)", () => {
-  const h = rig({ neverReady: true });
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig({ neverReady: true });
+  const got = performEscalations(rigged.live, rigged.deps);
   assert.match(got.lines[0], /^ESCALATED #4999: .*NOT PROMPTED -- .*interactive-ready/);
-  const closes = h.herdr.filter((a) => a.slice(2, 4).join(" ") === "workspace close").map((a) => a.at(-1));
+  const closes = rigged.herdr.filter((a) => a.slice(2, 4).join(" ") === "workspace close").map((a) => a.at(-1));
   assert.deepEqual(closes, ["wOLD", "wNEW"], "the Haiku pane, then the replacement that could not be used");
-  assert.doesNotMatch(JSON.stringify([...h.herdr, ...h.written()]), /row-claim|decline/);
-  assert.equal(claimFacts(h.record(), ROW).escalated, true, "and the gate's respawn will be Sonnet");
+  assert.doesNotMatch(JSON.stringify([...rigged.herdr, ...rigged.written()]), /row-claim|decline/);
+  assert.equal(claimFacts(rigged.record(), ROW).escalated, true, "and the gate's respawn will be Sonnet");
 });
 
 test("SEAM: a claim record that cannot be read still records the escalation and says the gate restarts it", () => {
-  const h = rig({ unreadable: true });
-  const got = performEscalations(h.live, h.deps);
+  const rigged = rig({ unreadable: true });
+  const got = performEscalations(rigged.live, rigged.deps);
   assert.match(got.lines[0], /NOT RESTARTED -- the claim record is unreadable/);
-  assert.equal(claimFacts(h.record(), ROW).escalated, true);
-  assert.equal(h.verbs().includes("workspace create"), false);
+  assert.equal(claimFacts(rigged.record(), ROW).escalated, true);
+  assert.equal(rigged.verbs().includes("workspace create"), false);
 });
 
 test("SEAM: no transcript to read is a count that was not read, and it escalates nothing", () => {
-  const h = rig({ records: [arm(SESSION, ROW, HAIKU)], counts: null });
-  assert.deepEqual(performEscalations(h.live, h.deps), { lines: [], busied: [] });
+  const rigged = rig({ records: [arm(SESSION, ROW, HAIKU)], counts: null });
+  assert.deepEqual(performEscalations(rigged.live, rigged.deps), { lines: [], busied: [] });
 });
 
 test("escalationsNow is pure: the same record and reads give the same answer, and it names the reason", () => {
@@ -412,7 +412,7 @@ test("through deliver: a Haiku start's arm line carries the model, and haikuStar
   const got = deliver([order], [], [SESSION], { run, claimer, claimOrders: claimOrdersIn(path), now: () => 5, sleep: () => {}, contextRoot: join(dir, "none"), record: () => {} });
 
   assert.deepEqual(got.refused, []);
-  const lines = readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+  const lines = readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   assert.equal(lines.length, 1);
   assert.equal(lines[0].model, HAIKU_MODEL_ID);
   assert.deepEqual(haikuStarts(readFileSync(path, "utf8"), [SESSION]), [{ session: SESSION, row: ROW }], "POSITIVE CONTROL: the live Haiku start is a candidate");

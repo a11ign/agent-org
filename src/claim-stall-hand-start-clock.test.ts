@@ -113,10 +113,10 @@ test("the live tick passes its own `now`, so the clock is dated in production (a
   const row = { number: ROW, title: "a row", labels: [{ name: "in-progress" }, { name: `session:${SESSION}` }], body: "", blockedBy: { nodes: [] } };
   const tick = (labelEvents: HostReads["labelEvents"]) => claimStallTick({ rows: [row], claimedComments: [{ number: ROW, comments: PREVIOUS }], openPrs: [], mergedPrs: [],
     io: { ...base, ...(labelEvents === undefined ? {} : { labelEvents }) }, repo: REPO, now: NOW, restartAt: null, agents: null, stateDir: "/state", ledger: () => "",
-    log: (l: string) => log.push(l), read: () => ({}), write: () => {} });
+    log: (line: string) => log.push(line), read: () => ({}), write: () => {} });
   assert.deepEqual(tick(() => [labelled(0), labelled(START)]), [], "dated: moving, so no order");
-  assert.equal(log.filter((l) => /clock kept/.test(l)).length, 0);
+  assert.equal(log.filter((line) => /clock kept/.test(line)).length, 0);
   const unfixed = tick(() => [labelled(0, "worker-9")]);
   assert.equal(unfixed.length, 1, "an unreadable label time is today's reading: the nudge");
-  assert.equal(log.filter((l) => /#4524 \(worker-4524\) clock kept at the claim record: .*could not be read/.test(l)).length, 1, log.join(""));
+  assert.equal(log.filter((line) => /#4524 \(worker-4524\) clock kept at the claim record: .*could not be read/.test(line)).length, 1, log.join(""));
 });

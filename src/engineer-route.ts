@@ -510,7 +510,6 @@ const labelsOf = (route: Route): string[] => [...(route === "haiku/high" ? [HAIK
 const atLeast = (route: Route, routes: readonly Route[]): Route => ROUTES.find((own) => routes.includes(own) && ROUTE_COST[own] >= ROUTE_COST[route]) ?? "sonnet/high";
 
 type Verdict = { route: Route; via: Via; because: Because; why: string };
-const showP3 = (p: number): string => p.toFixed(3);
 
 /** A `choice` decision's line always says why: the reasons that asked nobody (a label, a refusal, no provider) are the `via` itself, with nothing picked and nothing spent. */
 const withPicked = (chosen: Chosen): Chosen => (chosen.routed.picked !== undefined ? chosen
@@ -707,12 +706,12 @@ async function routeByChoice(row: RouteRow, routing: RoutingDeclaration, deps: R
 function haikuDefaultVerdict(answer: Answer | null, routing: Pick<RoutingDeclaration, "routes" | "sonnetVetoMinP">): Verdict | null {
   if (!routing.routes.includes("haiku/high")) return null;
   const pick = answer?.confidence === undefined ? null : String(answer.value) as Route;
-  const p = pick === null || answer?.probabilities === undefined ? null : Number((answer.probabilities[pick] ?? 0).toFixed(PROBABILITY_PLACES));
-  const isSonnetVetoed = pick !== null && p !== null && pick !== "haiku/high" && routing.routes.includes(pick) && p >= routing.sonnetVetoMinP;
+  const probability = pick === null || answer?.probabilities === undefined ? null : Number((answer.probabilities[pick] ?? 0).toFixed(PROBABILITY_PLACES));
+  const isSonnetVetoed = pick !== null && probability !== null && pick !== "haiku/high" && routing.routes.includes(pick) && probability >= routing.sonnetVetoMinP;
   if (isSonnetVetoed) {
-    return { route: pick, via: "jev", because: "jev", why: `the provider vetoed Haiku: it picked ${pick} at P=${showP3(p)} (a veto needs P >= ${routing.sonnetVetoMinP})` };
+    return { route: pick, via: "jev", because: "jev", why: `the provider vetoed Haiku: it picked ${pick} at P=${showProbability(probability)} (a veto needs P >= ${routing.sonnetVetoMinP})` };
   }
-  const said = pick === null ? "the provider gave no usable pick" : `the provider picked ${pick}${p === null ? " with no probabilities" : ` at P=${showP3(p)}`}`;
+  const said = pick === null ? "the provider gave no usable pick" : `the provider picked ${pick}${probability === null ? " with no probabilities" : ` at P=${showProbability(probability)}`}`;
   return { route: "haiku/high", via: "jev", because: "haiku-default", why: `a Tests-first row is Haiku's unless the provider picks Sonnet at P >= ${routing.sonnetVetoMinP}; ${said}` };
 }
 
@@ -738,13 +737,13 @@ export function acceptPick(answer: Answer, fallback: Route, routing: Pick<Routin
   const pick = answer.value as Route;
   if (answer.confidence === undefined || !routing.routes.includes(pick)) return taken("invalid-option", "the provider's answer was not one of the configured routes");
   if (answer.probabilities === undefined) return taken("low-confidence", `the provider picked ${pick} and gave no probabilities, so no threshold can be read`);
-  const p = Number((answer.probabilities[pick] ?? 0).toFixed(PROBABILITY_PLACES));
-  if (pick === fallback) return { route: pick, via: "jev", because: "jev", why: `the provider picked ${pick} at P=${showP3(p)}, the route the fallback takes` };
+  const probability = Number((answer.probabilities[pick] ?? 0).toFixed(PROBABILITY_PLACES));
+  if (pick === fallback) return { route: pick, via: "jev", because: "jev", why: `the provider picked ${pick} at P=${showProbability(probability)}, the route the fallback takes` };
   const cheaper = ROUTE_COST[pick] < ROUTE_COST[fallback];
   const needed = cheaper ? routing.cheaperMinP : routing.dearerMinP;
   const rule = `a pick ${cheaper ? "cheaper" : "dearer"} than the fallback ${fallback} needs P >= ${needed}`;
-  if (p < needed) return taken("low-confidence", `the provider picked ${pick} at P=${showP3(p)}, under it: ${rule}`);
-  return { route: pick, via: "jev", because: "jev", why: `the provider picked ${pick} at P=${showP3(p)} (${rule})` };
+  if (probability < needed) return taken("low-confidence", `the provider picked ${pick} at P=${showProbability(probability)}, under it: ${rule}`);
+  return { route: pick, via: "jev", because: "jev", why: `the provider picked ${pick} at P=${showProbability(probability)} (${rule})` };
 }
 
 /** The flag's reading from `.agent-org/decisions.json`; an unreadable file is OFF, which is what the route was before. */
@@ -782,7 +781,7 @@ function routingOf(deps: Pick<RouteDeps, "routing" | "diagnostic">): RoutingDecl
 const PICKED_LINE = /\[pick (\S+); ran (\S+); because (\S+); P (.*?); (\d+)ms\]/;
 
 function pickedText(ran: Route, { pick, because, probabilities, ms }: Picked): string {
-  const given = probabilities === null ? "not given" : Object.entries(probabilities).map(([route, p]) => `${route}=${showP3(p)}`).join(" ");
+  const given = probabilities === null ? "not given" : Object.entries(probabilities).map(([route, p]) => `${route}=${showProbability(p)}`).join(" ");
   return `[pick ${pick ?? "none"}; ran ${ran}; because ${because}; P ${given}; ${Math.round(ms)}ms]`;
 }
 
@@ -804,13 +803,13 @@ function readingsOf(answers: Record<string, Answer>): Readings {
 /** Why a question has no distribution: the reason it was malformed, or, for an answer that was well formed and carried none, that. */
 const whyUnread = (answer: Answer): string => (answer.confidence === undefined ? answer.reason ?? "no reason" : "the answer carried no readable probabilities");
 
-const showP = (p: number): string => p.toFixed(3);
+const showProbability = (p: number): string => p.toFixed(3);
 
 /** One reading per rung the route turns on, as it is printed on the route's line. */
 function readingLines(answers: Record<string, Answer>): string[] {
   const { mechanical, subsystems, debugging, score } = readingsOf(answers);
-  const yes = (name: "mechanical" | "subsystems" | "debugging", p: number | null): string => `P(${name}=yes)=${p === null ? `not given (${whyUnread(answers[name])})` : showP(p)}`;
-  const levels = (upTo: number): string => `P(score<=${upTo})=${score === null ? `not given (${whyUnread(answers.score)})` : showP(scoreAtMost(score, upTo))}`;
+  const yes = (name: "mechanical" | "subsystems" | "debugging", p: number | null): string => `P(${name}=yes)=${p === null ? `not given (${whyUnread(answers[name])})` : showProbability(p)}`;
+  const levels = (upTo: number): string => `P(score<=${upTo})=${score === null ? `not given (${whyUnread(answers.score)})` : showProbability(scoreAtMost(score, upTo))}`;
   return [yes("mechanical", mechanical), yes("subsystems", subsystems), yes("debugging", debugging), ...[...new Set([HAIKU_MAX_SCORE, MEDIUM_SCORE])].map(levels)];
 }
 

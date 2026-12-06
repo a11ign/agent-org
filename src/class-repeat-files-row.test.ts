@@ -56,13 +56,13 @@ const ledgerText = (...lines: [string, number, string][]): string => lines.map((
 function tick({ issues = TWO_IN_X, ledger, state, fileRow, now = NOW, index = INDEX, labelFails }: {
   issues?: Partial<FakeRow>[]; ledger?: string | Error; state: string; fileRow?: (argv: string[]) => string; now?: number; index?: string; labelFails?: string;
 }) {
-  const t = tracker(issues, { labelFails });
+  const tracked = tracker(issues, { labelFails });
   const logs: string[] = [];
   const readLedger = () => { if (ledger instanceof Error) throw ledger; return ledger ?? ""; };
-  const fact = readClassRepeat(t.run, REPO, {
+  const fact = readClassRepeat(tracked.run, REPO, {
     root: "/project", read: () => index, now, ledgerPath: LEDGER, readLedger, ...(fileRow ? { fileRow } : {}), statePath: join(state, "filed.json"), log: (line) => logs.push(line),
   });
-  return { fact, logs, world: t.world, readings: classRepeatReadings({ now, classRepeat: fact }) };
+  return { fact, logs, world: tracked.world, readings: classRepeatReadings({ now, classRepeat: fact }) };
 }
 
 /** The fake code host in place with `issues` as the rows of its world. `world.labelsCreated` is the labels it was asked to make sure of; `labelFails` makes that refuse. */
@@ -166,7 +166,7 @@ test("a refused filing keeps the order to ceo, says it was refused and why, and 
   assert.ok(order, "the order to ceo stands");
   assert.match(order, /THE CLASS ROW WAS NOT FILED/);
   assert.match(order, /REFUSING to file -- missing Open-check/);
-  assert.ok(logs.some((l) => l.includes("could not file class x")), "and it is said on the log");
+  assert.ok(logs.some((line) => line.includes("could not file class x")), "and it is said on the log");
   assert.equal(existsSync(join(state, "filed.json")), false, "a refusal is remembered nowhere");
   const retry = filer();
   tick({ state, fileRow: retry.fileRow });
@@ -179,7 +179,7 @@ test("a refusal that follows the launch notice is logged as the refusal, never a
   const refusing = filer({ notice: LAUNCH_NOTICE, refuse: "row-file: REFUSING to file -- milestone 'Self-healing org' not found" });
   const { fact, logs } = tick({ state: freshState(), fileRow: refusing.fileRow });
   assert.deepEqual(filingsOf(fact), { x: { refused: "row-file: REFUSING to file -- milestone 'Self-healing org' not found" } }, "the first line after the notice");
-  assert.ok(logs.every((l) => !l.includes("proceeding anyway")), "the override notice is not the reason");
+  assert.ok(logs.every((line) => !line.includes("proceeding anyway")), "the override notice is not the reason");
   const bare = filer({ notice: LAUNCH_NOTICE });
   const silent = tick({ state: freshState(), fileRow: (argv) => { try { return bare.fileRow(argv); } catch (err) { throw Object.assign(err as Error, { stderr: LAUNCH_NOTICE, status: 1 }); } } });
   const [said] = Object.values(filingsOf(silent.fact) as Record<string, { refused: string }>);
@@ -223,8 +223,8 @@ test("one closed instance is not a repeat and files nothing", () => {
 });
 
 test("without a filer the fact is the closed-row fact; without a ledger path no ledger is read", () => {
-  const t = tracker(TWO_IN_X);
-  const fact = readClassRepeat(t.run, REPO, { root: "/project", read: () => INDEX, now: NOW });
+  const tracked = tracker(TWO_IN_X);
+  const fact = readClassRepeat(tracked.run, REPO, { root: "/project", read: () => INDEX, now: NOW });
   assert.deepEqual(Object.keys(fact).sort(), ["index", "rows"], "no `ledger` and no `filings` key unless asked for");
   const live = liveClassRepeatIo();
   assert.ok(live.ledgerPath?.endsWith("failure-ledger") && live.fileRow && live.statePath?.endsWith("class-repeat-filed.json"), "the live gate has one place to ask for all three");

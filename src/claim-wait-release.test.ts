@@ -86,9 +86,9 @@ test("the open `blockedBy` edge is still release (8)'s `blocked`, not `wait` (it
 });
 
 test("the release order carries the wait, names it in what the log says, and is the one order for the row", () => {
-  const f = facts();
-  const reading = claimReading(f, CTX);
-  const orders = claimStalledOrders([{ facts: f, reading }], NOW);
+  const claimFacts = facts();
+  const reading = claimReading(claimFacts, CTX);
+  const orders = claimStalledOrders([{ facts: claimFacts, reading }], NOW);
   assert.equal(orders.length, 1);
   const [order] = orders;
   assert.equal(order.release?.why, "wait");
@@ -96,5 +96,5 @@ test("the release order carries the wait, names it in what the log says, and is 
   assert.equal(order.release?.idleMinutes, null);
   assert.equal(order.causeKey, "worker-3870/claim-stalled/row-3870/release-wait");
   assert.match(order.prompt, /^RELEASE the claim on #3870 held by worker-3870: waiting until 2026-10-10T19:00:00Z, and the holder holds nothing\.$/);
-  assert.deepEqual(claimStalledOrders([{ facts: f, reading: claimReading(facts({ work: () => ({ state: "at-risk", dirty: 1, unpushed: 0 }) }), CTX) }], NOW), []);
+  assert.deepEqual(claimStalledOrders([{ facts: claimFacts, reading: claimReading(facts({ work: () => ({ state: "at-risk", dirty: 1, unpushed: 0 }) }), CTX) }], NOW), []);
 });

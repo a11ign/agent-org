@@ -118,7 +118,7 @@ export type Regression = { number: number, openedAt: string, closedAt: string | 
 /**
  * `parentOf` is the commit's only parent, `null` for none or two; a reader without it places a release by its own commit alone. `promotions` is where `latest` moved: a reader without it leaves the two channel readings `unknown`. `distTags` is the npm package's dist-tags, which say whether it HAS a `next` channel (#4040): a reader without it leaves that question unasked, and the repository is read as one that has the channel
  */
-export type Readers = { releases: (r: Repository, window: ReleaseWindow) => Release[] | null, mergedPrs: (r: Repository, window: { since: string | null }) => MergedPr[] | null, regressions: (r: Repository, window: { since: string }) => Regression[] | null, range: (r: Repository, commits: { base: string, head: string }) => Range | null, parentOf?: (r: Repository, commit: string) => string | null, promotions?: (r: Repository, window: { since: string }) => PromotionRecords | null, distTags?: (r: Repository) => Record<string, string> | null };
+export type Readers = { releases: (repository: Repository, window: ReleaseWindow) => Release[] | null, mergedPrs: (repository: Repository, window: { since: string | null }) => MergedPr[] | null, regressions: (repository: Repository, window: { since: string }) => Regression[] | null, range: (repository: Repository, commits: { base: string, head: string }) => Range | null, parentOf?: (repository: Repository, commit: string) => string | null, promotions?: (repository: Repository, window: { since: string }) => PromotionRecords | null, distTags?: (repository: Repository) => Record<string, string> | null };
 /**
  * What a releases read is given: `since`, and `tagCommit`, the commit a tag names read from the declared clone with NO call of its own. It answers `null` for a tag the clone does not
  * hold (or where no clone is declared), and only for THAT tag does a reader fall back to asking GitHub, so a repository with 400 tags in the window is not 400 `commits/<tag>` calls.
@@ -181,18 +181,18 @@ export type RepositoryReading = DoraReport["repositories"][number];
 
 // THE ONE TABLE: what each metric is, which way is better, and how it prints.
 
-/** @param {any} b @returns {string} */
-function frequencyText(b: any): string {
-  const days = Object.entries(b.perDay).filter(([, n]) => (n as number) > 0).map(([date, n]) => `${date.slice(5)} x${n}`);
-  const missed = b.missedDays === null ? "; days a releasable change merged with no release: unknown (merged pull requests unreadable)"
-    : b.missedDays.length === 0 ? "" : `; MISSED (a releasable change merged, nothing shipped): ${b.missedDays.map((d: string) => d.slice(5)).join(", ")}`;
-  return `${b.value} release${b.value === 1 ? "" : "s"} in ${LOOKBACK_DAYS} days${days.length === 0 ? "" : ` (${days.join(", ")})`}${missed}`;
+/** @param {any} frequency @returns {string} */
+function frequencyText(frequency: any): string {
+  const days = Object.entries(frequency.perDay).filter(([, n]) => (n as number) > 0).map(([date, n]) => `${date.slice(5)} x${n}`);
+  const missed = frequency.missedDays === null ? "; days a releasable change merged with no release: unknown (merged pull requests unreadable)"
+    : frequency.missedDays.length === 0 ? "" : `; MISSED (a releasable change merged, nothing shipped): ${frequency.missedDays.map((d: string) => d.slice(5)).join(", ")}`;
+  return `${frequency.value} release${frequency.value === 1 ? "" : "s"} in ${LOOKBACK_DAYS} days${days.length === 0 ? "" : ` (${days.join(", ")})`}${missed}`;
 }
 
-/** @param {any} b @returns {string} */
-function leadText(b: any): string {
-  const unreleased = b.unreleased === 0 ? "" : `, ${b.unreleased} UNRELEASED (oldest ${duration(b.oldestUnreleasedMinutes)})`;
-  return `median ${duration(b.medianMinutes)}, max ${duration(b.maxMinutes)} over ${b.changes} change${b.changes === 1 ? "" : "s"}${unreleased}`;
+/** @param {any} lead @returns {string} */
+function leadText(lead: any): string {
+  const unreleased = lead.unreleased === 0 ? "" : `, ${lead.unreleased} UNRELEASED (oldest ${duration(lead.oldestUnreleasedMinutes)})`;
+  return `median ${duration(lead.medianMinutes)}, max ${duration(lead.maxMinutes)} over ${lead.changes} change${lead.changes === 1 ? "" : "s"}${unreleased}`;
 }
 
 /** @param {number} minutes @returns {string} `1d02h`, `3h10m`, `45m` */
@@ -203,30 +203,30 @@ function duration(minutes: number): string {
   return `${Math.floor(whole / MINUTES_PER_DAY)}d${String(Math.floor((whole % MINUTES_PER_DAY) / MINUTES_PER_HOUR)).padStart(2, "0")}h`;
 }
 
-/** @param {any} b @returns {string} */
-function promotionText(b: any): string {
-  const unpromoted = b.unpromoted === 0 ? "" : `, ${b.unpromoted} UNPROMOTED (counted at current age; oldest ${duration(b.oldestUnpromotedMinutes)})`;
-  const superseded = b.superseded === 0 ? "" : `, ${b.superseded} superseded (overtaken by \`latest\`: not a wait, out of the median and max)`;
-  return `median ${duration(b.medianMinutes)}, max ${duration(b.maxMinutes)} over ${b.versions} version${b.versions === 1 ? "" : "s"}${unpromoted}${superseded}`;
+/** @param {any} promotion @returns {string} */
+function promotionText(promotion: any): string {
+  const unpromoted = promotion.unpromoted === 0 ? "" : `, ${promotion.unpromoted} UNPROMOTED (counted at current age; oldest ${duration(promotion.oldestUnpromotedMinutes)})`;
+  const superseded = promotion.superseded === 0 ? "" : `, ${promotion.superseded} superseded (overtaken by \`latest\`: not a wait, out of the median and max)`;
+  return `median ${duration(promotion.medianMinutes)}, max ${duration(promotion.maxMinutes)} over ${promotion.versions} version${promotion.versions === 1 ? "" : "s"}${unpromoted}${superseded}`;
 }
 
-/** @param {any} b @returns {string} */
-function qualifiedText(b: any): string {
-  const caveat = b.fewVersions ? `; ONLY ${b.published} version${b.published === 1 ? "" : "s"}, fewer than ${MIN_RELEASES_FOR_A_RATE}: a count of events, not a trend` : "";
-  return `${b.value}% (${b.qualified} of ${b.published} versions have been \`latest\`)${caveat}`;
+/** @param {any} qualified @returns {string} */
+function qualifiedText(qualified: any): string {
+  const caveat = qualified.fewVersions ? `; ONLY ${qualified.published} version${qualified.published === 1 ? "" : "s"}, fewer than ${MIN_RELEASES_FOR_A_RATE}: a count of events, not a trend` : "";
+  return `${qualified.value}% (${qualified.qualified} of ${qualified.published} versions have been \`latest\`)${caveat}`;
 }
 
-/** @param {any} b @returns {string} */
-function failureText(b: any): string {
-  const caveat = b.fewReleases ? `; ONLY ${b.releases} release${b.releases === 1 ? "" : "s"}, fewer than ${MIN_RELEASES_FOR_A_RATE}: a count of events, not a trend` : "";
-  return `${b.value}% (${b.failed} of ${b.releases} releases)${caveat}`;
+/** @param {any} failure @returns {string} */
+function failureText(failure: any): string {
+  const caveat = failure.fewReleases ? `; ONLY ${failure.releases} release${failure.releases === 1 ? "" : "s"}, fewer than ${MIN_RELEASES_FOR_A_RATE}: a count of events, not a trend` : "";
+  return `${failure.value}% (${failure.failed} of ${failure.releases} releases)${caveat}`;
 }
 
-/** @param {any} b @returns {string} */
-function restoreText(b: any): string {
-  const open = b.unrestored === 0 ? "" : `, ${b.unrestored} UNRESTORED (counted at current age)`;
-  const loose = b.unattributed === 0 ? "" : `; ${b.unattributed} closed with no pull request behind it, not measured`;
-  return `median ${duration(b.value)}, max ${duration(b.maxMinutes)} over ${b.rows} row${b.rows === 1 ? "" : "s"}${open}${loose}`;
+/** @param {any} restore @returns {string} */
+function restoreText(restore: any): string {
+  const open = restore.unrestored === 0 ? "" : `, ${restore.unrestored} UNRESTORED (counted at current age)`;
+  const loose = restore.unattributed === 0 ? "" : `; ${restore.unattributed} closed with no pull request behind it, not measured`;
+  return `median ${duration(restore.value)}, max ${duration(restore.maxMinutes)} over ${restore.rows} row${restore.rows === 1 ? "" : "s"}${open}${loose}`;
 }
 
 /** @param {number | null | undefined} n @returns {number | null} whole units, `null` staying `null` */
@@ -470,9 +470,9 @@ function tagReleases(repository: Repository, { since, tagCommit }: ReleaseWindow
  * @param {{ rows: any[], repository: Repository, since: string, commits: { commitOf: (repo: string, ref: string) => string | null, tagCommit?: (tag: string) => string | null } }} input @returns {Release[]}
  */
 export function tagReleasesFrom({ rows, repository, since, commits }: { rows: any[]; repository: Repository; since: string; commits: { commitOf: (repo: string, ref: string) => string | null; tagCommit?: (tag: string) => string | null; }; }): Release[] {
-  return rows.filter((r: any) => !r.draft && typeof r.tag_name === "string" && r.tag_name.startsWith("v")).map((r: any) => ({
-    id: r.tag_name, publishedAt: r.published_at, deprecated: false,
-    commit: resolveCommit({ publishedAt: r.published_at, since, known: undefined, lookups: [() => commits.tagCommit?.(r.tag_name) ?? null, () => commits.commitOf(repository.repo, r.tag_name)] }),
+  return rows.filter((r: any) => !r.draft && typeof r.tag_name === "string" && r.tag_name.startsWith("v")).map((release: any) => ({
+    id: release.tag_name, publishedAt: release.published_at, deprecated: false,
+    commit: resolveCommit({ publishedAt: release.published_at, since, known: undefined, lookups: [() => commits.tagCommit?.(release.tag_name) ?? null, () => commits.commitOf(repository.repo, release.tag_name)] }),
   }));
 }
 
@@ -759,14 +759,14 @@ export function promotionTimeFrom(body: string): string | null {
 /**
  * Which of two versions is the older, in version order (`1.9.0` before `1.10.0`, which the text of the two does not say). `null` when either is not a plain
  * `MAJOR.MINOR.PATCH`: a reader that cannot order two ids says so, and never guesses at a pre-release.
- * @param {string} a @param {string} b @returns {number | null}
+ * @param {string} first @param {string} second @returns {number | null}
  */
-function versionOrder(a: string, b: string): number | null {
-  const x = VERSION.exec(a);
-  const y = VERSION.exec(b);
-  if (x === null || y === null) return null;
+function versionOrder(first: string, second: string): number | null {
+  const firstMatch = VERSION.exec(first);
+  const secondMatch = VERSION.exec(second);
+  if (firstMatch === null || secondMatch === null) return null;
   for (let part = 1; part <= 3; part += 1) {
-    const difference = Number(x[part]) - Number(y[part]);
+    const difference = Number(firstMatch[part]) - Number(secondMatch[part]);
     if (difference !== 0) return Math.sign(difference);
   }
   return 0;

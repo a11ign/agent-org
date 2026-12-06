@@ -36,10 +36,10 @@ test("the project's tracker is the repository these cases are written against", 
 
 // ---- done-when 1: the template and `pr:open` write the full form
 
-test("done-when 1: the pull request template asks for the full form, and a filled one reads as a row of the tracker", (t) => {
+test("done-when 1: the pull request template asks for the full form, and a filled one reads as a row of the tracker", (context) => {
   const path = resolve(SRC, "../.github/PULL_REQUEST_TEMPLATE.md");
   // The project's CI copies only `src` beside its own tree, where there is no template to read: said, never passed silently.
-  if (!existsSync(path)) return t.skip("the template is not beside the tool in this tree");
+  if (!existsSync(path)) return context.skip("the template is not beside the tool in this tree");
   const template = readFileSync(path, "utf8");
   assert.match(template, /^Closes a11ign\/a11ign#$/m);
   assert.doesNotMatch(template, /^Row:/m, "the old line named no closing keyword, so nothing was ever closed by it");

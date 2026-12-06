@@ -442,7 +442,7 @@ export type ClosedClaims = { orders: StallOrder[]; stands: Record<string, string
  * @returns {{ order: StallOrder | null, ownClose: { key: string, stand: string } | null }}
  */
 function closedClaimOrder(row: ClosedClaimedRow, { agents, repo, isInstance, log, trackerRepo, said }: { agents: { label: string; status: string; }[] | null; repo: string; isInstance: (session: string) => boolean; log: (line: string) => void; trackerRepo?: string; said?: Record<string, string>; }): { order: StallOrder | null; ownClose: { key: string; stand: string } | null } {
-  const names = (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l.name ?? "")));
+  const names = (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label.name ?? "")));
   const sessions = names.filter((n) => n.startsWith(SESSION_PREFIX));
   if (sessions.length !== 1) {
     log(`claim-stall: closed #${row.number} carries ${sessions.length} session labels -- its claim was not released.\n`);
@@ -481,8 +481,8 @@ function closedClaimOrder(row: ClosedClaimedRow, { agents, repo, isInstance, log
 export function readHerdrRestart(run: (args: string[]) => string): number | null {
   try {
     const out = run(["--user", "show", "herdr.service", "-p", "ActiveEnterTimestamp", "--timestamp=utc"]);
-    const m = /^ActiveEnterTimestamp=\w{3} (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) UTC$/m.exec(out);
-    return m === null ? null : Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]);
+    const activeEnterMatch = /^ActiveEnterTimestamp=\w{3} (\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) UTC$/m.exec(out);
+    return activeEnterMatch === null ? null : Date.UTC(+activeEnterMatch[1], +activeEnterMatch[2] - 1, +activeEnterMatch[3], +activeEnterMatch[4], +activeEnterMatch[5], +activeEnterMatch[6]);
   } catch {
     return null;
   }
@@ -500,10 +500,10 @@ const INPUT_BOX_RULE = /^─{8,}$/;
  * @param {string | null | undefined} text @returns {boolean}
  */
 export function paneInterrupted(text: string | null | undefined): boolean {
-  const lines = String(text ?? "").split("\n").map((l) => l.trimEnd());
-  const rules = lines.flatMap((l, i) => (INPUT_BOX_RULE.test(l.trim()) ? [i] : []));
+  const lines = String(text ?? "").split("\n").map((line) => line.trimEnd());
+  const rules = lines.flatMap((line, i) => (INPUT_BOX_RULE.test(line.trim()) ? [i] : []));
   const content = rules.length >= 2 ? lines.slice(0, rules[rules.length - 2]) : lines;
-  const last = [...content].reverse().find((l) => l.trim() !== "");
+  const last = [...content].reverse().find((line) => line.trim() !== "");
   return last !== undefined && last.includes(INTERRUPTED_TEXT);
 }
 
@@ -518,8 +518,8 @@ export function paneInterrupted(text: string | null | undefined): boolean {
  * @param {string | null | undefined} text @returns {boolean}
  */
 export function paneThrashed(text: string | null | undefined): boolean {
-  const lines = String(text ?? "").split("\n").map((l) => l.trimEnd());
-  const rules = lines.flatMap((l, i) => (INPUT_BOX_RULE.test(l.trim()) ? [i] : []));
+  const lines = String(text ?? "").split("\n").map((line) => line.trimEnd());
+  const rules = lines.flatMap((line, i) => (INPUT_BOX_RULE.test(line.trim()) ? [i] : []));
   const content = rules.length >= 2 ? lines.slice(0, rules[rules.length - 2]) : lines;
   let end = content.length;
   while (end > 0 && content[end - 1].trim() === "") end--;

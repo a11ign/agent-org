@@ -50,7 +50,9 @@ const verdictComment = (number: number, verdict: string) => ({
   body: [`**Review of #${number} at \`${HEAD.slice(0, 8)}\``, `${verdict}: the acceptance is not met.`].join("\n"),
 });
 
-const decided = (prs: Pr[], prOwnerRouting: boolean) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting }) as Order[];
+const decisionInputs = (prs: Pr[]) => ({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES });
+const decidedWithOwnerRouting = (prs: Pr[]) => decide({ ...decisionInputs(prs), prOwnerRouting: true }) as Order[];
+const decidedWithoutOwnerRouting = (prs: Pr[]) => decide({ ...decisionInputs(prs), prOwnerRouting: false }) as Order[];
 const onlySubject = (orders: Order[], number: number) => orders.filter((o) => o.subject === `pr-agent-org#${number}`);
 const workerOrders = (orders: Order[], number: number, cause: string) => onlySubject(orders, number).filter((o) => o.session === "engineers" && o.cause === cause);
 const ceoOrders = (orders: Order[], number: number) => onlySubject(orders, number).filter((o) => o.session === "ceo");
@@ -61,30 +63,30 @@ const BOT_FOLLOW_UPS = [
   { name: "NOT-CONVINCED", number: 1022, over: { comments: [verdictComment(1022, "Not convinced")] }, cause: "verdict-not-convinced", worker: "the bot's not-convinced verdict is a worker's rework", ceoSilent: "ceo is not woken for the bot's not-convinced verdict", control: "POSITIVE CONTROL: flag off orders the verdict to ceo" },
 ];
 
-testEach("DEPENDABOT: flag on, the follow-up goes to a worker and ceo is not woken; flag off, ceo is ordered (positive control)", BOT_FOLLOW_UPS, (c) => {
-  const prs = [prOf(c.number, c.over)];
-  const on = decided(prs, true);
-  assert.equal(workerOrders(on, c.number, c.cause).length, 1, c.worker);
-  assert.deepEqual(ceoOrders(on, c.number), [], c.ceoSilent);
-  assert.equal(ceoOrders(decided(prs, false), c.number).filter((o) => o.cause === c.cause).length, 1, c.control);
+testEach("DEPENDABOT: flag on, the follow-up goes to a worker and ceo is not woken; flag off, ceo is ordered (positive control)", BOT_FOLLOW_UPS, (followUp) => {
+  const prs = [prOf(followUp.number, followUp.over)];
+  const on = decidedWithOwnerRouting(prs);
+  assert.equal(workerOrders(on, followUp.number, followUp.cause).length, 1, followUp.worker);
+  assert.deepEqual(ceoOrders(on, followUp.number), [], followUp.ceoSilent);
+  assert.equal(ceoOrders(decidedWithoutOwnerRouting(prs), followUp.number).filter((o) => o.cause === followUp.cause).length, 1, followUp.control);
 });
 
 test("DEPENDABOT, OTHER FOLLOW-UPS: flag on, the bot's pull request is still withheld from ceo for every cause but the three above", () => {
   const prs = [prOf(1023, { isDraft: true, statusCheckRollup: RED })];
-  const on = decided(prs, true);
+  const on = decidedWithOwnerRouting(prs);
   assert.deepEqual(ceoOrders(on, 1023), [], "ceo is not woken for a bot's pull request on any follow-up");
   assert.deepEqual(onlySubject(on, 1023).filter((o) => o.session === "engineers" && o.cause !== "pr-checks-failing"), []);
 });
 
 test("STRANGER, RED: flag on, a red pull request from an outside fork gets no follow-up at all, to a worker or to ceo", () => {
   const prs = [prOf(1024, { ...STRANGER, statusCheckRollup: RED })];
-  assert.deepEqual(onlySubject(decided(prs, true), 1024).filter((o) => o.cause !== "draft-awaiting-verdict"), []);
-  assert.ok(onlySubject(decided(prs, false), 1024).some((o) => o.cause === "pr-checks-failing"), "POSITIVE CONTROL: flag off orders the stranger's red build");
+  assert.deepEqual(onlySubject(decidedWithOwnerRouting(prs), 1024).filter((o) => o.cause !== "draft-awaiting-verdict"), []);
+  assert.ok(onlySubject(decidedWithoutOwnerRouting(prs), 1024).some((o) => o.cause === "pr-checks-failing"), "POSITIVE CONTROL: flag off orders the stranger's red build");
 });
 
 test("DEPENDABOT, FLAG OFF: every order is what it was before this row, and no order is addressed to a worker", () => {
   const prs = [prOf(1025, { statusCheckRollup: RED }), prOf(1026, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" })];
-  const off = decided(prs, false);
+  const off = decidedWithoutOwnerRouting(prs);
   assert.deepEqual(off.filter((o) => o.session === "engineers"), [], "flag off never addresses the engineers pool for a bot's pull request");
   assert.ok(workerOrders(off, 1025, "pr-checks-failing").length === 0 && ceoOrders(off, 1025).length > 0, "flag off, the red build is ceo's");
 });
