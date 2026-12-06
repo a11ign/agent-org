@@ -69,6 +69,7 @@ test("the `tickets` block and `stateDir` override the defaults", () => {
     overlapReserveMinutes: 30,
     stallTimeoutHours: { run: 3, pull: 3 },
     filing: { afterHours: 6, dailyCap: 10 },
+    operator: { enabled: true, runsPerDay: 24, actionsPerRun: 8, model: "haiku", maxBudgetUsd: 0.5 },
     suggestMinSample: 20,
     evalTokenCap: 300_000_000,
     ciBudgetMinutes: 300,
@@ -389,6 +390,30 @@ test("A11-554: tickets.filing refuses 0 hours, a cap that is no whole number of 
   for (const bad of [0, -1, "6", null, Number.NaN, Number.POSITIVE_INFINITY, true]) assert.equal(refusedAt({ afterHours: bad }), "tickets.filing.afterHours", `afterHours: ${String(bad)}`);
   for (const bad of [-1, 1.5, "10", null, Number.NaN, true]) assert.equal(refusedAt({ dailyCap: bad }), "tickets.filing.dailyCap", `dailyCap: ${String(bad)}`);
   for (const shape of [6, "6", null, [], { hours: 6 }, { afterHours: 6, other: 1 }]) assert.equal(refusedAt(shape), "tickets.filing", JSON.stringify(shape));
+});
+
+test("A11-555: tickets.operator defaults to on, 24 runs a day, 8 actions a run, haiku and 50 cents, and each is set on its own", () => {
+  assert.deepEqual(parseTicketSettings({ clones }, "/home/me").operator, { enabled: true, runsPerDay: 24, actionsPerRun: 8, model: "haiku", maxBudgetUsd: 0.5 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { operator: { enabled: false } } }, "/home/me").operator, { enabled: false, runsPerDay: 24, actionsPerRun: 8, model: "haiku", maxBudgetUsd: 0.5 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { operator: { runsPerDay: 0, actionsPerRun: 3, model: "sonnet", maxBudgetUsd: 1.25 } } }, "/home/me").operator,
+    { enabled: true, runsPerDay: 0, actionsPerRun: 3, model: "sonnet", maxBudgetUsd: 1.25 }, "0 runs a day is the cap that runs none");
+});
+
+test("A11-555: tickets.operator refuses a value of the wrong kind, and a shape that is no operator object, each by its name", () => {
+  const refusedAt = (operator: unknown): string | null => {
+    try {
+      parseTicketSettings({ clones, tickets: { operator } }, "/home/me");
+      return null;
+    } catch (err) {
+      return err instanceof TicketSettingsRefusal ? err.field : String(err);
+    }
+  };
+  for (const bad of ["yes", 1, null]) assert.equal(refusedAt({ enabled: bad }), "tickets.operator.enabled", `enabled: ${JSON.stringify(bad)}`);
+  for (const bad of [-1, 1.5, "24", null, Number.NaN]) assert.equal(refusedAt({ runsPerDay: bad }), "tickets.operator.runsPerDay", `runsPerDay: ${String(bad)}`);
+  for (const bad of [0, -1, 2.5, "8", null]) assert.equal(refusedAt({ actionsPerRun: bad }), "tickets.operator.actionsPerRun", `actionsPerRun: ${String(bad)}`);
+  for (const bad of ["", "two words", "--help", 5, null]) assert.equal(refusedAt({ model: bad }), "tickets.operator.model", `model: ${JSON.stringify(bad)}`);
+  for (const bad of [0, -0.5, "0.5", null, Number.NaN]) assert.equal(refusedAt({ maxBudgetUsd: bad }), "tickets.operator.maxBudgetUsd", `maxBudgetUsd: ${String(bad)}`);
+  for (const shape of [true, "on", null, [], { budget: 1 }, { enabled: true, other: 1 }, { constructor: 1 }, { toString: 1 }]) assert.equal(refusedAt(shape), "tickets.operator", JSON.stringify(shape));
 });
 
 // A11-90: the longest the hourly auto-update waits for a live run, in whole hours.

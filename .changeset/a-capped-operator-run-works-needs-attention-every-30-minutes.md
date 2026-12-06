@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+A capped operator run works `needs_attention` every 30 minutes (A11-555). When the list holds an item the board lets it work, the board starts one headless Haiku session with no tool, which only answers JSON, and carries out the actions it names itself: `respond`, `retry`, `queue` on the saved choice, `rerun_checks`, `ask_rebase`, `link` and `comment`. Hard caps: `tickets.operator.runsPerDay` (24) and `tickets.operator.actionsPerRun` (8). A session ask, a trust defect, a run that needs you, a tracker near its limit and a held filing are routed to the chairman and never offered; an item it acted on twice in 24 hours and that is still listed is routed too. An empty list starts no session. Every line is logged as `operator: …` (`board_log(kind: "operator")`), and each run's cost is in `operator-runs.json`. New board routes and MCP tools: `POST /api/pulls/rerun` and `rerun_checks` (the failed required checks, never beside a run still going at the head), `POST /api/pulls/rebase` and `ask_rebase` (`@dependabot rebase` on a dependency bot's own pull request). `tickets.operator.enabled: false` stops it.

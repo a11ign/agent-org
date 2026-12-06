@@ -8,7 +8,7 @@
 // (`pull-close-decision.ts`); the pull request read, and open; what only its branch holds read (`readOpenWork`); that carry-over written into the ticket's Decisions (`recordDecision`, under its lock); and only then the close, with a comment
 // that names where the work went. The branch is never deleted: `closePull` changes the pull request's state and posts the comment, nothing else.
 //
-// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS, AND `arm`'s (`pull-arm-route.ts`), TO EVERY RUN (`BOARD_PULL_ROUTE_REFUSAL`): runs never close or arm a pull request this way.
+// BOTH LIVE UNDER `/api/pulls/`, AND THE TICKET HOOK REFUSES THESE TWO PATHS, AND `arm`'s (`pull-arm-route.ts`), `rerun`'s and `rebase`'s (`pull-rerun-route.ts`), TO EVERY RUN (`BOARD_PULL_ROUTE_REFUSAL`): runs never close, arm, rerun or rebase a pull request this way.
 import type { ClosedWork, CodeHost } from "../plugins/contracts/code-host.ts";
 import { firstLine, recordDecision } from "./decision-route.ts";
 import { ANSWER_CHARS } from "./pool-answer.ts";

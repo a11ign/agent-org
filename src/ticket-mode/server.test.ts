@@ -1809,6 +1809,13 @@ test("A11-432: the daily retro is scheduled on the feedback cadence beside the o
   assert.deepEqual(said, ["ticket:serve: the daily retro could not write the lessons: the outcome log is not JSON\n"]);
 });
 
+test("A11-555: the operator run is scheduled on the feedback cadence after the retro, and a failure of it is said when it settles, without stopping the rest", async () => {
+  const scheduled = scheduledWith({ idleBlockers: () => {}, retro: () => {}, operator: () => Promise.reject(new Error("operator-runs.json is not the operator's ledger")) });
+  assert.deepEqual(scheduled.map(({ ms }) => ms), Array(8).fill(FEEDBACK_MS), "a sweep of its own on the feedback cadence");
+  const said = await saidWhileRunning(scheduled[7]!.run);
+  assert.deepEqual(said, ["ticket:serve: the operator run could not read the board or its ledger: operator-runs.json is not the operator's ledger\n"]);
+});
+
 test("A11-432: the board's retro sweep does nothing while tickets.lessons is off: no model is asked and no lessons are written", async () => {
   const b = board(4747, { lessons: false });
   await retroOf(b, { settings: b.settings, now: () => 7 } as BoardDeps)();

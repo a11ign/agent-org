@@ -58,12 +58,12 @@ test("A11-478 done-when, before merge: board_log {kind: \"fill\", since: \"1h\"}
   }
 });
 
-test("board_log reads the last hour of every kind when given no arguments, and refuses a kind that is not one of the five", async () => {
+test("board_log reads the last hour of every kind when given no arguments, and refuses a kind that is not one of the six", async () => {
   const { text, calls } = await call({}, { lines: [line(NOW - 60_000, "github: sweep made 4 calls")], unknownTimes: 0, source: "journalctl …", cut: null });
   assert.deepEqual(calls, [{ method: "GET", path: `/api/board-log?since=${NOW - HOUR}` }]);
   assert.equal(text, "1 line since 2026-12-04T20:01Z (journalctl …), newest last:\n21:00Z [instance] github: sweep made 4 calls");
   const refused = await call({ kind: "warn" }, [200, {}]);
-  assert.deepEqual([refused.text, refused.isError, refused.calls], ["kind must be one of fill, watchdog, reviewer, start, error", true, []]);
+  assert.deepEqual([refused.text, refused.isError, refused.calls], ["kind must be one of fill, watchdog, reviewer, start, error, operator", true, []]);
 });
 
 test("the concise answer keeps within 2 KB by dropping the oldest lines, cuts each line to 200 characters, and says how many it dropped", async () => {
