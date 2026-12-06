@@ -62,18 +62,18 @@ function assertRefused(name: string, out: ReturnType<typeof drive>, why: RegExp)
 }
 
 /** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
-function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
-  const fake = world(w);
+function drive(scenario: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
+  const fake = world(scenario);
   const lines: string[] = [];
   const result = outsideArmPass({ repo: fake.repo, switchesPath: "", on: true, run: fake.run, log: (line) => lines.push(line), lanes });
   return { result, lines, writes: fake.writes, calls: fake.calls };
 }
 
 /** The `gh` the pass and `arm-pr` talk to. Writes are recorded as their argument lines; unknown reads answer "", as the doors' fixtures do. */
-function world(w: World = {}) {
-  const repo = w.repo ?? REPO;
-  const view: View = { ...CLEAN, ...w.view };
-  const list: OutsideArmPr = { ...LIST, ...w.list };
+function world(scenario: World = {}) {
+  const repo = scenario.repo ?? REPO;
+  const view: View = { ...CLEAN, ...scenario.view };
+  const list: OutsideArmPr = { ...LIST, ...scenario.list };
   const state = { armed: false };
   const writes: string[] = [];
   const calls: string[][] = [];
@@ -95,12 +95,12 @@ function world(w: World = {}) {
       return "";
     }
     if (args[0] === "pr" && (args[1] === "ready" || args[1] === "comment")) { writes.push(line); return ""; }
-    if (args[0] === "api" && args[2]?.endsWith("/files")) return (w.files ?? []).join("\n");
+    if (args[0] === "api" && args[2]?.endsWith("/files")) return (scenario.files ?? []).join("\n");
     if (args[0] === "api" && args[1] === `repos/${repo}/pulls/7`) {
       return JSON.stringify({ state: view.state.toLowerCase(), user: { login: view.author }, labels: view.labels.map((name) => ({ name })), body: view.body,
         head: { sha: "abc123", ref: "agent/lane-7", repo: { full_name: REPO } }, base: { repo: { full_name: REPO } } });
     }
-    if (args[0] === "api" && args[1] === `repos/${repo}/git/ref/heads/agent/lane-7`) return JSON.stringify({ object: { sha: w.tip ?? "abc123" } });
+    if (args[0] === "api" && args[1] === `repos/${repo}/git/ref/heads/agent/lane-7`) return JSON.stringify({ object: { sha: scenario.tip ?? "abc123" } });
     if (args[0] === "api" && args[1] === `repos/${repo}/issues/1`) return JSON.stringify({ body: "a row naming no test" });
     // the disarm read-back of a red leg (`readDisarmSeat`): the node id, whether it merged, whether auto-merge is on, and the queue entry.
     if (args.some((x) => x.includes("pullRequest(number:$n){id merged"))) {
@@ -110,23 +110,23 @@ function world(w: World = {}) {
       return JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: [
         { number: 1, title: "a row", repository: { nameWithOwner: REPO }, labels: { nodes: [] } }] } } } } });
     }
-    if (args.some((x) => x.includes("timelineItems"))) return JSON.stringify(w.timeline ?? EMPTY_QUEUE);
-    if (args[0] === "issue" && args[1] === "view") return JSON.stringify({ labels: [], blockedBy: { nodes: w.blockedBy ?? [], totalCount: (w.blockedBy ?? []).length } });
-    if (w.legRed && line.includes("check-runs?per_page=100")) {
+    if (args.some((x) => x.includes("timelineItems"))) return JSON.stringify(scenario.timeline ?? EMPTY_QUEUE);
+    if (args[0] === "issue" && args[1] === "view") return JSON.stringify({ labels: [], blockedBy: { nodes: scenario.blockedBy ?? [], totalCount: (scenario.blockedBy ?? []).length } });
+    if (scenario.legRed && line.includes("check-runs?per_page=100")) {
       return JSON.stringify({ total_count: 2, check_runs: [
         { name: "gate", conclusion: "success", details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/1` },
         { name: LEG, conclusion: "failure", details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/114504845032` }] });
     }
-    if (w.legRed && line.includes("headRefOid")) return "e929f712\n";
-    if (w.legRed && line.includes("actions/workflows/ci.yml/runs")) {
+    if (scenario.legRed && line.includes("headRefOid")) return "e929f712\n";
+    if (scenario.legRed && line.includes("actions/workflows/ci.yml/runs")) {
       const common = { head_sha: "77283f6e", status: "completed", html_url: `https://github.com/${LAB}/actions/runs/${TRUNK_RUN}` };
       return JSON.stringify({ workflow_runs: line.includes("event=push")
         ? [{ ...common, id: TRUNK_RUN, conclusion: "success", created_at: "2026-10-11T15:35:54Z", event: "push" }]
         : [{ ...common, id: 38133429541, conclusion: "success", created_at: "2026-10-11T10:51:00Z", event: "schedule" }] });
     }
-    if (w.legRed && line.includes(`actions/runs/${TRUNK_RUN}/jobs`)) return JSON.stringify({ jobs: [{ name: "gate", conclusion: "success" }, { name: LEG, conclusion: "success" }] });
-    if (w.legRed && line.startsWith(`run view ${PR_RUN} `)) return RED_FILES.map(failLine).join("\n");
-    if (w.legRed && line.startsWith(`run view ${TRUNK_RUN} `)) return "";
+    if (scenario.legRed && line.includes(`actions/runs/${TRUNK_RUN}/jobs`)) return JSON.stringify({ jobs: [{ name: "gate", conclusion: "success" }, { name: LEG, conclusion: "success" }] });
+    if (scenario.legRed && line.startsWith(`run view ${PR_RUN} `)) return RED_FILES.map(failLine).join("\n");
+    if (scenario.legRed && line.startsWith(`run view ${TRUNK_RUN} `)) return "";
     return "";
   };
   return { run, writes, calls, repo };

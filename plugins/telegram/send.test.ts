@@ -354,9 +354,9 @@ test("clearKeyboard asks Telegram to edit the message's markup to none, on the p
 
 test("clearKeyboard: a message with no keyboard left is fine; any other refusal is thrown, and a ref that is not an id is refused before a request", async () => {
   const notModified = { status: 400, body: { ok: false, error_code: 400, description: "Bad Request: message is not modified: specified new message content and reply markup are exactly the same" } };
-  const h = harness({ script: [notModified] });
-  await h.provider.clearKeyboard("501");
-  assert.equal(h.requests.length, 1);
+  const unchanged = harness({ script: [notModified] });
+  await unchanged.provider.clearKeyboard("501");
+  assert.equal(unchanged.requests.length, 1);
 
   const gone = harness({ script: [{ status: 400, body: { ok: false, error_code: 400, description: "Bad Request: message to edit not found" } }] });
   const error = await rejection(() => gone.provider.clearKeyboard("501"));
@@ -387,10 +387,10 @@ test("edit calls editMessageText with the chat, the message id and the text, pla
 });
 
 test("edit: 'message is not modified' is a success that reports unchanged, and is not logged as a refusal", async () => {
-  const h = harness({ script: [{ status: 400, body: NOT_MODIFIED_BODY }] });
-  assert.deepEqual(await h.provider.edit({ messageRef: "501", text: "the same" }), { messageRef: "501", unchanged: true });
-  assert.equal(h.requests.length, 1, "and it is not retried");
-  assert.deepEqual(h.logged, []);
+  const unchanged = harness({ script: [{ status: 400, body: NOT_MODIFIED_BODY }] });
+  assert.deepEqual(await unchanged.provider.edit({ messageRef: "501", text: "the same" }), { messageRef: "501", unchanged: true });
+  assert.equal(unchanged.requests.length, 1, "and it is not retried");
+  assert.deepEqual(unchanged.logged, []);
   // The control: any OTHER 400 is still a failure, named by its method, and is logged as one.
   const gone = harness({ script: [{ status: 400, body: { ok: false, error_code: 400, description: "Bad Request: message to edit not found" } }] });
   const error = await rejection(() => gone.provider.edit({ messageRef: "501", text: "x" }));

@@ -82,8 +82,8 @@ export function hitProblems(page: Page, scope = "body"): Promise<string[]> {
     for (const control of controls) {
       control.scrollIntoView({ block: "center", inline: "center" });
       const box = control.getBoundingClientRect();
-      const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
-      const [above, below] = [document.elementFromPoint(x, y - reach), document.elementFromPoint(x, y + reach)];
+      const [centerX, centerY] = [box.left + box.width / 2, box.top + box.height / 2];
+      const [above, below] = [document.elementFromPoint(centerX, centerY - reach), document.elementFromPoint(centerX, centerY + reach)];
       if (!reaches(control, above) || !reaches(control, below)) problems.push(`${nameOf(control)} (${Math.round(box.height)}px): above ${above === null ? "nothing" : nameOf(above)}, below ${below === null ? "nothing" : nameOf(below)}`);
     }
     window.scrollTo(0, 0);

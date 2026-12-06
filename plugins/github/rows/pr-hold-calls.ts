@@ -9,7 +9,7 @@ export function heldPullLabelsOf({ repo, number, run }: { repo: string; number: 
   try {
     const pr = JSON.parse(run(["pr", "view", String(number), "--repo", repo, "--json", "labels"]));
     if (!Array.isArray(pr.labels)) return null;
-    const names = pr.labels.map((l: { name?: unknown }) => l?.name);
+    const names = pr.labels.map((label: { name?: unknown }) => label?.name);
     return names.every((n: unknown) => typeof n === "string") ? (names as string[]) : null;
   } catch {
     return null;
@@ -64,7 +64,7 @@ export function holdTargetRowOf({ repo, number, run }: { repo: string; number: n
     if (!["open", "closed"].includes(state) || !Array.isArray(row.labels) || !Array.isArray(row.closedByPullRequestsReferences)) return null;
     const openPullRequests = row.closedByPullRequestsReferences.map((ref: { number: number; repository?: { name?: string; owner?: { login?: string } } }) =>
       ({ number: ref.number, repo: `${ref.repository?.owner?.login}/${ref.repository?.name}` }));
-    return { state: state as HoldTargetRead["state"], labels: row.labels.map((l: { name: string }) => l.name), openPullRequests, row };
+    return { state: state as HoldTargetRead["state"], labels: row.labels.map((label: { name: string }) => label.name), openPullRequests, row };
   } catch {
     return null;
   }

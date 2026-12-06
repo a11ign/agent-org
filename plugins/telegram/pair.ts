@@ -107,9 +107,9 @@ function messageParts(update: any): { userId: number; chatId: number; chatType: 
 
 /** Equal, without the time telling how many leading characters matched. */
 function sameCode(left: string, right: string): boolean {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
+  const leftBytes = Buffer.from(left);
+  const rightBytes = Buffer.from(right);
+  return leftBytes.length === rightBytes.length && timingSafeEqual(leftBytes, rightBytes);
 }
 
 /**

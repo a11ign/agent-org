@@ -52,10 +52,10 @@ test("the sync and the async reader ask the same pages in the same order with th
 test("both refuse a window longer than its pages with the same error", async () => {
   const ask: SinceRead = { ...ASK, newest: undefined, since: "2020-01-01T00:00:00Z", maxPages: 2 };
   const endless = (n: number) => page({ hasNextPage: true, endCursor: `c${n}` }, [n]).replace(/"number":\d+/, `"number":${n},"createdAt":"2026-01-01T00:00:00Z"`);
-  let n = 0;
-  assert.throws(() => readRowsSince({ ask, run: () => endless(++n) }, { pool: POOL, WindowCutShort: CutShort }), (error: unknown) => error instanceof CutShort && /may be cut short/.test((error as Error).message));
-  n = 0;
-  await assert.rejects(() => readRowsSinceAsync({ ask, run: async () => endless(++n) }, { WindowCutShort: CutShort }), (error: unknown) => error instanceof CutShort && /may be cut short/.test((error as Error).message));
+  let reads = 0;
+  assert.throws(() => readRowsSince({ ask, run: () => endless(++reads) }, { pool: POOL, WindowCutShort: CutShort }), (error: unknown) => error instanceof CutShort && /may be cut short/.test((error as Error).message));
+  reads = 0;
+  await assert.rejects(() => readRowsSinceAsync({ ask, run: async () => endless(++reads) }, { WindowCutShort: CutShort }), (error: unknown) => error instanceof CutShort && /may be cut short/.test((error as Error).message));
 });
 
 // --- the pull-request window of the board's conflict metrics (A11-160, step 9: moved here from `src/packaging/conflict-metrics.test.ts`, which now runs on the fake code host) ---

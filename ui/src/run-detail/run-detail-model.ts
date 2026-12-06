@@ -220,9 +220,9 @@ export function logOf(queue: object, full: QueueEntryView | null, key: string): 
 /** How far a run has got: the last step it has passed, and the step it is working on now, if any. */
 type Progress = Readonly<{ passed: number; working: number | undefined }>;
 
-const markOf = (n: number, { passed, working }: Progress): StepMark => {
-  if (n === working) return "now";
-  return n <= passed ? "done" : "next";
+const markOf = (stepNumber: number, { passed, working }: Progress): StepMark => {
+  if (stepNumber === working) return "now";
+  return stepNumber <= passed ? "done" : "next";
 };
 
 /** The rows of "What it will do": each planned step the run kept, finished or not, marked by the step its worker says it is on; none for a run that recorded no steps. PURE. */

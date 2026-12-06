@@ -9,18 +9,23 @@ import { standInTab } from "../../test/fixtures.ts";
 
 const REQUEST = "Add a retry button to the unreachable banner";
 
-/** A request the server takes: it queues a run for the body and answers with the runs after it. `listed` is whether `GET /api/writer` already lists it. */
-function accepting(listed: boolean) {
+/** A request the server takes: it queues a run for the body and answers with the runs `answerWith` says. */
+function acceptingWith(answerWith: (view: WriterBoard["view"], run: Run) => { runs: Run[] }) {
   return (view: WriterBoard["view"]) => ({
     post: (path: string, body: unknown) => {
       if (path !== "/api/writer") return { runs: view.runs };
       const asked = body as { request: string; mode: Run["mode"]; placement: Run["placement"] };
       const run = writerRun({ id: `w${view.runs.length + 1}`, request: asked.request, mode: asked.mode, placement: asked.placement, phase: "queued", status: "queued" });
-      if (listed) view.runs.push(run);
-      return { runs: [...view.runs, ...(listed ? [] : [run])] };
+      return answerWith(view, run);
     },
   });
 }
+
+/** `GET /api/writer` already lists the queued run, so the answer is the board's runs. */
+const accepting = acceptingWith((view, run) => { view.runs.push(run); return { runs: [...view.runs] }; });
+
+/** `GET /api/writer` does not list the queued run yet, so the answer carries it after the board's runs. */
+const acceptingUnlisted = acceptingWith((view, run) => ({ runs: [...view.runs, run] }));
 
 /** The server turns the request down with `sentence`. */
 const refusing = (sentence: string) => () => ({ post: () => ({ status: 400, error: sentence }) });
@@ -64,13 +69,13 @@ function sendRequest({ text = REQUEST, mode = "quick", manual }: SendOptions = {
 
 describe("sending a request", () => {
   it("sends a Quick, Auto request as the request, the mode and the placement, and nothing else", async () => {
-    const { base } = await pageOver([], accepting(true));
+    const { base } = await pageOver([], accepting);
     sendRequest({ text: `  ${REQUEST}  ` });
     await waitFor(() => expect(sent(base)).toEqual([{ request: REQUEST, mode: "quick", placement: "auto" }]));
   });
 
   it("is accepted: the dialog closes, the new request is in the strip, and the form is empty again", async () => {
-    await pageOver([], accepting(false));
+    await pageOver([], acceptingUnlisted);
     sendRequest({ manual: { Project: "agent-org" } });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     // The poll's own read lists no request yet, so the strip is drawn from the answer to the send.
@@ -85,7 +90,7 @@ describe("sending a request", () => {
   });
 
   it("goes back to the page's button: the focus returns to New ticket once the dialog has closed", async () => {
-    await pageOver([], accepting(true));
+    await pageOver([], accepting);
     const opener = screen.getByRole("button", { name: "New ticket" });
     opener.focus();
     sendRequest();
@@ -97,7 +102,7 @@ describe("sending a request", () => {
 
 describe("sending a request with a placement", () => {
   it("sends Manual placement's five choices as given, and the writer's brief takes them", async () => {
-    const { base, board } = await pageOver([], accepting(true));
+    const { base, board } = await pageOver([], accepting);
     sendRequest({ manual: { Project: "agent-org", Repository: "a11ign", Goal: "Fleet", Priority: "low", Parent: " A11-24 " } });
     await waitFor(() => expect(sent(base).length).toBe(1));
     expect(sent(base)[0]).toEqual({ request: REQUEST, mode: "quick", placement: "manual", project: "agent-org", repo: "a11ign", goal: "Fleet", priority: "low", parent: "A11-24" });
@@ -105,14 +110,14 @@ describe("sending a request with a placement", () => {
   });
 
   it("sends 'No priority' as a choice of its own, and a field left on Not set not at all", async () => {
-    const { base } = await pageOver([], accepting(true));
+    const { base } = await pageOver([], accepting);
     sendRequest({ manual: { Priority: "none" } });
     await waitFor(() => expect(sent(base).length).toBe(1));
     expect(sent(base)[0]).toEqual({ request: REQUEST, mode: "quick", placement: "manual", priority: "none" });
   });
 
   it("sends Manual placement with nothing set as manual alone, and Auto after Manual without the choices that were set", async () => {
-    const { base } = await pageOver([], accepting(true));
+    const { base } = await pageOver([], accepting);
     sendRequest({ manual: {} });
     await waitFor(() => expect(sent(base).length).toBe(1));
     expect(sent(base)[0]).toEqual({ request: REQUEST, mode: "quick", placement: "manual" });
@@ -128,7 +133,7 @@ describe("sending a request with a placement", () => {
 
   it("sends Grill as the mode", async () => {
     const { open } = blankTab();
-    const { base } = await pageOver([], accepting(true));
+    const { base } = await pageOver([], accepting);
     sendRequest({ mode: "grill" });
     await waitFor(() => expect(sent(base)).toEqual([{ request: REQUEST, mode: "grill", placement: "auto" }]));
     open.mockRestore();
@@ -138,7 +143,7 @@ describe("sending a request with a placement", () => {
 describe("Grill's tab", () => {
   it("opens a blank tab in the click, and points it at the run's terminal once the run has one", async () => {
     const { tab, open } = blankTab();
-    const { board } = await pageOver([], accepting(true));
+    const { board } = await pageOver([], accepting);
     sendRequest({ mode: "grill" });
     expect(open).toHaveBeenCalledWith("", "_blank");
     await waitFor(() => expect(board.view.runs.length).toBe(1));
@@ -159,7 +164,7 @@ describe("Grill's tab", () => {
 
   it("opens no tab for Quick", async () => {
     const open = rstest.spyOn(window, "open");
-    const { base } = await pageOver([], accepting(true));
+    const { base } = await pageOver([], accepting);
     sendRequest();
     await waitFor(() => expect(sent(base).length).toBe(1));
     expect(open).not.toHaveBeenCalled();
@@ -202,7 +207,7 @@ describe("a request the server refuses", () => {
 
 describe("the request goes on with the dialog closed", () => {
   it("is Sending… while the request is out, with the button busy and disabled", async () => {
-    const { release, base } = await overHeld(accepting(true));
+    const { release, base } = await overHeld(accepting);
     sendRequest();
     expect(textOf(writeButton())).toBe("Sending…");
     expect(writeButton().disabled).toBe(true);
@@ -214,7 +219,7 @@ describe("the request goes on with the dialog closed", () => {
   });
 
   it("is still Sending… when the dialog is opened again", async () => {
-    const { release, base } = await overHeld(accepting(true));
+    const { release, base } = await overHeld(accepting);
     sendRequest();
     click("Close");
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -239,7 +244,7 @@ describe("the request goes on with the dialog closed", () => {
   });
 
   it("shows a fresh form, and the request in the strip, when it was accepted while the dialog was closed", async () => {
-    const { release } = await overHeld(accepting(false));
+    const { release } = await overHeld(acceptingUnlisted);
     sendRequest();
     click("Close");
     release();
@@ -309,7 +314,7 @@ describe("the strip's buttons and failures", () => {
 
 describe("what the person does while a request is out", () => {
   it("keeps what was typed after the request went out, when it is accepted", async () => {
-    const { release } = await overHeld(accepting(true));
+    const { release } = await overHeld(accepting);
     sendRequest();
     typeRequest("The next request, begun while the first was out");
     release();

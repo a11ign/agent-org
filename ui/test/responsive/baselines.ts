@@ -52,8 +52,8 @@ export function compareWithBaseline(name: string, capture: Buffer, mode: Mode = 
 
 /** The share of pixels that differ between two PNGs of the same size, or 1 when their sizes differ. */
 export function differingShare(baseline: Buffer, capture: Buffer): number {
-  const [a, b] = [PNG.sync.read(baseline), PNG.sync.read(capture)];
-  if (a.width !== b.width || a.height !== b.height) return 1;
-  const differing = pixelmatch(a.data, b.data, undefined, a.width, a.height, { threshold: PIXEL_THRESHOLD });
-  return differing / (a.width * a.height);
+  const [baselineImage, captureImage] = [PNG.sync.read(baseline), PNG.sync.read(capture)];
+  if (baselineImage.width !== captureImage.width || baselineImage.height !== captureImage.height) return 1;
+  const differing = pixelmatch(baselineImage.data, captureImage.data, undefined, baselineImage.width, baselineImage.height, { threshold: PIXEL_THRESHOLD });
+  return differing / (baselineImage.width * baselineImage.height);
 }
