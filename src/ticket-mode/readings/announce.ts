@@ -6,17 +6,17 @@
  *
  * IT IS TOLD, NEVER ASKED. The text carries no `?` and ends {@link NOTHING_ASKED}; the kind declares its audience in {@link READING_CONFIG}, in this file where a reader meets it.
  *
+ * THE MESSAGING MODULES ARE LOADED WHEN A READING IS TO BE TOLD, NOT WHEN THIS FILE IS: the messenger reaches `project-config.ts`, which resolves the project's checkout as it loads and throws on a host that declares no project, and
+ * a board that starts no reviewer must not load it (`serve-ticket-only-host.test.ts`). A host with no checkout (an empty text) loads none of them.
+ *
  * NOTHING HERE STOPS THE BOARD. Messaging that is not configured or is switched off, a declaration or a secret file that is refused, and a provider that fails are each ONE LOG LINE, and the readings' misses are still judged
  * (`sweep.ts`): needs-attention does not depend on Telegram.
  */
 import { homedir } from "node:os";
-import { type MessagingOn, MessagingConfigRefusal, readMessagingConfig } from "../../messaging/config.ts";
-import { createMessenger } from "../../messaging/core.ts";
-import { createLedger } from "../../messaging/ledger.ts";
-import { messagingProvider } from "../../messaging/plugin.ts";
+import type { MessagingOn } from "../../messaging/config.ts";
+import type { createMessenger } from "../../messaging/core.ts";
+import type { messagingProvider } from "../../messaging/plugin.ts";
 import { AUDIENCE } from "../../messaging/provider-contract.ts";
-import { SecretFileRefusal } from "../../messaging/secret.ts";
-import { defaultLedgerPath } from "../../messaging/state.ts";
 import type { Reading } from "./reading.ts";
 
 /** The existing kind the announcement rides on: `summary` is the one silent kind, is never reminded and has no hold-down. */
@@ -67,30 +67,45 @@ export async function announceReadings(readings: readonly Reading[], seams: Anno
 
 /** Send `readings` when the declaration of `seams` has messaging on, and answer the keys told; else say, for each, that it was not sent, and why. */
 async function tellAll(readings: readonly Reading[], seams: AnnounceSeams): Promise<ReadonlySet<string>> {
-  const declared = declarationOf(seams);
-  if (declared.config !== null) return sendThrough(declared.config, readings, seams);
+  const messaging = seams.checkout === "" ? null : await loadMessaging();
+  const declared = declarationOf(seams, messaging);
+  if (declared.config !== null) return sendThrough(declared.config, readings, { seams, messaging: messaging! });
   notSent(readings, seams, declared.why);
   return new Set();
 }
 
-/** The project's messaging declaration when it is on, or why it is not, from the `seams`: no checkout to read it from, a declaration that is refused, or messaging not configured or switched off. A failure that is none of these THROWS. */
-function declarationOf(seams: AnnounceSeams): Declaration {
-  return seams.checkout === "" ? { config: null, why: "there is no project checkout to read the messaging declaration from" } : readDeclaration(seams);
+/** The messaging modules a reading is told with, loaded together. */
+async function loadMessaging() {
+  const [config, core, ledger, plugin, secret, state] = await Promise.all([
+    import("../../messaging/config.ts"), import("../../messaging/core.ts"), import("../../messaging/ledger.ts"),
+    import("../../messaging/plugin.ts"), import("../../messaging/secret.ts"), import("../../messaging/state.ts"),
+  ]);
+  return { config, core, ledger, plugin, secret, state };
 }
 
-/** The declaration of the project checked out at `checkout`, read with the secrets' `home` as `messaging` says. */
-function readDeclaration({ checkout, home }: AnnounceSeams): Declaration {
+type Messaging = Awaited<ReturnType<typeof loadMessaging>>;
+
+/** What a send is made with: the `seams` of the announcer and the loaded `messaging` modules. */
+type Sending = Readonly<{ seams: AnnounceSeams; messaging: Messaging }>;
+
+/** The project's messaging declaration when it is on, or why it is not, from the `seams` and the loaded `messaging` modules (null for none, when there is no checkout): no checkout to read it from, a declaration that is refused, or messaging not configured or switched off. A failure that is none of these THROWS. */
+function declarationOf(seams: AnnounceSeams, messaging: Messaging | null): Declaration {
+  return messaging === null ? { config: null, why: "there is no project checkout to read the messaging declaration from" } : readDeclaration(seams, messaging);
+}
+
+/** The declaration of the project checked out at `checkout`, read with the secrets' `home` as `messaging`'s config module says. */
+function readDeclaration({ checkout, home }: AnnounceSeams, messaging: Messaging): Declaration {
   try {
-    const config = readMessagingConfig(checkout, { home });
+    const config = messaging.config.readMessagingConfig(checkout, { home });
     return config.enabled ? { config } : { config: null, why: "messaging is not configured or is switched off" };
   } catch (error) {
-    return refusedDeclaration(error);
+    return refusedDeclaration(error, messaging);
   }
 }
 
-/** Why a declaration was refused, when `error` is its refusal; any other failure THROWS. */
-function refusedDeclaration(error: unknown): Declaration {
-  if (!(error instanceof MessagingConfigRefusal)) throw error;
+/** Why a declaration was refused, when `error` is its refusal (of the config module of `messaging`); any other failure THROWS. */
+function refusedDeclaration(error: unknown, messaging: Messaging): Declaration {
+  if (!(error instanceof messaging.config.MessagingConfigRefusal)) throw error;
   return { config: null, why: `the messaging declaration was refused: ${error.message}` };
 }
 
@@ -99,30 +114,30 @@ function notSent(readings: readonly Reading[], seams: AnnounceSeams, why: string
   for (const reading of readings) sayOnce(seams, readingKey(reading), `readings: ${readingKey(reading)} was not sent: ${why}`);
 }
 
-/** Send each of `readings` through the provider `config` names, say through `seams` the ones that did not go out and were not already told, and answer the keys of the rest. */
-async function sendThrough(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<ReadonlySet<string>> {
-  const provider = await providerOf(config, readings, seams);
+/** Send each of `readings` through the provider `config` names, say through the seams of `sending` the ones that did not go out and were not already told, and answer the keys of the rest. */
+async function sendThrough(config: MessagingOn, readings: readonly Reading[], sending: Sending): Promise<ReadonlySet<string>> {
+  const provider = await providerOf(config, readings, sending);
   if (provider === null) return new Set();
-  const { now, home = homedir(), config: kinds = READING_CONFIG } = seams;
-  const messenger = createMessenger({ provider, ledger: createLedger({ path: defaultLedgerPath(home), now }), now, config: kinds });
+  const { seams: { now, home = homedir(), config: kinds = READING_CONFIG }, messaging: { core, ledger, state } } = sending;
+  const messenger = core.createMessenger({ provider, ledger: ledger.createLedger({ path: state.defaultLedgerPath(home), now }), now, config: kinds });
   const events = readings.map((reading) => eventOf(reading, now()));
   const decisions = await messenger.tick(events);
-  reportUnsent(events, decisions, seams);
+  reportUnsent(events, decisions, sending.seams);
   return new Set(decisions.filter(({ action }) => SENT.has(action)).map(({ key }) => key));
 }
 
-/** The provider `config` names, built as `seams` says; null, with a line for each of `readings`, when a secret file is refused. Any other failure THROWS. */
-async function providerOf(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<Awaited<ReturnType<typeof messagingProvider>> | null> {
+/** The provider `config` names, built as the `seams` and the loaded `messaging` modules of `sending` say; null, with a line for each of `readings`, when a secret file is refused. Any other failure THROWS. */
+async function providerOf(config: MessagingOn, readings: readonly Reading[], { seams, messaging }: Sending): Promise<Awaited<ReturnType<typeof messagingProvider>> | null> {
   try {
-    return await (seams.providerFor ?? messagingProvider)(config, { log: seams.say });
+    return await (seams.providerFor ?? messaging.plugin.messagingProvider)(config, { log: seams.say });
   } catch (error) {
-    return refusedSecret(error, () => notSent(readings, seams, `a secret file was refused: ${(error as Error).message}`));
+    return refusedSecret(error, messaging, () => notSent(readings, seams, `a secret file was refused: ${(error as Error).message}`));
   }
 }
 
-/** Null after `say`, when `error` is a refused secret file; any other failure THROWS. */
-function refusedSecret(error: unknown, say: () => void): null {
-  if (!(error instanceof SecretFileRefusal)) throw error;
+/** Null after `say`, when `error` is a refused secret file of the secret module of `messaging`; any other failure THROWS. */
+function refusedSecret(error: unknown, messaging: Messaging, say: () => void): null {
+  if (!(error instanceof messaging.secret.SecretFileRefusal)) throw error;
   say();
   return null;
 }

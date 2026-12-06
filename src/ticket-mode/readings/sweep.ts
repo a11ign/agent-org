@@ -60,10 +60,15 @@ async function readAll(ctx: PoolContext, reads: ReadingReads): Promise<void> {
   const readings = await readingsOf(ctx, reads);
   await tellNew(readings, ctx, reads);
   const { stateDir } = ctx.settings;
-  const record = readings.reduce(recordReading, recordOrNone(stateDir, reads.say));
+  const before = recordOrNone(stateDir, reads.say);
+  if (readings.length > 0 || Object.keys(before).length > 0) writeRecord(stateDir, readings.reduce(recordReading, before), at);
+  lastRead.set(ctx, at);
+}
+
+/** Keep `record` in `stateDir`, and write the signals it gives at `at`. A board that has never had a reading writes neither, so it never gains the source's key. */
+function writeRecord(stateDir: string, record: ReadingsRecord, at: number): void {
   saveReadings(stateDir, record);
   setSignals(stateDir, "readings", repeatedMisses(record, at));
-  lastRead.set(ctx, at);
 }
 
 /** Tell the chairman those of `readings` that `ctx`'s board has not told, through `reads`, and keep which are told. */

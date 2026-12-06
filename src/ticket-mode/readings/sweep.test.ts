@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../../lib/tmp-fixture.ts";
 import { boardSignalItems } from "../../mcp/attention/board-signal-items.ts";
@@ -278,7 +278,7 @@ test("A11-548: a period more than a day ahead of the clock is a typo that would 
   await board.read();
   assert.match(board.said[0], /a11ign\/a11ign's board-reading artifact is not a valid reading.*period 2062-11-30 is in the future/);
   assert.deepEqual(board.told(), []);
-  assert.deepEqual(JSON.parse(readFileSync(readingsStatePath(board.stateDir), "utf8")), {}, "the future period is not kept");
+  assert.equal(readdirSync(board.stateDir).includes("readings-state.json"), false, "the future period is not kept");
   board.clock.ms += READ_EVERY_MS;
   board.publish(readingOf(new Date(board.clock.ms + MAX_AHEAD_MS).toISOString().slice(0, 10)));
   await board.read();
