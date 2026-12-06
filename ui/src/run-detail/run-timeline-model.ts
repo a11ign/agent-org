@@ -22,8 +22,14 @@ const ROUND_WORDS: Readonly<Record<RoundCause, string>> = {
   feedback: "Feedback round", checks: "Fixing red checks", conflict: "Resolving a conflict", asked: "Answering a question", decisions: "Meeting a change of the ticket's Decisions", approved: "Working on the approved drafts", talk: "Talk session", rereview: "Second look at a blocked head", "ci-budget": "Held for its CI spend", "standoff-planner": "Planner deciding a stand-off", "standoff-worker": "Answering a stand-off", "cap-planner": "Planner deciding at the round cap", "cap-round": "One more round, with the planner's Decision", "wait-ended": "Round after the ticket it waited on merged", "cycle-planner": "Planner breaking a wait cycle",
 };
 
-/** What the board did with a stand-off (A11-290), in words. */
-const STANDOFF_WORDS: Readonly<Record<"planner" | "worker" | "decided" | "settled", string>> = { planner: "Stand-off sent to the planner", worker: "Stand-off sent to the worker", decided: "Planner decided the stand-off", settled: "Stand-off settled with no person" };
+/** The steps a stand-off takes on the run's log. */
+type StandoffStep = Extract<RunEvent, Readonly<{ kind: "standoff" }>>["step"];
+
+/** What the board did with a stand-off (A11-290, A11-553), in words. */
+const STANDOFF_WORDS: Readonly<Record<StandoffStep, string>> = {
+  contested: "The worker contested a block: stand-off opened", planner: "Stand-off sent to the deciding agent", worker: "Stand-off sent to the worker", decided: "The deciding agent decided the stand-off",
+  recorded: "The deciding agent's decision written into the ticket", settled: "Stand-off settled with no person",
+};
 
 /** What the board did at the round cap (A11-343), in words. */
 const CAP_WORDS: Readonly<Record<"planner" | "decided" | "waiting" | "resumed", string>> = { planner: "Sent to the planner at the round cap", decided: "Planner recorded a Decision", waiting: "Planner marked the run as waiting on a ticket", resumed: "The ticket it waited on merged" };

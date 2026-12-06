@@ -68,8 +68,8 @@ type EventBody =
    * verdict file, cut to {@link REREVIEW_REASONS_MAX} characters.
    */
   | Readonly<{ kind: "rereview"; url: string; head: string; verdict: "convinced" | "not-convinced"; reasons: string }>
-  /** What the board did with a stand-off (A11-290): routed it to the `planner` or the `worker`, or the planner `decided` it (`detail` says how), or it was `settled` with no person: the head moved on or was approved after it. */
-  | Readonly<{ kind: "standoff"; url: string; head: string; step: "planner" | "worker" | "decided" | "settled"; detail: string | null }>
+  /** What the board did with a stand-off (A11-290): routed it to the `planner` (the deciding agent) or the `worker`, or the deciding agent `decided` it (`detail` says how), or it was `settled` with no person: the head moved on or was approved after it. The board `contested` one itself (A11-553) when the worker answered a stale block with a reply and no push, and `recorded` the deciding agent's decision in the ticket's Decisions. */
+  | Readonly<{ kind: "standoff"; url: string; head: string; step: "planner" | "worker" | "decided" | "settled" | "contested" | "recorded"; detail: string | null }>
   /** What the board did at the round cap (A11-343): routed the run to the `planner`, the planner `decided` to start one more round (`detail` is its Decision), marked the run `waiting` on a ticket, or the wait `resumed` as that ticket's pull request merged. */
   | Readonly<{ kind: "cap"; step: "planner" | "decided" | "waiting" | "resumed"; detail: string | null }>
   | Readonly<{ kind: "needs-you"; reason: string }>

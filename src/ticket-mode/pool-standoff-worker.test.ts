@@ -61,7 +61,7 @@ test("A11-290: a stand-off round that ends reviewed is the end of both routes; t
   assert.ok(isStaleBlockNote(note), note);
   assert.match(note, /The reviewer last said: The 200 KB limit is still exceeded/);
   assert.match(note, /the worker last said: Fixed in the description: the measurement is redone, 340 KB\./);
-  assert.match(note, /the planner was not asked$/);
+  assert.match(note, /the deciding agent was not asked$/);
   await settled();
 });
 

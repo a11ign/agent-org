@@ -5,7 +5,7 @@
 // `**Decision:**` bullet (`withDecision`), the form `decisionsOf` reads for reviewers, planners and workers. Unlike the answer route it needs no run on the board: a run whose ticket gains a decision while its pull requests
 // are open is started on a round that answers it by the board's own sweep (A11-305), so nothing here touches the queue.
 //
-// IT LIVES UNDER `/api/queue/<KEY>/` ON PURPOSE. The ticket hook refuses every run a call of that shape (`BOARD_ROUTE_REFUSAL`), so a worker can never write a decision into its own ticket: only a person's key does.
+// IT LIVES UNDER `/api/queue/<KEY>/` ON PURPOSE. The ticket hook refuses every run a call of that shape (`BOARD_ROUTE_REFUSAL`), so a worker can never write a decision into its own ticket: only a person's key does, and the board itself, which writes the deciding agent's Decision through it after it read the agent's decision file (A11-553; the agent's reason is the one agent-written text the Decisions hold, under its own heading `the deciding agent`).
 import { WHO_CHARS, withDecision } from "./answer-decision.ts";
 import { ANSWER_CHARS, badName, dateOf, nameOf } from "./pool-answer.ts";
 import { DECISIONS_BUSY, holdDecisions, releaseDecisions } from "./decisions-lock.ts";
