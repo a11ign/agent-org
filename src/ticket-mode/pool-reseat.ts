@@ -14,9 +14,9 @@ import { end } from "./pool-settle.ts";
 import { retryClosedRun } from "./pool-crash-retry.ts";
 import { crashed, log, messageOf, runMembers, runPlace, updateEach } from "./pool-state.ts";
 import { settleStart, start } from "./pool-start.ts";
-import { markRunning } from "./queue/queue-transitions.ts";
 import { replace, type Entry, type Queue, type ResumeNote } from "./queue/queue-entries-and-outcomes.ts";
 import { HERDR_CALL_MS } from "./pool-herdr.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** Record the board's resume of a run, from the pane it is now in. PURE. */
 const recordRestored = (workspace: string, pane: string, note: ResumeNote) => (queue: Queue, key: string): Queue =>
@@ -75,11 +75,13 @@ async function reseatRun(ctx: PoolContext, entry: Entry, note: ResumeNote): Prom
   updateEach(ctx, runMembers(ctx, entry), recordRestored(started.workspace, started.pane, { ...note, environment: "restored" }));
   log(`${who} was started again in ${started.workspace} with its environment, resuming session ${session}, at ${new Date(ctx.now()).toISOString().slice(11, 16)}Z`);
   ctx.answered.delete(place.name);
-  try {
-    await settleStart(ctx, runPlace(ctx, entry));
-  } catch (err) {
-    log(`${who}: it was started again, but its start dialogs could not be read (${messageOf(err).split("\n")[0]})`);
-  }
+  await settleReseated(ctx, entry, who);
+}
+
+/** Answer the start dialogs of the run `entry` (`who` in the log), just started again with `ctx`'s pool: dialogs that cannot be read are logged, and the watch takes the run over. */
+async function settleReseated(ctx: PoolContext, entry: Entry, who: string): Promise<void> {
+  const settled = await attemptAsync(() => settleStart(ctx, runPlace(ctx, entry)));
+  if (!settled.ok) log(`${who}: it was started again, but its start dialogs could not be read (${messageOf(settled.error).split("\n")[0]})`);
 }
 
 /**

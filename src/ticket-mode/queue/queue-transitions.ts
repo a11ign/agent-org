@@ -1,7 +1,7 @@
-import { CONCLUDED, openPulls, type CheckHead, type StackBaseRecord } from "../board-view/view-types-and-filters.ts";
+import { openPulls, type CheckHead, type StackBaseRecord } from "../board-view/view-types-and-filters.ts";
 import { listedOpenPulls } from "../board-view/listed-pulls.ts";
 import { overlapWait } from "../board-view/overlap-hold.ts";
-import { isParked, isPublishing, isWatched, publishable, resumesOnConflict, runActions, runStatus, workStatus } from "../board-view/pull-status-and-notes.ts";
+import { isParked, isPublishing, isWatched, publishable, resumesOnConflict, runActions } from "../board-view/pull-status-and-notes.ts";
 import { DEFAULT_PUBLISH_WHEN, type PublishWhen } from "../board-view/publish-when.ts";
 import { settledByPulls } from "../board-view/pull-settled.ts";
 import type { Blocker, PullState } from "../source.ts";
@@ -19,6 +19,7 @@ import { declaredMark, repeatOf, undeclaredMark } from "../wait-on/wait-note.ts"
 import type { Judged } from "../wait-on/wait-verdict.ts";
 import type { Wait } from "../wait-on/wait-types.ts";
 import { BACKGROUND_GONE, BACKGROUND_GONE_MS, LIVE, SETTLED, find, isLive, replace, reviewRound, reviewable, type Background, type Entry, type Outcome, type PublishRun, type PullRequest, type Queue, type WorkingNote, writerLive } from "./queue-entries-and-outcomes.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /**
  * A person asked the worker to answer the current feedback on a finished run's open pull requests, whatever its outcome ended on: Ready to merge, Published,
@@ -270,7 +271,7 @@ export function markStarting(queue: Queue, key: string, now: number, worker?: Ru
 export function holdForSession(queue: Queue, key: string, wait: string | undefined, note?: string): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "queued") return entry;
-    const { sessionWait: _held, ...rest } = entry;
+    const rest = withoutKeys(entry, "sessionWait");
     return { ...rest, ...(wait === undefined ? {} : { sessionWait: wait }), ...(note === undefined ? {} : { sessionNote: note }) };
   });
 }
@@ -342,7 +343,7 @@ export function watchWorking(queue: Queue, key: string, status: string, now: num
     const note = entry.working;
     if (entry.phase !== "running" || note === undefined) return entry;
     if (status === "working") {
-      const { idleSince: _woke, stalled: _cleared, stallReason: _why, noBackgroundSince: _since, waiting: _waited, ...awake } = note;
+      const awake = withoutKeys(note, "idleSince", "stalled", "stallReason", "noBackgroundSince", "waiting");
       return { ...entry, working: awake };
     }
     if (status !== "idle" && status !== "done") return entry;
@@ -350,7 +351,7 @@ export function watchWorking(queue: Queue, key: string, status: string, now: num
     if (note.waits !== undefined) return { ...entry, working: declaredMark({ ...note, idleSince }, now, stallMs, judged) };
     const marked = backgroundMark({ ...note, idleSince }, background, now);
     if (background === "live" || note.waitingOn !== undefined) return { ...entry, working: undeclaredMark(marked, now, stallMs) };
-    const { waiting: _not, ...plain } = marked;
+    const plain = withoutKeys(marked, "waiting");
     return { ...entry, working: { ...plain, ...(now - idleSince >= stallMs ? { stalled: true } : {}) } };
   });
 }
@@ -362,7 +363,7 @@ export function watchWorking(queue: Queue, key: string, status: string, now: num
  */
 function backgroundMark(note: WorkingNote, background: Background, now: number): WorkingNote {
   if (background === null) return note;
-  const { noBackgroundSince: _since, stallReason: _why, stalled: _stalled, resumed: _resumed, ...rest } = note;
+  const rest = withoutKeys(note, "noBackgroundSince", "stallReason", "stalled", "resumed");
   if (background === "live") return rest;
   const since = note.noBackgroundSince ?? now;
   if (now - since < BACKGROUND_GONE_MS) return { ...note, noBackgroundSince: since };
@@ -389,11 +390,10 @@ function ended(entry: Entry, outcome: Outcome, now: number, { tokens, session, o
   // The heads of its pull requests belong to the outcome it replaces: the end of this run records its own (A11-153).
   // The idle clock and the board's resume prompt (A11-279) are a running run's too.
   // So is a hold on the spent allowance (A11-434): a run that ended is not waiting on it.
-  const { session: _earlier, working: _note, declined: _refused, prompt: _asked, partial: _declared, talk: _talking, talkFrom: _replaced, outcomeHeads: _ended, outcomeBlocks: _blocked, pullHeads: _read, sessionNote: _closed, handedBack: _handed, stoppedForUpdate: _stopped,
-    idleSince: _idle, resume: _resumed, allowance: _spent, ...kept } = entry;
+  const kept = withoutKeys(entry, "session", "working", "declined", "prompt", "partial", "talk", "talkFrom", "outcomeHeads", "outcomeBlocks", "pullHeads", "sessionNote", "handedBack", "stoppedForUpdate", "idleSince", "resume", "allowance");
   // A talk session that ends on a pull request outcome is that run again, not a review round: the list it borrowed to keep them linked goes.
   const borrowed = entry.talk && entry.talkFrom?.review === undefined && (outcome.kind === "draft-pr" || outcome.kind === "ready-pr");
-  const { review: _borrowed, ...unborrowed } = kept;
+  const unborrowed = withoutKeys(kept, "review");
   // A stand-off round (A11-290) that ends on anything but `reviewed` (a stop that names an item of the list, a crash) has ended its route: the stand-off is done, so a later conflict or check round of the run is no stand-off round.
   const roundEnded = outcome.kind !== "reviewed" && (kept.standoff?.stage === "planner" || kept.standoff?.stage === "worker");
   const settled = roundEnded && kept.standoff !== undefined ? { ...kept, standoff: { ...kept.standoff, stage: "done" as const } } : kept;
@@ -401,7 +401,7 @@ function ended(entry: Entry, outcome: Outcome, now: number, { tokens, session, o
   const partial = outcome.kind === "draft-pr" || outcome.kind === "ready-pr" ? outcome.partial : outcome.kind === "done" ? undefined : entry.partial;
   // What the merged pull requests declared goes with the `partial` it decided (A11-181): a pull request outcome or a `done` sets `partial` afresh, and any other keeps both.
   const resets = outcome.kind === "draft-pr" || outcome.kind === "ready-pr" || outcome.kind === "done";
-  const { declared: _pulled, partialOverruled: _overruled, ...fresh } = rest;
+  const fresh = withoutKeys(rest, "declared", "partialOverruled");
   return { ...(resets ? fresh : rest), phase: "finished", outcome, finishedAt: now, waiting: false, ...(tokens ? { tokens } : {}), ...(outcomeRun ? { outcomeRun } : {}), ...(ranIn ? { session: ranIn } : {}),
     ...(partial !== undefined ? { partial } : {}) };
 }
@@ -466,7 +466,7 @@ export function markResumed(queue: Queue, key: string): Queue {
 export function unpark(queue: Queue, key: string): Queue {
   return replace(queue, key, (entry) => {
     if (!isParked(entry)) return entry;
-    const { talk: _over, talkFrom: _replaced, ...rest } = entry;
+    const rest = withoutKeys(entry, "talk", "talkFrom");
     return { ...rest, ...lastTerminalOf(entry), workspace: undefined, pane: undefined };
   });
 }
@@ -514,7 +514,7 @@ export function recordPaths(queue: Queue, paths: ReadonlyMap<string, readonly st
   return { ...queue, entries: queue.entries.map((entry) => {
     const found = paths.get(entry.ticket.key);
     if (entry.phase !== "queued" || found === undefined) return entry;
-    const { pathsFailure: _read, pathsRetryAt: _again, stepPaths: _earlier, ...rest } = entry;
+    const rest = withoutKeys(entry, "pathsFailure", "pathsRetryAt", "stepPaths");
     const ofSteps = stepPaths.get(entry.ticket.key);
     return { ...rest, paths: found, ...(ofSteps === undefined || Object.keys(ofSteps).length === 0 ? {} : { stepPaths: ofSteps }) };
   }) };
@@ -548,7 +548,7 @@ export function recordPullFiles(queue: Queue, key: string, files: Readonly<Recor
 export function recordVerdictNotPosted(queue: Queue, key: string, reason: string | undefined, retryAt?: number): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
-    const { verdictNotPosted: _previous, verdictRetryAt: _retry, ...rest } = entry;
+    const rest = withoutKeys(entry, "verdictNotPosted", "verdictRetryAt");
     if (reason === undefined) return rest;
     return { ...rest, verdictNotPosted: reason, ...(retryAt === undefined ? {} : { verdictRetryAt: retryAt }) };
   });
@@ -558,7 +558,7 @@ export function recordVerdictNotPosted(queue: Queue, key: string, reason: string
 export function recordRetargets(queue: Queue, key: string, notes: Readonly<Record<string, string>> | undefined): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "finished") return entry;
-    const { retargets: _previous, ...rest } = entry;
+    const rest = withoutKeys(entry, "retargets");
     return notes === undefined ? rest : { ...rest, retargets: notes };
   });
 }
@@ -571,7 +571,7 @@ export function recordBlockers(queue: Queue, blockers: ReadonlyMap<string, reado
   return { ...queue, entries: queue.entries.map((entry) => {
     const found = blockers.get(entry.ticket.key);
     if (entry.phase !== "queued" || found === undefined) return entry;
-    const { blockersFailure: _failed, blockersReadAt: _earlier, ...rest } = entry;
+    const rest = withoutKeys(entry, "blockersFailure", "blockersReadAt");
     return { ...rest, blockers: found.map((blocker) => withKnownHead(blocker, entry.blockers)), ...(readAt === undefined ? {} : { blockersReadAt: readAt }) };
   }) };
 }
@@ -612,7 +612,7 @@ const withKnownHead = (blocker: Blocker, earlier: readonly Blocker[] | undefined
 
 /** A blocker with the head given, or with none when `head` is undefined. PURE. */
 const withHead = (blocker: Blocker, head: string | undefined): Blocker => {
-  const { head: _stale, ...rest } = blocker;
+  const rest = withoutKeys(blocker, "head");
   return head === undefined ? rest : { ...rest, head };
 };
 

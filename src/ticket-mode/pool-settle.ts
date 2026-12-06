@@ -66,6 +66,7 @@ import { planFiles as downloadPlanFiles } from "./pool-ticket-text.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import type { PullState } from "./source.ts";
 import { reviewAtHead, settleStep } from "./pr-state-machine.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 export { reviewAtHead } from "./pr-state-machine.ts";
 
@@ -860,12 +861,11 @@ async function resettle(ctx: PoolContext, entry: Entry, release: string): Promis
 async function attachParked(ctx: PoolContext, entry: Entry, found: Readonly<{ files: string[]; moves: Move[] }>): Promise<void> {
   const key = entry.ticket.key;
   if (ctx.source.attachPlan === undefined) return log(`${key}'s parked plan passes the board's checks, but this tracker takes no plans: its card stays as it is`);
-  try {
+  const attached = await attemptAsync(async () => {
     await attachTaken(ctx, entry, found, { current: () => stillParked(ctx, entry), ends: () => new Map() });
     log(`${key}'s parked plan passes this release's checks: it is attached and the ticket queued to be worked`);
-  } catch (err) {
-    log(`${key}'s parked plan could not be attached (${messageOf(err)}), so its card stays as it is until the next release`);
-  }
+  });
+  if (!attached.ok) log(`${key}'s parked plan could not be attached (${messageOf(attached.error)}), so its card stays as it is until the next release`);
 }
 
 /**
@@ -1187,13 +1187,15 @@ async function recordOrder(ctx: PoolContext, planDir: string, keys: readonly str
   const add = source.addBlockers?.bind(source);
   for (const [key, { after }] of read.order) {
     if (add === undefined || after.length === 0 || !keys.includes(key)) continue;
-    try {
-      await add(key, after);
-    } catch (err) {
-      log(`${after.join(", ")} could not be recorded as blocking ${key}: ${messageOf(err)}`);
-    }
+    await recordBlocking(add, key, after);
   }
   return read.order;
+}
+
+/** Record the tickets `after` as blocking `key` with `add`, the tracker's own call: a refusal is logged, and the plans stand without the relation. */
+async function recordBlocking(add: (key: string, after: readonly string[]) => Promise<unknown>, key: string, after: readonly string[]): Promise<void> {
+  const recorded = await attemptAsync(() => add(key, after));
+  if (!recorded.ok) log(`${after.join(", ")} could not be recorded as blocking ${key}: ${messageOf(recorded.error)}`);
 }
 
 /**
@@ -1332,7 +1334,7 @@ export function pullHeadsOf(open: readonly { url: string; read: PullFeedback }[]
     const carries = carried(url, read.head) && keepsCarriedApproval(read);
     const review = carries ? "approved" : reviewAtHead(read);
     const comment = read.commentReviewAtHead;
-    return [[url, { head: read.head, approved: read.approvedAtHead || carries, ...(review === undefined ? {} : { review }), ...(comment == null ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
+    return [[url, { head: read.head, approved: read.approvedAtHead || carries, ...(review === undefined ? {} : { review }), ...(comment === null || comment === undefined ? {} : { commentReview: { author: comment.author, at: comment.at } }), red: read.failing,
       ...(read.pendingRequired === undefined ? {} : { pending: read.pendingRequired }), mergeable: read.mergeable, ...(read.state === "open" && read.conflicting ? { conflict: { base: read.base } } : {}) }]];
   }));
 }

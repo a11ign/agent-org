@@ -34,6 +34,8 @@ import { deadlineOf } from "./wait-on/wait-note.ts";
 import { subjectOf } from "./wait-on/wait-types.ts";
 import { escalationReason } from "./escalation.ts";
 import { lostKeys, runEnvOf } from "./run-env.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
+import { attempt, messageOf } from "../lib/attempt.ts";
 
 /** How long a running run's agent may sit idle at a prompt with no outcome before the board resumes it, and as long again after that before it is handed to a person: the ticket's ten minutes. */
 export const IDLE_RESUME_MS = 10 * 60_000;
@@ -136,8 +138,8 @@ export function readRestart(ctx: PoolContext): Restart | null | Promise<Restart 
 /** The restart `bootId` and `herdrStartedAt` say against the record `before`, written as the new record when it changed. */
 function recordRestart(ctx: PoolContext, path: string, before: RestartRecord | null, bootId: string | null, herdrStartedAt: string | null): Restart | null {
   const now: RestartRecord = { bootId: bootId ?? before?.bootId ?? null, herdrStartedAt: herdrStartedAt ?? before?.herdrStartedAt ?? null };
-  const first = !ctx.restart.read;
-  ctx.restart.read = true;
+  const first = ctx.restart.isFirst();
+  ctx.restart.pass();
   const seen = restartBetween(before, now) ?? (first ? "instance" : null);
   if (JSON.stringify(before) !== JSON.stringify(now)) writeRestartRecord(path, now);
   return seen;
@@ -145,12 +147,11 @@ function recordRestart(ctx: PoolContext, path: string, before: RestartRecord | n
 
 /** Write `restarts.json`, saying so when it cannot be written. */
 function writeRestartRecord(path: string, record: RestartRecord): void {
-  try {
+  const written = attempt(() => {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(record)}\n`);
-  } catch (err) {
-    log(`${path} could not be written, so the next pass reads the same restart again (${err instanceof Error ? err.message : String(err)})`);
-  }
+  });
+  if (!written.ok) log(`${path} could not be written, so the next pass reads the same restart again (${messageOf(written.error)})`);
 }
 
 /** Which restart a change in the record says, or null for none: a new boot id first, since a boot starts herdr too. A value that cannot be read now says nothing. PURE. */
@@ -411,12 +412,10 @@ const idleFrom = (since: number) => (queue: Queue, key: string): Queue => replac
 /** A run seen working, or waiting, has no idle clock. Written only when it had one. PURE. */
 const idleCleared = (queue: Queue, key: string): Queue => replace(queue, key, (entry) => {
   if (entry.idleSince === undefined) return entry;
-  const { idleSince: _cleared, ...rest } = entry;
-  return rest;
+  return withoutKeys(entry, "idleSince");
 });
 
 /** A run's resume is over ({@link resumeOver}): it is spent, and its card no longer says it. PURE. */
 const dropResume = (queue: Queue, key: string): Queue => replace(queue, key, (entry) => {
-  const { resume: _spent, ...rest } = entry;
-  return rest;
+  return withoutKeys(entry, "resume");
 });
