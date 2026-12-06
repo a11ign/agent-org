@@ -10,7 +10,7 @@ a11ign/a11ign's hourly `closeRowsSweep` failed once (run 47505749100, 2026-12-05
 
 ## Acceptance
 
-Case 9 of `src/close-rows-sweep.test.ts` replays the 12-05 case on the fake code host: a merged pull request with no closing reference, whose `Closes: none` reason names a number the world holds as a pull request, ends with no failed row, prints the skip line and `sweepExit` is DONE (0). Case 10, its control, names a number that is nothing and still ends with the row failed and exit 1.
+Case 9 of `src/close-rows-sweep.test.ts` replays the 12-05 case on the fake code host: a merged pull request with no closing reference, whose `Closes: none` reason names a number the world holds as a pull request, ends with no failed row, prints the skip line and `sweepExit` is DONE (0). Case 10, its control, names a number that is nothing and still ends with the row failed and exit 1. Cases 12 and 13 of `src/close-rows-for-merged-pr-closes-none.test.ts` run the dispatch script's `main()` as a process against a stand-in `gh`: a pull request's number prints `CLOSE-ROWS: #5749 is a pull request, not a row -- skipped`, exits 0 and makes no `gh issue view` of it; the control, where the number is not a pull request, still prints `COULD NOT BE READ`.
 
 Acceptance:
 ```bash
