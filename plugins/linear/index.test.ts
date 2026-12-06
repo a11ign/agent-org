@@ -89,10 +89,10 @@ test("A11-359: create sends every call through the deps' fresh-connection fetch 
 test("A11-359: only the board's process keeps the count of calls in the state folder: a short-lived one leaves the board's alone", async () => {
   const dir = tmpDir("linear-record-");
   const answer = (async () => new Response(JSON.stringify({ data: { viewer: { id: "u-1", name: "Dan Beck", email: null } } }), { status: 200 })) as typeof globalThis.fetch;
-  const call = async (recordCalls: boolean) => { await create({}, { ...depsWith(), stateDir: dir, fetch: answer, ...(recordCalls ? { recordCalls } : {}) }).viewer!(); };
-  await call(false);
+  const callWith = async (extra: { recordCalls?: true }) => { await create({}, { ...depsWith(), stateDir: dir, fetch: answer, ...extra }).viewer!(); };
+  await callWith({});
   assert.equal(existsSync(join(dir, "linear-calls.json")), false, "a process that is not the board writes no count");
-  await call(true);
+  await callWith({ recordCalls: true });
   assert.equal(existsSync(join(dir, "linear-calls.json")), true, "the board does");
 });
 

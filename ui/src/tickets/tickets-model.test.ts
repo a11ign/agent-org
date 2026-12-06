@@ -234,32 +234,32 @@ describe("the filter menus", () => {
   });
 });
 
-const choice = (override: BatchOverride, planFirst: boolean): BatchChoice => ({ override, planFirst });
+const choice = (override: BatchOverride, { planFirst }: { planFirst: boolean }): BatchChoice => ({ override, planFirst });
 
 describe("queueOptionsOf", () => {
   const unplanned = [ticket({ key: "A11-1" })];
   const planned = [ticket({ key: "A11-2", uploads: ["plan.md"] } as never)];
 
   it("offers Plan first while a selected ticket has no plan and the machine plans, and sends it ticked", () => {
-    const options = queueOptionsOf(queueingConfig(), unplanned, choice({}, true));
+    const options = queueOptionsOf(queueingConfig(), unplanned, choice({}, { planFirst: true }));
     expect(options).toEqual({ planOffered: true, batch: { model: "sonnet", effort: "high", plan: true }, custom: false, customLabel: "Plan first · sonnet/high" });
   });
 
   it("does not offer it when every selected ticket has a plan, and never sends plan then", () => {
-    expect(queueOptionsOf(queueingConfig(), planned, choice({}, true))).toMatchObject({ planOffered: false, batch: { plan: false }, custom: false, customLabel: "sonnet/high" });
+    expect(queueOptionsOf(queueingConfig(), planned, choice({}, { planFirst: true }))).toMatchObject({ planOffered: false, batch: { plan: false }, custom: false, customLabel: "sonnet/high" });
   });
 
   it("does not offer it on a machine that does not plan", () => {
-    expect(queueOptionsOf(queueingConfig({ planner: false }), unplanned, choice({}, true)).planOffered).toBe(false);
+    expect(queueOptionsOf(queueingConfig({ planner: false }), unplanned, choice({}, { planFirst: true })).planOffered).toBe(false);
   });
 
   it("is Custom once the model or effort differs from the default, or Plan first is offered and unticked", () => {
-    expect(queueOptionsOf(queueingConfig(), unplanned, choice({ model: "opus" }, true))).toMatchObject({ custom: true, customLabel: "Plan first · opus/high", batch: { model: "opus", effort: "high" } });
-    expect(queueOptionsOf(queueingConfig(), unplanned, choice({ effort: "low" }, true))).toMatchObject({ custom: true, customLabel: "Plan first · sonnet/low" });
-    expect(queueOptionsOf(queueingConfig(), unplanned, choice({}, false))).toMatchObject({ custom: true, customLabel: "No plan · sonnet/high", batch: { plan: false } });
+    expect(queueOptionsOf(queueingConfig(), unplanned, choice({ model: "opus" }, { planFirst: true }))).toMatchObject({ custom: true, customLabel: "Plan first · opus/high", batch: { model: "opus", effort: "high" } });
+    expect(queueOptionsOf(queueingConfig(), unplanned, choice({ effort: "low" }, { planFirst: true }))).toMatchObject({ custom: true, customLabel: "Plan first · sonnet/low" });
+    expect(queueOptionsOf(queueingConfig(), unplanned, choice({}, { planFirst: false }))).toMatchObject({ custom: true, customLabel: "No plan · sonnet/high", batch: { plan: false } });
   });
 
   it("is not Custom for an unticked Plan first that is not offered", () => {
-    expect(queueOptionsOf(queueingConfig(), planned, choice({}, false)).custom).toBe(false);
+    expect(queueOptionsOf(queueingConfig(), planned, choice({}, { planFirst: false })).custom).toBe(false);
   });
 });

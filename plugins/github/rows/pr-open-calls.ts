@@ -23,8 +23,8 @@ function repoFlagOf(rest: readonly string[]): string[] {
 function flagAfter(args: readonly string[], flag: string): string | null {
   const eq = args.find((a) => a.startsWith(`${flag}=`));
   if (eq) return eq.slice(flag.length + 1);
-  const i = args.indexOf(flag);
-  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+  const flagIndex = args.indexOf(flag);
+  return flagIndex >= 0 && flagIndex + 1 < args.length ? args[flagIndex + 1] : null;
 }
 
 /**

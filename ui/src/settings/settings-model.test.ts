@@ -101,8 +101,8 @@ describe("the words of the banners", () => {
   });
 
   it("says each distinct in-force sentence of a save once, for the changes it made", () => {
-    const change = (key: string, inForce: string, changed = true) => ({ key, old: "a", new: "b", changed, applies: "board", inForce, dangerous: null });
-    const saved = { file: "host.json", backup: "/x/host.json.bak", note: null, changes: [change("a", "in force now."), change("b", "in force now."), change("c", "in force after the board restarts.", false), change("d", "in force later.")] } as unknown as SettingsSaved;
+    const change = (key: string, inForce: string, { changed = true }: { changed?: boolean } = {}) => ({ key, old: "a", new: "b", changed, applies: "board", inForce, dangerous: null });
+    const saved = { file: "host.json", backup: "/x/host.json.bak", note: null, changes: [change("a", "in force now."), change("b", "in force now."), change("c", "in force after the board restarts.", { changed: false }), change("d", "in force later.")] } as unknown as SettingsSaved;
     expect(inForceOfSaved(saved)).toEqual(["In force now.", "In force later."]);
   });
 

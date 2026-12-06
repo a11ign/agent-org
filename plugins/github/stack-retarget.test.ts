@@ -218,9 +218,9 @@ test("A11-106: the base's kind is merged when its pull request merged with none 
 
 test("A11-466: a base whose pull request merged but whose branch has moved on is ahead, unless its head is on the default branch", () => {
   const heads = [{ state: "MERGED", oid: "c1" }];
-  const kind = (headOnDefault: boolean) => baseKindOf({ base: "b", defaultBranch: "main", heads, branchHead: "c2", headOnDefault: () => headOnDefault });
-  assert.equal(kind(false), "ahead");
-  assert.equal(kind(true), "merged");
+  const kind = (headOnDefault: () => boolean) => baseKindOf({ base: "b", defaultBranch: "main", heads, branchHead: "c2", headOnDefault });
+  assert.equal(kind(() => false), "ahead");
+  assert.equal(kind(() => true), "merged");
 });
 
 test("A11-466: a stacked pull request keeps its base when an earlier pull request from the branch merged and the branch has commits since that are not on the default branch", () => {
