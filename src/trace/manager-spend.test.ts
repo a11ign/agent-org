@@ -22,7 +22,7 @@ after(() => { for (const dir of made) rmSync(dir, { recursive: true, force: true
 const at = (day: string, hour = 12) => Date.parse(`${day}T${String(hour).padStart(2, "0")}:00:00Z`);
 const DAY = "2026-10-10";
 const tokens = (input: number, cacheRead = 0) => ({ input, output: 0, cacheRead, cacheWrite5m: 0, cacheWrite1h: 0 });
-const M = 1_000_000;
+const MILLION_TOKENS = 1_000_000;
 
 let serial = 0;
 /** A fixture event; `servedBy` is not on `TraceEvent` until the cutover-seam row, so extras ride on a record type. */
@@ -35,16 +35,16 @@ const turn = (session: string, when: number, usage: ReturnType<typeof tokens>): 
 const wake = (session: string, when: number, extra: Record<string, unknown> = {}): Fixture => ({ ...base("wake", session, when), ...extra });
 
 const ON_DAY = [
-  turn("ceo", at(DAY, 1), tokens(M)), turn("ceo", at(DAY, 2), tokens(0, 2 * M)), turn("product-manager", at(DAY, 3), tokens(2 * M)),
+  turn("ceo", at(DAY, 1), tokens(MILLION_TOKENS)), turn("ceo", at(DAY, 2), tokens(0, 2 * MILLION_TOKENS)), turn("product-manager", at(DAY, 3), tokens(2 * MILLION_TOKENS)),
   wake("ceo", at(DAY, 1), { outcome: "wrote", servedBy: "run" }), wake("ceo", at(DAY, 2), { outcome: "no-op", servedBy: "seat" }), wake("ceo", at(DAY, 3), { outcome: null }),
   wake("product-manager", at(DAY, 4), { outcome: "wrote", servedBy: "run" }), wake("product-manager", at(DAY, 5), { outcome: "escalated", servedBy: "seat" }),
 ];
 /** Everything that must NOT be in 2026-10-10: the neighbouring days (one at the day's last millisecond, one at the next day's first), and a worker's turn on the day. */
 const AROUND = [
-  turn("ceo", at("2026-10-09", 23), tokens(50 * M)), wake("ceo", at("2026-10-09", 23), { outcome: "wrote", servedBy: "run" }),
-  turn("ceo", Date.parse("2026-10-11T00:00:00Z"), tokens(50 * M)), wake("orchestrator", Date.parse("2026-10-11T00:00:00Z"), { outcome: "wrote", servedBy: "run" }),
-  turn("ceo", Date.parse("2026-10-10T23:59:59.999Z"), tokens(0, 4 * M)),
-  turn("worker-agent-org-903", at(DAY), tokens(50 * M)), wake("worker-agent-org-903", at(DAY), { outcome: "wrote", servedBy: "run" }),
+  turn("ceo", at("2026-10-09", 23), tokens(50 * MILLION_TOKENS)), wake("ceo", at("2026-10-09", 23), { outcome: "wrote", servedBy: "run" }),
+  turn("ceo", Date.parse("2026-10-11T00:00:00Z"), tokens(50 * MILLION_TOKENS)), wake("orchestrator", Date.parse("2026-10-11T00:00:00Z"), { outcome: "wrote", servedBy: "run" }),
+  turn("ceo", Date.parse("2026-10-10T23:59:59.999Z"), tokens(0, 4 * MILLION_TOKENS)),
+  turn("worker-agent-org-903", at(DAY), tokens(50 * MILLION_TOKENS)), wake("worker-agent-org-903", at(DAY), { outcome: "wrote", servedBy: "run" }),
 ];
 // the 4M cache-read turn at 23:59:59.999 is IN the day: $1.00 primary, $0.80 client, so ceo is $11.50 / $11.20
 

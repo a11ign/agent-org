@@ -37,8 +37,8 @@ const wake = ({ session = "ceo", cause, at, bytes = 1000, lag = 10 }) => {
   const id = `wake:${session}:${FROM + at}:${serial}`;
   return { id, kind: "wake", source: "wake-ledger", at: FROM + at, session, row: 4000 + serial, pr: null, repo: null, cause, causeKey: cause === null ? null : `${session}/${cause}/row-${4000 + serial}`, wakeId: id, bytes, deliveryLagMs: lag };
 };
-const turn = ({ of, cost, sidechain = false, session = of.session, n = 0 }) => ({
-  id: `turn:${of.id}:${n}`, kind: "turn", source: "transcript", at: of.at + MINUTE, session, row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: of.id,
+const turn = ({ of, cost, sidechain = false, session = of.session, ordinal = 0 }) => ({
+  id: `turn:${of.id}:${ordinal}`, kind: "turn", source: "transcript", at: of.at + MINUTE, session, row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: of.id,
   model: "claude-fable-5-1", tokens: { input: 1, output: 1, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 }, costUsd: cost, sidechain,
 });
 
@@ -51,7 +51,7 @@ const TURNS = WAKES.map((one, i) => turn({ of: one, cost: 0.01 * ((i % 7) + 1) }
 const EVENTS = [...WAKES, ...TURNS];
 const BASE = { events: EVENTS, from: FROM, to: TO, size: 20 };
 const idsOf = (sample: { rows: any; strata?: { cause: string; wakes: number; drawn: number; }[]; population?: number; }) => sample.rows.map((row: { wakeId: any; }) => row.wakeId);
-const countBy = (sample: { rows: any; strata?: { cause: string; wakes: number; drawn: number; }[]; population?: number; }) => sample.rows.reduce((by: { set: (arg0: any,arg1: any) => any; get: (arg0: any) => any; }, row: { cause: any; }) => by.set(row.cause, (by.get(row.cause) ?? 0) + 1), new Map());
+const countBy = (sample: { rows: any; strata?: { cause: string; wakes: number; drawn: number; }[]; population?: number; }) => sample.rows.reduce((by: { set: (key: any,count: any) => any; get: (arg0: any) => any; }, row: { cause: any; }) => by.set(row.cause, (by.get(row.cause) ?? 0) + 1), new Map());
 
 test("the same seed over the same store draws the same sample, whatever order the store is read in", () => {
   const first = drawTriageSample({ ...BASE, seed: "4074" });
@@ -61,10 +61,10 @@ test("the same seed over the same store draws the same sample, whatever order th
 });
 
 test("a different seed draws a different set", () => {
-  const a = new Set(idsOf(drawTriageSample({ ...BASE, seed: "4074" })));
-  const b = new Set(idsOf(drawTriageSample({ ...BASE, seed: "4075" })));
-  assert.notDeepEqual([...a].toSorted(), [...b].toSorted(), "negative control: another seed is another set");
-  assert.ok([...a].some((id) => !b.has(id)), "at least one wake differs");
+  const drawnA = new Set(idsOf(drawTriageSample({ ...BASE, seed: "4074" })));
+  const drawnB = new Set(idsOf(drawTriageSample({ ...BASE, seed: "4075" })));
+  assert.notDeepEqual([...drawnA].toSorted(), [...drawnB].toSorted(), "negative control: another seed is another set");
+  assert.ok([...drawnA].some((id) => !drawnB.has(id)), "at least one wake differs");
 });
 
 test("every cause with a wake appears, and the places are shared as computed by hand", () => {
@@ -141,8 +141,8 @@ test("the order of the rows says nothing about their cause: it is a seeded shuff
 test("a wake's cost is the sum of its own session's turns, a floor with an unpriced turn, and never 0 for no turn", () => {
   const [priced, floored, unpriced, bare, stray] = ["priced", "floored", "unpriced", "bare", "stray"].map((cause) => wake({ cause, at: MINUTE }));
   const events = [
-    priced, turn({ of: priced, cost: 0.1, n: 1 }), turn({ of: priced, cost: 0.25, sidechain: true, n: 2 }),
-    floored, turn({ of: floored, cost: 0.1, n: 1 }), turn({ of: floored, cost: null, n: 2 }),
+    priced, turn({ of: priced, cost: 0.1, ordinal: 1 }), turn({ of: priced, cost: 0.25, sidechain: true, ordinal: 2 }),
+    floored, turn({ of: floored, cost: 0.1, ordinal: 1 }), turn({ of: floored, cost: null, ordinal: 2 }),
     unpriced, turn({ of: unpriced, cost: null }),
     bare,
     stray, turn({ of: stray, cost: 9, session: "worker-1" }),

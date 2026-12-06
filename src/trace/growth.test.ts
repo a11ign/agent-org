@@ -22,13 +22,13 @@ const lines = (records: any[]) => `${records.map((record: any) => JSON.stringify
 
 const order = (n: number, session = "worker-9") => ({ type: "user", timestamp: stamp(n), message: { role: "user", content: `<pasted_content id="a">You are \`${session}\`. Row #9.</pasted_content id="a">` } });
 const prompt = (n: number) => ({ type: "user", timestamp: stamp(n), message: { role: "user", content: "carry on" } });
-const results = (n: number, sidechain = false) => ({ type: "user", timestamp: stamp(n), isSidechain: sidechain, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } });
+const results = (n: number, { sidechain = false }: { sidechain?: boolean } = {}) => ({ type: "user", timestamp: stamp(n), isSidechain: sidechain, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } });
 const compaction = (n: number) => ({ type: "user", timestamp: stamp(n), isCompactSummary: true, message: { role: "user", content: "summary of the work so far" } });
 const cleared = (n: number) => ({ type: "user", timestamp: stamp(n), isMeta: true, message: { role: "user", content: "<command-name>/clear</command-name>" } });
 const boundary = (n: number) => ({ type: "system", subtype: "compact_boundary", timestamp: stamp(n) });
 /** One API message; `blocks` > 1 writes it once per content block, as the harness does. `usage.cache_read_input_tokens` is what the fixture is about. */
-const message = (n: number, { id, read, tools = [], commands = [], output = 5, sidechain = false, blocks = 1 }: { id: string; read: number; tools: string[]; blocks?: number; }) => Array.from({ length: blocks }, (_, block) => ({
-  type: "assistant", timestamp: stamp(n + block / 10), isSidechain: sidechain,
+const message = (second: number, { id, read, tools = [], commands = [], output = 5, sidechain = false, blocks = 1 }: { id: string; read: number; tools: string[]; blocks?: number; }) => Array.from({ length: blocks }, (_, block) => ({
+  type: "assistant", timestamp: stamp(second + block / 10), isSidechain: sidechain,
   message: {
     id, model: "claude-sonnet-5-5", role: "assistant",
     content: [...tools.map((name, i) => ({ type: "tool_use", id: `u-${id}-${name}-${i}`, name, input: name === "Bash" && commands[i] !== undefined ? { command: commands[i] } : {} })), ...(tools.length === 0 ? [{ type: "text", text: "done" }] : [])],
@@ -36,7 +36,7 @@ const message = (n: number, { id, read, tools = [], commands = [], output = 5, s
   },
 }));
 /** A message and the result of its tool calls, which is what separates two requests in an ordinary run. */
-const step = (n: number, spec: { id?: any; read?: any; tools?: any; sidechain?: any; commands?: any; output?: any; blocks?: any; }) => [...message(n, spec), ...(spec.tools?.length ? [results(n + 0.5, spec.sidechain)] : [])];
+const step = (n: number, spec: { id?: any; read?: any; tools?: any; sidechain?: any; commands?: any; output?: any; blocks?: any; }) => [...message(n, spec), ...(spec.tools?.length ? [results(n + 0.5, { sidechain: spec.sidechain })] : [])];
 
 const WORKER = lines([
   order(0),
@@ -49,12 +49,12 @@ const WORKER = lines([
 const byId = (requests: Request[]) => Object.fromEntries(requests.map((request: { id: any; }) => [request.id, request]));
 
 test("a request's growth is the difference of consecutive cache reads, attributed to the tool before the request that wrote it", () => {
-  const m = byId(requestsOf(WORKER, "worker-9"));
-  assert.deepEqual([m.m1.growth, m.m2.growth, m.m3.growth, m.m4.growth], [100, 50, 250, 10]); // 100-0, 150-100, 400-150, 410-400, by hand
-  assert.deepEqual([m.m1.tool, m.m2.tool, m.m3.tool, m.m4.tool], [START_OF_WINDOW, "Read", "Bash", "Grep"]);
+  const requestsById = byId(requestsOf(WORKER, "worker-9"));
+  assert.deepEqual([requestsById.m1.growth, requestsById.m2.growth, requestsById.m3.growth, requestsById.m4.growth], [100, 50, 250, 10]); // 100-0, 150-100, 400-150, 410-400, by hand
+  assert.deepEqual([requestsById.m1.tool, requestsById.m2.tool, requestsById.m3.tool, requestsById.m4.tool], [START_OF_WINDOW, "Read", "Bash", "Grep"]);
   // NEGATIVE CONTROL: m3's 250 was written by m2 and caused by what m1 called. The tool called by m2 (Grep) is the one a literal reading would blame, and it is not the answer.
-  assert.notEqual(m.m3.tool, "Grep");
-  assert.notEqual(m.m2.tool, "Bash"); // nor does m1's own tool take m2's growth
+  assert.notEqual(requestsById.m3.tool, "Grep");
+  assert.notEqual(requestsById.m2.tool, "Bash"); // nor does m1's own tool take m2's growth
 });
 
 test("a message written once per content block is one request, and its last block's usage is the one read", () => {
@@ -66,35 +66,35 @@ test("a message written once per content block is one request, and its last bloc
 });
 
 test("parallel calls of two different tools are `mixed` with the names kept, and the same tool twice is that tool", () => {
-  const m = byId(requestsOf(WORKER, "worker-9"));
+  const requestsById = byId(requestsOf(WORKER, "worker-9"));
   // x0 calls two different tools, x1 one, x2 the same tool twice:
   const longer = lines([order(0), ...step(1, { id: "x0", read: 0, tools: ["Read", "Bash"] }), ...step(2, { id: "x1", read: 10, tools: ["Bash"] }), ...step(3, { id: "x2", read: 20, tools: ["Bash", "Bash"] }), ...step(4, { id: "x3", read: 60 }), ...step(5, { id: "x4", read: 70 })]);
-  const x = byId(requestsOf(longer, "worker-9"));
-  assert.equal(x.x2.tool, MIXED); // x2's growth was written by x1 after x0's Read+Bash
-  assert.deepEqual(x.x2.calls, ["Bash", "Read"]);
-  assert.equal(x.x3.tool, "Bash"); // x1 called one tool
-  assert.equal(x.x4.tool, "Bash"); // x2 called Bash twice: one distinct tool, not mixed
-  assert.equal(m.m4.tool, "Grep"); // a one-tool request keeps its name (negative control: not mixed)
+  const longerById = byId(requestsOf(longer, "worker-9"));
+  assert.equal(longerById.x2.tool, MIXED); // x2's growth was written by x1 after x0's Read+Bash
+  assert.deepEqual(longerById.x2.calls, ["Bash", "Read"]);
+  assert.equal(longerById.x3.tool, "Bash"); // x1 called one tool
+  assert.equal(longerById.x4.tool, "Bash"); // x2 called Bash twice: one distinct tool, not mixed
+  assert.equal(requestsById.m4.tool, "Grep"); // a one-tool request keeps its name (negative control: not mixed)
 });
 
 test("an order or a prompt between two requests is the cause, not the tool before it", () => {
   const interrupted = lines([order(0), ...step(1, { id: "p0", read: 0, tools: ["Read"] }), prompt(2), ...message(3, { id: "p1", read: 100, tools: ["Bash"] }), results(3.5), ...step(4, { id: "p2", read: 130 }), ...step(5, { id: "p3", read: 140 })]);
-  const p = byId(requestsOf(interrupted, "worker-9"));
-  assert.equal(p.p1.tool, START_OF_WINDOW);
-  assert.equal(p.p2.tool, PROMPT); // p1 was written after a prompt followed p0's tool result: Read is not to blame
-  assert.equal(p.p3.tool, "Bash"); // and p2 was written after p1's own tool result
+  const requestsById = byId(requestsOf(interrupted, "worker-9"));
+  assert.equal(requestsById.p1.tool, START_OF_WINDOW);
+  assert.equal(requestsById.p2.tool, PROMPT); // p1 was written after a prompt followed p0's tool result: Read is not to blame
+  assert.equal(requestsById.p3.tool, "Bash"); // and p2 was written after p1's own tool result
 });
 
 test("the first request of a session and the first after a compaction or a clear have no growth: not derivable, never 0", () => {
   for (const [name, marker, why] of [["summary", compaction(3), NOT_DERIVABLE.AFTER_COMPACTION], ["boundary", boundary(3), NOT_DERIVABLE.AFTER_COMPACTION], ["clear", cleared(3), NOT_DERIVABLE.AFTER_CLEAR]]) {
     const text = lines([order(0), ...step(1, { id: "a", read: 5000, tools: ["Read"] }), ...step(2, { id: "b", read: 5200, tools: ["Bash"] }), marker, ...step(4, { id: "c", read: 0, tools: ["Bash"] }), ...step(5, { id: "d", read: 900 })]);
-    const r = byId(requestsOf(text, "worker-9"));
-    assert.equal(r.a.growth, null, name);
-    assert.equal(r.a.reason, NOT_DERIVABLE.FIRST, name);
-    assert.equal(r.c.growth, null, name); // 0 - 5200 would be -5200, and a "0" here would read as a request that grew nothing
-    assert.equal(r.c.reason, why, name);
-    assert.equal(r.d.growth, 900, name); // the window after the break is differenced against ITS first request, not against the one before the break
-    assert.equal(r.d.tool, START_OF_WINDOW, name);
+    const requestsById = byId(requestsOf(text, "worker-9"));
+    assert.equal(requestsById.a.growth, null, name);
+    assert.equal(requestsById.a.reason, NOT_DERIVABLE.FIRST, name);
+    assert.equal(requestsById.c.growth, null, name); // 0 - 5200 would be -5200, and a "0" here would read as a request that grew nothing
+    assert.equal(requestsById.c.reason, why, name);
+    assert.equal(requestsById.d.growth, 900, name); // the window after the break is differenced against ITS first request, not against the one before the break
+    assert.equal(requestsById.d.tool, START_OF_WINDOW, name);
   }
   // NEGATIVE CONTROL: a request that really grew nothing is 0, which is a reading, and is not confused with the above.
   const flat = byId(requestsOf(lines([order(0), ...step(1, { id: "a", read: 100, tools: ["Read"] }), ...step(2, { id: "b", read: 100, tools: ["Bash"] })]), "worker-9"));
@@ -104,11 +104,11 @@ test("the first request of a session and the first after a compaction or a clear
 
 test("a fall in cache read is not growth, and the request after it holds a rewrite of the window, not a tool result", () => {
   const expired = lines([order(0), ...step(1, { id: "a", read: 900, tools: ["Read"] }), ...step(2, { id: "b", read: 1000, tools: ["Bash"] }), ...step(3, { id: "c", read: 0, tools: ["Bash"] }), ...step(4, { id: "d", read: 1200, tools: ["Read"] }), ...step(5, { id: "e", read: 1300 })]);
-  const r = byId(requestsOf(expired, "worker-9"));
-  assert.equal(r.b.growth, 100);
-  assert.deepEqual([r.c.growth, r.c.reason], [null, NOT_DERIVABLE.SHRANK]);
-  assert.deepEqual([r.d.growth, r.d.reason], [null, NOT_DERIVABLE.REWRITTEN]); // 1200 - 0 is the whole window written back, and would otherwise be blamed on `Bash`
-  assert.equal(r.e.growth, 100); // the read after that is ordinary again
+  const requestsById = byId(requestsOf(expired, "worker-9"));
+  assert.equal(requestsById.b.growth, 100);
+  assert.deepEqual([requestsById.c.growth, requestsById.c.reason], [null, NOT_DERIVABLE.SHRANK]);
+  assert.deepEqual([requestsById.d.growth, requestsById.d.reason], [null, NOT_DERIVABLE.REWRITTEN]); // 1200 - 0 is the whole window written back, and would otherwise be blamed on `Bash`
+  assert.equal(requestsById.e.growth, 100); // the read after that is ordinary again
 });
 
 test("sidechain requests are their own thread: not between the parent's, and not counted into its growth", () => {
@@ -123,17 +123,17 @@ test("sidechain requests are their own thread: not between the parent's, and not
     ...step(4, { id: "m3", read: 170 }),
   ]);
   const requests = requestsOf(withSide, "worker-9");
-  const r = byId(requests);
-  assert.deepEqual([r.m1.growth, r.m2.growth, r.m3.growth], [100, 50, 20]); // as if the subagent had never run: 100-0, 150-100, 170-150
-  assert.deepEqual([r.m1.tool, r.m2.tool, r.m3.tool], [START_OF_WINDOW, "Agent", "Bash"]);
-  assert.deepEqual([r.s0.growth, r.s0.reason, r.s1.growth, r.s2.growth], [null, NOT_DERIVABLE.FIRST, 90_000, 5000]); // its own sequence
-  assert.equal(r.s1.thread, "side");
+  const requestsById = byId(requests);
+  assert.deepEqual([requestsById.m1.growth, requestsById.m2.growth, requestsById.m3.growth], [100, 50, 20]); // as if the subagent had never run: 100-0, 150-100, 170-150
+  assert.deepEqual([requestsById.m1.tool, requestsById.m2.tool, requestsById.m3.tool], [START_OF_WINDOW, "Agent", "Bash"]);
+  assert.deepEqual([requestsById.s0.growth, requestsById.s0.reason, requestsById.s1.growth, requestsById.s2.growth], [null, NOT_DERIVABLE.FIRST, 90_000, 5000]); // its own sequence
+  assert.equal(requestsById.s1.thread, "side");
   const summary = summarise(requests);
   assert.equal(summary.sidechainRequests, 3);
   assert.equal(summary.tokens, 100 + 50 + 20); // the subagent's 95,000 is in no total
   // NEGATIVE CONTROL: with the sidechain's requests taken out of the transcript, the parent's rows are unchanged.
   const without = requestsOf(lines([order(0), ...step(1, { id: "m0", read: 0, tools: ["Agent"] }), ...step(2, { id: "m1", read: 100, tools: ["Bash"] }), ...step(3, { id: "m2", read: 150, tools: ["Bash"] }), ...step(4, { id: "m3", read: 170 })]), "worker-9");
-  assert.deepEqual(without.map((request) => request.growth), [r.m0, r.m1, r.m2, r.m3].map((request) => request.growth));
+  assert.deepEqual(without.map((request) => request.growth), [requestsById.m0, requestsById.m1, requestsById.m2, requestsById.m3].map((request) => request.growth));
 });
 
 test("a table is a share of what could be read, and says how much that was", () => {

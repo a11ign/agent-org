@@ -31,7 +31,7 @@ import { standsIn, type LaneStandIn } from "./lane-stand-in.ts";
  * @returns {string | null} a refusal reason, or null if nothing reserves this row against `mySession`
  */
 export function runnerReason(labels: string[], mySession: string): string | null {
-  const runners = labels.filter((l) => l.startsWith("runner:")).map((l) => l.slice("runner:".length));
+  const runners = labels.filter((label) => label.startsWith("runner:")).map((label) => label.slice("runner:".length));
   if (runners.length === 0) return null;
   if (runners.includes(mySession)) return null;
   return `reserved for ${runners.join(", ")} (a \`runner:\` label) -- this row needs something only that `
@@ -96,8 +96,8 @@ export function laneReason(labels: string[], mySession: string, deps?: { liveSes
   const pool = labels.includes("fleet-gated") ? (deps?.pool ?? ROUTED_TO["fleet-gated"]) : [];
   const lanePrefix = deps?.lanePrefix ?? LANE_PREFIX;
   const owners = labels
-    .filter((l) => l.startsWith(lanePrefix))
-    .map((l) => l.slice(lanePrefix.length))
+    .filter((label) => label.startsWith(lanePrefix))
+    .map((label) => label.slice(lanePrefix.length))
     .filter((owner) => owner !== "any" && owner !== mySession && isLiveSession(owner, live))
     .filter((owner) => !(pool.includes(owner) && pool.includes(mySession)))
     .filter((owner) => !(deps?.row !== undefined && standsIn(deps.standIns ?? [], { seat: mySession, row: deps.row, owner, now: deps.now ?? Date.now() })));

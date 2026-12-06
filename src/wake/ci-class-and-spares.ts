@@ -92,9 +92,9 @@ export async function withReviewDepth<T extends Enrichable>(orders: readonly T[]
       process.stderr.write(`wake: could not read the depth for ${order.session} (${firstLine(err)}) -- the order as the gate wrote it.\n`);
     }
   }));
-  return orders.map((o) => {
-    const chosen = applied.get(o.causeKey);
-    return chosen === undefined ? o : { ...o, prompt: `${o.prompt}\n\n${depthLine(chosen)}`, reviewDepth: chosen };
+  return orders.map((order) => {
+    const chosen = applied.get(order.causeKey);
+    return chosen === undefined ? order : { ...order, prompt: `${order.prompt}\n\n${depthLine(chosen)}`, reviewDepth: chosen };
   });
 }
 
@@ -428,7 +428,7 @@ export const RESTART_ACT_HORIZON_MS = 24 * 60 * 60 * 1000;
  * handed a live `systemctl` by forgetting to.
  */
 export function recoverNow(agents: { label: string; status: string; }[], ledgerPath: string) {
-  const timestamps = memoised2((label: string) => assistantTimestamps(label));
+  const timestamps = memoisedByArgument((label: string) => assistantTimestamps(label));
   const lastActive = (label: string) => {
     const times = timestamps(label);
     return times === null || times.length === 0 ? null : Math.max(...times);
@@ -598,11 +598,11 @@ function resentAfter(before: Record<string, number>, found: ReturnType<typeof re
 }
 
 /** A function asked once per argument for the length of a tick. */
-function memoised2<A, R>(ask: (a: A) => R): (a: A) => R {
+function memoisedByArgument<A, R>(ask: (a: A) => R): (a: A) => R {
   const answers: Map<A, R> = new Map();
-  return (a) => {
-    if (!answers.has(a)) answers.set(a, ask(a));
-    return (answers.get(a) as R);
+  return (argument) => {
+    if (!answers.has(argument)) answers.set(argument, ask(argument));
+    return (answers.get(argument) as R);
   };
 }
 
@@ -613,13 +613,13 @@ const systemctlShow = (args: string[]) => execFileSync("systemctl", args, { enco
  */
 function actOnKilledWork({ found, now, ledgerPath, queuePath }: { found: ReturnType<typeof recoverableWork>; now: number; ledgerPath: string; queuePath: string; }): string[] {
   const lines = [];
-  for (const d of (found.killed as any[])) {
-    if (d.kind === "cause") {
-      writeFileSync(ledgerPath, `${now}\t${VOIDED}\t${d.key}\t${d.at}\n`, { flag: "a" });
-      lines.push(`RE-SENDING ${d.key} to ${d.session}: delivered ${new Date(d.at).toISOString()} and the target made no move before the interruption (VOIDED on the ledger)`);
+  for (const killed of (found.killed as any[])) {
+    if (killed.kind === "cause") {
+      writeFileSync(ledgerPath, `${now}\t${VOIDED}\t${killed.key}\t${killed.at}\n`, { flag: "a" });
+      lines.push(`RE-SENDING ${killed.key} to ${killed.session}: delivered ${new Date(killed.at).toISOString()} and the target made no move before the interruption (VOIDED on the ledger)`);
     } else {
-      queueHandoff(queuePath, { session: d.session, prompt: d.prompt, decision: d.decision, now, resume: true });
-      lines.push(`RE-QUEUED ${d.id} for ${d.session}: delivered ${new Date(d.at).toISOString()} and the target made no move before the interruption`);
+      queueHandoff(queuePath, { session: killed.session, prompt: killed.prompt, decision: killed.decision, now, resume: true });
+      lines.push(`RE-QUEUED ${killed.id} for ${killed.session}: delivered ${new Date(killed.at).toISOString()} and the target made no move before the interruption`);
     }
   }
   for (const label of found.interrupted) {
@@ -801,7 +801,7 @@ export function escalationMemory(ledgerPath: string, unavailable: (label: string
  * @returns the orders that remain, one line per release that did not land, and the seats
  *   whose workspace a release closed (#3568): herdr's listing was read BEFORE this, so it still shows them, and an order sent to one is refused `agent_not_found`
  */
-export function performReleases<O extends { causeKey: string, release?: import("../claim-stall.ts").ReleaseRequest }>(orders: O[], agents: { label: string; status: string; }[], { ledgerPath, hostLayout }: { ledgerPath: string; hostLayout: { worktreesDir: string; primary: string; }; }): { orders: O[]; failed: string[]; goneSeats: Map<string, string>; } {
+export function performReleases<Order extends { causeKey: string, release?: import("../claim-stall.ts").ReleaseRequest }>(orders: Order[], agents: { label: string; status: string; }[], { ledgerPath, hostLayout }: { ledgerPath: string; hostLayout: { worktreesDir: string; primary: string; }; }): { orders: Order[]; failed: string[]; goneSeats: Map<string, string>; } {
   const requests = orders.flatMap((o) => (o.release === undefined ? [] : [o.release]));
   const goneSeats: Map<string, string> = new Map();
   const lines = performClaimReleases(requests, agents, { ledgerPath, host: hostLayout, goneSeats });

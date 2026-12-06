@@ -54,13 +54,13 @@ export function comparedPath(path: string): string {
  * compare; a worker that changed nothing against a merged diff that changed something scores 0. PURE.
  */
 export function similarity(worker: ReadDiff, merged: ReadDiff): number | null {
-  const a = lineCounts(worker);
-  const b = lineCounts(merged);
+  const workerLines = lineCounts(worker);
+  const mergedLines = lineCounts(merged);
   let shared = 0;
   let either = 0;
-  for (const key of new Set([...a.keys(), ...b.keys()])) {
-    shared += Math.min(a.get(key) ?? 0, b.get(key) ?? 0);
-    either += Math.max(a.get(key) ?? 0, b.get(key) ?? 0);
+  for (const key of new Set([...workerLines.keys(), ...mergedLines.keys()])) {
+    shared += Math.min(workerLines.get(key) ?? 0, mergedLines.get(key) ?? 0);
+    either += Math.max(workerLines.get(key) ?? 0, mergedLines.get(key) ?? 0);
   }
   return either === 0 ? null : shared / either;
 }

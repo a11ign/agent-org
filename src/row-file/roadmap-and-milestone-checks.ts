@@ -614,7 +614,7 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
   // message that says "the labels" instead of `backlog`/`lane:any` is one they have to reconstruct.
   const allLabels = [boarding.label, ...laneLabels];
   const repairLabels = `gh issue edit ${issueNumber} --repo ${repo} `
-    + `${allLabels.map((l) => `--add-label ${l}`).join(" ")}`;
+    + `${allLabels.map((label) => `--add-label ${label}`).join(" ")}`;
   try {
     code.addRowToProject({ owner: boardOwner, projectNumber: boardNumber, url, run: asked });
   } catch (error) {
@@ -641,7 +641,7 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
     // missing is what must survive, whichever half is written first.
     return { ok: false, message: `${lead} and added to Project ${boardNumber}, but `
       + `its Status could not be set to "${boarding.status}" -- ${statusResult.reason}\n  `
-      + `AND ${allLabels.map((l) => `\`${l}\``).join("/")} were NOT applied, because the Status failed `
+      + `AND ${allLabels.map((label) => `\`${label}\``).join("/")} were NOT applied, because the Status failed `
       + `first and the label step never ran. Fixing only the Status leaves this row unlabelled and `
       + `invisible to every label-keyed view. Apply both: ${repairLabels}` };
   }
@@ -654,7 +654,7 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
     code.addLabelsToRowIn({ repo, number: issueNumber, labels: allLabels, run: asked });
   } catch (error) {
     return { ok: false, message: `${lead}, boarded with Status "${boarding.status}", `
-      + `but ${allLabels.map((l) => `\`${l}\``).join("/")} could not be added -- `
+      + `but ${allLabels.map((label) => `\`${label}\``).join("/")} could not be added -- `
       + `${(error as Error).message}` };
   }
 
@@ -704,7 +704,7 @@ function boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels, lead
   const { number: boardNumber, owner: boardOwner } = tracker.board;
   return `${lead}, but could NOT add it to Project ${boardNumber} -- refusing to `
     + `report success for a row nothing else can find. ${(error as Error).message}\n  `
-    + `AND neither the Status "${boarding.status}" nor ${allLabels.map((l) => `\`${l}\``).join("/")} `
+    + `AND neither the Status "${boarding.status}" nor ${allLabels.map((label) => `\`${label}\``).join("/")} `
     + `were applied, because both steps sit behind the board add and neither ran. Adding it by hand `
     + `alone leaves this row on the board with no Status and no labels. Apply all three:\n`
     + `    gh project item-add ${boardNumber} --owner ${boardOwner} --url ${url}\n`
@@ -1042,8 +1042,8 @@ function verifyPromotion(issueNumber: number, session: string | null, { run, fet
  */
 export function unverifiedPromotionFields(after: { labels: string[]; boardStatus: string | null; }): string[] {
   const missing = [];
-  if (!after.labels.some((l) => sameLabel(l, READY_LABEL))) missing.push(`the \`${READY_LABEL}\` label`);
-  if (after.labels.some((l) => sameLabel(l, BACKLOG_LABEL))) {
+  if (!after.labels.some((label) => sameLabel(label, READY_LABEL))) missing.push(`the \`${READY_LABEL}\` label`);
+  if (after.labels.some((label) => sameLabel(label, BACKLOG_LABEL))) {
     missing.push(`the REMOVAL of \`${BACKLOG_LABEL}\` -- it is still on the row, which is exactly the `
       + "double-counted stock #2111 is about, reported here rather than passed over");
   }
@@ -1137,7 +1137,7 @@ function freshLabelsForWrite(issueNumber: number, { fetchLabels }: { fetchLabels
  * @param {string[]} labels
  */
 export function promotionLabelsSettled(labels: string[]) {
-  return labels.some((l) => sameLabel(l, READY_LABEL)) && !labels.some((l) => sameLabel(l, BACKLOG_LABEL));
+  return labels.some((label) => sameLabel(label, READY_LABEL)) && !labels.some((label) => sameLabel(label, BACKLOG_LABEL));
 }
 
 /**
@@ -1175,7 +1175,7 @@ export function promotionLabelsSettled(labels: string[]) {
  * @returns {string[]} the whole list the row must carry after it: `ready` in, `backlog` out, all else kept
  */
 export function labelSetForPromotion(labels: string[]): string[] {
-  const kept = labels.filter((l) => !sameLabel(l, BACKLOG_LABEL) && !sameLabel(l, READY_LABEL));
+  const kept = labels.filter((label) => !sameLabel(label, BACKLOG_LABEL) && !sameLabel(label, READY_LABEL));
   return [READY_LABEL, ...kept];
 }
 
@@ -1425,7 +1425,7 @@ function boardLane(argv: string[], loadLanesConfig: typeof loadLanes): { label: 
       + "is the state this act exists to end. Use `--lane=any` for a row no lane owns. Nothing was changed." };
   }
   const lanes = loadLanesConfig();
-  const known = lanes === null ? null : lanes.lanes.map((l) => l.owner);
+  const known = lanes === null ? null : lanes.lanes.map((lane) => lane.owner);
   if (lanes === null || (owner !== "any" && !known?.includes(owner))) {
     return { refusal: lanes === null
       ? `row-file: could not read ${LANES_FILE_PATH} -- refusing to guess whether \`${owner}\` is a lane. `

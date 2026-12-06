@@ -18,7 +18,7 @@ const ghIssue = (number: number, closer?: { number: number; repository?: object 
   ({ number, labels, closedAt, ...(closer ? { closedByPullRequestsReferences: [closer] } : {}) });
 
 /** What the store holds for one row: a Haiku turn (it starts the window) and, if `merged`, the merge of its pull request under the repo the event id carries. */
-const stored = (number: number, merged: boolean): TraceEvent[] => [
+const stored = (number: number, { merged }: { merged: boolean }): TraceEvent[] => [
   { id: `t${number}`, kind: "turn", source: "transcript", at: T0 + number, session: `worker-${number}`, row: number, pr: null, repo: null, model: HAIKU_MODEL_ID,
     tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } },
   ...(merged ? [{ id: `gh:${REPO}#${number}:merged:m`, kind: "merged", source: "github", at: T0, session: "github", row: null, pr: number, repo: null }] : []),
@@ -34,7 +34,7 @@ test("the closing pull request's repo is read from owner.login and name, so its 
   const row = closedRowOrUnresolved(ghIssue(10, { number: 100, repository: ghRepository }));
   assert.deepEqual(row.pr, { repo: REPO, number: 100 });
   assert.equal(row.unresolved, false);
-  const events = stored(100, true);
+  const events = stored(100, { merged: true });
   assert.equal(measuresOf(row, events).merged, true);
   assert.match(haikuHeader(report([ghIssue(100, { number: 100, repository: ghRepository })], events)), /\(1 with a merged pull request, 0 with no closing pull request, 0 unresolved\)/);
   // NEGATIVE CONTROL: the expression this row replaced, `nameWithOwner ?? name`, on the same repository.
@@ -49,7 +49,7 @@ test("a nameWithOwner a reader supplies is kept over owner.login and name", () =
 });
 
 test("a row with no closing pull request is counted apart, as neither merged nor unresolved", () => {
-  const lines = report([ghIssue(20, undefined), ghIssue(21, { number: 21, repository: ghRepository })], [...stored(20, false), ...stored(21, true)]);
+  const lines = report([ghIssue(20, undefined), ghIssue(21, { number: 21, repository: ghRepository })], [...stored(20, { merged: false }), ...stored(21, { merged: true })]);
   assert.match(haikuHeader(lines), /n=2 closed \(1 with a merged pull request, 1 with no closing pull request, 0 unresolved\)/);
   const row = closedRowOrUnresolved(ghIssue(20, undefined));
   assert.deepEqual({ pr: row.pr, unresolved: row.unresolved }, { pr: null, unresolved: false });
@@ -61,18 +61,18 @@ test("a closing pull request whose repository cannot be read is counted as unres
   const row = closedRowOrUnresolved(ghIssue(30, unreadable));
   assert.deepEqual({ pr: row.pr, unresolved: row.unresolved }, { pr: null, unresolved: true });
   assert.deepEqual(closersOf([row]), { noPr: 0, unresolved: 1 });
-  const lines = report([ghIssue(30, unreadable)], stored(30, false));
+  const lines = report([ghIssue(30, unreadable)], stored(30, { merged: false }));
   assert.match(haikuHeader(lines), /n=1 closed \(0 with a merged pull request, 0 with no closing pull request, 1 unresolved\)/);
   assert.match(firstPass(lines) ?? "", /none merged \(1 unresolved, so not a reading\)/);
   // POSITIVE CONTROL: the same row with no closing pull request at all is the plain "none merged", so the line above comes from the count and not from the wording.
-  const plain = report([ghIssue(30, undefined)], stored(30, false));
+  const plain = report([ghIssue(30, undefined)], stored(30, { merged: false }));
   assert.equal(firstPass(plain), "  first-pass merge: none merged");
   assert.match(haikuHeader(plain), /0 unresolved\)/);
 });
 
 test("an unresolved row is counted in its own arm only", () => {
   const unreadable = { number: 400, repository: { name: "agent-org" } };
-  const lines = report([ghIssue(40, { number: 40, repository: ghRepository }), ghIssue(41, unreadable, [{ name: "ready" }])], [...stored(40, true), ...stored(41, false)]);
+  const lines = report([ghIssue(40, { number: 40, repository: ghRepository }), ghIssue(41, unreadable, [{ name: "ready" }])], [...stored(40, { merged: true }), ...stored(41, { merged: false })]);
   const other = lines.indexOf("other rows closed in the same window:");
   assert.match(haikuHeader(lines), /1 with a merged pull request, 0 with no closing pull request, 0 unresolved/);
   assert.match(lines[other + 1], /n=1 closed \(0 with a merged pull request, 0 with no closing pull request, 1 unresolved\)/);

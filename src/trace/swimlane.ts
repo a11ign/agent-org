@@ -136,21 +136,21 @@ function legendOf(dearest: number) {
  */
 function layoutOf(model: { bars: Bar[]; waits: WaitSegment[]; }, axis: { start: number; end: number; }) {
   const span = Math.max(axis.end - axis.start, MS_PER_MINUTE);
-  const x = (ms: number) => LAYOUT.labelWidth + ((ms - axis.start) / span) * LAYOUT.plotWidth;
+  const xOf = (ms: number) => LAYOUT.labelWidth + ((ms - axis.start) / span) * LAYOUT.plotWidth;
   const lanes = lanesOf([...model.bars, ...model.waits].map((item) => item.lane));
   let top = LAYOUT.top;
   const placed = lanes.map((name) => {
-    const packed = pack(model.bars.filter((bar) => bar.lane === name).sort(byTime).map((bar) => ({ bar, x0: x(bar.from), x1: Math.max(x(bar.to), x(bar.from) + LAYOUT.minBarWidth) })));
+    const packed = pack(model.bars.filter((bar) => bar.lane === name).sort(byTime).map((bar) => ({ bar, x0: xOf(bar.from), x1: Math.max(xOf(bar.to), xOf(bar.from) + LAYOUT.minBarWidth) })));
     const rows = Math.max(1, ...packed.map((item) => item.row + 1));
-    const h = rows > LAYOUT.compactAbove ? LAYOUT.compactRowHeight : LAYOUT.rowHeight; // a lane of many parallel bars (thirty check-runs at once) is drawn thin, with its words in the table, rather than a page tall
-    const bars = packed.map((item) => ({ ...item, h, y: top + LAYOUT.lanePad / 2 + item.row * (h + LAYOUT.rowGap) }));
-    const waits = model.waits.filter((wait) => wait.lane === name).sort(byTime).map((wait) => ({ wait, x0: x(wait.from), x1: Math.max(x(wait.to), x(wait.from) + LAYOUT.minBarWidth) }));
-    const height = rows * (h + LAYOUT.rowGap) + LAYOUT.lanePad + (h < LAYOUT.rowHeight ? LAYOUT.rowHeight - h : 0); // thin lanes keep room for the lane's name
+    const barHeight = rows > LAYOUT.compactAbove ? LAYOUT.compactRowHeight : LAYOUT.rowHeight; // a lane of many parallel bars (thirty check-runs at once) is drawn thin, with its words in the table, rather than a page tall
+    const bars = packed.map((item) => ({ ...item, h: barHeight, y: top + LAYOUT.lanePad / 2 + item.row * (barHeight + LAYOUT.rowGap) }));
+    const waits = model.waits.filter((wait) => wait.lane === name).sort(byTime).map((wait) => ({ wait, x0: xOf(wait.from), x1: Math.max(xOf(wait.to), xOf(wait.from) + LAYOUT.minBarWidth) }));
+    const height = rows * (barHeight + LAYOUT.rowGap) + LAYOUT.lanePad + (barHeight < LAYOUT.rowHeight ? LAYOUT.rowHeight - barHeight : 0); // thin lanes keep room for the lane's name
     const lane = { name, top, height, bars, waits };
     top += height;
     return lane;
   });
-  return { x, lanes: placed, height: top + LAYOUT.top / 2, ticks: tickStep(span), span };
+  return { x: xOf, lanes: placed, height: top + LAYOUT.top / 2, ticks: tickStep(span), span };
 }
 
 /**
@@ -188,11 +188,11 @@ function svgOf(layout: ReturnType<typeof layoutOf>, axis: { start: number; }, ar
 }
 
 function barSvg(item: ReturnType<typeof layoutOf>["lanes"][number]["bars"][number], dearest: number) {
-  const { bar, x0, x1, y, h } = item;
-  const isUnlabelled = bar.kind === "order" || bar.kind === "review" || bar.kind === "compaction" || h < LAYOUT.rowHeight;
+  const { bar, x0, x1, y: barTop, h: barHeight } = item;
+  const isUnlabelled = bar.kind === "order" || bar.kind === "review" || bar.kind === "compaction" || barHeight < LAYOUT.rowHeight;
   const label = isUnlabelled ? "" : fitted(bar.text, x1 - x0);
   return `<g class="${barClass(bar, dearest)}" id="bar-${esc(bar.id)}" data-lane="${esc(bar.lane)}" data-kind="${bar.kind}"${bar.repeat ? ` data-repeat="${esc(bar.repeat.kind)}"` : ""}><title>${esc(barTitle(bar))}</title>`
-    + `<rect x="${x0.toFixed(1)}" y="${y}" width="${(x1 - x0).toFixed(1)}" height="${h}" rx="3"/>${label ? `<text x="${(x0 + LAYOUT.textPad).toFixed(1)}" y="${y + h / 2 + 4}">${esc(label)}</text>` : ""}</g>`;
+    + `<rect x="${x0.toFixed(1)}" y="${barTop}" width="${(x1 - x0).toFixed(1)}" height="${barHeight}" rx="3"/>${label ? `<text x="${(x0 + LAYOUT.textPad).toFixed(1)}" y="${barTop + barHeight / 2 + 4}">${esc(label)}</text>` : ""}</g>`;
 }
 
 /** The text that fits in a bar, cut with an ellipsis; none when not even a few characters fit. */

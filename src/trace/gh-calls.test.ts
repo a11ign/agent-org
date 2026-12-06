@@ -178,19 +178,19 @@ test("INGEST: a call whose turn had not been read is keyed on a LATER run, once;
 
 test("INGEST: with `rekey` off a stored unkeyed call is left as it is and a new call is still appended; the next run with `rekey` on keys the stored one (A11-514)", () => {
   const { ledgers, store, state } = host();
-  const run = (rekey: boolean) => {
+  const run = ({ rekey }: { rekey: boolean }) => {
     const done = ingestGhCalls({ ledgers: [ledgers.workers], store, state: state.current, now: NOW, rekey });
     state.current = done.state;
     return done.report;
   };
   writeFileSync(ledgers.workers, lines(line({ time: "2026-10-04T10:00:30Z", sessionId: T9001 })));
-  assert.equal(run(true).added, 1);
+  assert.equal(run({ rekey: true }).added, 1);
   store.events.push(...TURNS);
   appendFileSync(ledgers.workers, lines(line({ time: "2026-10-04T10:20:00Z", sessionId: T9001, command: "pr list" })));
-  const off = run(false);
+  const off = run({ rekey: false });
   assert.deepEqual([off.added, off.rekeyed], [1, 0], "the new call is added, and the stored one a turn now follows is not superseded, so the store is not rewritten");
   assert.equal(store.events.find((event) => event.kind === "gh_call")?.keyedBy, null);
-  const on = run(true);
+  const on = run({ rekey: true });
   assert.deepEqual([on.added, on.rekeyed], [0, 1], "a run with `rekey` keys it late; it is not lost");
 });
 

@@ -390,9 +390,9 @@ function untouched(sources: { wake: string; runnerRule: string; workGate: string
     SPAWN_CAUSES: sha(/^export const SPAWN_CAUSES = .*;$/m.exec(sources.wake)?.[0] ?? ""),
   };
 }
-/** Read from `origin/main` at `8df83ce3` (the base of this row), by `sha256` of the text each regex or slice names. */
+/** Read from `origin/main` at `8df83ce3` (the base of this row), by `sha256` of the text each regex or slice names. `laneReason` is re-read after A11-528 renamed its `l` parameters to `label`: nothing else in it changed. */
 const PINNED = {
-  laneReason: "7e7decce20a2a2cc4c97421078733465dd9bcce96895f8dae67ba09e84cd7b2c",
+  laneReason: "151c6b623d67ef55a5920cce4388a6bfaf96bc8a5637d2f33267abc17fc1cd21",
   ROUTED_TO: "753541140a11e726955715640e10f9a0f987469424f4b5bd2b9ce5fbd60f5293",
   "FLEET_LAB_PATTERNS binding": "b948efc4ede89a2f8cf88d209aceeef1379f062b278d7a2e79143f85b7953904",
   SPAWN_CAUSES: "4969388bde3d614cbe4374d220ac2a9d62a30b84916dea2b1bc9cc2901f04e48",

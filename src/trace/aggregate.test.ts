@@ -124,16 +124,16 @@ test("WEEKS: Monday 00:00 UTC, and the two weeks of the fixture are the two the 
 });
 
 test("PER ROW: p50 and p90 of dollars and tokens, EACH WEEK ITS OWN (positive control: pooled, A's p50 would be 5 and B's 10)", () => {
-  const a = weekOf(report(), WEEK_A).perRow;
-  const b = weekOf(report(), WEEK_B).perRow;
+  const weekAPerRow = weekOf(report(), WEEK_A).perRow;
+  const weekBPerRow = weekOf(report(), WEEK_B).perRow;
   // Row 101 = 1 + 2 + 0.5 (the product-manager turn that WROTE to it); row 102 = 5 priced, its other turn unpriced.
-  assert.deepEqual([a.dollars.n, a.dollars.p50, a.dollars.p90], [2, 3.5, 5]);
+  assert.deepEqual([weekAPerRow.dollars.n, weekAPerRow.dollars.p50, weekAPerRow.dollars.p90], [2, 3.5, 5]);
   // Row 201 = 9.6 + 0.1 + 0.3; row 202 = 19.6 + 0.4 (the open row 301's 100 is in neither).
-  assertNear(/** @type {number} */ (b.dollars.p50), 10);
-  assertNear(/** @type {number} */ (b.dollars.p90), 20);
+  assertNear(/** @type {number} */ (weekBPerRow.dollars.p50), 10);
+  assertNear(/** @type {number} */ (weekBPerRow.dollars.p90), 20);
   // Tokens: row 101 = 910 + 860 + 320; row 102 = 430 + 110.
-  assert.deepEqual([a.tokens.p50, a.tokens.p90], [540, 2090]);
-  assert.notEqual(a.dollars.p50, b.dollars.p50);
+  assert.deepEqual([weekAPerRow.tokens.p50, weekAPerRow.tokens.p90], [540, 2090]);
+  assert.notEqual(weekAPerRow.dollars.p50, weekBPerRow.dollars.p50);
 });
 
 test("OPEN ROW: in its own list and in NO average (positive control: row 301 is $100, and p90 of week B is 20, not 100)", () => {
@@ -172,10 +172,10 @@ test("NO TURN HELD: a merged row with no turn in the store has no figure (never 
 });
 
 test("WALL-CLOCK: first claim to merge, per row; a row with no claim record has none and is counted", () => {
-  const a = weekOf(report(), WEEK_A);
-  assert.equal(a.rows.find((row: { row: number; }) => row.row === 101).wallClockMs, at("2026-09-23T10:00:00Z") - at("2026-09-22T08:00:00Z"));
+  const weekA = weekOf(report(), WEEK_A);
+  assert.equal(weekA.rows.find((row: { row: number; }) => row.row === 101).wallClockMs, at("2026-09-23T10:00:00Z") - at("2026-09-22T08:00:00Z"));
   const hour = 60 * 60 * 1000;
-  assert.deepEqual([a.perRow.wallClock.n, a.perRow.noClaim, a.perRow.wallClock.p50 / hour], [2, 0, 26]);
+  assert.deepEqual([weekA.perRow.wallClock.n, weekA.perRow.noClaim, weekA.perRow.wallClock.p50 / hour], [2, 0, 26]);
   const unclaimed = weekOf(report({ events: EVENTS.filter((event) => !(event.kind === "claimed" && event.row === 101)) }), WEEK_A);
   assert.deepEqual([unclaimed.perRow.wallClock.n, unclaimed.perRow.noClaim], [1, 1]);
 });
@@ -252,16 +252,16 @@ test("TOP TEN: the ten dearest rows of a week, ties broken the same way twice an
 });
 
 test("WAKES: the rows the store and wakes-per-row agree on, and a reason for each that they do not (positive control: no reason is empty)", () => {
-  const a = weekOf(report(), WEEK_A).wakes;
+  const weekAWakes = weekOf(report(), WEEK_A).wakes;
   // Row 101: 2 worker wakes in the store (the ceo's wake naming it is the store's alone) and 2 in wakes-per-row. Row 102: 2 against 3, claimed before the store's window.
-  assert.deepEqual([a.rows, a.agree], [2, 1]);
-  assert.deepEqual(a.differ.map((entry: { row: any; store: any; wakesPerRow: any; }) => [entry.row, entry.store, entry.wakesPerRow]), [[102, 2, 3]]);
-  assert.match(a.differ[0].reason, /^the store starts at its ingest window/);
-  const b = weekOf(report(), WEEK_B).wakes;
-  assert.deepEqual(b.differ.map((entry: { row: any; wakesPerRow: any; }) => [entry.row, entry.wakesPerRow]), [[201, null], [202, 1]]);
-  assert.match(b.differ[0].reason, /UNMEASURED \(worker-201: a transcript is unreadable\)/);
-  assert.match(b.differ[1].reason, /^UNEXPLAINED: the store holds 2 wakes and wakes-per-row 1/);
-  for (const week of [a, b]) for (const entry of week.differ) assert.ok(entry.reason.length > 0, `row ${entry.row} differs with no explanation`);
+  assert.deepEqual([weekAWakes.rows, weekAWakes.agree], [2, 1]);
+  assert.deepEqual(weekAWakes.differ.map((entry: { row: any; store: any; wakesPerRow: any; }) => [entry.row, entry.store, entry.wakesPerRow]), [[102, 2, 3]]);
+  assert.match(weekAWakes.differ[0].reason, /^the store starts at its ingest window/);
+  const weekBWakes = weekOf(report(), WEEK_B).wakes;
+  assert.deepEqual(weekBWakes.differ.map((entry: { row: any; wakesPerRow: any; }) => [entry.row, entry.wakesPerRow]), [[201, null], [202, 1]]);
+  assert.match(weekBWakes.differ[0].reason, /UNMEASURED \(worker-201: a transcript is unreadable\)/);
+  assert.match(weekBWakes.differ[1].reason, /^UNEXPLAINED: the store holds 2 wakes and wakes-per-row 1/);
+  for (const week of [weekAWakes, weekBWakes]) for (const entry of week.differ) assert.ok(entry.reason.length > 0, `row ${entry.row} differs with no explanation`);
 });
 
 test("WAKES: a reviewer's wakes count only inside its pull request's open-to-merge window, as wakes-per-row places them", () => {
@@ -656,10 +656,10 @@ test("TOOL-READ TOKENS: summed per row and per tool, mixed in the total and in n
   ];
   const pulls = [101, 102, 103].map((row) => pull(1100 + row, row, "2026-09-22T08:00:00Z", "2026-09-23T10:00:00Z"));
   const [{ byRepo: [cut] }] = aggregate({ events, pulls, rowRepo: ROW_REPO, now: NOW, since: WEEK_A, held: { from: HELD_FROM, basis: "fixture" } }).weeks;
-  const read3 = cut.toolRead;
-  assert.deepEqual([read3.total, read3.byTool, read3.mixed], [750, { Read: 600, Grep: 100, Glob: 0 }, 50], "400 + 100 + 50 + 200: the mixed 50 is in the total and in no tool");
-  assert.deepEqual([read3.rows, read3.notHeldRows, read3.floorRows, read3.notDerivableTurns], [2, 1, 1, 1], "row 103 has no figure; row 102 has one turn it could not derive, so its figure is a floor");
-  assertNear(read3.share, 750 / 6000); // of the tokens of the rows that have the figure: 101 has 4 turns of 1000 and 102 has 2, row 103 is not in the denominator
+  const cutToolRead = cut.toolRead;
+  assert.deepEqual([cutToolRead.total, cutToolRead.byTool, cutToolRead.mixed], [750, { Read: 600, Grep: 100, Glob: 0 }, 50], "400 + 100 + 50 + 200: the mixed 50 is in the total and in no tool");
+  assert.deepEqual([cutToolRead.rows, cutToolRead.notHeldRows, cutToolRead.floorRows, cutToolRead.notDerivableTurns], [2, 1, 1, 1], "row 103 has no figure; row 102 has one turn it could not derive, so its figure is a floor");
+  assertNear(cutToolRead.share, 750 / 6000); // of the tokens of the rows that have the figure: 101 has 4 turns of 1000 and 102 has 2, row 103 is not in the denominator
 });
 
 test("MOVE: the weeks before, the week that holds it, and the weeks after, each its own population, with a row placed by its pull requests' paths", () => {
@@ -746,18 +746,18 @@ const message = (timestamp: string, id: string, tools: any[], [input, output, ca
   type: "assistant", timestamp, message: { id, model: "claude-sonnet-5-5", role: "assistant", content: tools.map((name: any) => ({ type: "tool_use", id: `${id}-${name}`, name, input: {} })),
     usage: { input_tokens: input, output_tokens: output, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: cacheWrite } } },
 });
-const T = (minute: number) => `2026-10-04T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const stampAtMinute = (minute: number) => `2026-10-04T10:${String(minute).padStart(2, "0")}:00.000Z`;
 const READS = [
-  order(T(0), "worker-9001"),
-  message(T(1), "m1", ["Read"], [2, 40, 1000, 500]), // window 1502, output 40
-  result(T(2)),
-  message(T(3), "m2", ["Grep", "Glob"], [3, 10, 1500, 400]), // window 1903: grew 1903 - 1502 - 40 = 361 over m1, the Read's
-  result(T(4)),
-  message(T(5), "m3", ["Bash"], [1, 7, 1900, 800]), // window 2701: grew 2701 - 1903 - 10 = 788 over m2, a Grep and a Glob: mixed
-  result(T(6)),
-  message(T(7), "m4", ["Read"], [1, 5, 2700, 500]), // window 3201, over m3 which called no read tool: nothing
-  order(T(8), "worker-9001"), // an order between m4 and m5: the window grew by more than a result
-  message(T(9), "m5", ["Bash"], [1, 5, 3200, 700]),
+  order(stampAtMinute(0), "worker-9001"),
+  message(stampAtMinute(1), "m1", ["Read"], [2, 40, 1000, 500]), // window 1502, output 40
+  result(stampAtMinute(2)),
+  message(stampAtMinute(3), "m2", ["Grep", "Glob"], [3, 10, 1500, 400]), // window 1903: grew 1903 - 1502 - 40 = 361 over m1, the Read's
+  result(stampAtMinute(4)),
+  message(stampAtMinute(5), "m3", ["Bash"], [1, 7, 1900, 800]), // window 2701: grew 2701 - 1903 - 10 = 788 over m2, a Grep and a Glob: mixed
+  result(stampAtMinute(6)),
+  message(stampAtMinute(7), "m4", ["Read"], [1, 5, 2700, 500]), // window 3201, over m3 which called no read tool: nothing
+  order(stampAtMinute(8), "worker-9001"), // an order between m4 and m5: the window grew by more than a result
+  message(stampAtMinute(9), "m5", ["Bash"], [1, 5, 3200, 700]),
 ].join("\n");
 const readsOf = (events: TraceEvent[]) => Object.fromEntries(events.filter((event: { kind: string; }) => event.kind === "turn").map((event: { id: string; toolRead: any; }) => [event.id.replace("turn:", ""), event.toolRead]));
 const readTranscript = (text: string, carry = null) => eventsOfTranscript({ text, file: "t.jsonl", ledger: [], rowRepo: ROW_REPO, carry });

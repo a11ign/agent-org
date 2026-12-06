@@ -533,8 +533,8 @@ function partition(runs: Resolved[], span: Span): { exclusive: Map<string, numbe
   const points = [...new Set([span[0], span[1], ...runs.flatMap((run) => [run.from, run.end])].filter((at) => at >= span[0] && at <= span[1]))].sort((a, b) => a - b);
   const exclusive: Map<string, number> = new Map();
   const holes: Span[] = [];
-  for (let i = 0; i + 1 < points.length; i += 1) {
-    const [from, to] = [points[i], points[i + 1]];
+  for (let pointIndex = 0; pointIndex + 1 < points.length; pointIndex += 1) {
+    const [from, to] = [points[pointIndex], points[pointIndex + 1]];
     const owner = primaryAt(runs.filter((run) => run.end > run.from), from);
     exclusive.set(owner?.phase ?? BETWEEN, (exclusive.get(owner?.phase ?? BETWEEN) ?? 0) + (to - from));
     if (!owner) holes.push([from, to]);
@@ -629,12 +629,12 @@ function classify(span: Span, { working, sources }: { working: Span[]; sources: 
   return { workingMs: lengthOf(worked), waits, unexplainedMs: lengthOf(rest) };
 }
 
-/** The parts of `a` that are not in `b`. Both are normalized. */
-function minus(a: Span[], b: Span[]): Span[] {
+/** The parts of `spans` that are not in `cuts`. Both are normalized. */
+function minus(spans: Span[], cuts: Span[]): Span[] {
   const left: Span[] = [];
-  for (const [start, to] of a) {
+  for (const [start, to] of spans) {
     let from = start;
-    for (const [cutFrom, cutTo] of b) {
+    for (const [cutFrom, cutTo] of cuts) {
       if (cutTo <= from || cutFrom >= to) continue;
       if (cutFrom > from) left.push([from, cutFrom]);
       from = Math.max(from, cutTo);
@@ -644,17 +644,17 @@ function minus(a: Span[], b: Span[]): Span[] {
   return left;
 }
 
-/** The parts of `a` that are in `b`. Both are normalized. */
-function intersect(a: Span[], b: Span[]): Span[] {
+/** The parts of `left` that are in `right`. Both are normalized. */
+function intersect(left: Span[], right: Span[]): Span[] {
   const both: Span[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < a.length && j < b.length) {
-    const from = Math.max(a[i][0], b[j][0]);
-    const to = Math.min(a[i][1], b[j][1]);
+  let leftIndex = 0;
+  let rightIndex = 0;
+  while (leftIndex < left.length && rightIndex < right.length) {
+    const from = Math.max(left[leftIndex][0], right[rightIndex][0]);
+    const to = Math.min(left[leftIndex][1], right[rightIndex][1]);
     if (to > from) both.push([from, to]);
-    if (a[i][1] < b[j][1]) i += 1;
-    else j += 1;
+    if (left[leftIndex][1] < right[rightIndex][1]) leftIndex += 1;
+    else rightIndex += 1;
   }
   return both;
 }

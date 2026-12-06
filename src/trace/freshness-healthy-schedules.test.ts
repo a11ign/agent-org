@@ -117,34 +117,34 @@ function prng(seed: number) {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    let scrambled = state;
+    scrambled = Math.imul(scrambled ^ (scrambled >>> 15), scrambled | 1);
+    scrambled ^= scrambled + Math.imul(scrambled ^ (scrambled >>> 7), scrambled | 61);
+    return ((scrambled ^ (scrambled >>> 14)) >>> 0) / 4294967296;
   };
 }
 
 /** Drives one schedule: the writer appends every line written by `now`, the ingest runs, and the check reads the store with the same `now`. */
-function driver(s: Schedule) {
-  const w = world(s.seed);
-  if (s.coldAt !== null) oldRollout(w.codexRoot);
-  let pending = [...s.lines];
+function driver(timetable: Schedule) {
+  const disk = world(timetable.seed);
+  if (timetable.coldAt !== null) oldRollout(disk.codexRoot);
+  let pending = [...timetable.lines];
   let written = START;
   /** Appends every line written by `now` to the transcript, and sets its mtime to the newest of them, as a real write does. */
   const write = (now: number) => {
     const due: Line[] = [];
     while (pending.length > 0 && pending[0].at <= now) due.push(pending.shift() as Line);
     if (due.length === 0) return;
-    appendFileSync(w.transcript, `${due.map((line) => line.text).join("\n")}\n`);
+    appendFileSync(disk.transcript, `${due.map((line) => line.text).join("\n")}\n`);
     written = Math.max(written, ...due.map((line) => line.at));
-    utimesSync(w.transcript, new Date(written), new Date(written));
+    utimesSync(disk.transcript, new Date(written), new Date(written));
   };
   const queue = (lines: Line[]) => {
     pending = [...pending, ...lines].sort((a, b) => a.at - b.at);
   };
-  const ingest = (now: number) => ingestTranscripts({ root: w.root, codexRoot: w.codexRoot, since: 0, ledger: [], rowRepo: ROW_REPO, storePath: w.storePath, now });
-  const check = (now: number): Freshness => storeFreshness({ storePath: w.storePath, now, roots: [{ dir: w.root, depth: 1 }] });
-  return { w, write, queue, ingest, check };
+  const ingest = (now: number) => ingestTranscripts({ root: disk.root, codexRoot: disk.codexRoot, since: 0, ledger: [], rowRepo: ROW_REPO, storePath: disk.storePath, now });
+  const check = (now: number): Freshness => storeFreshness({ storePath: disk.storePath, now, roots: [{ dir: disk.root, depth: 1 }] });
+  return { disk, write, queue, ingest, check };
 }
 
 /** A scratch world: a projects directory with one transcript, a store and (beside it) a state, all under one temporary directory. */
@@ -171,34 +171,34 @@ function oldRollout(codexRoot: string) {
 
 for (const seed of SEEDS) {
   test(`seed ${seed}: a healthy schedule read through the real ingest is never STALE at a post-ingest tick`, () => {
-    const s = schedule(seed);
-    const d = driver(s);
-    for (let now = FIRST_TICK; now <= s.end + TICK; now += TICK) {
-      if (now === s.coldAt) {
-        rmSync(d.w.statePath, { force: true });
-        rmSync(d.w.storePath, { force: true });
+    const timetable = schedule(seed);
+    const harness = driver(timetable);
+    for (let now = FIRST_TICK; now <= timetable.end + TICK; now += TICK) {
+      if (now === timetable.coldAt) {
+        rmSync(harness.disk.statePath, { force: true });
+        rmSync(harness.disk.storePath, { force: true });
       }
-      d.write(now);
-      d.ingest(now);
-      const reading = d.check(now);
-      assert.equal(reading.stale, false, `seed ${seed}, tick ${iso(now)}${s.coldAt === now ? " (cold start)" : ""}: ${freshnessLine(reading)}`);
+      harness.write(now);
+      harness.ingest(now);
+      const reading = harness.check(now);
+      assert.equal(reading.stale, false, `seed ${seed}, tick ${iso(now)}${timetable.coldAt === now ? " (cold start)" : ""}: ${freshnessLine(reading)}`);
     }
   });
 }
 
 test("POSITIVE CONTROL: with ingest stopped for fifteen minutes while messages keep arriving, every schedule is STALE at the fifteen-minute mark", () => {
   for (const seed of SEEDS) {
-    const s = schedule(seed);
-    const d = driver(s);
+    const timetable = schedule(seed);
+    const harness = driver(timetable);
     const stop = FIRST_TICK + 3 * TICK;
-    d.write(stop);
-    d.ingest(stop);
+    harness.write(stop);
+    harness.ingest(stop);
     // a message every two minutes after the stop: at stop+15m the newest message at least ten minutes old is the one written at stop+4m (or a schedule's message just after it), which is
     // owed a turn and has none, and the ones from stop+6m to stop+10m are past the hold-back, so the session is working
     const keepAlive: Line[] = Array.from({ length: 8 }, (_, k) => ({ at: stop + (k + 1) * 2 * MINUTE, text: block(iso(stop + (k + 1) * 2 * MINUTE), `keep_${seed}_${k}`) }));
-    d.queue(keepAlive);
-    d.write(stop + 15 * MINUTE);
-    const reading = d.check(stop + 15 * MINUTE);
+    harness.queue(keepAlive);
+    harness.write(stop + 15 * MINUTE);
+    const reading = harness.check(stop + 15 * MINUTE);
     assert.equal(reading.working, true, `seed ${seed}: messages kept arriving, so a session is working at the fifteen-minute mark`);
     assert.equal(reading.stale, true, `seed ${seed}: ingest was stopped for fifteen minutes, and messages written after the stop are owed turns: ${freshnessLine(reading)}`);
     assert.equal(reading.unmet.length, 1, `seed ${seed}: one transcript, so one owed message`);

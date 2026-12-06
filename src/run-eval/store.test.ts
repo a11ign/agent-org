@@ -9,7 +9,7 @@ import { loadRun, parseRef, runFileName, setNameOf, storeRun, type StoredRun } f
 
 const SHA_A = "0d450e9".padEnd(40, "1");
 const SHA_B = "0d450ea".padEnd(40, "2");
-const run = (sha: string, key: StoredRun["key"] = null, dirty = false): StoredRun => ({ v: 1, set: "first", sha, dirty, key, model: "opus", effort: "high", at: 1, stopped: null, results: [] });
+const run = (sha: string, key: StoredRun["key"] = null, { dirty = false }: { dirty?: boolean } = {}): StoredRun => ({ v: 1, set: "first", sha, dirty, key, model: "opus", effort: "high", at: 1, stopped: null, results: [] });
 
 test("a set's results folder is named by the set, without its path or .json, and a run's file by its sha and key", () => {
   assert.equal(setNameOf("first"), "first");
@@ -47,7 +47,7 @@ test("a ref that matches two runs, none, or is not a ref is refused naming what 
 test("a run with uncommitted changes is stored apart from the clean run at its sha, and read only as -dirty", () => {
   const dir = tmpDir("run-eval-store-");
   const clean = storeRun(dir, run(SHA_A));
-  const dirty = storeRun(dir, run(SHA_A, null, true));
+  const dirty = storeRun(dir, run(SHA_A, null, { dirty: true }));
   assert.notEqual(dirty, clean);
   assert.equal(loadRun(dir, "first", "0d450e9").dirty, false);
   assert.equal(loadRun(dir, "first", "0d450e9-dirty").dirty, true);

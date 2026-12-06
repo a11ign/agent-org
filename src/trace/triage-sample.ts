@@ -151,9 +151,9 @@ function classesOf(readable: LabelRow[], predicted: Map<number, string>, bar: Ba
 }
 
 /** @returns the declared bar, applied: a missed wake fails whatever the count; a class too small to read is "not testable", not a failure */
-function barFor({ n, wakeRows, missed }: { n: number; wakeRows: number; missed: number; }, bar: Bar): { passed: boolean; verdict: string; } {
+function barFor({ n: rowCount, wakeRows, missed }: { n: number; wakeRows: number; missed: number; }, bar: Bar): { passed: boolean; verdict: string; } {
   if (missed > 0) return { passed: false, verdict: "fail: missed a wake" };
-  if (n < bar.minRows) return { passed: false, verdict: `fail: fewer than ${bar.minRows} readable rows` };
+  if (rowCount < bar.minRows) return { passed: false, verdict: `fail: fewer than ${bar.minRows} readable rows` };
   if (wakeRows < bar.minWakeRows) return { passed: false, verdict: `not testable this window: ${wakeRows} wake rows, need ${bar.minWakeRows}` };
   return { passed: true, verdict: wakeRows === 0 ? "candidate (no wake row in the class: the no-miss half is untested)" : "candidate" };
 }
@@ -189,9 +189,9 @@ export function renderScore(score: ReturnType<typeof scoreTriage>): string {
   ].join("\n");
 }
 
-function figureLines(title: string, { n, agree, confusion, missedWakes }: Figures): string[] {
+function figureLines(title: string, { n: rowCount, agree, confusion, missedWakes }: Figures): string[] {
   const rows = LABELS.map((label) => `  labelled ${label.padEnd("digest".length)} -> ${LABELS.map((guess) => `${guess} ${String(confusion[label][guess]).padStart(2)}`).join("  ")}`);
-  return [`${title}: n ${n}, agreement ${agree}/${n} (${percent(agree, n)}), missed wakes ${missedWakes.length}${missedWakes.length > 0 ? ` (positions ${missedWakes.join(", ")})` : ""}`, ...rows];
+  return [`${title}: n ${rowCount}, agreement ${agree}/${rowCount} (${percent(agree, rowCount)}), missed wakes ${missedWakes.length}${missedWakes.length > 0 ? ` (positions ${missedWakes.join(", ")})` : ""}`, ...rows];
 }
 
 /** @returns the bar in words, as the printed score states it */
@@ -375,13 +375,13 @@ export function renderProvenance(sample: ReturnType<typeof drawTriageSample>, { 
 export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string>();
   const causes: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
+  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
+    const flag = argv[argIndex];
     if (!flag.startsWith("--")) throw new Error(`unexpected argument ${flag}`);
     const name = flag.slice(2);
     if (SWITCHES.has(name)) flags.set(name, "true");
-    else if (name === "cause") causes.push(argv[++i] ?? "");
-    else flags.set(name, argv[++i]);
+    else if (name === "cause") causes.push(argv[++argIndex] ?? "");
+    else flags.set(name, argv[++argIndex]);
   }
   const to = flags.has("to") ? Date.parse(flags.get("to") ?? "") : Date.now();
   const from = flags.has("from") ? Date.parse(flags.get("from") ?? "") : to - WEEK_DAYS * MS_PER_DAY;

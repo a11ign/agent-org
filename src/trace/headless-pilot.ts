@@ -106,9 +106,9 @@ function numberFlag(argv: string[], name: string): number | undefined {
 export function normalizeArgv(argv: string[]) {
   const valued = new Set(FLAGS.filter((f) => f.endsWith("=")).map((f) => f.slice(0, -1)));
   const out: string[] = [];
-  for (let i = 0; i < argv.length; i += 1) {
-    const joins = valued.has(argv[i]) && i + 1 < argv.length && !argv[i + 1].startsWith("--");
-    out.push(joins ? `${argv[i]}=${argv[++i]}` : argv[i]);
+  for (let argIndex = 0; argIndex < argv.length; argIndex += 1) {
+    const joins = valued.has(argv[argIndex]) && argIndex + 1 < argv.length && !argv[argIndex + 1].startsWith("--");
+    out.push(joins ? `${argv[argIndex]}=${argv[++argIndex]}` : argv[argIndex]);
   }
   return out;
 }
@@ -152,7 +152,7 @@ export function rowRefusal({ row, namedOn, namedBody, issue }: { row: number; na
   if (named === null) return refuse("not-named", `#${namedOn} carries no single \`Pilot-rows:\` line, so no row is named for the pilot`);
   if (!named.includes(row)) return refuse("not-named", `row #${row} is not in #${namedOn}'s \`Pilot-rows:\` line (${named.join(", ")}): only a row product-manager has named is run`);
   if (issue.state !== "OPEN") return refuse("not-open", `row #${row} is ${issue.state}, not OPEN`);
-  const claimed = issue.labels.map((l) => l.name).find((name) => name.startsWith(SESSION_PREFIX));
+  const claimed = issue.labels.map((label) => label.name).find((name) => name.startsWith(SESSION_PREFIX));
   if (claimed) return refuse("claimed", `row #${row} already carries \`${claimed}\`: it is being worked`);
   const fleet = fleetAnswerOf(issue.body);
   if (fleet !== "no") return refuse("fleet", `row #${row}'s \`## Fleet\` is ${fleet === "yes" ? "Yes" : "not a plain No (absent or prose)"}: a pilot row never touches the fleet or the lab`);

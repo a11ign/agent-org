@@ -66,7 +66,7 @@ export function closedRowOf(issue: GhIssue): ClosedRow {
 export function closedRowOrUnresolved(issue: GhIssue): ClosedRow {
   const closer = (issue.closedByPullRequestsReferences ?? [])[0];
   const repo = closer ? repoOf(closer.repository) : null;
-  return { number: issue.number, haiku: (issue.labels ?? []).some((l) => l.name === HAIKU_TIER_LABEL), closedAt: Date.parse(issue.closedAt),
+  return { number: issue.number, haiku: (issue.labels ?? []).some((label) => label.name === HAIKU_TIER_LABEL), closedAt: Date.parse(issue.closedAt),
     pr: closer && repo ? { repo, number: closer.number } : null, unresolved: closer !== undefined && repo === null };
 }
 
@@ -209,9 +209,9 @@ export function median(values: number[]): number | null {
 
 /** The stop rule applied: one verdict per condition, `tripped: null` where the figures cannot decide it yet. */
 export function stopRule({ haiku, other, closedInWindow, started, now }: { haiku: RowMeasures[]; other: RowMeasures[]; closedInWindow: number; started: number | null; now: number }): Verdict[] {
-  const h = summarise(haiku);
-  const o = summarise(other);
-  return [firstPassVerdict(h, o), rejectionsVerdict(h, o), thrashVerdict(h), savingVerdict(h, o), tooFewVerdict({ closedInWindow, started, now })];
+  const haikuSummary = summarise(haiku);
+  const otherSummary = summarise(other);
+  return [firstPassVerdict(haikuSummary, otherSummary), rejectionsVerdict(haikuSummary, otherSummary), thrashVerdict(haikuSummary), savingVerdict(haikuSummary, otherSummary), tooFewVerdict({ closedInWindow, started, now })];
 }
 
 /** (e): fewer than MIN_ROWS_IN_WINDOW Haiku rows closed in the 72 hours; unreadable until the window has run. */
@@ -266,15 +266,15 @@ export function closersOf(rows: ClosedRow[]): { noPr: number; unresolved: number
   return { noPr: rows.filter((row) => row.pr === null && !row.unresolved).length, unresolved: rows.filter((row) => row.unresolved).length };
 }
 
-function groupLines(s: Summary, closers: { noPr: number; unresolved: number }): string[] {
+function groupLines(summary: Summary, closers: { noPr: number; unresolved: number }): string[] {
   // An unresolved row is NOT a row that did not merge: with any, "none merged" would say what was not measured.
   const none = closers.unresolved > 0 ? `none merged (${closers.unresolved} unresolved, so not a reading)` : "none merged";
-  return [`  n=${s.n} closed (${s.nMerged} with a merged pull request, ${closers.noPr} with no closing pull request, ${closers.unresolved} unresolved)`,
-    `  first-pass merge: ${s.firstPassRate === null ? none : rateText(s.nMerged, s.firstPassRate)}`,
-    `  review rejections per PR: ${s.meanRejections === null ? none : `${s.meanRejections.toFixed(2)} (n=${s.nMerged})`}`,
-    `  most compactions by one session: ${s.mostCompactions}`,
-    `  cost per closed row, median: ${s.medianCostUsd === null ? "no turns held" : `$${s.medianCostUsd.toFixed(2)} (n=${s.nCost}${s.floors > 0 ? `, ${s.floors} a floor` : ""})`}`,
-    `  turns per row, median (not a stop condition): ${s.medianTurns ?? "no rows"} (n=${s.n})`];
+  return [`  n=${summary.n} closed (${summary.nMerged} with a merged pull request, ${closers.noPr} with no closing pull request, ${closers.unresolved} unresolved)`,
+    `  first-pass merge: ${summary.firstPassRate === null ? none : rateText(summary.nMerged, summary.firstPassRate)}`,
+    `  review rejections per PR: ${summary.meanRejections === null ? none : `${summary.meanRejections.toFixed(2)} (n=${summary.nMerged})`}`,
+    `  most compactions by one session: ${summary.mostCompactions}`,
+    `  cost per closed row, median: ${summary.medianCostUsd === null ? "no turns held" : `$${summary.medianCostUsd.toFixed(2)} (n=${summary.nCost}${summary.floors > 0 ? `, ${summary.floors} a floor` : ""})`}`,
+    `  turns per row, median (not a stop condition): ${summary.medianTurns ?? "no rows"} (n=${summary.n})`];
 }
 
 /** One line per effort the arm's rows ran at (its own figures, so "at low" and "at high" read apart), and each row's effort beside its number. */
@@ -283,24 +283,24 @@ function effortLines(rows: RowMeasures[]): string[] {
   const efforts = [...new Set(rows.map((row) => row.effort))].sort(byEffortOrder);
   const groups = efforts.map((effort) => {
     const group = rows.filter((row) => row.effort === effort);
-    const s = summarise(group);
-    return `  at ${effort}: ${group.length} rows; first-pass merge ${s.firstPassRate === null ? "none merged" : rateText(s.nMerged, s.firstPassRate)}; `
-      + `review rejections per PR ${s.meanRejections === null ? "none merged" : `${s.meanRejections.toFixed(2)} (n=${s.nMerged})`}; `
-      + `cost per row, median ${s.medianCostUsd === null ? "no turns held" : `$${s.medianCostUsd.toFixed(2)} (n=${s.nCost})`}`;
+    const summary = summarise(group);
+    return `  at ${effort}: ${group.length} rows; first-pass merge ${summary.firstPassRate === null ? "none merged" : rateText(summary.nMerged, summary.firstPassRate)}; `
+      + `review rejections per PR ${summary.meanRejections === null ? "none merged" : `${summary.meanRejections.toFixed(2)} (n=${summary.nMerged})`}; `
+      + `cost per row, median ${summary.medianCostUsd === null ? "no turns held" : `$${summary.medianCostUsd.toFixed(2)} (n=${summary.nCost})`}`;
   });
   return ["  effort of each row's turns (a row whose turns name none is `unknown`, not `low`):", ...groups,
     `  per row: ${[...rows].sort((a, b) => a.number - b.number).map((row) => `#${row.number} ${row.effort}`).join(", ")}`];
 }
 
 /** `low` before `high`, an effort this report has no place for after them (alphabetically), then `mixed` and `unknown` last. */
-function byEffortOrder(a: string, b: string): number {
+function byEffortOrder(left: string, right: string): number {
   const rank = (effort: string): number => {
     if (effort === EFFORT_UNKNOWN) return EFFORT_ORDER.length + 2;
     if (effort === EFFORT_MIXED) return EFFORT_ORDER.length + 1;
     const known = EFFORT_ORDER.indexOf(effort);
     return known >= 0 ? known : EFFORT_ORDER.length;
   };
-  return rank(a) - rank(b) || a.localeCompare(b);
+  return rank(left) - rank(right) || left.localeCompare(right);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

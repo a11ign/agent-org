@@ -74,11 +74,11 @@ const play = (subtype: string, accept: "pass" | "fail", exit = 0) => { process.e
 const refusedWith = (got: any) => ("refused" in got ? got.refused.refusal : null);
 /** A fixture of the row whose fake claude succeeds, after the one headless run it makes: `launch` is that run's launch. */
 async function succeededRun() {
-  const f = fixture(validIssues());
+  const rig = fixture(validIssues());
   play("success", "pass");
-  await runPilot(options(), f.deps);
-  const [launch] = f.launches();
-  return { f, launch };
+  await runPilot(options(), rig.deps);
+  const [launch] = rig.launches();
+  return { rig, launch };
 }
 
 function fixture(issues: Record<number, ReturnType<typeof issue>>) {
@@ -118,7 +118,7 @@ function fixture(issues: Record<number, ReturnType<typeof issue>>) {
   const deps = { gh: ghStub, git, claudeBin: join(bin, "claude"), scratch: join(root, "scratch"), checkout, recordDir: join(root, "records"), configDir: join(root, "claude-config"), out: () => {} };
   process.env.FAKE_DIR = root;
   process.env.CLAUDE_CONFIG_DIR = deps.configDir;
-  const launches = () => (existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  const launches = () => (existsSync(join(root, "calls.jsonl")) ? readFileSync(join(root, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
   return { root, deps, ghStub, ghCalls, snapshotAsks, gitCalls, launches, worktree: join(deps.scratch, `wt-${EVEN_ROW}`) };
 }
 
@@ -135,10 +135,10 @@ test("the arguments claude is launched with EQUAL agentArgs(profile, { headless 
 });
 
 test("the order is the pane worker's first-contact order for the row (addressed() with the spawned facts) plus the measurement tail", async () => {
-  const { f, launch } = await succeededRun();
+  const { rig, launch } = await succeededRun();
   const sent = JSON.parse(launch.stdin.trim());
   assert.equal(sent.type, "user");
-  const claimed = { row: EVEN_ROW, branch: `pilot/headless-${EVEN_ROW}`, launchDir: f.worktree, worktree: f.worktree };
+  const claimed = { row: EVEN_ROW, branch: `pilot/headless-${EVEN_ROW}`, launchDir: rig.worktree, worktree: rig.worktree };
   const paneForm = addressed({ session: `pilot-${EVEN_ROW}`, prompt: "", title: `row ${EVEN_ROW}`, cause: "ready-row-unclaimed" }, `pilot-${EVEN_ROW}`, { spawned: claimed, engineers: [] });
   assert.equal(sent.message.content, `${paneForm}\n\n${MEASUREMENT_TAIL}`);
   assert.ok(sent.message.content.includes(`Row #${EVEN_ROW}: row ${EVEN_ROW} has been claimed for you`), "positive control: the pane worker's sentence is in it");
@@ -163,11 +163,11 @@ test("each refusal fires for its own input and is silent for the same input made
     ["not-open", options(), { ...validIssues(), [EVEN_ROW]: issue(EVEN_ROW, { state: "CLOSED" }) }],
   ];
   for (const [expected, opts, issues] of cases) {
-    const f = fixture(issues);
+    const rig = fixture(issues);
     play("success", "pass");
-    const got = await runPilot({ ...opts, dryRun: true }, f.deps);
+    const got = await runPilot({ ...opts, dryRun: true }, rig.deps);
     assert.equal(refusedWith(got), expected, `${expected} must fire`);
-    assert.equal(f.launches().length, 0);
+    assert.equal(rig.launches().length, 0);
   }
   // a row NOT carrying a session label, with another label, is not "claimed"
   const other = fixture({ ...validIssues(), [EVEN_ROW]: issue(EVEN_ROW, { labels: ["lane:any", "ready"] }) });
@@ -195,10 +195,10 @@ test("success is true only when the result is `success` AND the Acceptance exite
     ["error_max_budget_usd", "fail", false],
   ];
   for (const [subtype, accept, expected] of cases) {
-    const f = fixture(validIssues());
+    const rig = fixture(validIssues());
     play(subtype, accept, subtype === "success" ? 0 : 1);
-    const got: any = await runPilot(options(), f.deps);
-    const written = JSON.parse(readFileSync(join(f.deps.recordDir, `${EVEN_ROW}.json`), "utf8"));
+    const got: any = await runPilot(options(), rig.deps);
+    const written = JSON.parse(readFileSync(join(rig.deps.recordDir, `${EVEN_ROW}.json`), "utf8"));
     assert.equal(written.success, expected, `${subtype} + acceptance ${accept}`);
     assert.equal(written.resultSubtype, subtype);
     assert.equal(written.acceptanceExitCode, accept === "pass" ? 0 : 1);
@@ -211,21 +211,21 @@ test("success is true only when the result is `success` AND the Acceptance exite
 });
 
 test("the record carries the fields the row names, with the trace store's dollars beside the CLI's unused figure", async () => {
-  const f = fixture(validIssues());
+  const rig = fixture(validIssues());
   play("success", "pass");
-  const got: any = await runPilot(options(), f.deps);
-  const r = got.record;
-  assert.equal(r.row, EVEN_ROW);
-  assert.equal(r.sessionId, "11111111-2222-3333-4444-555555555555");
-  assert.equal(r.claudeVersion, "9.9.9 (Fake Code)");
-  assert.deepEqual(r.caps, CAPS);
-  assert.equal(r.numTurns, 6);
-  assert.equal(r.cliTotalCostUsd, 0.123);
+  const got: any = await runPilot(options(), rig.deps);
+  const record = got.record;
+  assert.equal(record.row, EVEN_ROW);
+  assert.equal(record.sessionId, "11111111-2222-3333-4444-555555555555");
+  assert.equal(record.claudeVersion, "9.9.9 (Fake Code)");
+  assert.deepEqual(record.caps, CAPS);
+  assert.equal(record.numTurns, 6);
+  assert.equal(record.cliTotalCostUsd, 0.123);
   // two priced turns of 1000 in + 500 out at Sonnet 5.5's $2 / $10 per million = 2 x 0.007; the third turn's model has no price, so the sum is a floor and says so
-  assert.ok(Math.abs(r.traceCostUsd - 0.014) < 1e-9, `trace cost ${r.traceCostUsd}`);
-  assert.equal(r.traceApiCalls, 3);
-  assert.equal(r.unpricedTurns, 1);
-  assert.notEqual(r.traceCostUsd, r.cliTotalCostUsd, "the two figures are different readings and are kept apart");
+  assert.ok(Math.abs(record.traceCostUsd - 0.014) < 1e-9, `trace cost ${record.traceCostUsd}`);
+  assert.equal(record.traceApiCalls, 3);
+  assert.equal(record.unpricedTurns, 1);
+  assert.notEqual(record.traceCostUsd, record.cliTotalCostUsd, "the two figures are different readings and are kept apart");
   // negative control: no transcript means null, never 0
   const missing = fixture(validIssues());
   play("success", "pass");
@@ -234,35 +234,35 @@ test("the record carries the fields the row names, with the trace store's dollar
 });
 
 test("a second run of a row renames the first record aside rather than overwriting it", async () => {
-  const f = fixture(validIssues());
+  const rig = fixture(validIssues());
   play("success", "pass");
-  await runPilot(options(), f.deps);
+  await runPilot(options(), rig.deps);
   play("error_max_turns", "fail", 1);
-  await runPilot(options(), f.deps);
-  assert.equal(readdirSync(f.deps.recordDir).length, 2);
-  assert.equal(JSON.parse(readFileSync(join(f.deps.recordDir, `${EVEN_ROW}.json`), "utf8")).success, false);
+  await runPilot(options(), rig.deps);
+  assert.equal(readdirSync(rig.deps.recordDir).length, 2);
+  assert.equal(JSON.parse(readFileSync(join(rig.deps.recordDir, `${EVEN_ROW}.json`), "utf8")).success, false);
 });
 
 test("gh is only ever read: the stub saw reads, git never pushed, and the worker's own push fails", async () => {
-  const f = fixture(validIssues());
+  const rig = fixture(validIssues());
   play("success", "pass");
-  await runPilot(options(), f.deps);
-  assert.deepEqual(f.snapshotAsks.map((ask) => [ask.repo, ask.number]), [[REPO, EVEN_ROW], [REPO, NAMED_ON]], "positive control: the rows WERE read through the code host, so 'only reads' is not vacuous");
+  await runPilot(options(), rig.deps);
+  assert.deepEqual(rig.snapshotAsks.map((ask) => [ask.repo, ask.number]), [[REPO, EVEN_ROW], [REPO, NAMED_ON]], "positive control: the rows WERE read through the code host, so 'only reads' is not vacuous");
   // The `run` the pilot handed each read has `assertGhRead` around it: a write is refused BEFORE the program, a read goes through to it.
-  for (const ask of f.snapshotAsks) {
+  for (const ask of rig.snapshotAsks) {
     for (const write of [["issue", "edit", "1", "--add-label", "x"], ["issue", "comment", "1", "-b", "x"], ["pr", "create"], ["api", "-X", "POST", "repos/a/b/issues"], ["api", "repos/a/b/issues", "-f", "title=x"]]) {
       assert.throws(() => ask.run(write), /read-only against the org/, `gh ${write.join(" ")}`);
     }
   }
-  assert.equal(f.ghCalls.length, 0, "no refused write reached the program");
-  f.snapshotAsks[0].run(["issue", "view", "1", "--json", "body"]);
-  assert.deepEqual(f.ghCalls, [["issue", "view", "1", "--json", "body"]], "CONTROL: a read passes the guard and reaches the program");
-  for (const call of f.ghCalls) assert.ok(call[0] === "issue" && call[1] === "view", `non-read: gh ${call.join(" ")}`);
-  assert.ok(f.gitCalls.length > 0 && f.gitCalls.every((c) => !c.includes("push")), "the script itself never pushes");
-  const [launch] = f.launches();
+  assert.equal(rig.ghCalls.length, 0, "no refused write reached the program");
+  rig.snapshotAsks[0].run(["issue", "view", "1", "--json", "body"]);
+  assert.deepEqual(rig.ghCalls, [["issue", "view", "1", "--json", "body"]], "CONTROL: a read passes the guard and reaches the program");
+  for (const call of rig.ghCalls) assert.ok(call[0] === "issue" && call[1] === "view", `non-read: gh ${call.join(" ")}`);
+  assert.ok(rig.gitCalls.length > 0 && rig.gitCalls.every((c) => !c.includes("push")), "the script itself never pushes");
+  const [launch] = rig.launches();
   assert.deepEqual(launch.env, { count: "1", key: "remote.origin.pushurl", value: "headless-pilot-refuses-push" });
   assert.notEqual(launch.pushExit, 0, "the worker's `git push` failed");
-  assert.equal(sh(f.deps.checkout, "ls-remote", "--heads", "origin", "pilot-leak").trim(), "", "nothing reached origin");
+  assert.equal(sh(rig.deps.checkout, "ls-remote", "--heads", "origin", "pilot-leak").trim(), "", "nothing reached origin");
 });
 
 test("assertGhRead refuses a write and passes a read", () => {
@@ -274,52 +274,52 @@ test("assertGhRead refuses a write and passes a read", () => {
 });
 
 test("the stub itself fails on a write (the negative control for the stub)", () => {
-  const f = fixture(validIssues());
-  for (const write of [["issue", "edit", "1"], ["issue", "comment", "1"], ["pr", "create"]]) assert.throws(() => f.ghStub(write), /a write reached the org/);
-  assert.doesNotThrow(() => f.ghStub(["issue", "view", String(EVEN_ROW)]));
+  const rig = fixture(validIssues());
+  for (const write of [["issue", "edit", "1"], ["issue", "comment", "1"], ["pr", "create"]]) assert.throws(() => rig.ghStub(write), /a write reached the org/);
+  assert.doesNotThrow(() => rig.ghStub(["issue", "view", String(EVEN_ROW)]));
 });
 
 test("the throwaway worktree is gone after a run that succeeds AND after one that fails", async () => {
   for (const [subtype, accept, exit] of [["success", "pass", 0], ["error_max_turns", "fail", 1]] as const) {
-    const f = fixture(validIssues());
+    const rig = fixture(validIssues());
     play(subtype, accept, exit);
-    await runPilot(options(), f.deps);
-    const [launch] = f.launches();
+    await runPilot(options(), rig.deps);
+    const [launch] = rig.launches();
     assert.equal(launch.cwd.endsWith(`wt-${EVEN_ROW}`), true, "positive control: the run happened in the worktree");
-    assert.equal(existsSync(f.worktree), false, `${subtype}: worktree removed`);
-    assert.doesNotMatch(sh(f.deps.checkout, "worktree", "list"), /wt-4300/);
-    assert.equal(sh(f.deps.checkout, "branch", "--list", `pilot/headless-${EVEN_ROW}`).trim(), "", "and so is its branch");
+    assert.equal(existsSync(rig.worktree), false, `${subtype}: worktree removed`);
+    assert.doesNotMatch(sh(rig.deps.checkout, "worktree", "list"), /wt-4300/);
+    assert.equal(sh(rig.deps.checkout, "branch", "--list", `pilot/headless-${EVEN_ROW}`).trim(), "", "and so is its branch");
   }
   // a claude that cannot start still leaves a record and no worktree
-  const f = fixture(validIssues());
-  const got: any = await runPilot(options(), { ...f.deps, claudeBin: join(f.root, "no-such-claude") });
+  const rig = fixture(validIssues());
+  const got: any = await runPilot(options(), { ...rig.deps, claudeBin: join(rig.root, "no-such-claude") });
   assert.equal(got.record.success, false);
   assert.ok(got.record.launchError);
-  assert.equal(existsSync(f.worktree), false);
+  assert.equal(existsSync(rig.worktree), false);
 });
 
 test("a leftover worktree path is refused, not deleted", async () => {
-  const f = fixture(validIssues());
-  mkdirSync(f.worktree, { recursive: true });
-  assert.equal(refusedWith(await runPilot(options(), f.deps)), "worktree-exists");
-  assert.equal(existsSync(f.worktree), true);
-  assert.equal(f.launches().length, 0);
+  const rig = fixture(validIssues());
+  mkdirSync(rig.worktree, { recursive: true });
+  assert.equal(refusedWith(await runPilot(options(), rig.deps)), "worktree-exists");
+  assert.equal(existsSync(rig.worktree), true);
+  assert.equal(rig.launches().length, 0);
 });
 
 test("--dry-run launches nothing, makes no worktree and prints the arguments and the first 20 lines of the order", async () => {
-  const f = fixture(validIssues());
+  const rig = fixture(validIssues());
   play("success", "pass");
   const printed: string[] = [];
-  const got: any = await runPilot(options({ dryRun: true }), { ...f.deps, out: (line: string) => printed.push(line) });
-  assert.equal(f.launches().length, 0, "the fake claude recorded zero invocations");
-  assert.equal(existsSync(f.worktree), false);
-  assert.equal(existsSync(f.deps.recordDir), false);
+  const got: any = await runPilot(options({ dryRun: true }), { ...rig.deps, out: (line: string) => printed.push(line) });
+  assert.equal(rig.launches().length, 0, "the fake claude recorded zero invocations");
+  assert.equal(existsSync(rig.worktree), false);
+  assert.equal(existsSync(rig.deps.recordDir), false);
   assert.deepEqual(got.args, launchArgs(CAPS));
   assert.ok(printed[0].startsWith("claude ") && printed[0].includes("--max-turns") && printed[0].includes("\"40\""));
   assert.ok(printed.length <= 22 && printed.length > 3, `${printed.length} lines`);
   assert.ok(printed.some((line) => line.includes(`Row #${EVEN_ROW}`)));
   // negative control: the same input without --dry-run DOES launch
   play("success", "pass");
-  await runPilot(options(), f.deps);
-  assert.equal(f.launches().length, 1);
+  await runPilot(options(), rig.deps);
+  assert.equal(rig.launches().length, 1);
 });
