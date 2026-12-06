@@ -8,15 +8,17 @@ import { overlapHits } from "./board-view/overlap-hold.ts";
 import { blockingHits } from "./board-view/overlap-stack.ts";
 import { READ_RETRY_MS } from "./queue/start-reads.ts";
 import { dropSettledOverlapStacks, recordOverlapStack, recordCommittedFiles, recordPushedHeads, recordRegionPaths, sameList } from "./queue/queue-overlap-stack.ts";
-import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
+import type { Entry, Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { isPlanning, log, messageOf, runPlace, update } from "./pool-state.ts";
 import { worktreesIn } from "./pool-paths.ts";
 import { pullsOf } from "./board-view/view-types-and-filters.ts";
 import type { Git } from "./worktree.ts";
 import { regionClaimsOf } from "./region-claims.ts";
 import { remoteHead } from "./stack-rebase.ts";
+import { DEFAULT_BRANCH_REFS, declaredPaths } from "./generated-files/read.ts";
 import { withinTime } from "../install/time-limit.ts";
 import type { PoolContext } from "./pool-context.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 import { join } from "node:path";
 
 /** Whether a run is queued, or at work. PURE. */
@@ -30,8 +32,24 @@ export function followOverlaps(ctx: PoolContext): void {
   const { entries } = ctx.store.get();
   // Only a run whose Region was never read: the ticket text the queue holds is the one the run was queued with, and the board's later reads of the tracker (`followTicketTexts`) are newer than it.
   for (const entry of entries) if (entry.regionPaths === undefined && isQueuedOrLive(entry)) noteRegion(ctx, entry.ticket.key, entry.ticket.description);
-  const next = dropSettledOverlapStacks(ctx.store.get());
+  const next = dropSettledOverlapStacks(stampGenerated(ctx, ctx.store.get()));
   if (next !== ctx.store.get()) update(ctx, () => next);
+}
+
+/**
+ * Stamp each run of `queue` with the files its repositories declare generated (A11-558), as the board last read them for the pool `ctx` (`generated-files/read.ts`), so the overlap hold, which reads the queue alone, leaves them out of every claim. A run
+ * whose list is already the one read is left as it is, so nothing is written when nothing changed. A repository whose declaration is missing, refused or unread has no files, and a run holding a list from before drops it: every file counts then.
+ */
+function stampGenerated(ctx: PoolContext, queue: Queue): Queue {
+  const declared = declaredPaths(ctx);
+  const stamped = queue.entries.map((entry) => (sameList(entry.generated ?? [], declared) ? entry : withGenerated(entry, declared)));
+  return stamped.some((entry, at) => entry !== queue.entries[at]) ? { ...queue, entries: stamped } : queue;
+}
+
+/** The run `entry` with `declared` as its generated files, or without the field when there are none. PURE. */
+function withGenerated(entry: Entry, declared: readonly string[]): Entry {
+  const rest = withoutKeys(entry, "generated");
+  return declared.length === 0 ? rest : { ...rest, generated: declared };
 }
 
 /** Record the Region of `description` on the run `key`, when it is not the one the run holds. Nothing is written for a run that is gone or holds it already. */
@@ -97,7 +115,7 @@ export async function readPushedHeads(ctx: PoolContext, runs: readonly Entry[]):
 const worktreesAskedAt = new WeakMap<object, number>();
 
 /** The remote-tracking refs a worktree's diff is taken from, in order: the default branch as the clone knows it, then the two names a default branch has. */
-const DIFF_BASES = ["origin/HEAD", "origin/main", "origin/master"] as const;
+const DIFF_BASES = DEFAULT_BRANCH_REFS;
 
 /**
  * The runs whose worktree the board is to read now (A11-452): a run at work (not planning, not a talk) in a repository this machine has, with no pull request yet, while a run is queued in that repository, since only a queued run

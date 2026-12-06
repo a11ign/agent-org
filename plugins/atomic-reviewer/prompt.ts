@@ -175,6 +175,14 @@ function contractWords({ doneWhen, step }: Pick<ReviewBrief, "doneWhen" | "step"
 }
 
 /**
+ * What a first review is told, as the `brief` says, when its head is red only for the refusal that its approval does not cover it (A11-549): the gate's own line says the checks have settled green, which is not true of this head, and the reviewer's verdict is what clears the red. Nothing for any other head. PURE.
+ */
+export function approvalOnlyRedWords(brief: Pick<ReviewBrief, "approvalOnlyRed"> | undefined): string {
+  if (brief?.approvalOnlyRed !== true) return "";
+  return " Correction to that line: this head's checks have not settled green. `deliberateRefusals`, and the `gate` that needs it, are red only because no review of yours approves this head yet, as an earlier commit was approved, and every other check that holds a review has passed. Review the head as you would any other: your verdict is what clears them.";
+}
+
+/**
  * What the reviewer is told of the checks that failed on the head and are not required (A11-175): they held nothing, so the review started, and a failure this diff caused is still a defect to name.
  * Nothing when there are none.
  */
