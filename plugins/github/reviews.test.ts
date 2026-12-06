@@ -41,6 +41,21 @@ const readsOver = (gh: AsyncGh, clock = { now: 0 }) => createReviewReads({ snaps
 const listsOf = (calls: readonly string[][]) => calls.filter((call) => call.some((arg) => arg.includes("pullRequests(states: OPEN")));
 const byNumber = (calls: readonly string[][]) => calls.filter((call) => call.some((arg) => arg.startsWith("number=")));
 
+test("A11-552: the view carries the pull request's updatedAt, which is the time of its last push, review, comment or label", async () => {
+  const { gh } = github({ [REPO]: [{ ...pull(1), updatedAt: "2026-12-06T07:30:00Z" } as unknown as ReturnType<typeof pull>] });
+  const state = await readsOver(gh).state(urlOf(1), policy);
+  assert.equal(state?.view.updatedAt, "2026-12-06T07:30:00Z");
+});
+
+test("A11-552: the view carries the time each check started and ended, and none for a check that has not", async () => {
+  const checks = [{ __typename: "CheckRun", name: "suite", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-06T07:00:00Z", completedAt: "2026-12-06T07:10:00Z" },
+    { __typename: "CheckRun", name: "gate", status: "IN_PROGRESS", conclusion: null, startedAt: "2026-12-06T07:20:00Z", completedAt: null }];
+  const node = { ...pull(1), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: checks } } } }] } };
+  const state = await readsOver(github({ [REPO]: [node as unknown as ReturnType<typeof pull>] }).gh).state(urlOf(1), policy);
+  assert.deepEqual(state?.view.checkEvents, [{ name: "suite", event: "started", at: Date.parse("2026-12-06T07:00:00Z") }, { name: "suite", event: "completed", at: Date.parse("2026-12-06T07:10:00Z") },
+    { name: "gate", event: "started", at: Date.parse("2026-12-06T07:20:00Z") }]);
+});
+
 test("A11-356: the review state of every open pull request of a repository, asked by several callers, is read with one query and none by number", async () => {
   const { calls, gh } = github({ [REPO]: [pull(1), pull(2), pull(3), pull(4), pull(5)] });
   const reads = readsOver(gh);

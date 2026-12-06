@@ -37,7 +37,7 @@ export function ticketlessSignal(pull: TicketlessPull, now: number): BoardSignal
   if (blocks.length === 0) return null;
   const since = Math.min(...blocks.map((block) => block.since));
   if (now - since <= STUCK_MINUTES * MINUTE_MS) return null;
-  return { kind: "ticketless-pull", key: null, reason: `${ticketlessLead(pull.url)}${blocks.map(({ words }) => words).join("; ")}`, since, act: ticketlessAct(pull.url) };
+  return { kind: "ticketless-pull", key: null, reason: `${ticketlessLead(pull.url)}${blocks.map(({ words }) => words).join("; ")}`, since, act: ticketlessAct(pull.url), target: pull.url };
 }
 
 /** The changes requested by the newest review at `state`'s head that takes a side, or null when that review approves or there is none. PURE. */

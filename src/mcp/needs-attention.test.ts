@@ -5,6 +5,7 @@ import type { PullHead, ViewEntry } from "../ticket-mode/board-view/view-types-a
 import { testEach } from "../lib/test-each.ts";
 import { A11_231, A11_232, A11_256, A11_256_ASK, GATE_NOTE, healthOf, HOUR, MINUTE, NOW, PR_2017, PR_2017_RUN, queueOf, REAL_CASES } from "./board-cases.test.support.ts";
 import { attentionItems, STUCK_MINUTES } from "./needs-attention.ts";
+import type { BoardSignal } from "../ticket-mode/board-signals/store.ts";
 import { defectSentence } from "../ticket-mode/trust-defect.ts";
 import { trustSentence } from "../ticket-mode/safety-prompt.ts";
 
@@ -196,4 +197,36 @@ test("A11-511: a trust defect is listed after a session ask and before Needs you
   const plain: ViewEntry = { ticket: { key: "A11-468", url: "u", branch: "b" }, phase: "running", startedAt: NOW - HOUR, workspace: "w9", pane: "w9-1", waiting: true, prompt: trustSentence("/home/agent/other") };
   const items = attentionItems({ asks: [A11_256_ASK], queue: queueOf([plain, defect, A11_256]), health: quiet }, NOW);
   assert.deepEqual(items.map(({ kind, key }) => `${kind} ${key}`), ["session-ask A11-256", "trust-defect A11-510", "needs-you A11-468"]);
+});
+
+const FREE_PULL = "https://github.com/a11ign/a11ign/pull/5755";
+const stalledSignal = (target: string, key: string | null = null): BoardSignal => ({ kind: "stalled", key, target, reason: `${target} has had no new event for 5 h 0 min (stall timeout 3 h): last pull request updated at 13:00Z`, since: NOW - 5 * HOUR, act: "a" });
+
+test("A11-552: a stalled item and a ticketless-pull item for the same pull request are listed once, as the ticketless-pull", () => {
+  const ticketless: BoardSignal = { kind: "ticketless-pull", key: null, target: FREE_PULL, reason: "a11ign/a11ign #5755 (no ticket holds it): changes requested", since: NOW - HOUR, act: "a" };
+  const items = attentionItems({ asks: [], queue: queueOf([]), health: quiet, signals: [stalledSignal(FREE_PULL), ticketless] }, NOW);
+  assert.deepEqual(items.map(({ kind, target }) => [kind, target]), [["ticketless-pull", FREE_PULL]]);
+});
+
+test("A11-552: a stalled pull request that a signal without a target names in its words, or an item worked out here names, is listed once, as that item", () => {
+  const approval: BoardSignal = { kind: "approval-not-covering-head", key: null, reason: "a11ign/a11ign #5755 is approved at abc1234, its head is def5678", since: NOW - HOUR, act: "a" };
+  const bySignal = attentionItems({ asks: [], queue: queueOf([]), health: quiet, signals: [stalledSignal(FREE_PULL), approval] }, NOW);
+  assert.deepEqual(bySignal.map(({ kind }) => kind), ["approval-not-covering-head"]);
+  const worked = attentionItems({ asks: [], queue: queueOf([PR_2017_RUN]), health: quiet }, NOW);
+  assert.equal(worked.length, 1, "#2017 is listed as not merging");
+  const again = attentionItems({ asks: [], queue: queueOf([PR_2017_RUN]), health: quiet, signals: [stalledSignal(PR_2017, "A11-390")] }, NOW);
+  assert.deepEqual(again.map(({ kind }) => kind), ["not-merging"]);
+});
+
+test("A11-552: a stalled run is dropped when another item is about the same ticket, and kept when no item is", () => {
+  const crashed = attentionItems({ asks: [], queue: queueOf([A11_231]), health: quiet, signals: [stalledSignal("A11-231", "A11-231"), stalledSignal("A11-77", "A11-77")] }, NOW);
+  assert.deepEqual(crashed.map(({ kind, key }) => [kind, key]), [["crashed", "A11-231"], ["stalled", "A11-77"]]);
+  assert.deepEqual(attentionItems({ asks: [A11_256_ASK], queue: queueOf([A11_256]), health: quiet, signals: [stalledSignal("A11-256", "A11-256")] }, NOW).map(({ kind }) => kind), ["session-ask"]);
+});
+
+test("A11-552: a stall ranks below every specific detector of the same weight: after ticketless-pull and before a conflict or a red pull request", () => {
+  const ticketless: BoardSignal = { kind: "ticketless-pull", key: null, target: "https://github.com/a11ign/a11ign/pull/1", reason: "a11ign/a11ign #1 (no ticket holds it): red", since: NOW, act: "a" };
+  const red: ViewEntry = { ...PR_2017_RUN, pullHeads: { [PR_2017]: { ...PR_2017_RUN.pullHeads![PR_2017], red: ["suite"] } } };
+  const kinds = attentionItems({ asks: [], queue: queueOf([red]), health: quiet, signals: [stalledSignal(FREE_PULL), ticketless] }, NOW).map(({ kind }) => kind);
+  assert.deepEqual(kinds.filter((kind) => kind === "ticketless-pull" || kind === "stalled" || kind === "pull-red"), ["ticketless-pull", "stalled", "pull-red"]);
 });

@@ -113,3 +113,10 @@ test("a row as `worker:state` reads it carries its comments with an id and an ad
   assert.deepEqual(rows.rowNumberStateAndLabelsOf({ repo: "a11ign/a11ign", number: 1, run: refused }), { number: 1, state: "OPEN", labels: ["in-progress", "session:a"] });
   assert.equal(rows.rateLimitDumpOf({ run: refused }).includes("X-Ratelimit-Used: 7"), true);
 });
+
+test("a number the world holds as a pull request and not as a row is a pull request; a row's number is not; a number it holds as neither is a refused read", () => {
+  const { rows } = seeded();
+  assert.equal(rows.isPullRequestNumber({ repo: "a11ign/a11ign", number: 10, run: refused }), true, "10 is the seeded pull request");
+  assert.equal(rows.isPullRequestNumber({ repo: "a11ign/a11ign", number: 1, run: refused }), false, "1 is a row");
+  assert.throws(() => rows.isPullRequestNumber({ repo: "a11ign/a11ign", number: 777, run: refused }), /Could not resolve/);
+});

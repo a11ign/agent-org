@@ -8,6 +8,11 @@
 // EVERY NEGATIVE HAS ITS CONTROL, in the same file and the same shape: case 1 is the positive the cases 2-6 are the negatives of (the same PR, the same row, the same claim,
 // one thing changed), and case 7 is the idempotence control (the same PR merged twice files ONE row, where a store that forgot would file two).
 import { afterEach, test } from "node:test";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { applyClosurePlan, closesNoneOwnRow, closingComment, fileVerifyRowsFor, planClosesNone, type ClosureBasis } from "./close-rows-for-merged-pr.ts";
 import { closeOnePr } from "./close-rows-sweep.ts";
@@ -229,4 +234,75 @@ test("10. `closesNoneOwnRow`: the line, the reason and the branch together, neve
   assert.equal(own("Closes: none -- #560 waits\n", null), null, "no branch");
   assert.equal(own("Closes: none -- a11ign#560 waits\n"), null, "an owner alone is no repository");
   assert.equal(closesNoneOwnRow({ body: "Closes: none -- #560 waits\n", headRefName: BRANCH, prRepo: "a11ign/a11ign", rowsRepo: REPO }), null, "a bare number is the PR's own repository's, not the tracker's");
+});
+
+test("11. A11-539: `planClosesNone` reads a reason whose number is a PULL REQUEST as `pull-request`, asked only once the row read found none; neither an issue nor a pull request stays unreadable", () => {
+  const pr = { prMergedAt: MERGED, prBody: "Closes: none -- the bump in #560 is not a row\n", headRefName: BRANCH, prRepo: REPO, rowsRepo: REPO };
+  const asked: number[] = [];
+  const asksOf = (n: number): number => asked.push(n);
+  const isPull = (n: number) => asksOf(n) > 0;
+  const isNotPull = (n: number) => asksOf(n) < 0;
+  const found = planClosesNone(pr, () => ({ number: 560, state: "OPEN", labels: ["in-progress"], reopenedAt: null }), isPull);
+  assert.equal(found.kind, "plan", "a number that reads as a row is a row");
+  assert.deepEqual(asked, [], "the pull-request read is not made for a number that read as a row");
+  const pull = planClosesNone(pr, () => null, isPull);
+  assert.deepEqual(pull, { kind: "pull-request", number: 560, reason: pull.kind === "pull-request" ? pull.reason : "" });
+  assert.deepEqual(asked, [560]);
+  const neither = planClosesNone(pr, () => null, isNotPull);
+  assert.equal(neither.kind === "plan" ? neither.unreadable.join() : neither.kind, "560");
+  const noAsker = planClosesNone(pr, () => null);
+  assert.equal(noAsker.kind === "plan" ? noAsker.unreadable.join() : noAsker.kind, "560", "with no reader a null row is unreadable, as before");
+});
+
+/**
+ * A `gh` that answers the dispatch path's reads for merged PR 5751 of a11ign/a11ign (its `Closes: none` reason names #5749, the branch ends in 5749) and logs every call: `issue(number: 5749)` is GitHub's
+ * "Could not resolve to an Issue", and `issueOrPullRequest(number: 5749)` answers `typename`. A call it was not written for ends the run, so a read the path should not make shows as a refusal.
+ */
+const FAKE_GH = (typename: string) => `#!/usr/bin/env node
+const { appendFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const query = (args.find((a) => a.startsWith("query=")) ?? "").slice(6);
+appendFileSync(process.env.FAKE_GH_LOG, args.join(" ") + "\\n");
+const answer = (body) => { console.log(JSON.stringify(body)); process.exit(0); };
+if (query.includes("rateLimit")) answer({});
+if (query.includes("pullRequest(number:")) answer({ merged: true, baseRefName: "main", mergedAt: "${MERGED}", headRefName: "agent/bump-5749", body: "Closes: none -- the bump in #5749 is not a row\\n", mergeCommit: { oid: "abc1234" }, closingIssuesReferences: { nodes: [] } });
+if (query.includes("issueOrPullRequest(number:")) answer({ __typename: "${typename}" });
+console.error(query.includes("issue(number:") ? "gh: Could not resolve to an Issue with the number of 5749." : "fake gh: unexpected call " + args.join(" "));
+process.exit(1);
+`;
+
+/** The dispatch run against a `gh` whose `issueOrPullRequest` read answers `typename`, in a directory it removes after. */
+function dispatchRun(typename: string) {
+  const dir = mkdtempSync(join(tmpdir(), "closes-none-gh-"));
+  try {
+    return runDispatchIn(dir, typename);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Writes the fake `gh` of `typename` into `dir`, runs the real dispatch script (`main()`) with it first on the PATH, and answers its exit, its stdout, and the calls it made. */
+function runDispatchIn(dir: string, typename: string) {
+  writeFileSync(join(dir, "gh"), FAKE_GH(typename));
+  chmodSync(join(dir, "gh"), 0o755);
+  const log = join(dir, "calls.log");
+  writeFileSync(log, "");
+  const script = fileURLToPath(new URL("./close-rows-for-merged-pr.ts", import.meta.url));
+  const ran = spawnSync(process.execPath, [script, "5751"], { encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, FAKE_GH_LOG: log, GITHUB_REPOSITORY: "a11ign/a11ign" } });
+  return { status: ran.status, out: ran.stdout, calls: readFileSync(log, "utf8").split("\n").filter(Boolean) };
+}
+
+test("12. A11-539, the dispatch path's `main()`: a `Closes: none` reason naming a PULL REQUEST prints the skip line, exits 0 and reads nothing else of that number (no orphan-row report)", () => {
+  const { status, out, calls } = dispatchRun("PullRequest");
+  assert.equal(status, 0, out);
+  assert.match(out, /^CLOSE-ROWS: #5749 is a pull request, not a row -- skipped$/m);
+  assert.doesNotMatch(out, /declared NO closing references/, "the run ends at the skip: it does not fall into the nothing-declared block");
+  assert.deepEqual(calls.filter((call) => call.startsWith("issue view")), [], "the orphan-row report's `gh issue view` of the pull request's number is never made");
+  assert.equal(calls.filter((call) => call.includes("issueOrPullRequest(number:5749)")).length, 1, "one read tells the pull request");
+});
+
+test("13. CONTROL of 12, the same run where the number is neither (the read answers an Issue): it is still a row that could not be read, and the run does not skip it", () => {
+  const { out } = dispatchRun("Issue");
+  assert.match(out, /#5749 COULD NOT BE READ -- declared, not closed\./);
+  assert.doesNotMatch(out, /is a pull request, not a row/);
 });

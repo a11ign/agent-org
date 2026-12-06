@@ -16,3 +16,9 @@ test("A11-533: with board-signals.json holding one tracker-full signal, needs_at
   const items = attentionItems({ asks: [], queue: { entries: [], max: 10 }, health: null, signals: [FULL] }, 10);
   assert.deepEqual(items, [{ kind: "tracker-full", key: null, reason: FULL.reason, since: 5, act: FULL.act }]);
 });
+
+test("A11-552: a signal's target is carried to its item, and an item of a signal with none has no target field", () => {
+  const stalled: BoardSignal = { kind: "stalled", key: null, target: "https://github.com/a11ign/a11ign/pull/5755", reason: "r", since: 1, act: "a" };
+  assert.deepEqual(boardSignalItems([stalled, FULL]), [stalled, FULL]);
+  assert.equal("target" in boardSignalItems([FULL])[0], false);
+});
