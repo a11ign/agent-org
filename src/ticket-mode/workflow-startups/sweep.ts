@@ -9,7 +9,7 @@ import { type BoardSignal, setSignals } from "../board-signals/store.ts";
 import type { PoolContext } from "../pool-context.ts";
 import { log } from "../pool-state.ts";
 import { type OriginReader, reviewedRepositoriesOf, warmOrigins } from "../reviewer-port.ts";
-import { STARTUP_FAILURE, type StuckWorkflow, stillStuck } from "./detect.ts";
+import { STARTUP_FAILURE, type StuckWorkflow, stillStuck, workflowTarget } from "./detect.ts";
 import { loadStartups, saveStartups, type StartupsRecord } from "./state.ts";
 
 /** How often the runs are read: one call per repository each time. The incident this answers went unseen for 20 hours. */
@@ -71,7 +71,7 @@ async function readRepository({ ctx, reads, before }: RepositoryRead, repository
  * The repositories `ctx`'s board serves: those the reviewer gate names (`reviewedRepositoriesOf`), as the reviewers' sweeps read them. A board whose gate is not loaded (it starts no reviewer) or does not load still serves its
  * clones, which are then the repositories their `origin` remotes name, as the code host reads a remote.
  */
-async function servedRepositories(ctx: PoolContext): Promise<readonly string[]> {
+export async function servedRepositories(ctx: PoolContext): Promise<readonly string[]> {
   const { settings: { clones }, codeHost } = ctx;
   const remote = await warmOrigins(clones);
   try {
@@ -97,5 +97,5 @@ export const signalsOf = (record: StartupsRecord): BoardSignal[] => Object.entri
 function signalOf(repository: string, stuck: StuckWorkflow): BoardSignal {
   const { workflow, name, event, streak, first } = stuck;
   const reason = `${repository} ${name} (${workflow}, on ${event}): the last ${streak} runs ended ${STARTUP_FAILURE}, from ${first.url}: ${NO_ERROR_TEXT}`;
-  return { kind: "workflow-not-starting", key: null, reason, since: first.createdAt, act: ACT };
+  return { kind: "workflow-not-starting", key: null, reason, since: first.createdAt, act: ACT, target: workflowTarget(repository, stuck) };
 }

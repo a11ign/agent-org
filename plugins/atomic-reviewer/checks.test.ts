@@ -21,18 +21,18 @@ function machine(config: ((clones: { alpha: string; beta: string }) => string) |
 const trusted = (path: string) => `[projects."${path}"]\ntrust_level = "trusted"\n`;
 
 test("doctor flags a missing entry: with two clones, one trusted and one absent, the codex trust row fails, names the absent root and gives the fix", () => {
-  const m = machine((clones) => trusted(clones.alpha));
-  const [row] = trustChecks(m.deps);
+  const workstation = machine((clones) => trusted(clones.alpha));
+  const [row] = trustChecks(workstation.deps);
   assert.deepEqual([row.name, row.ok], ["codex trust", false]);
-  assert.equal(row.detail, `Codex does not trust ${m.clones.beta} (no entry): a review there stops on its "Trust this folder?" dialog`);
-  assert.equal(row.fix, `run \`agent-org onboard\` again, or add \`[projects."${m.clones.beta}"]\` with \`trust_level = "trusted"\` to ${m.file}`);
-  assert.equal(row.detail.includes(m.clones.alpha), false, "the trusted clone is not named");
-  assert.equal(row.fix?.includes(m.clones.alpha), false, "nor in the fix");
+  assert.equal(row.detail, `Codex does not trust ${workstation.clones.beta} (no entry): a review there stops on its "Trust this folder?" dialog`);
+  assert.equal(row.fix, `run \`agent-org onboard\` again, or add \`[projects."${workstation.clones.beta}"]\` with \`trust_level = "trusted"\` to ${workstation.file}`);
+  assert.equal(row.detail.includes(workstation.clones.alpha), false, "the trusted clone is not named");
+  assert.equal(row.fix?.includes(workstation.clones.alpha), false, "nor in the fix");
 });
 
 test("doctor passes when every host repository is trusted", () => {
-  const m = machine((clones) => trusted(clones.alpha) + trusted(clones.beta));
-  const [row] = trustChecks(m.deps);
+  const workstation = machine((clones) => trusted(clones.alpha) + trusted(clones.beta));
+  const [row] = trustChecks(workstation.deps);
   assert.deepEqual([row.name, row.ok, row.fix], ["codex trust", true, null]);
 });
 
@@ -51,15 +51,15 @@ test("doctor names every untrusted repository, an absent config counting as all 
 });
 
 test("doctor fails, naming the file, when the config cannot be parsed, and leaves it as it was", () => {
-  const m = machine(() => "[[[");
-  const [row] = trustChecks(m.deps);
+  const workstation = machine(() => "[[[");
+  const [row] = trustChecks(workstation.deps);
   assert.equal(row.ok, false);
-  assert.ok(row.detail.includes(m.file) && row.detail.includes("does not parse"), row.detail);
-  assert.equal(readFileSync(m.file, "utf8"), "[[[");
+  assert.ok(row.detail.includes(workstation.file) && row.detail.includes("does not parse"), row.detail);
+  assert.equal(readFileSync(workstation.file, "utf8"), "[[[");
 });
 
 test("doctor only reads: a config with no entry is as it was after the row", () => {
-  const m = machine(() => "model = \"x\"\n");
-  trustChecks(m.deps);
-  assert.equal(readFileSync(m.file, "utf8"), "model = \"x\"\n");
+  const workstation = machine(() => "model = \"x\"\n");
+  trustChecks(workstation.deps);
+  assert.equal(readFileSync(workstation.file, "utf8"), "model = \"x\"\n");
 });

@@ -25,9 +25,9 @@ test("ticket:review starts the reviewer for a repository the host clones and the
   await loadReviewerGate();
   const port = atomicReviewerPort({ session: "tickets", instance: "work", run: () => JSON.stringify({ result: { agents: [], workspaces: [] } }), mint: async () => null, codeHost: pluginPull(),
     clones: { plugin: "/repos/plugin" }, checkout: async () => ({ path: "/work/pr-7", head: HEAD }), spawn: async (order) => ({ label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }) });
-  const r = await reviewOnDemand({ url: "https://github.com/a11ign/plugin/pull/7", port, readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
-  assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /started reviewer-plugin-7 for .*a11ign\/plugin\/pull\/7 at 3aeaba9b/);
+  const reviewed = await reviewOnDemand({ url: "https://github.com/a11ign/plugin/pull/7", port, readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
+  assert.equal(reviewed.code, 0, reviewed.out);
+  assert.match(reviewed.out, /started reviewer-plugin-7 for .*a11ign\/plugin\/pull\/7 at 3aeaba9b/);
 });
 
 /** `ticket:review` for the plugin's pull request, with a claim by `instance` written `minutesOld` minutes ago on its head: what it answers, and what it started. */
@@ -35,8 +35,8 @@ async function reviewWithClaimBy(instance: string, minutesOld: number) {
   await loadReviewerGate();
   const spawned: string[] = [];
   const since = new Date(Date.now() - minutesOld * 60_000).toISOString();
-  const r = await reviewOnDemand({ url: PLUGIN, port: portHolding([{ id: 1, created: Date.parse(since), description: `claimed by ${instance} at ${since}, lease 60 min` }], spawned), readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
-  return { r, spawned, since };
+  const reviewed = await reviewOnDemand({ url: PLUGIN, port: portHolding([{ id: 1, created: Date.parse(since), description: `claimed by ${instance} at ${since}, lease 60 min` }], spawned), readState: () => stateAt(HEAD), started: new Set(), record: () => {} });
+  return { r: reviewed, spawned, since };
 }
 
 /**
@@ -63,16 +63,16 @@ function atomicReviewerPort({ session, run, codeHost, heads = new Map<string, st
 }
 
 test("A11-149: ticket:review refuses a head another instance holds, names the holder, and starts nothing", async () => {
-  const { r, spawned } = await reviewWithClaimBy("laptop", 5);
-  assert.equal(r.code, 1, r.out);
-  assert.match(r.out, /another instance \(`laptop`\) holds the review of https:\/\/github\.com\/a11ign\/plugin\/pull\/7 at 3aeaba9b since /);
+  const { r: reviewed, spawned } = await reviewWithClaimBy("laptop", 5);
+  assert.equal(reviewed.code, 1, reviewed.out);
+  assert.match(reviewed.out, /another instance \(`laptop`\) holds the review of https:\/\/github\.com\/a11ign\/plugin\/pull\/7 at 3aeaba9b since /);
   assert.deepEqual(spawned, [], "no reviewer is started");
 });
 
 test("A11-149: ticket:review takes over a claim past its lease with no verdict, and says whose and how old", async () => {
-  const { r, spawned } = await reviewWithClaimBy("laptop", 61);
-  assert.equal(r.code, 0, r.out);
-  assert.match(r.out, /started reviewer-plugin-7 for .* at 3aeaba9b; took over the claim of laptop, 61 min old with no verdict; its verdict posts/);
+  const { r: reviewed, spawned } = await reviewWithClaimBy("laptop", 61);
+  assert.equal(reviewed.code, 0, reviewed.out);
+  assert.match(reviewed.out, /started reviewer-plugin-7 for .* at 3aeaba9b; took over the claim of laptop, 61 min old with no verdict; its verdict posts/);
   assert.deepEqual(spawned, ["reviewer-plugin-7"]);
 });
 
@@ -85,8 +85,8 @@ test("A11-175: ticket:review starts a reviewer past a red unrequired check, and 
   const port = atomicReviewerPort({ session: "tickets", instance: "work", run: (args) => { sent.push(args); return JSON.stringify({ result: { agents: [], workspaces: [] } }); }, mint: async () => null, codeHost,
     clones: { plugin: "/repos/plugin" }, checkout: async () => ({ path: "/work/pr-7", head: HEAD }), spawn: async (order) => { spawned.push(order.session); return { label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }; } });
   const read = await codeHost.readReviewState(PLUGIN);
-  const r = await reviewOnDemand({ url: PLUGIN, port, readState: () => read, started: new Set(), record: () => {} });
-  assert.equal(r.code, 0, r.out);
+  const reviewed = await reviewOnDemand({ url: PLUGIN, port, readState: () => read, started: new Set(), record: () => {} });
+  assert.equal(reviewed.code, 0, reviewed.out);
   assert.deepEqual(spawned, ["reviewer-plugin-7"]);
   const prompt = sent.filter((args) => args.includes("prompt")).map((args) => args[args.length - 1]).at(-1) ?? "";
   assert.match(prompt, /These checks failed at this head and are not required, so they did not hold this review: `checks \(cross-repo\)`/);

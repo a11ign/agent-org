@@ -25,6 +25,7 @@ import { finish, markPublishRunning, markPublishStarting, markRunning, markStart
 import { READ_RETRY_MS, retryTime, SAID_ONCE, startReadHold } from "./queue/start-reads.ts";
 import { type Blocker, type Ticket, type TicketSource } from "./source.ts";
 import { repoOfProject } from "./project-repo.ts";
+import { generatedOf } from "./generated-files/read.ts";
 import { afterMerge, conflictFeedback, mergeBaseIn, remoteHead, stackBaseIn } from "./stack-rebase.ts";
 import { isParked, repoOf, waitNote } from "./board-view/pull-status-and-notes.ts";
 import { withinTime } from "../install/time-limit.ts";
@@ -32,8 +33,7 @@ import { worktreePath } from "./worktree.ts";
 import { claimantOf, type TicketSettings } from "./settings.ts";
 import { followOverlaps, recordStacks } from "./pool-overlap.ts";
 import { basename, join } from "node:path";
-import { ticketDir } from "./ticket-paths.ts";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { markOutcomeStale, mergeCommand, PLAN_FILE_BYTES } from "./pool-outcome.ts";
 import { parsePaths } from "./overlap.ts";
 import { stepPathsOf } from "./plan-step-sections.ts";
@@ -55,6 +55,7 @@ import { isCheckRun, VERIFIER_EFFORT, VERIFIER_MODEL } from "./after-merge/verif
 import { settleSessions } from "./pool-sessions.ts";
 import { endCrashed } from "./pool-crash-retry.ts";
 import { ATTACH_WAITS_MS, isTransient, MS_PER_SECOND } from "./attach-retry.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /** herdr waits on Claude's start; a slow one has been measured past 30 s (`wake.ts`'s start budget), so a start gets 90. */
 const START_TIMEOUT_MS = 90_000;
@@ -306,7 +307,7 @@ const WHY_LISTED = 8;
 export async function fill(ctx: PoolContext): Promise<void> {
   const { batches, deps, store } = ctx;
   // A stopping instance starts nothing: it is waiting for the runs that are starting to finish (A11-363).
-  if (ctx.fillState.stopping) return holdForStop(ctx);
+  if (ctx.fillState.isStopping()) return holdForStop(ctx);
   // One turn first: a pass asked for by code that is still running (a watch that queued a round and asked for a tick) decides after that code has finished, as it did when this awaited the reads.
   await Promise.resolve();
   // The workspaces the watch just asked herdr to close are closed first, so the listing below never reads one that is closing as a leftover or an agent that holds a name (A11-282).
@@ -321,7 +322,7 @@ export async function fill(ctx: PoolContext): Promise<void> {
   const { load, cores } = (deps.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() })))();
   const at = ctx.now();
   // The instance may have been told to stop during the waits above (A11-504): the stop counted the runs starting then, so a run this pass recorded now would be cut off by the exit.
-  if (ctx.fillState.stopping) return holdForStop(ctx);
+  if (ctx.fillState.isStopping()) return holdForStop(ctx);
   noteFillHeld(ctx, heldRuns(store.get(), at));
   // A breaking update that is draining (A11-169) starts nothing: no run, no round, no talk session, no publish run and no new-ticket run, until the update has applied and the record is gone.
   if (isDraining(ctx)) {
@@ -335,19 +336,19 @@ export async function fill(ctx: PoolContext): Promise<void> {
   // A pass that starts nothing because the board holds on purpose says so in `holding` (A11-472): the figures then read nothing startable, as this pass decided, and not what a fresh load sample between passes would.
   // A pass that would start runs ends any other hold before it asks the preflight, so the figures never show an ended hold while it is asked; a failing preflight's own hold stands until the answer, so a hold that
   // lasts keeps when it began (A11-473).
-  noteFillHolding(ctx, starts.length === 0 ? deliberateHold(store.get(), load, cores, at) : ctx.fillState.holding === PREFLIGHT_FAILING ? PREFLIGHT_FAILING : null);
+  noteFillHolding(ctx, starts.length === 0 ? deliberateHold(store.get(), load, cores, at) : ctx.fillState.holdReason() === PREFLIGHT_FAILING ? PREFLIGHT_FAILING : null);
   // A host's own condition for starting work (`tickets.preflight`): while one fails, no ticket run starts and every queued one stays Queued, with the reason on the board.
   // Publishing and the new-ticket writer need none of it, so they go on.
   const held = starts.length === 0 || ctx.settings.preflight.length === 0 ? null : await preflightHold(ctx);
   if (starts.length > 0) noteFillHolding(ctx, held === null ? null : PREFLIGHT_FAILING);
   saidWhyIdle(ctx, starts.length === 0 ? whyNothingStarts(store.get(), load, cores, at) : held === null ? null : `${held}, so no ticket run starts`);
   // Each start below follows a wait (the preflight, the runs opening, the publish run), so each asks again whether the instance is stopping, and a stop that came during one starts nothing after it (A11-504).
-  if (held === null && !ctx.fillState.stopping) {
+  if (held === null && !ctx.fillState.isStopping()) {
     recordStacks(ctx, starts);
     await openChosen(ctx, starts);
   }
-  if (!ctx.fillState.stopping && publishStarts(store.get())) await startPublish(ctx);
-  if (!ctx.fillState.stopping && writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
+  if (!ctx.fillState.isStopping() && publishStarts(store.get())) await startPublish(ctx);
+  if (!ctx.fillState.isStopping() && writerToStart(store.get(), at) !== undefined) await startWriter(ctx);
   noteFillCompleted(ctx);
 }
 
@@ -391,8 +392,8 @@ function heldNote(entry: Entry, entries: readonly Entry[], now: number): string 
 
 /** Say why `fill` starts nothing, when it is not what it said last (`ctx.idleSaid`). `null` is a pass that has no reason to give, and makes the next reason new. */
 function saidWhyIdle(ctx: PoolContext, reason: string | null): void {
-  if (ctx.idleSaid.reason === reason) return;
-  ctx.idleSaid.reason = reason;
+  if (ctx.idleSaid.isRepeat(reason)) return;
+  ctx.idleSaid.keep(reason);
   if (reason !== null) log(`fill: ${reason}`);
 }
 
@@ -440,7 +441,7 @@ async function openChosen(ctx: PoolContext, starts: readonly Entry[]): Promise<v
     const batch = entry.batch === undefined ? [entry] : starts.filter((e) => e.batch === entry.batch && !e.talk);
     for (const member of batch) begun.add(member.ticket.key);
     // A chained round starts after the rounds before it have opened, so it asks again whether the instance is stopping (A11-504).
-    if (mergesBaseFirst(entry)) rounds = rounds.then(() => (ctx.fillState.stopping ? undefined : startOne(ctx, entry)));
+    if (mergesBaseFirst(entry)) rounds = rounds.then(() => (ctx.fillState.isStopping() ? undefined : startOne(ctx, entry)));
     else opening.push(batch.length > 1 ? startBatch(ctx, batch) : startOne(ctx, entry));
   }
   await allStarted([...opening, rounds]);
@@ -617,7 +618,7 @@ function recordPlan(ctx: PoolContext, keys: readonly string[]): void {
  */
 export async function settleStart(ctx: PoolContext, started: RunPlace): Promise<void> {
   const { session, startedHere, wait } = ctx;
-  const { pane: _before, ...place } = started;
+  const place = withoutKeys(started, "pane");
   for (let attempt = 0; attempt < 6; attempt += 1) {
     await wait(1500);
     const status = (await readAgentsAsync(readRunner(ctx), session))?.find((agent) => agent.label === place.name)?.status;
@@ -702,7 +703,7 @@ async function startOne(ctx: PoolContext, queued: Entry): Promise<void> {
   // The sweep is merging this run's branch in its worktree: the run waits, still queued, for a later tick (A11-150).
   if (ctx.rebasing.has(queued.ticket.key)) return;
   if (queued.batch !== undefined) update(ctx, (queue) => leaveBatch(queue, queued.ticket.key));
-  const { batch: _alone, ...entry } = queued;
+  const entry = withoutKeys(queued, "batch");
   // The copy of agent-org this start writes its hooks and commands for is recorded as the start is, before any file names it (A11-169).
   update(ctx, (queue) => recordToolPin(markStarting(queue, entry.ticket.key, now(), workerOf(ctx)), [entry.ticket.key], toolPinOf(ctx)));
   noteRunStarted(ctx);
@@ -773,7 +774,7 @@ async function mergeBeforeRound(ctx: PoolContext, entry: Entry): Promise<{ held:
     if (result.ok) return NO_MERGE;
     if (result.conflict === undefined) return { held: `Merging ${record.key} into the branch ${result.reason}`, feedback: null };
     const pulls = openPulls(store.get().entries.find((e) => e.ticket.key === key) ?? entry);
-    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, result.conflict) };
+    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, { files: result.conflict, generated: generatedOf(ctx, record.repo) }) };
   } finally {
     ctx.rebasing.delete(key);
   }

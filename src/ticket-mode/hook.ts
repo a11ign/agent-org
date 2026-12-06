@@ -70,6 +70,7 @@ import type { PullNow } from "./pull-now-command.ts";
 import { bodyHash } from "./standoff-body-hash.ts";
 import { decisionsStop } from "./decisions-stop.ts";
 import { DECISIONS_ROUND_FILE } from "./decisions-files.ts";
+import { parseStandoffDecision } from "./standoff-decision.ts";
 import { STANDOFF_DECISION_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE } from "./standoff-files.ts";
 import { CAP_DECISION_FILE, CAP_PLANNER_FILE } from "./cap-files.ts";
 import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
@@ -92,8 +93,9 @@ import type { DenyRule } from "./settings.ts";
 import { ASKED_FILE, CONNECTORS_FILE, DENY_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, OUTCOME_FILE, PROTECTED_FILE, PR_REVIEW_FILE, PR_REVIEW_LOG_FILE, OPENED_FILE, PUBLISH_FILE, READY_FILE, REVIEW_FILE,
   ORDER_FILE, PLAN_DIR, QUESTION_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, STOP_COUNT_FILE, TALK_FILE, WAITING_FILE, WORKING_STOP_FILE, WRITER_FILE, defaultBinDir, protectedPaths } from "./worker-files.ts";
 import { LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE } from "./local-review-record.ts";
+import { FILING_LEDGER_FILE } from "./board-filing/ledger.ts";
 import { CREATED_FILE, MAX_CREATED, createdKeyOf, createdLine, parseWriterOutcome, readCreatedKeys } from "./writer.ts";
-import { createdPullOf, readOpenedRecord, recordOpenedPull } from "./opened-record.ts";
+import { createdPullOf, createsPull, readOpenedRecord, recordOpenedPull } from "./opened-record.ts";
 import type { WriterMode } from "./queue/queue-entries-and-outcomes.ts";
 
 export type HookResult = Readonly<{ code: 0 | 2; say: readonly string[] }>;
@@ -132,15 +134,15 @@ const NO_ARGUMENT = "(?!\\s*(?:$|[\\n;&|]))";
  * a run could not write in a key it did not create (A11-135). The stale mark and the stop hook's own file are the board's too (A11-152): a worker that
  * wrote the first could refuse its own outcome, and one that wrote the second could hold the board off its question. A planning run's list of the pull requests its plan must name and the mark of
  * its one automatic retry are the board's (A11-207): a planner that wrote the first could lift its own check, and one that wrote the second could skip the retry. The same goes for the list of paths other
- * tickets hold and the mark of the retry made for a folder claim (A11-212). The local review's mark and its record are the pool's and `ticket:review-local`'s (A11-440): a worker that wrote either could lift `pr:open`'s check.
+ * tickets hold and the mark of the retry made for a folder claim (A11-212). The local review's mark and its record are the pool's and `ticket:review-local`'s (A11-440): a worker that wrote either could lift `pr:open`'s check. The filing ledger is the board's (A11-554): a worker that wrote it could lift its own findings' dedupe and spend the day's cap.
  */
-const BOARD_FILES: readonly string[] = [REVIEW_FILE, PUBLISH_FILE, WRITER_FILE, READY_FILE, OPENED_FILE, WAITING_FILE, ASKED_FILE, CREATED_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, TALK_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, CAP_PLANNER_FILE, CYCLE_PLANNER_FILE, DECISIONS_ROUND_FILE, LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE];
+const BOARD_FILES: readonly string[] = [REVIEW_FILE, PUBLISH_FILE, WRITER_FILE, READY_FILE, OPENED_FILE, WAITING_FILE, ASKED_FILE, CREATED_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, CLAIMS_GIVEN_FILE, CLAIMS_RETRIED_FILE, TALK_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE, CAP_PLANNER_FILE, CYCLE_PLANNER_FILE, DECISIONS_ROUND_FILE, LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE, FILING_LEDGER_FILE];
 const MARK_REFUSAL: Refusal = { pattern: new RegExp(`\\b(?:${BOARD_FILES.map(escapeRegExp).join("|")})\\b`),
   why: `${BOARD_FILES.join(", ")} are the board's to write` };
 
 /**
  * The board's key and its queue actions are a person's (A11-250). The server's one boundary is the key, and a run is the same Unix user as the file that holds it: a run that read the key could call the answer route
- * and write a decision into its own ticket, which only a person's answer may do. So no run names the key's file in a command or opens it with a file tool, and none names a queue action route (`/api/queue/<key>/<verb>`) or a tracker write route (`/api/tracker/...`, A11-476: workers never file tickets; A11-507 adds `unlink`). The read of a ticket's text (`/api/tracker/<KEY>/text`, A11-507) writes nothing and is let through.
+ * and write a decision into its own ticket, which only a person's answer may do. So no run names the key's file in a command or opens it with a file tool, and none names a queue action route (`/api/queue/<key>/<verb>`) or a tracker write route (`/api/tracker/...`, A11-476: a run never calls these routes, and the board files a worker's findings for it from `found-on-path.json`, A11-554; A11-507 adds `unlink`). The read of a ticket's text (`/api/tracker/<KEY>/text`, A11-507) writes nothing and is let through.
  */
 const KEY_FILE = basename(boardKeyPath(""));
 const BOARD_KEY_REFUSAL: Refusal = { pattern: new RegExp(`(?<![\\w.-])${escapeRegExp(KEY_FILE)}(?![\\w.-])`),
@@ -534,16 +536,15 @@ function standoffStop(ticketDir: string, { text }: OutcomeRead, io: StopIo): Jud
   return io.exists(round) ? unchangedStop(round, io) : null;
 }
 
-/** The refusal of a stand-off planner's `reviewed` that has no usable decision, or null when it has one. */
+/** The refusal of the deciding agent's `reviewed` for a stand-off that has no usable decision (A11-290, A11-553), or null when it has one: the board's own rule for the file (`standoff-decision.ts`) judges it. */
 function plannerDecisionStop(ticketDir: string, io: StopIo): Judgment | null {
   const file = join(ticketDir, STANDOFF_DECISION_FILE);
+  const planDir = join(ticketDir, PLAN_DIR);
   const judge = (text: string): string | null => {
-    const { decision, reason } = JSON.parse(text) as { decision?: unknown; reason?: unknown };
-    if (decision !== "amended" && decision !== "upheld") return `${file} needs decision: "amended" or "upheld"`;
-    if (typeof reason !== "string" || reason.trim() === "") return `${file} needs a reason, in words`;
-    return decision === "amended" && io.planNames(join(ticketDir, PLAN_DIR)).length === 0 ? `${file} says amended, but the plan folder ${join(ticketDir, PLAN_DIR)} holds no amended plan file` : null;
+    const read = parseStandoffDecision(text, file, { dir: planDir, files: io.planNames(planDir).length });
+    return typeof read === "string" ? read : null;
   };
-  return decisionFileStop(file, io, { missing: "this is the planner's round for a stand-off", hint: '`{ "decision": "amended" | "upheld", "reason": "<one or two sentences>" }`', judge });
+  return decisionFileStop(file, io, { missing: "this is the deciding agent's round for a stand-off", hint: '`{ "decision": "amended" | "upheld" | "overridden", "reason": "<one or two sentences, quoting the evidence you read>" }`', judge });
 }
 
 /**
@@ -1139,14 +1140,18 @@ export function writerGrants(ticketDir: string, read: (path: string) => string =
   }
 }
 
+/** What the hook says when a command that creates a pull request printed no line holding only an address (A11-550): the board watches only an address it read. */
+const UNREAD_ADDRESS = "ticket:hook: a command that creates a pull request ran, but its address is not on a line of its own in what it printed (it may have failed, or its output may have been cut short), so the board does not watch one it opened: name it in your outcome";
+
 /**
  * The PostToolUse verdict for a Bash command that opened a pull request (A11-358): the address it printed is appended to the record beside the outcome file, which the board reads so the pull request is the run's and is watched, and which lets a
  * `drafts: false` run mark it ready by that address. A command that opens none is ignored. A record that cannot be written is said out loud, since the board would not watch a pull request it does not know of; the call itself is not undone.
  */
 export function recordOpened(ticketDir: string, toolName: string, input: Record<string, unknown>, response: unknown): HookResult {
   if (toolName !== "Bash") return ALLOW;
-  const pull = createdPullOf(String(input.command ?? ""), response);
-  if (pull === null) return ALLOW;
+  const command = String(input.command ?? "");
+  const pull = createdPullOf(command, response);
+  if (pull === null) return createsPull(command) ? { code: 0, say: [UNREAD_ADDRESS] } : ALLOW;
   try {
     recordOpenedPull(ticketDir, pull);
   } catch (err) {

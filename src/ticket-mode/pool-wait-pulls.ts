@@ -7,6 +7,7 @@
 //   2. A run whose worker sits idle on a `working` note has the pull requests it waits on (`waitingOn` a pull request) and those it opened read as a run's own are, once a minute: a review asking for changes at the head, a red required check
 //      or a conflict is told to the worker at once with one prompt, for each head, and not at its `until`. A changes-requested review that stands for an hour with the worker idle first gets the run one fresh agent, told of it (A11-490); the second time, it ends the run `needs-human`, naming why, so it reads Needs you.
 import { readOpenedRecord } from "./opened-record.ts";
+import { watchableOpened } from "./pool-opened-repos.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
 import { log, messageOf, runMembers, runPlace, sameRun, updateEach } from "./pool-state.ts";
@@ -26,10 +27,15 @@ import type { FedTrouble } from "./wait-on/wait-types.ts";
 const MINUTE_MS = 60_000;
 const READ_EVERY_MS = MINUTE_MS;
 
-/** Keep the pull requests a running run opened on the run (A11-358). Written only when the hook's record holds an address the run does not have. */
-export function recordOpenedPulls(ctx: PoolContext, entry: Entry): void {
-  const { pulls: opened, problem } = readOpenedRecord(runPlace(ctx, entry).dir);
+/**
+ * Keep the pull requests a running run opened on the run (A11-358). Written only when the hook's record holds an address the run does not have, and in a repository the run works in: an address in any other is left in the record, unwatched, and
+ * checked again on the next read (A11-550, `pool-opened-repos.ts`).
+ */
+export async function recordOpenedPulls(ctx: PoolContext, entry: Entry): Promise<void> {
+  const { pulls: recorded, problem } = readOpenedRecord(runPlace(ctx, entry).dir);
   sayOnce(ctx, entry, problem);
+  const opened = await watchableOpened(ctx, entry, recorded);
+  if (ctx.store.get().entries.find((each) => each.ticket.key === entry.ticket.key)?.phase !== "running") return;
   const held = new Set((entry.opened ?? []).map(({ url }) => url));
   if (opened.every(({ url }) => held.has(url))) return;
   updateEach(ctx, runMembers(ctx, entry), (queue, key) => recordOpened(queue, key, opened));
@@ -83,8 +89,7 @@ function watchedPulls(entry: Entry): ReadonlyMap<string, { reviewIsTheWait: bool
 /** One read of the pull requests an idle run waits on, and what follows from it: the prompt, the record, and the hour's end. The run is read again from the store after the reads, since it may have moved on while the host answered. */
 async function readAndTell(ctx: PoolContext, started: Entry): Promise<void> {
   const { codeHost, now } = ctx;
-  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(codeHost);
   if (self === null) return log("the GitHub account the workers use could not be read, so no pull request a run waits on was checked");
   const troubles = await troublesOf(ctx, started, self);
   const entry = ctx.store.get().entries.find((each) => each.ticket.key === started.ticket.key);

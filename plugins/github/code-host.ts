@@ -44,6 +44,7 @@ import { createRows, type RowsRunners } from "./rows/index.ts";
 import { gateRunner, runGhTogether } from "./rows/gate-runner.ts";
 import { answeringRunnerWith, asyncRunnerWith, runnerWith } from "./rows/runners.ts";
 import { createWrapper } from "./wrapper.ts";
+import { readArtifactFile } from "./artifacts.ts";
 import { recentWorkflowRuns } from "./workflow-runs.ts";
 
 /** The verdict door and the program that installs it, shipped beside this file. */
@@ -103,6 +104,7 @@ export function createCodeHost(rawDeps: PluginDeps, settle: ArmMergeSeams = {}, 
     readCiRun: (repository, runId) => readCiRunAsync(repository, runId, ghAsync),
     readBranchCi: (repository, branch, settled) => readBranchCi(repository, branch, settled, restAsync),
     recentWorkflowRuns: (repository, limit) => recentWorkflowRuns(repository, limit, restAsync),
+    readArtifactFile: (repository, artifactName, fileName) => readArtifactFile({ repository, artifactName, fileName }, ghAsync),
     readCheckLog: (detailsUrl) => readCheckLogAsync(detailsUrl, ghAsync, deps.log),
     rerunFailedChecks: (detailsUrls) => writingAsync(rerunRepositories(detailsUrls), () => rerunFailedChecksAsync(detailsUrls, ghAsync)),
     rerunRuns: (detailsUrls) => writingAsync(rerunRepositories(detailsUrls), () => rerunRunsAsync(detailsUrls, ghAsync)),

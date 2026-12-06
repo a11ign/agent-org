@@ -32,6 +32,14 @@ test("the outcome beats the out-of-scope list, and a moved cost is not a fix", (
   assert.match(LIVE_CHECK_RULE, /A live check counts only if it could have failed\./);
 });
 
+test("A11-554: a problem outside the package is searched for, written to found-on-path.json for the board to file, and still named in the body", () => {
+  assert.match(SCOPE_RULE, /Search the open tickets first/);
+  assert.match(SCOPE_RULE, /write it to `found-on-path\.json` in your ticket's folder, beside `outcome\.json`: an array of at most 3 objects/);
+  assert.match(SCOPE_RULE, /"existing": "<KEY>" \| null, "escalation": "<id>" \| null/);
+  assert.match(SCOPE_RULE, /you never call a tracker write tool/);
+  assert.match(SCOPE_RULE, /name it under `## Found on the path` in the pull request body[^\n]*"filed through found-on-path\.json"/);
+});
+
 test("the rules name no organisation of their own: agent-org is public", () => {
   for (const text of [SCOPE_RULE, LIVE_CHECK_RULE, PLANNER_SCOPE_RULE]) assert.ok(!/a11ign|chairman|netbox|linear\.app|slack/i.test(text), text);
 });

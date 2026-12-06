@@ -9,7 +9,7 @@ import type { CodeHostPolicy } from "../../src/plugins/manifest.ts";
 import { flowGateOf, rollupOf, type PullNode, type PullSnapshots, type RepoFlow } from "./pull-snapshot.ts";
 
 /** The fields of `gh pr view --json` that {@link ghViewOf} supplies: the policy may name no other (a field it names that is not here THROWS the read, which a test of the real policy holds to). */
-export const VIEW_FIELDS: readonly string[] = ["headRefOid", "reviews", "author", "isCrossRepository", "isDraft", "statusCheckRollup", "body", "state", "number", "baseRefName", "headRefName", "title", "url"];
+export const VIEW_FIELDS: readonly string[] = ["headRefOid", "reviews", "author", "isCrossRepository", "isDraft", "statusCheckRollup", "body", "state", "number", "baseRefName", "headRefName", "title", "url", "updatedAt", "checkEvents"];
 
 /** The login `gh` prints for an author: a bot is `app/<login>`, as `gh pr view --json author` spells it, and the policy's declared identities are written for that. */
 const authorOf = (author: { login?: unknown; __typename?: unknown } | null | undefined): { login: string; is_bot: boolean } | null => {
@@ -25,6 +25,16 @@ const NO_TIME = "0001-01-01T00:00:00Z";
 const checkOf = (check: Record<string, any>): Record<string, unknown> => (check.__typename === "StatusContext"
   ? { __typename: check.__typename, context: check.context, state: check.state, startedAt: check.createdAt, targetUrl: check.targetUrl }
   : { __typename: check.__typename, name: check.name, status: check.status, conclusion: check.conclusion ?? "", startedAt: check.startedAt ?? NO_TIME, completedAt: check.completedAt ?? NO_TIME, detailsUrl: check.detailsUrl });
+
+/**
+ * When each check of the rollup started and ended, as the stall timeout reads a pull request's activity (A11-552): one `{ name, event, at }` for each time the host printed, `at` in ms. A check that has not started or ended has no such time (`NO_TIME`), and a commit status has its creation as its start.
+ * @param checks the rollup as {@link checkOf} words it
+ */
+const checkEventsOf = (checks: readonly Record<string, unknown>[]): { name: string; event: "started" | "completed"; at: number }[] =>
+  checks.flatMap((check) => (["started", "completed"] as const).flatMap((event) => {
+    const at = Date.parse(String(check[`${event}At`] ?? ""));
+    return Number.isFinite(at) && at > 0 ? [{ name: String(check.name ?? check.context ?? "a check"), event, at }] : [];
+  }));
 
 /** What the reviewer reads of a pull request, over the repository's snapshot. */
 export type ReviewReads = Readonly<{
@@ -64,9 +74,9 @@ export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snap
       try {
         const pr = ghViewOf(got.node);
         if (typeof pr.headRefOid !== "string") return null;
-        const reviews: Review[] = (pr.reviews ?? []).map((r: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
-          author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""),
-          at: Date.parse(String(r.submittedAt ?? "")) || 0,
+        const reviews: Review[] = (pr.reviews ?? []).map((review: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
+          author: String(review.author?.login ?? ""), state: String(review.state ?? ""), commit: String(review.commit?.oid ?? ""),
+          at: Date.parse(String(review.submittedAt ?? "")) || 0,
         }));
         // A rollup of more than one page is not all seen: green checks seen say nothing of the ones not, so it is never settled, and no check is named unrequired.
         const { cut } = rollupOf(got.node);
@@ -121,9 +131,9 @@ async function waitedOnChecksOf(node: PullNode, flow: RepoFlow, repository: stri
 /** The pull request as `gh pr view --json` gave it to the policy. */
 function ghViewOf(node: PullNode): Record<string, any> {
   return {
-    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName,
+    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName, updatedAt: node.updatedAt,
     isCrossRepository: node.isCrossRepository, isDraft: node.isDraft, author: authorOf(node.author),
     reviews: (node.reviews?.nodes ?? []).map((r: Record<string, any>) => ({ author: r.author === null ? null : { login: r.author?.login }, state: r.state, body: r.body, commit: r.commit, submittedAt: r.submittedAt })),
-    statusCheckRollup: rollupOf(node).checks.map(checkOf),
+    statusCheckRollup: rollupOf(node).checks.map(checkOf), checkEvents: checkEventsOf(rollupOf(node).checks.map(checkOf)),
   };
 }

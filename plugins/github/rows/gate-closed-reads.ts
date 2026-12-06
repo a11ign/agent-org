@@ -18,7 +18,7 @@ export function closedClaimedRowsOf({ repo, aim, numbers, claimLabel, run }: { r
   const rows: ClosedClaimedRead[] = [];
   for (const number of numbers) {
     const issue = absentIsNull(() => api(`issues/${number}`));
-    if (issue === null || issue.state !== "closed" || !issue.labels.some((l: { name: string }) => l.name === claimLabel)) continue;
+    if (issue === null || issue.state !== "closed" || !issue.labels.some((label: { name: string }) => label.name === claimLabel)) continue;
     rows.push({ number, labels: issue.labels, comments: commentsOf(api, number, issue.comments), closedByPullRequestsReferences: closingPullRequestsOf(api, number) });
   }
   return rows;

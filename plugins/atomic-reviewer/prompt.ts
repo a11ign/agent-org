@@ -175,6 +175,14 @@ function contractWords({ doneWhen, step }: Pick<ReviewBrief, "doneWhen" | "step"
 }
 
 /**
+ * What a first review is told, as the `brief` says, when its head is red only for the refusal that its approval does not cover it (A11-549): the gate's own line says the checks have settled green, which is not true of this head, and the reviewer's verdict is what clears the red. Nothing for any other head. PURE.
+ */
+export function approvalOnlyRedWords(brief: Pick<ReviewBrief, "approvalOnlyRed"> | undefined): string {
+  if (brief?.approvalOnlyRed !== true) return "";
+  return " Correction to that line: this head's checks have not settled green. `deliberateRefusals`, and the `gate` that needs it, are red only because no review of yours approves this head yet, as an earlier commit was approved, and every other check that holds a review has passed. Review the head as you would any other: your verdict is what clears them.";
+}
+
+/**
  * What the reviewer is told of the checks that failed on the head and are not required (A11-175): they held nothing, so the review started, and a failure this diff caused is still a defect to name.
  * Nothing when there are none.
  */
@@ -195,16 +203,16 @@ export function reviewWords(gateWords: string, brief: ReviewBrief | undefined, u
  * the post-merge rule, and how the verdict posts. The verdict door refuses a second review at an equal patch except an approval that names the standing block on a line after the verdict line (agent-org#514), so a `not convinced` verdict is the expected end and not a failure; the door keeps the refused verdict file, and the board records it (A11-290).
  */
 export function rereviewWords({ number, head, pr, roleFile, replies, body, decided, planChanged, unsupported, doneWhen, decisions, planDecisions, escalation, step, closing, unrequiredRed, diff }: { number: number; head: string; pr: string; roleFile: string; replies: readonly ReviewerReply[]; body?: readonly ReviewBodyLine[]; decided?: readonly ReviewBodyLine[]; planChanged?: readonly ReviewBodyLine[]; unsupported?: readonly string[]; doneWhen: string | null; decisions?: string; planDecisions?: string; escalation?: string; step?: ReviewStep; closing?: ReviewClosing; unrequiredRed?: readonly string[]; diff?: ReviewDiff }): string {
-  const head8 = head.slice(0, 8);
+  const shortHead = head.slice(0, 8);
   // The verdict door finds the standing review by this spelling, with the backtick before the commit (`names_review` in pr-review-verdict.sh): without it the approval is refused.
-  const standing = `Review of #${number} at \`${head8}\``;
+  const standing = `Review of #${number} at \`${shortHead}\``;
   const edited = body !== undefined && body.length > 0;
   const decisionsChanged = decided !== undefined && decided.length > 0;
   const planAmended = planChanged !== undefined && planChanged.length > 0;
   // What answered the review since: the description, the ticket's Decisions, a reply, or any of them together.
   const answers = [...(edited ? ["the pull request's description has been edited"] : []), ...(decisionsChanged ? ["the ticket's Decisions have changed"] : []), ...(planAmended ? ["the planner amended a decision of the plan"] : []), ...(replies.length > 0 ? ["a reply has been posted to it"] : [])];
   return [
-    `This is a re-review of #${number} (${pr}) at \`${head8}\`. The head has no new commit since your \`not convinced\` review, "${standing}"; since that review ${answers.join(" and ")}, and the head is yours to read once more with the answer. `
+    `This is a re-review of #${number} (${pr}) at \`${shortHead}\`. The head has no new commit since your \`not convinced\` review, "${standing}"; since that review ${answers.join(" and ")}, and the head is yours to read once more with the answer. `
     + "Review the whole diff again, not only the answer: check that the answer settles your finding, and that the rest of the diff still meets the contract below.",
     ...diffWordsOf(diff),
     ...(edited ? [`The description's lines that changed since your last review ("-" is a line it no longer has, "+" a line it now has):\n\n${bodyLines(body)}`] : []),

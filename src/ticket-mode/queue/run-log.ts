@@ -31,9 +31,12 @@ export type RoundCause = "feedback" | "checks" | "conflict" | "asked" | "decisio
 /**
  * Why a ticket was queued again: a person's retry, the next plan step after a merge, a stop for an update, a plan written again, a stop behind a ticket its worker waits on (A11-272), a hold for its ticket's CI spend (A11-261), or the step
  * it waited with while a conflict round on one of its earlier pull requests ran (`conflict-round`, A11-286),
- * or a restart that caught it still starting, before its agent opened (`restart`, A11-294), or the board's own retry of a run that crashed on a transient network error (`crash-retry`, A11-345), or the board's start of a run again, after its retries were used, once its network calls succeed (`network-recovered`, A11-399), or a run that ended `wrong-repo` naming a repository of the organisation, which the board moved there and started again (`rerouted`, A11-355), or a run the board stopped and started again with a fresh agent instead of parking it for a person (`fallback`, A11-490).
+ * or a restart that caught it still starting, before its agent opened (`restart`, A11-294), or the board's own retry of a run that crashed on a transient network error (`crash-retry`, A11-345), or the board's start of a run again, after its retries were used, once its network calls succeed (`network-recovered`, A11-399), or a run that ended `wrong-repo` naming a repository of the organisation, which the board moved there and started again (`rerouted`, A11-355), or a run the board stopped and started again with a fresh agent instead of parking it for a person (`fallback`, A11-490), or a ticket already on the board that was queued again on another model or effort (`choice`, A11-543).
  */
-export type RequeueWhy = "retry" | "next-step" | "update" | "replan" | "blocker" | "ci-budget" | "conflict-round" | "restart" | "crash-retry" | "network-recovered" | "rerouted" | "cycle-broken" | "fallback";
+export type RequeueWhy = "retry" | "next-step" | "update" | "replan" | "blocker" | "ci-budget" | "conflict-round" | "restart" | "crash-retry" | "network-recovered" | "rerouted" | "cycle-broken" | "fallback" | "choice";
+
+/** The model and effort a run is on, as a `requeued` event names them: `from` and `to` are the choice before and after a `choice` requeue, and `next` marks a run already started, whose live round keeps `from` and whose next round takes `to`. A log written before them reads without. */
+export type EventChoice = Readonly<{ model: string; effort: string }>;
 
 /**
  * What the board did about a pull request that conflicts with its base or is behind it (A11-286, {@link BaseMergeStep}): it asked the host to merge the base in (`merging`, for a conflict; `behind`, for a branch that is only behind), it started a conflict round
@@ -65,8 +68,8 @@ type EventBody =
    * verdict file, cut to {@link REREVIEW_REASONS_MAX} characters.
    */
   | Readonly<{ kind: "rereview"; url: string; head: string; verdict: "convinced" | "not-convinced"; reasons: string }>
-  /** What the board did with a stand-off (A11-290): routed it to the `planner` or the `worker`, or the planner `decided` it (`detail` says how), or it was `settled` with no person: the head moved on or was approved after it. */
-  | Readonly<{ kind: "standoff"; url: string; head: string; step: "planner" | "worker" | "decided" | "settled"; detail: string | null }>
+  /** What the board did with a stand-off (A11-290): routed it to the `planner` (the deciding agent) or the `worker`, or the deciding agent `decided` it (`detail` says how), or it was `settled` with no person: the head moved on or was approved after it. The board `contested` one itself (A11-553) when the worker answered a stale block with a reply and no push, and `recorded` the deciding agent's decision in the ticket's Decisions. */
+  | Readonly<{ kind: "standoff"; url: string; head: string; step: "planner" | "worker" | "decided" | "settled" | "contested" | "recorded"; detail: string | null }>
   /** What the board did at the round cap (A11-343): routed the run to the `planner`, the planner `decided` to start one more round (`detail` is its Decision), marked the run `waiting` on a ticket, or the wait `resumed` as that ticket's pull request merged. */
   | Readonly<{ kind: "cap"; step: "planner" | "decided" | "waiting" | "resumed"; detail: string | null }>
   | Readonly<{ kind: "needs-you"; reason: string }>
@@ -92,7 +95,7 @@ type EventBody =
   | Readonly<{ kind: "outcome-unread"; reason: string }>
   | Readonly<{ kind: "dismissed" }>
   | Readonly<{ kind: "removed" }>
-  | Readonly<{ kind: "requeued"; why: RequeueWhy }>;
+  | Readonly<{ kind: "requeued"; why: RequeueWhy; from?: EventChoice; to?: EventChoice; next?: true }>;
 
 /** One thing that happened to a run, at `at` (milliseconds). */
 export type RunEvent = EventBody & Readonly<{ at: number }>;

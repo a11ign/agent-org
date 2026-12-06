@@ -18,6 +18,7 @@
 
 import { earlierReviewWord, type Look, readReviewerMemory, replyAuthorsOf, type Repost, REVIEWER_LOGIN, reviewedRepositoriesOf, type ReviewerPort, type ReviewState, newestReviewOn, reviewPostedAt, reviewVerdict, splitHeadKey, reviewWordAt, standingBlock, warmOrigins, writeReviewerMemory } from "./reviewer-port.ts";
 import { log, messageOf, update } from "./pool-state.ts";
+import { onlyApprovalRed, rerunCoveredRefusal, startedOnApprovalRedWords } from "./pool-approval-coverage.ts";
 import { recordStart } from "./reviewer-restarts.ts";
 import { REVIEW_LEASE_MS } from "../ticket-port/review-claim.ts";
 import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
@@ -31,7 +32,7 @@ import { diffLines } from "./board-view/ticket-change.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { AWAITING_PERSON_LINE, claimWarning, NOT_READ_LINE, type PullRead, pullReviewText, REVIEWER_OFF_LINE } from "./board-view/pull-review-state.ts";
 import { boardPullsOf } from "./kept-pulls.ts";
-import { openPulls, pullsOf } from "./board-view/view-types-and-filters.ts";
+import { pullsOf } from "./board-view/view-types-and-filters.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { herdrStartRefusalReason } from "../herdr-agents.ts";
 import { redactForLog } from "./pane-redact.ts";
@@ -44,11 +45,12 @@ import { decisionsOf, hasDecisionsSection, unsupportedClaims } from "./ticket-de
 import { isPlanUnreadable, planDecisions, planStepSection } from "./pool-ticket-text.ts";
 import { escalationList } from "./escalation.ts";
 import { heldBy, recordRefusedRereview } from "./pool-standoff.ts";
-import { isRereviewComment } from "./standoff-words.ts";
+import { isRereviewComment, asksNothingOfReviewer } from "./standoff-words.ts";
 import { carryEqualPatchApproval } from "./pool-equal-patch.ts";
-import type { Reply, Review } from "../plugins/contracts/code-host.ts";
+import type { Reply } from "../plugins/contracts/code-host.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerDialog, ReviewerRef, ReviewerReply } from "../plugins/contracts/reviewer.ts";
 import type { PullState } from "./source.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * The attempts the pool makes to post a reviewer's verdict that is not on its pull request, per head (A11-83): a re-post of the verdict file, or the
@@ -69,8 +71,8 @@ const rememberReviewers = (ctx: PoolContext): void => {
   // Taken in before the write, since `ticket:review` may have recorded a start since this pool last read the file: a write of the pool's copy alone would
   // drop it, and the pool would then start a second reviewer on that head.
   adoptRememberedReviewers(ctx);
-  try { writeReviewerMemory(reviewerFile, reviewerMemory); }
-  catch (err) { log(`${reviewerFile} cannot be written, so a restart may start a reviewer again: ${messageOf(err)}`); }
+  const written = attempt(() => writeReviewerMemory(reviewerFile, reviewerMemory));
+  if (!written.ok) log(`${reviewerFile} cannot be written, so a restart may start a reviewer again: ${messageOf(written.error)}`);
 };
 
 /**
@@ -137,8 +139,10 @@ export async function briefOf(ctx: PoolContext, url: string, state: ReviewState)
   // What the ticket's earlier pull requests held when they were closed unmerged: the reviewer cannot read the ticket's folder, so it is handed the list (A11-249).
   const closedWork = held === undefined ? null : closedWorkLines(closedWorkOf(ticketDir(ctx.settings, held.ticket.key)));
   const closing = held === undefined ? null : await closingOf(ctx, url, held, step);
+  const approvalOnlyRed = await onlyApprovalRed(ctx, state);
   return {
     doneWhen: doneWhenOf(held?.ticket.description),
+    ...(approvalOnlyRed ? { approvalOnlyRed } : {}),
     ...(decisions === null ? {} : { decisions }),
     ...(planned === null ? {} : { planDecisions: planned, escalation: escalationList() }),
     ...(closedWork === null ? {} : { closedWork }),
@@ -265,10 +269,11 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   // A head whose checks have not settled green gets no reviewer yet: this look passes it by, and the next one asks again. Nor does a pull request GitHub
   // does not show open: a merged one's memory is forgotten once it is retired (`releaseReviewers`), and a tracker that still reads it open must not start a
   // reviewer for it again. A new head after requested changes has no posted review, so it is started here.
-  const startable = state.settled && !posted && !reviewerStarted.has(key);
-  if (startable) noteGreen(ctx, key);
+  const startable = !posted && !reviewerStarted.has(key) && (state.settled || await onlyApprovalRed(ctx, state));
+  if (startable && state.settled) noteGreen(ctx, key);
   else forgetGreen(ctx, url, posted || !state.settled ? null : key);
   const first = startable && (await codeHost.readPullState(url)) === "OPEN" ? await (given.early === true ? startEarlyFor : startFor)(ctx, reviewer, url, state) : null;
+  if (first !== null && !state.settled && reviewerStarted.has(key)) log(startedOnApprovalRedWords(url, head));
   await closeAnsweredReviewer(ctx, reviewer, url, state);
   // A re-review the verdict door refused leaves its result on the run and on the pull request (A11-290), before another look at the head is asked for.
   await recordRefusedRereview(ctx, reviewer, url, state, (since) => repliesAfter(ctx, url, key, since));
@@ -293,6 +298,7 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   if (unclaimed !== undefined) sayClaimProblem(ctx, unclaimed);
   // Whatever this look did to the refusals, the card follows it (A11-241). Asked on every look, so a run that was not finished when its refusal came or went is brought into line once it is.
   showStartRefusals(ctx, url);
+  await rerunCoveredRefusal(ctx, url, state);
   return { state, unposted };
 }
 
@@ -665,12 +671,12 @@ function unreviewedAtCap(ctx: PoolContext, held: Entry, answered: string): void 
 }
 
 /**
- * Whether the head's block may be looked at again now: the checks have settled, no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
+ * Whether the head's block may be looked at again now: the checks have settled (or are red only for approval coverage, which the block's own review leaves red until the refusal is rerun, A11-549), no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
  * A11-156's one re-review by reply is spent).
  */
 async function rereviewable(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState, look: Look | undefined): Promise<boolean> {
   const spent = look === undefined && ctx.reviewerRereviewed.has(`${url}@${state.head}`);
-  return !spent && state.settled && !await reviewer.live({ pr: url, head: state.head });
+  return !spent && (state.settled || await onlyApprovalRed(ctx, state)) && !await reviewer.live({ pr: url, head: state.head });
 }
 
 /**
@@ -687,11 +693,11 @@ function planChangeSince(ctx: PoolContext, look: Look | undefined, held: Entry |
 
 /**
  * The lines of the ticket's decisions that changed since `look` (A11-250): for a pull request a run holds, the decisions its ticket states now, against the decisions the head's last start was briefed with. Empty when no run holds the pull request
- * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only.
+ * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only. The deciding agent's decision to uphold the review is no change the reviewer is asked about: the worker answers the review (A11-553).
  */
 function decisionsChangeSince(look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
   if (look?.decisions === undefined || held === undefined) return [];
-  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "");
+  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "").filter(({ text }) => !asksNothingOfReviewer(text));
 }
 
 /**
@@ -925,7 +931,8 @@ export async function startGreenReviewers(ctx: PoolContext): Promise<void> {
       const state = await codeHost.readReviewState(url);
       if (state === null) continue;
       const key = `${url}@${state.head}`;
-      const due = state.settled && !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key) && !ctx.reviewerMemory.carried.has(key);
+      const open = !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key) && !ctx.reviewerMemory.carried.has(key);
+      const due = open && (state.settled || await onlyApprovalRed(ctx, state));
       if (due) await reviewPull(ctx, reviewer, url, { state, early: true });
     }
   }

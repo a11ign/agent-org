@@ -37,6 +37,7 @@ import { runningToolVersion, toolDir } from "../install/tool-versions.ts";
 import { nextVersion, toolFolderReads } from "./update-next.ts";
 import { inWork, takenRefusal, takenState } from "./pick-taken.ts";
 import { countFix, interventionsView, type InterventionsView } from "./queue/interventions.ts";
+import { queueOnChoice, type QueuedChoice } from "./queue/queue-rechoose.ts";
 import { amend, childOrder, enqueue, type PlanFirst, type Queue, type RunChoice, type WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import type { QueueAfter } from "./queue/queue-after-writing.ts";
 import { WRITER_REQUEST_CHARS } from "./writer-limits.ts";
@@ -160,7 +161,7 @@ type Board = ReadBoard & Readonly<{
   pool: NonNullable<BoardDeps["pool"]>;
   now: () => number;
   wake: () => void;
-  queueTickets: (tickets: readonly Ticket[], choice: RunChoice, options: { plan: boolean }) => void;
+  queueTickets: (tickets: readonly Ticket[], choice: RunChoice, options: { plan: boolean; again?: boolean; keepExisting?: boolean }) => readonly QueuedChoice[];
   plugins: PluginsApi;
   readiness: Readiness;
 }>;
@@ -387,10 +388,16 @@ export function createBoard(deps: BoardDeps) {
   }
 
   const wake = () => { void pool.tick(); };
-  /** Add tickets to the queue as Queue does, with `choice`, and planned first when `plan` is on, then wake the pool. The one place a queue add is made. */
-  function queueTickets(tickets: readonly Ticket[], choice: RunChoice, { plan }: { plan: boolean; }): void {
-    store.set(enqueue(queue, tickets, choice, now(), plan ? planFirst(tickets) : null));
+  /**
+   * Add tickets to the queue as Queue does, with `choice`, and planned first when `plan` is on, then wake the pool. The one place a queue add is made. A ticket already on the
+   * queue is left as it is, unless `again` is set, which is a person's Queue: it is queued again on `choice` (A11-543), unless `keepExisting` is set, which leaves it on the choice it has. The choices answer each ticket as the queue holds it now.
+   */
+  function queueTickets(tickets: readonly Ticket[], choice: RunChoice, { plan, again = false, keepExisting = false }: { plan: boolean; again?: boolean; keepExisting?: boolean }): readonly QueuedChoice[] {
+    const first = plan ? planFirst(tickets) : null;
+    const queued = again ? queueOnChoice(queue, { tickets, choice, now: now(), planFirst: first, keepExisting }) : { queue: enqueue(queue, tickets, choice, now(), first), choices: [] };
+    store.set(queued.queue);
     wake();
+    return queued.choices;
   }
   const plans = plansOf(settings, source);
 
@@ -823,8 +830,8 @@ async function postRoute(board: Board, method: string, path: string, body: Json)
     const keys = Array.isArray(body.keys) ? body.keys.map(String) : [];
     const taken = await checkedForQueue(board, keys);
     if (taken.refusal !== null) return [taken.refusal.status, { error: taken.refusal.error }];
-    queueTickets(taken.tickets, choice, { plan: body.plan === true });
-    return [200, queueView(board)];
+    const choices = queueTickets(taken.tickets, choice, { plan: body.plan === true, again: true, keepExisting: body.keepExisting === true });
+    return [200, { ...queueView(board), choices }];
   }
   if (method === "POST" && path === "/api/queue-children") {
     // A parent is never queued itself (`queue.ts`'s `refuseParents`): this queues its open sub-issues in its place (A11-76). The parent is

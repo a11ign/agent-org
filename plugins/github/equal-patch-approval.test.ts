@@ -17,7 +17,7 @@ const verdict = (commit: string, word = "convinced") => `**Review of #7 at \`${c
 const review = (over: Partial<StubReview> & Pick<StubReview, "state" | "at">): StubReview => ({ login: REVIEWER, body: verdict(OLD), commit: HEAD, url: `${URL_7}#r-${over.at}`, ...over });
 
 /** A `gh` that answers the reviews (as the `--jq` program would print them), the base, and a diff per commit (`diffs`; a commit it does not name fails). Records each call. */
-function stubGh(reviews: readonly StubReview[], diffs: Record<string, string>, failReviews = false) {
+function stubGh(reviews: readonly StubReview[], diffs: Record<string, string>, { failReviews = false }: { failReviews?: boolean } = {}) {
   const calls: string[][] = [];
   const gh = async (args: string[]): Promise<string> => {
     calls.push(args);
@@ -95,7 +95,7 @@ test("A11-482: an empty diff, a diff that would not read, and reviews that would
   assert.equal(await readEqualPatchApproval(URL_7, HEAD, REVIEWER, empty.gh, idOf), null, "two empty diffs are not one patch");
   const unread = stubGh([review({ state: "APPROVED", at: "2026-12-04T20:43:00Z" })], { [HEAD]: "p" });
   assert.equal(await readEqualPatchApproval(URL_7, HEAD, REVIEWER, unread.gh, idOf), null, "the approval's diff would not read");
-  const failed = stubGh([], {}, true);
+  const failed = stubGh([], {}, { failReviews: true });
   assert.equal(await readEqualPatchApproval(URL_7, HEAD, REVIEWER, failed.gh, idOf), null);
   assert.equal(await readEqualPatchApproval("https://example.com/7", HEAD, REVIEWER, failed.gh, idOf), null, "an address that is no pull request");
 });

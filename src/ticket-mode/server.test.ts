@@ -82,6 +82,51 @@ test("A11-219: /api/queue sends a run's worker, and its own read sends its plann
   assert.deepEqual(own.runLog, [{ at: 7, kind: "queued", model: "sonnet", effort: "high", planFirst: false }]);
 });
 
+test("A11-543: queuing a ticket again on another model changes its record, keeps its place, and the answer reads what the record holds", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const batch = { ...ticketBoard.store.get().entries[0], batch: "b7-0" };
+  ticketBoard.store.set({ ...ticketBoard.store.get(), entries: [batch] });
+  const [status, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.equal(status, 200);
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "changed", model: "sonnet", effort: "high", from: { model: "opus", effort: "medium" } }, { key: "NBF-2", outcome: "queued", model: "sonnet", effort: "high" }]);
+  const [one, two] = ticketBoard.store.get().entries;
+  assert.deepEqual([one.ticket.key, one.model, one.effort, one.batch, two.model, two.effort], ["NBF-1", "sonnet", "high", "b7-0", "sonnet", "high"]);
+  const [, own] = await ticketBoard.api("GET", "/api/queue/NBF-1", {}) as [number, any];
+  const requeued = own.runLog.filter((event: any) => event.kind === "requeued");
+  assert.deepEqual(requeued, [{ kind: "requeued", why: "choice", from: { model: "opus", effort: "medium" }, to: { model: "sonnet", effort: "high" }, at: 7 }]);
+  const [, again] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.deepEqual(again.choices, [{ key: "NBF-1", outcome: "unchanged", model: "sonnet", effort: "high" }]);
+});
+
+test("A11-543: a queue request that says keepExisting leaves a ticket already queued on its own model, and answers that nothing changed", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const [, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high", keepExisting: true }) as [number, any];
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "unchanged", model: "opus", effort: "medium" }]);
+  assert.deepEqual([ticketBoard.store.get().entries[0].model, ticketBoard.store.get().entries[0].effort], ["opus", "medium"]);
+});
+
+test("A11-543: the board's own queueing (a sweep, a writer run, queue-children) leaves a ticket already on the queue on its own model", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const choices = ticketBoard.queueTickets([ticket("NBF-1")], { model: "sonnet", effort: "high" }, { plan: false });
+  assert.deepEqual([choices, ticketBoard.store.get().entries.map(({ model, effort }) => [model, effort]), ticketBoard.store.get().runLog?.["NBF-1"]?.length], [[], [["opus", "medium"]], 1]);
+});
+
+test("A11-543: a ticket queued again while it runs answers that the change applies from its next round", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  ticketBoard.store.set({ ...ticketBoard.store.get(), entries: ticketBoard.store.get().entries.map((entry) => ({ ...entry, phase: "running" as const })) });
+  const [, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "next-round", model: "sonnet", effort: "high", from: { model: "opus", effort: "medium" } }]);
+  assert.deepEqual([ticketBoard.store.get().entries[0].phase, ticketBoard.store.get().entries[0].model], ["running", "sonnet"]);
+});
+
 test("/api/parents reads the parents of the person's tickets that are not the person's own, and leaves out one it cannot read", async () => {
   const dir = tmpDir("ticket-server-parents-");
   const settings = parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir });
@@ -1539,7 +1584,7 @@ test("A11-163: GET /api/plugins answers every concern in order with each plugin'
   assert.equal(status, 200);
   assert.deepEqual(view.concerns.map(({ concern }) => concern), ["tracker", "codeHost", "publisher", "reviewer", "exposure", "messaging"]);
   assert.deepEqual(["linear", "github", "tailscale", "local", "slack"].map((name) => { const e = entryOf(view, name); return [name, e.version, e.contract, e.state]; }),
-    [["linear", "v1.2.3", "1.12", "enabled"], ["github", "v1.2.3", "4.7", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
+    [["linear", "v1.2.3", "1.12", "enabled"], ["github", "v1.2.3", "4.8", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
   assert.equal(view.concerns.find(({ concern }) => concern === "publisher")?.empty?.text, "None");
   assert.deepEqual(Object.keys(view.bases).sort(), ["host.json"], "this machine declares no project, so only the host file has a base");
   assert.equal(view.note, null);
@@ -1584,7 +1629,7 @@ test("A11-161: the Settings page lists slack and atomic with their folders and s
   const b = pluginsBoard({ ...FRESH_BLOCKS, publish, reviewer: { provider: "atomic" } });
   const view = await readPlugins(b);
   assert.deepEqual(["slack", "atomic"].map((name) => { const e = entryOf(view, name); return [name, e.where, e.contract, e.state]; }),
-    [["slack", "plugins/slack", "1.1", "enabled"], ["atomic", "plugins/atomic-reviewer", "2.1", "enabled"]]);
+    [["slack", "plugins/slack", "1.1", "enabled"], ["atomic", "plugins/atomic-reviewer", "2.2", "enabled"]]);
   const hostBlock = (block: string) => JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers[block];
   const off = await saidBy(b, { action: "disable", name: "slack", base: view.bases["host.json"] });
   assert.match(off, /^disabled slack: the board publishes nothing, and its settings are kept for `enable`$/);

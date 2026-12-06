@@ -16,9 +16,9 @@ export function reportedOpenIssueNumbersOf({ repo, run }: { repo: string; run: R
   const raw = run(["api", `search/issues?q=${encodeURIComponent(`repo:${repo} is:issue is:open`)}`, "--paginate", "--jq", ".items[].number"]);
   const numbers: number[] = [];
   for (const line of raw.split("\n").filter(Boolean)) {
-    const n = Number(line.trim());
-    if (!Number.isFinite(n)) return unreadable(`GitHub's reported open-issue numbers included a non-number line -- refusing to guess. Got: ${line.slice(0, 200)}`);
-    numbers.push(n);
+    const parsed = Number(line.trim());
+    if (!Number.isFinite(parsed)) return unreadable(`GitHub's reported open-issue numbers included a non-number line -- refusing to guess. Got: ${line.slice(0, 200)}`);
+    numbers.push(parsed);
   }
   return { numbers };
 }
@@ -123,10 +123,10 @@ function aliasedRepoNodes<Value>({ repo, alias, numbers, select, response, run, 
   const node = (parsed as any)?.data?.repository;
   if (!node || typeof node !== "object") return unreadable(`gh's ${response} response had no repository -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
   const values = new Map<number, Value>();
-  for (let i = 0; i < numbers.length; i++) {
-    const read = node[`${alias}${i}`];
-    if (!read || typeof read.number !== "number") return unreadable(`${alias === "p" ? "PR" : "issue"} #${numbers[i]} is missing from the ${response} response -- refusing to guess. Got: ${JSON.stringify(read ?? null).slice(0, 300)}`);
-    values.set(read.number, readNodes(read, i) as Value);
+  for (let index = 0; index < numbers.length; index++) {
+    const read = node[`${alias}${index}`];
+    if (!read || typeof read.number !== "number") return unreadable(`${alias === "p" ? "PR" : "issue"} #${numbers[index]} is missing from the ${response} response -- refusing to guess. Got: ${JSON.stringify(read ?? null).slice(0, 300)}`);
+    values.set(read.number, readNodes(read, index) as Value);
   }
   return { values };
 }
@@ -182,7 +182,7 @@ export function stockTimelineEventsOf({ repo, number, run }: { repo: string; num
 
 export function rowLabelsAndStateOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): { labels: string[]; state: string } {
   const read = JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "labels,state"]));
-  return { labels: (read.labels ?? []).map((l: any) => String(l.name)), state: String(read.state) };
+  return { labels: (read.labels ?? []).map((label: any) => String(label.name)), state: String(read.state) };
 }
 
 export function mergedClosersOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): MergedCloser[] {

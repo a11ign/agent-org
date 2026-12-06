@@ -223,7 +223,7 @@ test("A11-365: the query asks for everything the readers read, so no reader need
   const query = calls[0].find((arg) => arg.startsWith("query="))!;
   for (const wanted of ["headRefOid", "reviewDecision", "reviews(last: 50)", "statusCheckRollup", "contexts(first: 100)", "mergeable", "mergeStateStatus", "mergeQueueEntry { state }", "autoMergeRequest { enabledAt }",
     "itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]", "on RemovedFromMergeQueueEvent { createdAt reason actor { login } beforeCommit { oid } }",
-    "files(first: 100)", "comments(last: 50)", "reviewThreads(last: 50)", "isResolved comments(last: 20) { nodes { createdAt body url path line", "isCrossRepository", "isDraft", "baseRef", "RequiredStatusChecksParameters", "requiredStatusChecks", "branchProtectionRule", "merge-bot.yml"]) {
+    "files(first: 100)", "comments(last: 50)", "reviewThreads(last: 50)", "isResolved comments(last: 20) { nodes { createdAt body url path line", "isCrossRepository", "isDraft", "updatedAt", "baseRef", "RequiredStatusChecksParameters", "requiredStatusChecks", "branchProtectionRule", "merge-bot.yml"]) {
     assert.ok(query.includes(wanted), `the query asks ${wanted}`);
   }
   assert.ok(!query.includes("isRequired("), "which checks are required comes from the base, so the query does not repeat the pull request's number for each check");
@@ -312,7 +312,7 @@ test("A11-365: a list that cannot be read whole is no snapshot: a page with no p
   assert.equal(await read(listed({ hasNextPage: true, endCursor: 7 })), null);
   assert.equal(await read(listed({ hasNextPage: false }, [pull("o/r", 1), { number: 2 }])), null, "a pull request that has no state is not left out of the list");
   assert.equal(await read(listed({ hasNextPage: false }, [pull("o/r", 1), null])), null);
-  const second = (page: string) => { let page1 = true; return createPullSnapshots({ gh: async () => { const now = page1 ? listed({ hasNextPage: true, endCursor: "c1" }) : page; page1 = false; return now; } }).snapshot("o/r"); };
+  const second = (page: string) => { let onFirstPage = true; return createPullSnapshots({ gh: async () => { const now = onFirstPage ? listed({ hasNextPage: true, endCursor: "c1" }) : page; onFirstPage = false; return now; } }).snapshot("o/r"); };
   assert.equal((await second(listed({ hasNextPage: false })))?.pulls.size, 1, "POSITIVE CONTROL: two whole pages are one list");
   assert.equal(await second(listed(undefined)), null, "a later page that cannot be read makes the whole list unknown, not the part read");
 });

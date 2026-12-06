@@ -58,6 +58,7 @@ import { fakePluginDeps } from "../plugins/fakes/deps.ts";
 import { settledGreenOf, unrequiredRedOf } from "../work-gate/pr-orders.ts";
 import { CREATED_FILE, DECISIONS_FILE } from "./writer.ts";
 import { FINDINGS_GIVEN_FILE, FINDINGS_RETRIED_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, WRITER_FILE } from "./worker-files.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const ticket = (key: string) => ({ key, title: key, description: "", url: `https://linear.app/x/${key}`, branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
 /**
@@ -483,7 +484,7 @@ test("a session whose herdr server does not answer is started once, and waited f
   const settings = parseTicketSettings({ clones: { a: "/r/a" }, stateDir: root });
   let up = false;
   const started: string[] = [];
-  const run = (args: string[]) => {
+  const run = () => {
     if (!up) throw new Error("server_not_running");
     return JSON.stringify({ result: { workspaces: [] } });
   };
@@ -747,7 +748,7 @@ test("A11-174: an idle run that has written its outcome is settled as it was: th
 });
 
 test("A11-174: the fourth safety prompt on a run is left waiting for a person, with its first line", async () => {
-  const { pool, status, entry, h, screen } = await blockedOn(DANGEROUS_RM);
+  const { pool, entry, h } = await blockedOn(DANGEROUS_RM);
   for (let i = 0; i < 4; i += 1) await pool.tick();
   assert.equal(keysSent(h.calls).length, 3, "three declines, then the bound");
   assert.deepEqual([entry("NBF-1").declined?.count, entry("NBF-1").waiting, entry("NBF-1").prompt], [3, true, "Do you want to proceed?"]);
@@ -1207,26 +1208,25 @@ const settled = async () => {
 
 /** Starts NBF-1 on a machine whose working state is In Progress, on `tracker`, with the board's log captured and the move settled. */
 async function startingOn(tracker: TicketSource) {
-  let made!: ReturnType<typeof setup>;
-  const written = await captureStderr(async () => {
-    made = setup(1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
-    await made.pool.tick();
+  const { value: made, written } = await withStderrCaptured(async () => {
+    const run = setup(1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
+    await run.pool.tick();
     await settled();
+    return run;
   });
   return { ...made, written };
 }
 
-/** Run `act` with the board's log captured, and return the lines it wrote. */
-async function captureStderr(act: () => Promise<void>): Promise<string[]> {
+/** Run `act` with the board's log captured, and return what it came to and the lines it wrote. */
+async function withStderrCaptured<T>(act: () => Promise<T>): Promise<{ value: T; written: string[] }> {
   const written: string[] = [];
   const write = process.stderr.write;
   process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
-    await act();
+    return { value: await act(), written };
   } finally {
     process.stderr.write = write;
   }
-  return written;
 }
 
 test("a ticket queued to be planned first starts a planning run: it plans and changes no code, on the planning model, with the planning refusals added", async () => {
@@ -1604,10 +1604,10 @@ test("a person who moved the ticket since the run started keeps it where they pu
 test("a restore the tracker refuses is logged at the run's end and kept, the next refresh puts the ticket back, and Dismiss throws and keeps the run", async () => {
   const { tracker, current, control } = stateTracker();
   control.refuseRestore = "Linear answered 500";
-  let made!: Awaited<ReturnType<typeof endedOn>>;
-  const written = await captureStderr(async () => {
-    made = await endedOn({ kind: "checked", reason: "nothing to change" }, 1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
+  const { value: made, written } = await withStderrCaptured(async () => {
+    const ended = await endedOn({ kind: "checked", reason: "nothing to change" }, 1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
     await settled();
+    return ended;
   });
   assert.ok(written.includes("ticket:serve: NBF-1 could not be put back to Todo: Linear answered 500\n"), written.join(""));
   assert.equal(made.entry("NBF-1").movedFrom?.from, "Todo", "the record is kept for the next try");
@@ -1639,7 +1639,7 @@ test("no tick starts a queued run while Remove puts its ticket back, so the run 
   const parked = await retriedParked(tracker);
   const starts = () => parked.h.calls.filter((args) => args.includes("start")).length;
   const before = starts();
-  let release!: () => void;
+  let release: () => void = () => { throw new Error("released before the hold was made"); };
   control.hold = new Promise<void>((resolve) => { release = resolve; });
   const removing = parked.pool.remove("NBF-1");
   await settled();
@@ -1662,7 +1662,7 @@ test("a retried run that finds its ticket already started keeps the record its f
 test("a restore that comes before the move has resolved waits for it, and puts the ticket back only after it", async () => {
   const calls: string[] = [];
   const states = new Map([["NBF-1", "Todo"]]);
-  let release!: () => void;
+  let release: () => void = () => { throw new Error("released before the hold was made"); };
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const tracker: TicketSource = { ...source,
     moveToWorkingState: async (key, state) => {
@@ -2055,6 +2055,13 @@ async function plannedBatch(tracker: TicketSource, write: (plan: string, ran: Re
   });
   return { ...ran!, written };
 }
+
+/** Run `act` with the board's log captured, and return the lines it wrote. */
+async function captureStderr(act: () => Promise<void>): Promise<string[]> {
+  const { written } = await withStderrCaptured(act);
+  return written;
+}
+
 const ORDERED = (plan: string) => {
   put(join(plan, "NBF-1", "NBF-1-0001-plan-a.md"), "# A\n");
   put(join(plan, "NBF-2", "NBF-2-0001-plan-b.md"), "# B\n");
@@ -2066,7 +2073,7 @@ test("a relation the tracker refuses is logged and the plans stand, and a tracke
   const refused = await plannedBatch(refusing, ORDERED);
   assert.ok(refused.written.includes("ticket:serve: NBF-1 could not be recorded as blocking NBF-2: Linear answered 400\n"), refused.written.join(""));
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => [refused.entry(key).planned, refused.entry(key).plannedRepo]), [[true, "nbl-ui-platform-libs"], [true, "nbl-ui-netbox"]]);
-  const { addBlockers: _none, ...plain } = batchTracker().tracker;
+  const plain = withoutKeys(batchTracker().tracker, "addBlockers");
   const unordered = await plannedBatch(plain, ORDERED);
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => unordered.entry(key).planned), [true, true]);
 });
@@ -5760,7 +5767,7 @@ async function redRun(checks: unknown[], logs: Record<number, string>, make: (gh
 /** A world whose code host holds the log of an Actions job from `logs` (by job id; any other job's log cannot be read), and records each read of a log (`logReads`, by job id) and each rerun it was asked for (`reruns`, the pages of the checks), which `rerunRefusal` makes the code host refuse. */
 function withCi(base: World, logs: Record<number, string>, rerunRefusal: string | null = null): World & { reruns: string[][]; logReads: number[] } {
   for (const [id, text] of Object.entries(logs)) base.host.checksAndClaims.logs.set(jobPage(Number(id)), text);
-  base.host.checksAndClaims.rerunRefusal = rerunRefusal;
+  base.host.refuseReruns(rerunRefusal);
   const { checksAndClaims, calls } = base.host;
   return {
     ...base,
@@ -6151,7 +6158,7 @@ test("A11-215: a held pull request whose update conflicts gets the conflict roun
 });
 
 test("A11-215: a run the board does not watch, parked on a question, is resumed with the conflict line when its held pull request cannot be updated from main", async () => {
-  const { pulls, ci, ctx } = await needsHumanRunHeldOnMain();
+  const { ci, ctx } = await needsHumanRunHeldOnMain();
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.waitingOnMain], ["finished", ["ui"]], "held on main, with no round");
   ci.host.seedDefaultBranch(MAIN, [], { passing: ["ui"], pending: [] });
   ci.host.branchUpdates.answers.set(approvedPr.url, { kind: "conflict" });
@@ -6639,11 +6646,11 @@ test("A11-168: a run claims its ticket in the tracker as it starts, a planning r
   await settled();
   assert.deepEqual(tracker.claimed, [{ key: "NBF-1", claimant: claimantOf(made.settings) }]);
   const refusing: TicketSource = { ...tracked, claim: async () => { throw new Error("Linear answered 500"); } };
-  let refused!: ReturnType<typeof setup>;
-  const written = await captureStderr(async () => {
-    refused = setup(1, ["NBF-1"], {}, { source: refusing });
-    await refused.pool.tick();
+  const { value: refused, written } = await withStderrCaptured(async () => {
+    const run = setup(1, ["NBF-1"], {}, { source: refusing });
+    await run.pool.tick();
     await settled();
+    return run;
   });
   assert.equal(refused.entry("NBF-1").phase, "running", "the claim fails nothing");
   assert.ok(written.includes("ticket:serve: NBF-1 could not be claimed in the tracker: Linear answered 500\n"));
@@ -7366,7 +7373,7 @@ test("a single planner that ends needs-human keeps its pane, and its card links 
 });
 
 test("a batch planner that leaves a QUESTION.md keeps its pane, parked for every ticket it handed back, and the planned tickets leave the batch", async () => {
-  const { entry, h, tracker: _tracker, attached } = await batchWithQuestions();
+  const { entry, h, attached } = await batchWithQuestions();
   assert.deepEqual(attached, ["NBF-1", "NBF-2"], "the plans were attached");
   assert.equal(closes(h, "w1"), 0, "the batch's workspace stays open for the person to answer in");
   for (const key of ["NBF-3", "NBF-4"]) {
@@ -7676,7 +7683,7 @@ test("A11-173: a review round's done on a plan step with steps after it is refus
 
 test("A11-173: a review round's done from a tracker that cannot read pull request states keeps the ticket open: the round is reviewed", async () => {
   const made = doneTracker();
-  const { pullStates: _unread, ...tracker } = made.tracker;
+  const tracker = withoutKeys(made.tracker, "pullStates");
   const run = setup(1, ["NBF-1"], { workingState: "In Progress" }, { source: tracker });
   await run.pool.tick();
   const queue = run.store.get();

@@ -5,7 +5,7 @@ import { readAgentsAsync } from "../herdr-agents.ts";
 import { herdrRefusal } from "./pool-herdr.ts";
 import { log, messageOf, missedAgain, publishPlace, runMembers, runPlace, sameRun, update, updateEach, writerPlace } from "./pool-state.ts";
 import { close, end, headCommitsOf, pullFilesOf, pullHeadsOf, recordWrittenStep, resettleRefusedPlans, settle } from "./pool-settle.ts";
-import { type RunPlace, worktreesIn } from "./pool-paths.ts";
+import { worktreesIn } from "./pool-paths.ts";
 import { checkRound, conflictRound, feedbackRound, markResumed, observe, observePublish, recordCheckHeads, recordPullFiles, recordRepos, recordStackBase, roundsLeft, unpark, watchWorking } from "./queue/queue-transitions.ts";
 import { conflictRoundLeft, type ConflictOn } from "./queue/queue-conflict-rounds.ts";
 import { answerStartDialog, fill } from "./pool-start.ts";
@@ -44,6 +44,7 @@ import { holdStarts, observeWriter, releaseStarts, writerResumed, writerWaiting 
 import { openPulls, type PullHead } from "./board-view/view-types-and-filters.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import { reviewerLines } from "./pool-reviewers.ts";
+import { prepareStandoff } from "./pool-deciding.ts";
 import { startStandoffRound } from "./pool-standoff.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
@@ -70,6 +71,7 @@ import { sweepRunTmp } from "./run-isolation.ts";
 import { retryCrashed } from "./pool-crash-retry.ts";
 import { recoverCrashed } from "./pool-crash-recovery.ts";
 import { recordOpenedPulls, watchWaitedPulls } from "./pool-wait-pulls.ts";
+import { noteUnreadPulls, syncUnreadPulls } from "./pool-unread-pulls.ts";
 import { freshAgentOnce } from "./pool-fresh-agent.ts";
 
 /** The longest a publish run may take. Posting a few messages takes a minute or two. */
@@ -164,9 +166,9 @@ async function watchEach(ctx: PoolContext): Promise<void> {
   // A queued round holds the files of the pull requests it names until one is read merged or closed, and no sweep of a finished run reads a queued one (A11-298): before the finished runs, which may return early.
   await settleQueuedRounds(ctx);
   const finished = store.get().entries.filter((entry) => entry.phase === "finished" && openPulls(entry).length > 0);
+  syncUnreadPulls(ctx);
   if (finished.length === 0) return;
-  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(codeHost);
   if (self === null) return log("the GitHub account the workers use could not be read, so no pull request's feedback was read");
   // Every finished run's pull requests are read before any is answered: a red check that another run's pull request fails too is not this run's (A11-179), and that is known only once they are all read.
   const reads = await readFeedback(ctx, finished, self);
@@ -179,6 +181,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
     if (first === undefined) continue;
     let entry: Entry = first;
     const unread = pulls.filter(({ read }) => read === null).map(({ url }) => url);
+    noteUnreadPulls(ctx, entry, unread);
     if (unread.length > 0) {
       log(`${entry.ticket.key}: the feedback on ${unread.join(", ")} could not be read, so it was not checked; the next watch asks again`);
       continue;
@@ -217,6 +220,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
       entry = afterMerge;
     }
     if (isWatched(entry)) {
+      await prepareStandoff(ctx, entry);
       const lines = [feedbackSince(readable, entry.finishedAt ?? 0, ctx.baseMerges), checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered]
         .filter((line): line is string => line !== null);
       // A re-review that stayed not convinced at an unchanged head is routed to the planner or the worker, once for each head (A11-290), when no other round is due: feedback of another kind is answered first, and the stand-off is still open when that round ends.
@@ -367,7 +371,7 @@ async function watchRunning(ctx: PoolContext, status: ReadonlyMap<string, string
     const repos = worktreesIn(folder);
     if (repos.join("\n") !== entry.repos.join("\n")) update(ctx, (queue) => recordRepos(queue, key, repos));
     // The pull requests the worker opened so far are the run's, whatever its outcome will list (A11-358).
-    recordOpenedPulls(ctx, entry);
+    await recordOpenedPulls(ctx, { ...entry, repos });
     const sitting = !["working", "idle", "done"].includes(seen);
     // A worker out of Claude allowance waits for the reset (A11-434): its limit menu is no dialog for a person, and its idle agent has not stopped.
     const outOfAllowance = await watchAllowance(ctx, entry, seen);

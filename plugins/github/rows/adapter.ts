@@ -103,7 +103,7 @@ type Repo = Readonly<{
 type Subscriber = { filter: EventFilter; handler: (event: PortEvent) => void };
 
 const refOf = (repo: Repo, node: any): ItemRef => ({ tracker: TRACKER, scope: String(node?.repository?.nameWithOwner ?? repo.scope), id: Number(node?.number) });
-const labelsOf = (node: any): string[] => (node?.labels?.nodes ?? []).map((l: any) => String(l?.name));
+const labelsOf = (node: any): string[] => (node?.labels?.nodes ?? []).map((label: any) => String(label?.name));
 const statusOf = (node: any, boardNumber: number): string | null => {
   const item = (node?.projectItems?.nodes ?? []).find((n: any) => n?.project?.number === boardNumber);
   return typeof item?.fieldValueByName?.name === "string" ? item.fieldValueByName.name : null;
@@ -281,18 +281,18 @@ function relationsOf(repo: Repo, node: any): ItemRelations {
 
 function eventsOf(node: any, items: any[], { labels, tables }: Vocab): ItemEvent[] {
   const out: ItemEvent[] = [{ at: String(node.createdAt), actor: node.author?.login ?? null, kind: "item-opened" }];
-  for (const e of items) {
-    const at = String(e.createdAt);
-    if (e.__typename === "IssueComment") {
-      if (DECIDED_BY.test(String(e.body ?? ""))) out.push({ at, actor: e.author?.login ?? null, kind: "decision-posted" });
+  for (const item of items) {
+    const at = String(item.createdAt);
+    if (item.__typename === "IssueComment") {
+      if (DECIDED_BY.test(String(item.body ?? ""))) out.push({ at, actor: item.author?.login ?? null, kind: "decision-posted" });
       continue;
     }
-    const label = String(e.label?.name ?? "");
-    const added = e.__typename === "LabeledEvent";
-    if (tables.stateOfLabel.has(label)) out.push({ at, actor: e.actor?.login ?? null, kind: "state-changed", detail: `${tables.stateOfLabel.get(label)}${added ? "" : " removed"}` });
+    const label = String(item.label?.name ?? "");
+    const added = item.__typename === "LabeledEvent";
+    if (tables.stateOfLabel.has(label)) out.push({ at, actor: item.actor?.login ?? null, kind: "state-changed", detail: `${tables.stateOfLabel.get(label)}${added ? "" : " removed"}` });
     else if (label === CHAIRMAN_PRIORITY_LABEL || flagOfLabel(label, labels) !== null) {
       const flag = label === CHAIRMAN_PRIORITY_LABEL ? "chairman-priority" : flagOfLabel(label, labels);
-      out.push({ at, actor: e.actor?.login ?? null, kind: added ? "flag-added" : "flag-removed", detail: String(flag) });
+      out.push({ at, actor: item.actor?.login ?? null, kind: added ? "flag-added" : "flag-removed", detail: String(flag) });
     }
   }
   return out;

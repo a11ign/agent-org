@@ -148,6 +148,7 @@ const ROW_REFERENCE = /(?<![A-Za-z0-9_./-])(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)
 export type ClosesNonePlan =
   | { kind: "none" }
   | { kind: "unclaimed"; number: number; reason: string }
+  | { kind: "pull-request"; number: number; reason: string }
   | { kind: "plan"; plan: ReturnType<typeof closurePlan> & { unreadable?: number[]; }; leftover: { number: number; reason: string; }; unreadable: number[]; };
 
 /**
@@ -207,8 +208,11 @@ function main() {
   // agent-org#750: GitHub resolved nothing and the body lists no `Closes #N`; a `Closes: none` that names the PR's own row is the last reading.
   let leftover: { number: number; reason: string; } | undefined;
   if (plan.none && declared.length === 0) {
-    const own = planClosesNone({ prMergedAt, prBody, headRefName, prRepo: repo, rowsRepo: REPO }, (n) => liveLookupDeclaredRow(n, REPO));
-    if (own.kind === "unclaimed") {
+    const own = planClosesNone({ prMergedAt, prBody, headRefName, prRepo: repo, rowsRepo: REPO }, (n) => liveLookupDeclaredRow(n, REPO), (n) => liveIsPullRequest(n, REPO));
+    if (own.kind === "pull-request") {
+      console.log(pullRequestNotRowLine("CLOSE-ROWS", own.number));
+      exitAfterSweep(EXIT.DONE);
+    } else if (own.kind === "unclaimed") {
       console.log(`CLOSE-ROWS: #${number}'s \`Closes: none\` names #${own.number}, which is open and not claimed -- nobody holds it, so it is left (agent-org#750).`);
     } else if (own.kind === "plan") {
       ({ plan, unreadable } = own);
@@ -567,6 +571,20 @@ export function liveLookupDeclaredRow(n: number, repo: string): { number: number
   }
 }
 
+/** A11-539: whether `number` of `repo` is a pull request. A refused read, and a number that is neither an issue nor a pull request, are both "not known to be one": the caller then reads it as unreadable, as before. */
+export function liveIsPullRequest(number: number, repo: string): boolean {
+  try {
+    return rows().isPullRequestNumber({ repo, number, run: gh });
+  } catch {
+    return false;
+  }
+}
+
+/** A11-539: the line both close paths print for a `Closes: none` reason whose `number` is a pull request, under their own `prefix`. */
+export function pullRequestNotRowLine(prefix: "CLOSE-ROWS" | "SWEEP", number: number): string {
+  return `${prefix}: #${number} is a pull request, not a row -- skipped`;
+}
+
 /**
  * Applies a resolved `closurePlan`: strips every already-closed row's claim labels (#776/#791 -- GitHub
  * can close a row NATIVELY, before this script ever runs, so `already` needs the identical strip `close`
@@ -907,14 +925,18 @@ function declarationLine(body: string): string {
  * agent-org#750: WHAT A MERGED PR'S `Closes: none` OWN-ROW DECLARATION CLOSES. `none` when it names no row of its own (the control: docs and tests are untouched). The row is
  * then READ and weighed as every declared row is: a row nobody holds (open, no claim label) is `unclaimed` and left, a row that cannot be read is named `unreadable` and not
  * closed ("could not read" is never "closed"), a row reopened after this merge is `skip`, and a row already closed is `already` (its verify row is still owed, and idempotent).
+ * A number that is no row because it is a PULL REQUEST (A11-539) is `pull-request`: named and skipped, never unreadable. `lookupRow` reads the row; `isPullRequest` is asked only after it found none, and a number that is
+ * neither an issue nor a pull request stays unreadable.
  * Called only when GitHub resolved nothing and the body names no `Closes #N`: GitHub's answer and the body's own list both outrank it.
  */
 export function planClosesNone({ prMergedAt, prBody, headRefName, prRepo, rowsRepo }: {
   prMergedAt: string | null; prBody: string | null | undefined; headRefName: string | null | undefined; prRepo: string; rowsRepo: string;
-}, lookupRow: (n: number) => { number: number; state: string; labels: string[]; reopenedAt: string | null; } | null): ClosesNonePlan {
+}, lookupRow: (n: number) => { number: number; state: string; labels: string[]; reopenedAt: string | null; } | null,
+isPullRequest: (n: number) => boolean = () => false): ClosesNonePlan {
   const leftover = closesNoneOwnRow({ body: prBody, headRefName, prRepo, rowsRepo });
   if (leftover === null) return { kind: "none" };
   const row = lookupRow(leftover.number);
+  if (row === null && isPullRequest(leftover.number)) return { kind: "pull-request", ...leftover };
   if (row === null) return { kind: "plan", plan: { ...closurePlan([], { prMergedAt }), none: false, unreadable: [leftover.number] }, leftover, unreadable: [leftover.number] };
   if (row.state === "OPEN" && !row.labels.includes(CLAIM_LABEL)) return { kind: "unclaimed", ...leftover };
   return { kind: "plan", plan: closurePlan([row], { prMergedAt }), leftover, unreadable: [] };

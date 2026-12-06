@@ -1,5 +1,5 @@
 // no-token: gh -- the code host, the reviewer, herdr, the tracker and the clock are all injected fakes; nothing is spawned
-// module: the planner's round for a stand-off (A11-290) -- it gets the review, the reply and the re-review, and it decides: it amends the plan's decision (and the reviewer re-reviews bound by the amendment), or it upholds it (and the worker acts)
+// module: the deciding agent's round for a stand-off (A11-290, A11-553) -- it gets the review, the reply and the re-review, and it decides: it amends the plan's decision (and the reviewer re-reviews bound by the amendment), or it upholds it (and the worker acts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -38,7 +38,7 @@ async function plannerRound() {
     await run.pool.tick();
     await settled();
   };
-  return { ...run, dir, attached, decide };
+  return { ...run, dir, attached, decide, tracker };
 }
 
 test("A11-290: the stand-off goes to the planner as a round of its own: a planner's brief with the review, the reply and the re-review, the marks that hold its Stop, and no code to change", async () => {
@@ -46,7 +46,7 @@ test("A11-290: the stand-off goes to the planner as a round of its own: a planne
   assert.equal(entry().phase, "running");
   assert.equal(entry().standoff?.stage, "planner");
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
-  assert.match(brief, /stand-off round \(planner\)/);
+  assert.match(brief, /stand-off round \(deciding agent\)/);
   for (const named of ["The bundle is over the plan's 200 KB limit.", "Plan cannot be met: the plan's own 200 KB limit", "340 KB", "NBF-1-0001-plan-first.md", "Decisions made without a person", STANDOFF_DECISION_FILE, "`contradicts`"]) {
     assert.ok(brief.includes(named), `the planner is told: ${named}`);
   }
@@ -57,24 +57,29 @@ test("A11-290: the stand-off goes to the planner as a round of its own: a planne
 });
 
 test("A11-290: the planner UPHOLDS the decision: no plan is attached, the decision is recorded with its reason, and the worker's round follows with what the planner decided", async () => {
-  const { attached, decide, entry, pool, fixture } = await plannerRound();
+  const { attached, decide, entry, pool, fixture, tracker } = await plannerRound();
   await decide("upheld");
+  const held = (await tracker.read("NBF-1"))?.description ?? "";
+  assert.match(held, /## Decisions \(the deciding agent, \d{4}-\d{2}-\d{2}\)\n\n\* \*\*Decision:\*\* For a11ign\/nbl-ui-netbox #1 at `h1` \(https:\/\/github\.com\/a11ign\/nbl-ui-netbox\/pull\/1\), the deciding agent upheld the disputed decision and the review's reasons/, "the board wrote the decision into the ticket's Decisions");
+  assert.ok(held.includes("Reason and evidence: The entry point can be split."), "with the agent's reason");
+  assert.equal(entry().standoff?.recorded, undefined, "and the stand-off does not wait for the write");
   assert.equal(entry().phase, "finished");
   assert.deepEqual({ ...entry().standoff }.stage, "planned");
   assert.deepEqual(entry().standoff?.planner, { decision: "upheld", reason: "The entry point can be split." });
   assert.deepEqual(attached, [], "a decision that stands changes no plan");
   await pool.watchFeedback();
   assert.equal(entry().standoff?.stage, "worker", "the worker acts next");
-  assert.match(entry().feedback ?? "", /The planner decided this stand-off: it upheld the decision\. Its reason:\n\n> The entry point can be split\./);
+  assert.match(entry().feedback ?? "", /The deciding agent decided this stand-off: it upheld the decision and the review's reasons\. Its reason:\n\n> The entry point can be split\./);
   const events = logOf(fixture.store.get(), "NBF-1").flatMap((event) => (event.kind === "standoff" ? [`${event.step}${event.detail === null ? "" : `: ${event.detail}`}`] : []));
   assert.deepEqual(events, ["planner", "decided: upheld: The entry point can be split.", "worker: the planner upheld the decision"]);
   await settled();
 });
 
 test("A11-290: the planner AMENDS the decision: the amended plan is attached, the decision is recorded, and the reviewer re-reviews the same head bound by the amendment", async () => {
-  const { attached, decide, entry, pool, reviewer, host, dir } = await plannerRound();
+  const { attached, decide, entry, pool, reviewer, host, dir, tracker } = await plannerRound();
   const started = reviewer.started.length;
   await decide("amended", NEW_PLAN);
+  assert.match((await tracker.read("NBF-1"))?.description ?? "", /\* \*\*Decision:\*\* For a11ign\/nbl-ui-netbox #1 at `h1` .*, the deciding agent amended the plan's disputed decision/, "the amendment is written into the ticket's Decisions too");
   assert.equal(entry().phase, "finished");
   assert.equal(entry().standoff?.planner?.decision, "amended");
   assert.deepEqual(attached.map(({ key }) => key), ["NBF-1"], "the amended plan is attached to the ticket");

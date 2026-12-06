@@ -64,10 +64,10 @@ export function closedRowsPageFromRead(raw: string, projectNumber: number): Clos
     throw new Error(`settle-closed-rows: the closed-row page was not the expected shape -- refusing to `
       + `guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
   }
-  const numbers = nodes.nodes.map((entry: unknown, i: number) => {
+  const numbers = nodes.nodes.map((entry: unknown, index: number) => {
     const node = (entry as { number?: unknown, projectItems?: { totalCount?: unknown, nodes?: unknown } });
     if (typeof node?.number !== "number") {
-      throw new Error(`settle-closed-rows: closed-row page entry ${i} has no number -- refusing to guess. `
+      throw new Error(`settle-closed-rows: closed-row page entry ${index} has no number -- refusing to guess. `
         + `Got: ${JSON.stringify(entry).slice(0, 300)}`);
     }
     const items = node.projectItems;

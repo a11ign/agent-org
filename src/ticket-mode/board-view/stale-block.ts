@@ -54,6 +54,14 @@ export function blocksToAnswer(entry: ViewEntry, now: number): readonly StaleBlo
 }
 
 /**
+ * The stale blocks of a watched run `entry`, at time `now`, that the board has already asked the worker to answer (`blockAsked`), at a head that holds no stand-off (A11-553): the worker answered and the block still stands, so a reply with no push is the worker contesting the review. The
+ * watch reads the replies of these, and a stand-off it opens for one goes to the deciding agent, so the run never reaches a person for this. A head is asked about once: it holds a stand-off from then on, and reads Needs you as before once that has been decided. PURE.
+ */
+export function contestedBlocks(entry: ViewEntry, now: number): readonly StaleBlock[] {
+  return isWatched(entry) ? staleBlocks(entry, now).filter((block) => !isStandoffOf(entry.standoff, block.url, block.head) && wasAsked(entry, block)) : [];
+}
+
+/**
  * The open pull requests of a finished run that is not parked which have sat changes requested at their recorded head for more than {@link STALE_BLOCK_MINUTES} minutes. A block that is a stand-off (A11-290) waits for both
  * of its routes to end before it is named. PURE.
  */
@@ -85,7 +93,7 @@ export const blockRoundLine = ({ url, head }: StaleBlock): string => `${pullLabe
 
 /**
  * The note for a finished run that is not parked and has an open pull request which has sat changes requested at its recorded head for more than {@link STALE_BLOCK_MINUTES} minutes and which the board CANNOT start a round for
- * ({@link noRoundBecause}): one sentence for each such pull request naming it and its head and why no round starts, or null when none has. A block that is a stand-off (A11-290) waits for both routes to end, and then says what the reviewer and the worker last said and what the planner decided.
+ * ({@link noRoundBecause}): one sentence for each such pull request naming it and its head and why no round starts, or null when none has. A block that is a stand-off (A11-290) waits for both routes to end, and then says what the reviewer and the worker last said and what the deciding agent decided.
  * The minutes are not written in it, so the note is the same on every watch and the queue is not rewritten for a clock. PURE.
  */
 export function staleBlockNote(entry: ViewEntry, now: number): string | null {
@@ -107,11 +115,11 @@ function noRoundBecause(entry: ViewEntry, block: StaleBlock): string | null {
 }
 
 /**
- * What the reviewer and the worker last said, and what the planner decided, when the pull request's block is a stand-off (A11-290): the card then tells the person what both routes came to. Empty when it is not one. PURE.
+ * What the reviewer and the worker last said, and what the deciding agent decided, when the pull request's block is a stand-off (A11-290, A11-553): the card then tells the person what both routes came to. Empty when it is not one. PURE.
  */
 function standoffAccount(standoff: ViewStandoff | undefined, url: string, head: string): string {
   if (!isStandoffOf(standoff, url, head)) return "";
-  const planner = standoff.planner === undefined ? "the planner was not asked" : `the planner ${standoff.planner.decision}: ${saidOf(standoff.planner.reason)}`;
+  const planner = standoff.planner === undefined ? "the deciding agent was not asked" : `the deciding agent ${standoff.planner.decision}: ${saidOf(standoff.planner.reason)}`;
   return `. The reviewer last said: ${saidOf(standoff.reasons)}; the worker last said: ${standoff.reply === null ? "nothing on the pull request" : saidOf(standoff.reply)}; ${planner}`;
 }
 

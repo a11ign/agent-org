@@ -66,6 +66,8 @@ test("the `tickets` block and `stateDir` override the defaults", () => {
     publishWhen: "ready-to-merge",
     pick: "assigned",
     stallMinutes: 30,
+    stallTimeoutHours: { run: 3, pull: 3 },
+    filing: { afterHours: 6, dailyCap: 10 },
     suggestMinSample: 20,
     evalTokenCap: 300_000_000,
     ciBudgetMinutes: 300,
@@ -337,6 +339,48 @@ test("A11-80: a machine names how long a working run may sit idle before the boa
   assert.equal(parseTicketSettings({ clones }, "/home/me").stallMinutes, 30);
   assert.equal(parseTicketSettings({ clones, tickets: { stallMinutes: 90 } }, "/home/me").stallMinutes, 90);
   assert.throws(() => parseTicketSettings({ clones, tickets: { stallMinutes: 0 } }), /`tickets\.stallMinutes` in the host file must be a whole number of 1 or more, not 0/);
+});
+
+test("A11-552: tickets.stallTimeoutHours defaults to 3 hours for a run and for a pull request, and each kind is set on its own", () => {
+  assert.deepEqual(parseTicketSettings({ clones }, "/home/me").stallTimeoutHours, { run: 3, pull: 3 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { stallTimeoutHours: { run: 6 } } }, "/home/me").stallTimeoutHours, { run: 6, pull: 3 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { stallTimeoutHours: { run: 1.5, pull: 12 } } }, "/home/me").stallTimeoutHours, { run: 1.5, pull: 12 }, "a fraction of an hour is a number of hours");
+});
+
+test("A11-552: tickets.stallTimeoutHours refuses 0, a negative number, a value that is not a number, and a shape that is no { run, pull }, each by its name", () => {
+  const refusedAt = (stallTimeoutHours: unknown): string | null => {
+    try {
+      parseTicketSettings({ clones, tickets: { stallTimeoutHours } }, "/home/me");
+      return null;
+    } catch (err) {
+      return err instanceof TicketSettingsRefusal ? err.field : String(err);
+    }
+  };
+  for (const bad of [0, -1, "3", null, Number.NaN, Number.POSITIVE_INFINITY, true]) {
+    assert.equal(refusedAt({ run: bad }), "tickets.stallTimeoutHours.run", `run: ${String(bad)}`);
+    assert.equal(refusedAt({ pull: bad }), "tickets.stallTimeoutHours.pull", `pull: ${String(bad)}`);
+  }
+  for (const shape of [3, "3", null, [], { runs: 3 }, { run: 3, other: 1 }]) assert.equal(refusedAt(shape), "tickets.stallTimeoutHours", JSON.stringify(shape));
+});
+
+test("A11-554: tickets.filing defaults to 6 hours and 10 tickets a day, and each is set on its own", () => {
+  assert.deepEqual(parseTicketSettings({ clones }, "/home/me").filing, { afterHours: 6, dailyCap: 10 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { filing: { afterHours: 1.5 } } }, "/home/me").filing, { afterHours: 1.5, dailyCap: 10 }, "a fraction of an hour is a number of hours");
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { filing: { dailyCap: 0 } } }, "/home/me").filing, { afterHours: 6, dailyCap: 0 }, "0 is the cap that files nothing");
+});
+
+test("A11-554: tickets.filing refuses 0 hours, a cap that is no whole number of 0 or more, and a shape that is no { afterHours, dailyCap }, each by its name", () => {
+  const refusedAt = (filing: unknown): string | null => {
+    try {
+      parseTicketSettings({ clones, tickets: { filing } }, "/home/me");
+      return null;
+    } catch (err) {
+      return err instanceof TicketSettingsRefusal ? err.field : String(err);
+    }
+  };
+  for (const bad of [0, -1, "6", null, Number.NaN, Number.POSITIVE_INFINITY, true]) assert.equal(refusedAt({ afterHours: bad }), "tickets.filing.afterHours", `afterHours: ${String(bad)}`);
+  for (const bad of [-1, 1.5, "10", null, Number.NaN, true]) assert.equal(refusedAt({ dailyCap: bad }), "tickets.filing.dailyCap", `dailyCap: ${String(bad)}`);
+  for (const shape of [6, "6", null, [], { hours: 6 }, { afterHours: 6, other: 1 }]) assert.equal(refusedAt(shape), "tickets.filing", JSON.stringify(shape));
 });
 
 // A11-90: the longest the hourly auto-update waits for a live run, in whole hours.

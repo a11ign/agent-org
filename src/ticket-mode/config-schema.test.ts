@@ -69,6 +69,7 @@ const HOST = {
     reviewer: "atomic",
     pick: { team: "A11" },
     stallMinutes: 30,
+    filing: { afterHours: 6, dailyCap: 10 },
     evalTokenCap: 300000000,
     updateMaxDeferHours: 2,
     reviewComments: [{ author: "ci-bot", startsWith: "Review finished" }],

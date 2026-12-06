@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { WorkflowRunBrief } from "../../plugins/contracts/code-host.ts";
-import { STUCK_AFTER, stillStuck, stuckWorkflows } from "./detect.ts";
+import { STUCK_AFTER, stillStuck, stuckWorkflows, workflowTarget } from "./detect.ts";
 
 const MINUTE = 60 * 1000;
 const T0 = Date.parse("2026-12-04T18:29:00.000Z");
@@ -69,4 +69,12 @@ test("A11-534: a run on the stuck trigger that started clears it, and a trigger 
   assert.deepEqual(stillStuck([before], [run(4, 30, "success")]), []);
   assert.deepEqual(stillStuck([before], [run(5, 40, "startup_failure"), run(4, 30, "success")]), [], "a failure after it is a new streak, too short yet");
   assert.deepEqual(stillStuck([], THREE_FAILED.slice(0, 2)), []);
+});
+
+test("A11-554: a stuck workflow's target is its repository and its workflow file, whatever its event, so one ticket covers it", () => {
+  const [stuck] = stuckWorkflows(THREE_FAILED);
+  assert.equal(workflowTarget("a11ign/agent-org", stuck), `a11ign/agent-org:${WORKFLOW}`);
+  const [onAnotherEvent] = stuckWorkflows(THREE_FAILED.map((each) => ({ ...each, event: "workflow_run" })));
+  assert.equal(onAnotherEvent.event, "workflow_run");
+  assert.equal(workflowTarget("a11ign/agent-org", onAnotherEvent), workflowTarget("a11ign/agent-org", stuck));
 });

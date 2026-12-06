@@ -48,6 +48,7 @@ export const COMMANDS = {
   "prompt:session": "prompt-session.ts",
   "queue:table": "queue-table.ts",
   "ready:audit": "ready-label-audit.ts",
+  "reading:put": "ticket-mode/readings/put-command.ts",
   "rescue:hunk": "rescue-hunk.ts",
   "row-claim": "row-claim.ts",
   "session:claim": "session-claim.ts",

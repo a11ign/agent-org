@@ -71,6 +71,17 @@ export function declaredBuildRowOf({ repo, number, run }: { repo: string; number
   return issue === null ? null : { row: declaredOf(issue), build: buildOf(issue) };
 }
 
+/**
+ * Whether `number` is a pull request of `repo`: ONE `issueOrPullRequest` read, which answers `PullRequest` for a pull request's number where `issue(number:)` answers "Could not resolve to an Issue" (A11-539). A number that is
+ * neither answers GitHub's NOT_FOUND, which `run` throws, so only a number that IS a pull request answers `true`.
+ */
+export function isPullRequestNumber({ repo, number, run }: { repo: string; number: number; run: RowsRun }): boolean {
+  const { owner, name } = split(repo);
+  const query = `{repository(owner:"${owner}",name:"${name}"){issueOrPullRequest(number:${number}){__typename}}}`;
+  const found: { __typename?: string } | null = JSON.parse(run(["api", "graphql", "-f", `query=${query}`, "--jq", ".data.repository.issueOrPullRequest"]));
+  return found?.__typename === "PullRequest";
+}
+
 /** A closed row as a build row: title, Done-when body, labels, milestone and the epic above it. `null` for a number that is no issue there. */
 export function buildRowOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): BuildRowRead | null {
   const { owner, name } = split(repo);

@@ -68,7 +68,7 @@ import { pathToFileURL } from "node:url";
 import { refuseUnknownFlags, flagValue } from "./lib/cli-flags.ts";
 // #1227: `settleClosedStatus` is imported rather than re-derived, for the reason this file's own header
 // gives about `stripClaimLabels`: a second copy of that decision is the "fact stated twice" shape.
-import { closurePlan, planClosesNone, stripClaimLabels, closeRowsExit, LIVE_SETTLE_DEPS, logRateLimit, fileVerifyRowsFor, liveVerifyEffects }
+import { closurePlan, planClosesNone, stripClaimLabels, closeRowsExit, LIVE_SETTLE_DEPS, logRateLimit, fileVerifyRowsFor, liveVerifyEffects, liveIsPullRequest, pullRequestNotRowLine }
   from "./close-rows-for-merged-pr.ts";
 import type { BuildRow, VerifyEffects } from "./verify-row.ts";
 import { settleClosedStatus } from "./settle-closed-status.ts";
@@ -269,8 +269,12 @@ function closesNoneOwnRowPlan({ number, repo, prMergedAt, headRefName, prBody }:
       return null;
     }
   };
-  const own = planClosesNone({ prMergedAt, prBody, headRefName, prRepo: repo, rowsRepo: repo }, lookupRow);
+  const own = planClosesNone({ prMergedAt, prBody, headRefName, prRepo: repo, rowsRepo: repo }, lookupRow, (n) => liveIsPullRequest(n, repo));
   if (own.kind === "none") return null;
+  if (own.kind === "pull-request") {
+    console.log(pullRequestNotRowLine("SWEEP", own.number));
+    return null;
+  }
   if (own.kind === "unclaimed") {
     console.log(`SWEEP: #${number}'s \`Closes: none\` names #${own.number}, which is open and not claimed -- nobody holds it, so it is left (a11ign/agent-org#750).`);
     return null;

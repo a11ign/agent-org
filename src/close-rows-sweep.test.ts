@@ -57,8 +57,8 @@ function sweep(nodes: Node[], effects: VerifyEffects, opts: Parameters<typeof fa
   }
 }
 
-/** The fake code host for one merged PR declaring `nodes`: the rows are the world's, and a `closeFails` row's close is refused. Every close the world is asked for is recorded in its calls. */
-function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFails = [] as number[] } = {}) {
+/** The fake code host for one merged PR declaring `nodes`: the rows are the world's, and a `closeFails` row's close is refused. Every close the world is asked for is recorded in its calls. Options: `mergedAt`, `closeFails`, the PR's `body` and `headRefName`, and the `pullNumbers` the world holds as pull requests. */
+function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFails = [] as number[], body = "", headRefName = "agent/x", pullNumbers = [] as number[] } = {}) {
   const host = createFakeCodeHost();
   const world = host.rowsWorld;
   world.repo = "o/r";
@@ -66,8 +66,9 @@ function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFai
     world.rows.set(n.number, fakeRow(world, n.number, { title: n.title, body: n.body, state: n.state, labels: ["lane:any", "priority"], milestone: { number: 1, title: "Out of release", description: null, dueOn: null } }));
     world.tail.closing.parents.set(n.number, 3900);
   }
-  world.pulls.set(900, { number: 900, body: "", headRefName: "agent/x", labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [],
+  world.pulls.set(900, { number: 900, body, headRefName, labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [],
     closes: nodes.map((n) => ({ number: n.number, labels: [] })) });
+  for (const n of pullNumbers) world.pulls.set(n, { number: n, body: "", headRefName: `dependabot/bump-${n}`, labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [], closes: [] });
   world.tail.closing.mergeShas.set(900, "abc1234");
   for (const n of closeFails) world.tail.closing.closeRefusals.set(n, new Error("HTTP 502"));
   substituteCodeHost(host);
@@ -140,6 +141,27 @@ test("7. a PR whose merge time was not read files nothing and says NOT CHECKED, 
   const { said } = sweep([node({ number: 4630 })], effects, { mergedAt: null });
   assert.deepEqual(calls, []);
   assert.match(said.join("\n"), /SWEEP: PR #900 merge time was not read, so #4630 NOT CHECKED for a verify row\./);
+});
+
+/** A11-539, the 12-05 case (a11ign/a11ign#5751 named the Dependabot pull request #5749): PR 900 resolved no closing reference, its branch ends in `number`, and its `Closes: none` reason names `#number`. */
+const NONE_NAMING = (number: number) => ({ body: `Closes: none -- the bump in #${number} is not a row\n`, headRefName: `agent/bump-${number}` });
+
+test("9. A11-539: a `Closes: none` reason whose number is a PULL REQUEST is skipped and said so, and the sweep exits DONE", () => {
+  const { calls, effects } = recorder();
+  const { result, said, closed } = sweep([], effects, { ...NONE_NAMING(5749), pullNumbers: [5749] });
+  assert.deepEqual(closed, []);
+  assert.deepEqual(calls, [], "nothing is filed for a number that is no row");
+  assert.deepEqual(result, { failed: [], unsettled: [], skipped: [] }, "not a row that could not be closed");
+  assert.ok(said.includes("SWEEP: #5749 is a pull request, not a row -- skipped"), said.join("\n"));
+  assert.deepEqual(sweepExit(result), { code: EXIT.DONE, lines: [] });
+});
+
+test("10. CONTROL of 9: a number that is neither an issue nor a pull request is still a row that could not be read, and the sweep exits 1", () => {
+  const { effects } = recorder();
+  const { result, said } = sweep([], effects, NONE_NAMING(5749));
+  assert.deepEqual(result.failed, [5749]);
+  assert.ok(!said.some((line) => line.includes("is a pull request")), "nothing says it is a pull request");
+  assert.equal(sweepExit(result).code, EXIT.COULD_NOT_CLOSE);
 });
 
 // --- the structural half: a path that closes a row from a merge and never files its verify row fails HERE ---

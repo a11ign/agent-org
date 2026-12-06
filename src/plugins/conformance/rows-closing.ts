@@ -8,7 +8,7 @@ import { refused, throws, withRunRows, type Subject } from "./rows-support.ts";
 
 /** The operations of this section, each a function of the rows. */
 export const CLOSING_OPERATIONS = [
-  "rateLimitDumpOf", "closeCompletedRow", "rowNumberStateAndLabelsOf", "rowStateAndLabelsOf", "commentsOfRowIn", "declaredRowOf", "declaredBuildRowOf", "buildRowOf", "mergedPullClosingOf",
+  "rateLimitDumpOf", "closeCompletedRow", "rowNumberStateAndLabelsOf", "rowStateAndLabelsOf", "commentsOfRowIn", "declaredRowOf", "declaredBuildRowOf", "isPullRequestNumber", "buildRowOf", "mergedPullClosingOf",
   "closingRowsOfMergedPull", "fileRowInMilestone", "addBlockedByEdge", "addSubIssueTo", "closedRowPageOf", "claimedRowsWithComments", "headBranchAndForkOf", "consumerFileTextOf", "rowWithCommentsOf",
 ] as const satisfies readonly (keyof RowsClosing & keyof CodeHostRows)[];
 
@@ -19,6 +19,7 @@ export const CLOSING_CHECKS: Readonly<Record<string, Conditional<Subject>>> = {
     const reads: Record<string, () => unknown> = {
       rateLimitDumpOf: () => rows.rateLimitDumpOf({ run: refused }), rowNumberStateAndLabelsOf: () => rows.rowNumberStateAndLabelsOf({ repo, number: 1, run: refused }),
       declaredRowOf: () => rows.declaredRowOf({ repo, number: 1, run: refused }), declaredBuildRowOf: () => rows.declaredBuildRowOf({ repo, number: 1, run: refused }),
+      isPullRequestNumber: () => rows.isPullRequestNumber({ repo, number: 1, run: refused }),
       buildRowOf: () => rows.buildRowOf({ repo, number: 1, run: refused }), mergedPullClosingOf: () => rows.mergedPullClosingOf({ repo, number: "1", run: refused }),
       closingRowsOfMergedPull: () => rows.closingRowsOfMergedPull({ repo, number: 1, run: refused }),
       closedRowPageOf: () => rows.closedRowPageOf({ owner: "o", name: "r", after: null, projectNumber: 1, run: refused }),

@@ -62,11 +62,23 @@ test("a run's jobs are asked in the shape wanted: `named` is each job's name and
   assert.throws(() => releaseJobsOf({ repo: "r/r", runId: 1, window: 100, shape: "named", run: () => "oops" }));
 });
 
-test("the pending changesets are the names of the files in `.changeset/` on main, and a refusal or an answer that is not JSON throws", () => {
-  const { asked, run } = recording(["README.md", "config.json", "a-change.md"]);
+test("the pending changesets are the names of the files in the `.changeset` tree of main, read through the Git Trees API and never the Contents API, which cuts at 1000 without saying so", () => {
+  const { asked, run } = recording({ truncated: false, names: ["README.md", "config.json", "a-change.md"] });
   assert.deepEqual(changesetNamesOf({ repo: "a11ign/agent-org", run }), ["README.md", "config.json", "a-change.md"]);
-  assert.equal(asked[0][1], "repos/a11ign/agent-org/contents/.changeset?ref=main");
-  assert.equal(asked[0][asked[0].indexOf("--jq") + 1], "[.[].name]");
+  assert.equal(asked.length, 1);
+  assert.equal(asked[0][1], "repos/a11ign/agent-org/git/trees/main:.changeset");
+  assert.doesNotMatch(asked[0].join(" "), /contents\/\.changeset/);
+  assert.equal(asked[0][asked[0].indexOf("--jq") + 1], "{truncated, names: [.tree[] | select(.type == \"blob\") | .path]}");
+});
+
+test("a changeset list the Trees API says it cut short THROWS a sentence naming the truncation, and an answer that does not say `truncated: false` is not read as whole", () => {
+  assert.throws(() => changesetNamesOf({ repo: "a11ign/agent-org", run: recording({ truncated: true, names: ["a.md"] }).run }), /cut short.*Git Trees API.*not whole/);
+  assert.throws(() => changesetNamesOf({ repo: "r/r", run: recording({ names: ["a.md"] }).run }), /cut short/, "an answer without the flag is not a whole list");
+  assert.throws(() => changesetNamesOf({ repo: "r/r", run: recording({ truncated: false }).run }), /cut short/, "an answer with no names is not an empty list");
+  assert.throws(() => changesetNamesOf({ repo: "r/r", run: recording(null).run }), /cut short/, "a JSON null is not a whole list");
+});
+
+test("a changeset read that was refused or is not JSON throws, so the caller reports the pending count as unknown", () => {
   assert.throws(() => changesetNamesOf({ repo: "r/r", run: () => "not json" }));
   assert.throws(() => changesetNamesOf({ repo: "r/r", run: () => { throw new Error("HTTP 404"); } }), /HTTP 404/);
 });
