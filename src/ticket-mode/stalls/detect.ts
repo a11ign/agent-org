@@ -165,13 +165,23 @@ const newest = (events: readonly LastEvent[]): LastEvent | null => events.reduce
 
 /**
  * Whether the board itself will act on a run before it is stalled: a run with a declared wait whose `until` is still ahead, which the board wakes at `until`, or a queued run held behind a ticket of the queue (a blocker, or the run
- * whose files it overlaps) that is itself moving. A blocker that is not on the queue cannot be seen to move, so it exempts nothing; one whose pull requests could not be read is taken as moving, since nothing is known against it. PURE.
+ * whose files it overlaps) that is itself moving, or any queued run while the board holds them all on purpose (`isHeldOnPurpose`). A blocker that is not on the queue cannot be seen to move, so it exempts nothing; one whose pull requests could not be read is taken as moving, since nothing is known against it. PURE.
  * @param entry the run
  * @param reads the queue, the pull requests' last events, the time now and the timeouts
  */
 function isOwned(entry: Entry, reads: StallReads): boolean {
   if (entry.working?.until !== undefined && entry.working.until > reads.now) return true;
-  return entry.phase === "queued" && holdersOf(entry, reads.queue).some((held) => isMoving(held, reads));
+  return entry.phase === "queued" && (isHeldOnPurpose(reads.queue) || holdersOf(entry, reads.queue).some((held) => isMoving(held, reads)));
+}
+
+/**
+ * Whether the board holds every queued run back on purpose: it is paused (`not-starting` lists that), or every slot is taken by a run that starts or works, each of which is a target of its own while it stalls. A queued run behind
+ * a full board is waiting its turn, and listed as a stall it would crowd the item list. PURE.
+ * @param queue the runs, the number of slots and whether the board is paused
+ */
+function isHeldOnPurpose(queue: Queue): boolean {
+  const occupied = queue.entries.filter(({ phase }) => phase === "starting" || phase === "running").length;
+  return queue.paused || occupied >= queue.max;
 }
 
 /**

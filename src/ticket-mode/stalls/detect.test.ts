@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { BoardSignal } from "../board-signals/store.ts";
 import type { RunEvent } from "../queue/run-log.ts";
 import { explainedBy, pullLastEvent, pullStall, runLastEvent, runStall, type PullEvents, type StallReads, type StallTimeouts } from "./detect.ts";
-import { HOUR, hostTime, MINUTE, NOW, queueOf, queuedEvent, roundEvent, run } from "./stall-cases.test.support.ts";
+import { HOUR, hostTime, MINUTE, NOW, queueOf, queuedEvent, queueWith, roundEvent, run } from "./stall-cases.test.support.ts";
 
 const TIMEOUTS = { run: 3, pull: 3 };
 const NO_PULLS: PullEvents = new Map();
@@ -98,6 +98,16 @@ test("A11-552: a run's open pull request that updated 1 h ago keeps the run from
   assert.equal(signalOf(queue, "A11-7", { pulls: new Map([[url, { at: NOW - HOUR, what: "pull request updated" }]]) }), null);
   assert.equal(signalOf(queue, "A11-7", { pulls: new Map([[url, null]]) }), "unknown");
   assert.notEqual(signalOf(queue, "A11-7", { pulls: new Map([[url, { at: NOW - 5 * HOUR, what: "pull request updated" }]]) }), null);
+});
+
+test("A11-552: a queued run the board holds on purpose, paused or with every slot taken, is not listed; with a free slot and no pause it is", () => {
+  const waiting = run("A11-Q", "queued", { queuedAt: NOW - 5 * HOUR });
+  const busy = [run("A11-R1", "running"), run("A11-R2", "running")];
+  const free = queueOf([waiting, ...busy]);
+  assert.notEqual(signalOf(free, "A11-Q"), null, "one slot of 3 is free");
+  assert.equal(signalOf(queueWith(free, { max: 2 }), "A11-Q"), null, "both slots are taken");
+  assert.equal(signalOf(queueWith(queueOf([waiting]), { paused: true }), "A11-Q"), null, "the board is paused");
+  assert.notEqual(signalOf(queueWith(queueOf([waiting, run("A11-F", "finished")]), { max: 1 }), "A11-Q"), null, "a finished run holds no slot");
 });
 
 test("A11-552: a run that is finished is no target, and the timeout of each kind is its own", () => {

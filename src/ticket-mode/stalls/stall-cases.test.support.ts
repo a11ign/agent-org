@@ -25,6 +25,13 @@ export const roundEvent = (ago: number): RunEvent => ({ kind: "round", cause: "f
 export const queueOf = (entries: readonly Entry[], logs: Readonly<Record<string, readonly RunEvent[]>> = {}): Queue =>
   ({ entries, max: 3, paused: false, runLog: logs }) as unknown as Queue;
 
+/**
+ * `queue` with the slots and the pause it names.
+ * @param queue the runs of the board
+ * @param held the number of slots, and whether the board is paused
+ */
+export const queueWith = (queue: Queue, held: Partial<Pick<Queue, "max" | "paused">>): Queue => ({ ...queue, ...held });
+
 /** A time `ago` ms before {@link NOW}, as the host prints it. */
 export const hostTime = (ago: number): string => new Date(NOW - ago).toISOString();
 
