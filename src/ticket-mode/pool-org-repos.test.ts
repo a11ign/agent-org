@@ -34,9 +34,9 @@ const POLL_MS = 5;
 const SETTLE_TURNS = 20;
 
 async function working(max = 1) {
-  const m = machine();
-  const made = poolFixture({ keys: [KEY], max, clones: m.clones });
-  const pool = made.restart({ codeHost: m.codeHost, git: m.git, hostFile: m.hostFile });
+  const workstation = machine();
+  const made = poolFixture({ keys: [KEY], max, clones: workstation.clones });
+  const pool = made.restart({ codeHost: workstation.codeHost, git: workstation.git, hostFile: workstation.hostFile });
   await pool.tick();
   made.status.set(herdrName(KEY), "working");
   await pool.tick();
@@ -57,7 +57,7 @@ async function working(max = 1) {
   };
   /** Turns are not time: a clone that waits on the machine finishes when it finishes, and a run the move queued again is `starting` until its worker is up. Wait both out, bounded. */
   const moveFinished = async () => {
-    const busy = () => m.cloneState.inFlight > 0 || made.entry(KEY).phase === "starting";
+    const busy = () => workstation.cloneState.inFlight > 0 || made.entry(KEY).phase === "starting";
     for (const deadline = Date.now() + START_BUDGET_MS; busy() && Date.now() < deadline;) await new Promise((resolve) => setTimeout(resolve, POLL_MS));
   };
   /** The queued run starts again, and its worker is up. */
@@ -69,7 +69,7 @@ async function working(max = 1) {
   };
   const closes = () => made.herdr.calls.filter((args) => args.includes("workspace") && args.includes("close")).length;
   const log = () => logOf(made.store.get(), KEY);
-  return { ...made, ...m, pool, dir, ends, starts, closes, log };
+  return { ...made, ...workstation, pool, dir, ends, starts, closes, log };
 }
 
 /**
@@ -268,8 +268,8 @@ const plan = `# Plan\n\n## Approach\n\nDo it.\n\n## Paths\n\n- \`corpus:src/a.ts
 
 /** A batch planning run of NBF-1 and NBF-2 on the machine, whose planner writes a plan for each and an `order.json` placing them. */
 async function planning() {
-  const m = machine();
-  const settings = parseTicketSettings({ clones: m.clones, stateDir: join(m.root, "state"), tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: "plan {keys} into {dir}", state: "Planned" } } });
+  const workstation = machine();
+  const settings = parseTicketSettings({ clones: workstation.clones, stateDir: join(workstation.root, "state"), tickets: { plan: "-plan-[^/]*\\.md$", planner: { run: "plan {keys} into {dir}", state: "Planned" } } });
   const tracker = createFakeTracker([fakeTicket(KEY, { description: DESCRIPTION }), fakeTicket(OTHER, { description: DESCRIPTION })]);
   const keys = [KEY, OTHER];
   let queue: Queue = resumeQueue(enqueue(emptyQueue(2), keys.map((key) => tracker.ticketOf(key)!), { model: "sonnet", effort: "high" }, 0, { keys: new Set(keys), choice: { model: "opus", effort: "max" }, batch: true }));
@@ -277,8 +277,8 @@ async function planning() {
   const status = new Map<string, string>();
   const herdr = fakeHerdr(status);
   const clock = { now: START };
-  const pool = createSettledPool(store, { settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: herdr.run, hostFile: m.hostFile, now: () => clock.now, load: () => ({ load: 1, cores: 14 }),
-    transcriptsRoot: join(m.root, "transcripts"), wait: async () => {}, pluginRecord: join(m.root, "no-plugin-record.json"), codeHost: m.codeHost, git: m.git });
+  const pool = createSettledPool(store, { settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: herdr.run, hostFile: workstation.hostFile, now: () => clock.now, load: () => ({ load: 1, cores: 14 }),
+    transcriptsRoot: join(workstation.root, "transcripts"), wait: async () => {}, pluginRecord: join(workstation.root, "no-plugin-record.json"), codeHost: workstation.codeHost, git: workstation.git });
   await pool.tick();
   store.set(pauseQueue(store.get()));
   const dir = batchDir(settings, "b0-0");
@@ -300,7 +300,7 @@ async function planning() {
     await settled();
   };
   const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { ...m, settings, dir, writes, entry };
+  return { ...workstation, settings, dir, writes, entry };
 }
 
 test("the planner's brief offers the organisation's repositories that have no clone beside the clones, and the board clones the one its plan names", async () => {
@@ -341,10 +341,10 @@ test("a plan naming a repository outside the organisation, or one the board cann
 });
 
 test("the clone sweep lists the organisation once in ORGANISATION_SWEEP_MS, not with a `gh repo list` every few minutes (A11-377)", async () => {
-  const m = machine();
+  const workstation = machine();
   const clock = { now: START };
-  const ctx = { settings: { clones: m.clones }, codeHost: m.codeHost, git: m.git, hostFile: m.hostFile, now: () => clock.now, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
-  const listed = () => m.codeHost.calls.filter((call) => call.startsWith("readRepositories")).length;
+  const ctx = { settings: { clones: workstation.clones }, codeHost: workstation.codeHost, git: workstation.git, hostFile: workstation.hostFile, now: () => clock.now, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
+  const listed = () => workstation.codeHost.calls.filter((call) => call.startsWith("readRepositories")).length;
   assert.equal(await cloneMissing(ctx), 2, "corpus and .github are cloned");
   assert.equal(await cloneMissing(ctx), 0);
   assert.equal(listed(), 1, "the second sweep uses the list the first read");
@@ -354,18 +354,18 @@ test("the clone sweep lists the organisation once in ORGANISATION_SWEEP_MS, not 
 });
 
 test("A11-282: the clone sweep lists the organisation through the code host's asynchronous read, so a `gh repo list` holds the board thread's loop for none of its time", async () => {
-  const m = machine();
-  const listing = m.codeHost.repositories!;
+  const workstation = machine();
+  const listing = workstation.codeHost.repositories!;
   const asked: string[] = [];
-  const codeHost = { ...m.codeHost, repositories: { ...listing, readRepositories: () => { throw new Error("the synchronous read holds the process still"); },
+  const codeHost = { ...workstation.codeHost, repositories: { ...listing, readRepositories: () => { throw new Error("the synchronous read holds the process still"); },
     readRepositoriesAsync: async (owner: { login: string }) => { asked.push(owner.login); return listing.readRepositories({ login: owner.login, kind: "organisation" }); } } };
-  const ctx = { settings: { clones: m.clones }, codeHost, git: m.git, hostFile: m.hostFile, now: () => START, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
+  const ctx = { settings: { clones: workstation.clones }, codeHost, git: workstation.git, hostFile: workstation.hostFile, now: () => START, cloning: new Map(), cloneSweep: new SweepGate() } as unknown as PoolContext;
   assert.equal(await cloneMissing(ctx), 2, "corpus and .github are cloned from the list the asynchronous read gave");
   assert.deepEqual(asked, ["acme"]);
 });
 
 test("A11-282: a run stopped while the organisation is listed for its wrong-repo is not moved, nor its repository cloned (CONTROL: left alone, it is)", async () => {
-  const movedWhen = async (stopsIt: boolean) => {
+  const movedWhen = async ({ stopsIt }: { stopsIt: boolean }) => {
     const run = await working();
     const repositories = run.codeHost.repositories!;
     const listed = repositories.readRepositories.bind(repositories);
@@ -374,8 +374,8 @@ test("A11-282: a run stopped while the organisation is listed for its wrong-repo
     await run.ends(wrongRepo("acme/corpus: the backups code lives there, not in this repository"));
     return { cloned: run.calls.length, plannedRepo: run.entry(KEY).plannedRepo, phase: run.entry(KEY).phase };
   };
-  assert.deepEqual(await movedWhen(false), { cloned: 1, plannedRepo: "corpus", phase: "running" }, "CONTROL: the board clones the named repository and moves the run there");
-  const stopped = await movedWhen(true);
+  assert.deepEqual(await movedWhen({ stopsIt: false }), { cloned: 1, plannedRepo: "corpus", phase: "running" }, "CONTROL: the board clones the named repository and moves the run there");
+  const stopped = await movedWhen({ stopsIt: true });
   assert.equal(stopped.cloned, 0, "the run was stopped while the organisation was listed, so nothing is cloned");
   assert.equal(stopped.plannedRepo, undefined, "and it is not moved");
 });

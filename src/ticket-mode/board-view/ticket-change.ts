@@ -61,25 +61,25 @@ export function diffLines(before: string, after: string): DiffLine[] {
   const next = after.replace(/\r\n/g, "\n").split("\n").map((line) => line.trimEnd());
   // The table of longest common suffix lengths: the walk from the top then takes a shared line whenever keeping it costs nothing.
   const common = Array.from({ length: old.length + 1 }, () => new Array<number>(next.length + 1).fill(0));
-  for (let i = old.length - 1; i >= 0; i -= 1) {
-    for (let j = next.length - 1; j >= 0; j -= 1) common[i][j] = old[i] === next[j] ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+  for (let oldAt = old.length - 1; oldAt >= 0; oldAt -= 1) {
+    for (let nextAt = next.length - 1; nextAt >= 0; nextAt -= 1) common[oldAt][nextAt] = old[oldAt] === next[nextAt] ? common[oldAt + 1][nextAt + 1] + 1 : Math.max(common[oldAt + 1][nextAt], common[oldAt][nextAt + 1]);
   }
   const lines: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < old.length && j < next.length) {
-    if (old[i] === next[j]) {
-      lines.push({ kind: "same", text: old[i] });
-      i += 1;
-      j += 1;
-    } else if (common[i + 1][j] >= common[i][j + 1]) {
-      lines.push({ kind: "removed", text: old[i] });
-      i += 1;
+  let oldAt = 0;
+  let nextAt = 0;
+  while (oldAt < old.length && nextAt < next.length) {
+    if (old[oldAt] === next[nextAt]) {
+      lines.push({ kind: "same", text: old[oldAt] });
+      oldAt += 1;
+      nextAt += 1;
+    } else if (common[oldAt + 1][nextAt] >= common[oldAt][nextAt + 1]) {
+      lines.push({ kind: "removed", text: old[oldAt] });
+      oldAt += 1;
     } else {
-      lines.push({ kind: "added", text: next[j] });
-      j += 1;
+      lines.push({ kind: "added", text: next[nextAt] });
+      nextAt += 1;
     }
   }
-  lines.push(...old.slice(i).map((text): DiffLine => ({ kind: "removed", text })), ...next.slice(j).map((text): DiffLine => ({ kind: "added", text })));
+  lines.push(...old.slice(oldAt).map((text): DiffLine => ({ kind: "removed", text })), ...next.slice(nextAt).map((text): DiffLine => ({ kind: "added", text })));
   return lines;
 }

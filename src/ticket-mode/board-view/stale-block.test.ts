@@ -121,7 +121,7 @@ async function flaggedPool() {
 }
 
 /** A finished run over a blocked pull request. A `paused` queue starts nothing, so a round the watch queues stays queued for the test to read. */
-function blockedPool(outcome: Entry["outcome"] = DRAFT, paused = false) {
+function blockedPool(outcome: Entry["outcome"] = DRAFT, { paused = false }: { paused?: boolean } = {}) {
   const clock = { now: NOW };
   const host = createFakeCodeHost("worker-bot");
   host.seedPull("a11ign/control", 132, { head: "abcd1234ef56", feedback: { reviewDecision: "changes-requested", verdictAtHead: "changes-requested" } });
@@ -208,7 +208,7 @@ test("A11-213: a flag set on a run whose pull request then merges or whose ticke
 const roundStarted = async () => { for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
 
 test("A11-213: a round the same watch starts is not lost to the flag: new feedback on a pull request that goes stale in that watch starts its round, and the round carries no note", async () => {
-  const { clock, host, pool, entry } = blockedPool(REVIEWED, true);
+  const { clock, host, pool, entry } = blockedPool(REVIEWED, { paused: true });
   await pool.watchFeedback();
   clock.now = NOW + 31 * MINUTE;
   Object.assign(host.pullAt(PR)!.feedback, { authors: ["alice"], feedbackAt: clock.now - 1000 });
@@ -248,7 +248,7 @@ test("A11-352: a stand-off whose routes have ended is the one block of a watched
 });
 
 test("A11-352: a finished reviewed run whose pull request has sat changes requested at its head gets a feedback round from the board at 31 minutes, and no Needs-you note", async () => {
-  const { clock, pool, entry, store } = blockedPool(REVIEWED, true);
+  const { clock, pool, entry, store } = blockedPool(REVIEWED, { paused: true });
   await pool.watchFeedback();
   assert.equal(entry().phase, "finished", "a head just read blocked has not stood yet, and the reviewer and the stand-off have their window");
   clock.now = NOW + 29 * MINUTE;
@@ -293,7 +293,7 @@ test("A11-352: at the cap on the board's rounds the run goes to the cap round's 
 });
 
 test("A11-352: the board asks for each head once: a worker that answers without a push is not asked again, and the note then says so", async () => {
-  const { clock, host, pool, entry, store } = blockedPool(REVIEWED, true);
+  const { clock, host, pool, entry, store } = blockedPool(REVIEWED, { paused: true });
   await pool.watchFeedback();
   clock.now = NOW + 31 * MINUTE;
   await pool.watchFeedback();
@@ -316,7 +316,7 @@ test("A11-352: the board asks for each head once: a worker that answers without 
 });
 
 test("A11-352: a note written before the reason was named goes, leaving the run to its round", async () => {
-  const { clock, pool, entry, store } = blockedPool(REVIEWED, true);
+  const { clock, pool, entry, store } = blockedPool(REVIEWED, { paused: true });
   const old = "a11ign/control #132 has sat changes requested at `abcd1234` for more than 30 minutes, with no new push and no run: a person decides";
   await pool.watchFeedback();
   store.set({ ...store.get(), entries: store.get().entries.map((each) => ({ ...each, handedBack: old })) } as Queue);

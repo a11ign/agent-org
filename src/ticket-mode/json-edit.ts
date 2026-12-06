@@ -86,27 +86,27 @@ function parseNode(text: string, at: number): Node {
   const start = skip(text, at);
   if (text[start] === "{") {
     const members: Member[] = [];
-    let i = skip(text, start + 1);
-    if (text[i] === "}") return { start, end: i + 1, members };
+    let cursor = skip(text, start + 1);
+    if (text[cursor] === "}") return { start, end: cursor + 1, members };
     for (;;) {
-      const keyStart = i;
-      const keyEnd = stringEnd(text, i);
+      const keyStart = cursor;
+      const keyEnd = stringEnd(text, cursor);
       const key = JSON.parse(text.slice(keyStart, keyEnd)) as string;
       const value = parseNode(text, skip(text, keyEnd) + 1);
       members.push({ key, keyStart, value });
-      i = skip(text, value.end);
-      if (text[i] !== ",") return { start, end: i + 1, members };
-      i = skip(text, i + 1);
+      cursor = skip(text, value.end);
+      if (text[cursor] !== ",") return { start, end: cursor + 1, members };
+      cursor = skip(text, cursor + 1);
     }
   }
   if (text[start] === "[") {
-    let i = skip(text, start + 1);
-    if (text[i] === "]") return { start, end: i + 1 };
+    let cursor = skip(text, start + 1);
+    if (text[cursor] === "]") return { start, end: cursor + 1 };
     for (;;) {
-      const item = parseNode(text, i);
-      i = skip(text, item.end);
-      if (text[i] !== ",") return { start, end: i + 1 };
-      i = skip(text, i + 1);
+      const item = parseNode(text, cursor);
+      cursor = skip(text, item.end);
+      if (text[cursor] !== ",") return { start, end: cursor + 1 };
+      cursor = skip(text, cursor + 1);
     }
   }
   if (text[start] === "\"") return { start, end: stringEnd(text, start) };
@@ -118,16 +118,16 @@ function parseNode(text: string, at: number): Node {
 
 /** The index after the string that starts at `at`, honouring its escapes. The text is valid JSON, so the closing quote is there. */
 function stringEnd(text: string, at: number): number {
-  let i = at + 1;
-  while (text[i] !== "\"") i += text[i] === "\\" ? 2 : 1;
-  return i + 1;
+  let cursor = at + 1;
+  while (text[cursor] !== "\"") cursor += text[cursor] === "\\" ? 2 : 1;
+  return cursor + 1;
 }
 
 /** The index after the whitespace that starts at `at`. */
 function skip(text: string, at: number): number {
-  let i = at;
-  while (i < text.length && WHITESPACE.includes(text[i])) i++;
-  return i;
+  let cursor = at;
+  while (cursor < text.length && WHITESPACE.includes(text[cursor])) cursor++;
+  return cursor;
 }
 
 /** The layout the file uses: its line end, and the leading whitespace of its first indented line, which is a child of its root. Two spaces when it has none. */

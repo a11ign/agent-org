@@ -68,21 +68,21 @@ test("after a restart, a run stopped while its environment is read is not sent t
 });
 
 test("a run that ends while its pane's dialog is read is not observed as waiting for a person (CONTROL: left alone, it is)", async () => {
-  const waiting = async (stopsIt: boolean) => {
+  const waiting = async ({ stopsIt }: { stopsIt: boolean }) => {
     const run = await restartedRun((args, made) => { if (stopsIt && args.includes("agent") && args.includes("read")) made.store.set(endedRuns(made.store.get(), [KEY])); });
     // `blocked` is neither working nor at a prompt: the pane is read for a dialog.
     run.made.status.set(herdrName(KEY), "blocked");
     await run.pool.tick();
     return { entry: run.made.entry(KEY), needsYou: logOf(run.made.store.get(), KEY).filter((event) => event.kind === "needs-you").length };
   };
-  const control = await waiting(false);
+  const control = await waiting({ stopsIt: false });
   assert.deepEqual([control.entry.phase, control.entry.waiting, control.needsYou], ["running", true, 1], "CONTROL: a run on a dialog is seen waiting for a person");
-  const ended = await waiting(true);
+  const ended = await waiting({ stopsIt: true });
   assert.deepEqual([ended.entry.phase, ended.entry.waiting, ended.needsYou], ["finished", false, 0], "the run ended while herdr answered, so it is not marked waiting, and no Needs-you is logged for it");
 });
 
 test("a run that ends while its worker is told of a declined prompt is not called over for having no outcome afterwards (CONTROL: left alone, it is)", async () => {
-  const outcomeKindAfter = async (stopsIt: boolean) => {
+  const outcomeKindAfter = async ({ stopsIt }: { stopsIt: boolean }) => {
     // herdr refuses the message as the agent reads blocked; `stopsIt` has the run end while that refusal is pending.
     const run = await restartedRun((args, made) => {
       if (!args.includes("prompt")) return;
@@ -95,12 +95,12 @@ test("a run that ends while its worker is told of a declined prompt is not calle
     await run.pool.tick();
     return run.made.entry(KEY).outcome?.kind;
   };
-  assert.equal(await outcomeKindAfter(false), "no-outcome", "CONTROL: an agent that is done with no outcome ends the run no-outcome");
-  assert.equal(await outcomeKindAfter(true), undefined, "the run ended while the prompt was sent, so nothing ends it again");
+  assert.equal(await outcomeKindAfter({ stopsIt: false }), "no-outcome", "CONTROL: an agent that is done with no outcome ends the run no-outcome");
+  assert.equal(await outcomeKindAfter({ stopsIt: true }), undefined, "the run ended while the prompt was sent, so nothing ends it again");
 });
 
 test("a leftover agent's workspace is not closed when its run was parked while herdr listed (CONTROL: left alone, it is closed)", async () => {
-  const closesOf = async (parksIt: boolean) => {
+  const closesOf = async ({ parksIt }: { parksIt: boolean }) => {
     const made = poolFixture({ keys: [KEY, OTHER], max: 2 });
     // NBF-1 is a queued Talk session, which must not start beside what holds its name; an idle agent of that name holds it, in workspace w1.
     made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((entry) => (entry.ticket.key === KEY ? { ...entry, talk: true } : entry)) });
@@ -117,12 +117,12 @@ test("a leftover agent's workspace is not closed when its run was parked while h
     await pool.tick();
     return made.herdr.calls.filter((args) => args.includes("workspace") && args.includes("close") && args.includes("w1")).length;
   };
-  assert.ok(await closesOf(false) >= 1, "CONTROL: an idle agent holding a queued Talk session's name is a leftover, and its workspace is closed");
-  assert.equal(await closesOf(true), 0, "a workspace a run parked in while herdr listed is a person's pane, and is never closed as a leftover");
+  assert.ok(await closesOf({ parksIt: false }) >= 1, "CONTROL: an idle agent holding a queued Talk session's name is a leftover, and its workspace is closed");
+  assert.equal(await closesOf({ parksIt: true }), 0, "a workspace a run parked in while herdr listed is a person's pane, and is never closed as a leftover");
 });
 
 test("a run that ends while its workspace is closed for an update is not stopped for it, nor queued again, nor recorded as stopped (CONTROL: left alone, it is)", async () => {
-  const stoppedFor = async (endsIt: boolean) => {
+  const stoppedFor = async ({ endsIt }: { endsIt: boolean }) => {
     const drain = memoryDrain();
     const made = await startedFixture(poolFixture({ keys: [KEY], max: 1, drain, now: () => at(14, 31), startUpdate: () => {} }));
     drain.current = { kind: "draining", record: { target: "v0.280.0", since: new Date(at(12, 30)).toISOString(), deadline: new Date(at(14, 30)).toISOString(), stopped: [] } };
@@ -133,6 +133,6 @@ test("a run that ends while its workspace is closed for an update is not stopped
     await pool.tick();
     return { phase: made.entry(KEY).phase, stoppedForUpdate: made.entry(KEY).stoppedForUpdate, recorded: drain.writes.at(-1)?.stopped };
   };
-  assert.deepEqual(await stoppedFor(false), { phase: "queued", stoppedForUpdate: { at: at(14, 31), target: "v0.280.0" }, recorded: [KEY] }, "CONTROL: at the deadline the live run is stopped, queued again and recorded");
-  assert.deepEqual(await stoppedFor(true), { phase: "finished", stoppedForUpdate: undefined, recorded: [] }, "the run ended while herdr closed its workspace, so it was not stopped for the update");
+  assert.deepEqual(await stoppedFor({ endsIt: false }), { phase: "queued", stoppedForUpdate: { at: at(14, 31), target: "v0.280.0" }, recorded: [KEY] }, "CONTROL: at the deadline the live run is stopped, queued again and recorded");
+  assert.deepEqual(await stoppedFor({ endsIt: true }), { phase: "finished", stoppedForUpdate: undefined, recorded: [] }, "the run ended while herdr closed its workspace, so it was not stopped for the update");
 });

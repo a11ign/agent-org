@@ -240,10 +240,10 @@ test("A11-248: a member another run is stacked on is not closed, so that run kee
 
 test("A11-248: a member that is closed is not handed to the arm bot, and one the board could not close still is, as before", async () => {
   /** The reviewer approves the restacked head after the board has read the member empty once. */
-  const approved = (w: ReturnType<typeof world>) => {
+  const approved = (scene: ReturnType<typeof world>) => {
     const ready = { pullHeads: { [NEXT]: { head: MERGED_IN_HEAD, approved: true, review: "approved" as const, red: [], pending: [] } }, outcomeHeads: { [NEXT]: MERGED_IN_HEAD } };
-    w.fixture.store.set({ ...w.fixture.store.get(), entries: w.fixture.store.get().entries.map((entry) => (entry.ticket.key === "A11-2" ? { ...entry, ...ready } : entry)) });
-    w.host.stackMerges.facts.set(NEXT, { stacked: true });
+    scene.fixture.store.set({ ...scene.fixture.store.get(), entries: scene.fixture.store.get().entries.map((entry) => (entry.ticket.key === "A11-2" ? { ...entry, ...ready } : entry)) });
+    scene.host.stackMerges.facts.set(NEXT, { stacked: true });
   };
   const closed = world();
   await closed.emptyOnce();

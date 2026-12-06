@@ -1,8 +1,8 @@
 // no-token: gh -- pure functions, and a fake storage
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as boardView_0 from "./board-view.ts";
-import * as boardView_1 from "./board-view/pull-status-and-notes.ts";
+import * as boardView from "./board-view.ts";
+import * as pullStatusAndNotes from "./board-view/pull-status-and-notes.ts";
 import { CONCLUDED, HANDED_BACK, NO_PROJECT, RUN_STATUSES, flatten, groupByStatus, parentKeys, parentTick, ticketCount, projectCounts, chosenProject, inProject, recall, remember, selectable, toggled, PRIORITY_NAMES, hasPlan, missingPlan, planChoiceOf, planCounts, priorityCounts, prioritiesOf, visibleTickets, workItems, childrenNote, isParentTicket, openChildCount, type ViewEntry, type ViewTicket } from "./board-view/view-types-and-filters.ts";
 import { cutListNote, footprintOf, overlapWait, pathsOverlap } from "./board-view/overlap-hold.ts";
 import { overrideNote, START_ANYWAY_TITLE, rebaseNote, repoLabel, repoOf, hasEdit, isParked, queueLabel, batchChoice, batchNote, batchOverride, isDefaultBatch, workersLabel, runActions, runStatus, runsShown, shownStatus, statusCounts, terminalLink, waitsOn, waitNote, releasedNote, repoOfPull, stackedOn, stackNote, isBeingPublished, isWatched, publishable, publishLabel, publishNote, publishTerminalLink, unplannedCount, workingNote, resumesOnConflict, type ViewPublish } from "./board-view/pull-status-and-notes.ts";
@@ -28,14 +28,14 @@ import { withoutKeys } from "../lib/without-keys.ts";
 /** A pull request head the watch read as ready to merge: approved at it, no required check red or running (A11-179). */
 const GREEN_HEAD: PullHead = { head: "1a2b3c4d5e6f", approved: true, review: "approved", red: [], pending: [] };
 
-const t = (key: string, status: string, statusOrder: number, priority: number, project: string | null, title = key): ViewTicket =>
+const viewTicket = (key: string, status: string, statusOrder: number, priority: number, project: string | null, title = key): ViewTicket =>
   ({ key, title, status, statusOrder, priority, project });
 const TICKETS = [
-  t("NBF-1", "Backlog", 0, 3, "Visual Explorer - GA", "Fit to View does nothing"),
-  t("NBF-2", "Backlog", 0, 1, "Visual Explorer - GA", "Racks removed on Save"),
-  t("NBF-3", "Backlog", 0, 0, null, "Favicon"),
-  t("NBCA-4", "In Progress", 2, 2, "Billing", "Stripe card"),
-  t("NBCA-5", "Todo", 1, 0, "Billing", "Plan picker"),
+  viewTicket("NBF-1", "Backlog", 0, 3, "Visual Explorer - GA", "Fit to View does nothing"),
+  viewTicket("NBF-2", "Backlog", 0, 1, "Visual Explorer - GA", "Racks removed on Save"),
+  viewTicket("NBF-3", "Backlog", 0, 0, null, "Favicon"),
+  viewTicket("NBCA-4", "In Progress", 2, 2, "Billing", "Stripe card"),
+  viewTicket("NBCA-5", "Todo", 1, 0, "Billing", "Plan picker"),
 ];
 const keys = (tickets: readonly ViewTicket[]) => tickets.map((x) => x.key);
 
@@ -55,9 +55,9 @@ test("the search narrows within the chosen projects, matching key, title or proj
 const PLAN = /-plan-[^/]*\.md$/;
 const planned = (ticket: ViewTicket, ...uploads: string[]): ViewTicket => ({ ...ticket, uploads });
 const PLANNED = [
-  planned(t("NBF-1", "Backlog", 0, 3, "Visual Explorer - GA"), "NBF-1-0001-plan-fit-to-view.md", "NBF-1-adr-0001-zoom.md"),
-  planned(t("NBF-2", "Backlog", 0, 1, "Visual Explorer - GA"), "NBF-2-adr-0001-explanation.md", "screenshot.png"),
-  t("NBF-3", "Backlog", 0, 0, null),
+  planned(viewTicket("NBF-1", "Backlog", 0, 3, "Visual Explorer - GA"), "NBF-1-0001-plan-fit-to-view.md", "NBF-1-adr-0001-zoom.md"),
+  planned(viewTicket("NBF-2", "Backlog", 0, 1, "Visual Explorer - GA"), "NBF-2-adr-0001-explanation.md", "screenshot.png"),
+  viewTicket("NBF-3", "Backlog", 0, 0, null),
 ];
 
 test("a ticket has a plan when a file uploaded to it is named like one, and an ADR, a screenshot or no uploads at all is not one", () => {
@@ -73,11 +73,11 @@ test("the plan filter keeps the tickets with a plan, or those without, within th
 
 // An epic with a plan, over a ticket with one and a ticket without; and an epic with none over a ticket without.
 const EPICS = [
-  planned(t("E-1", "Backlog", 0, 2, null), "E-1-0001-plan-epic.md"),
-  { ...planned(t("E-2", "Backlog", 0, 2, null), "E-2-0001-plan-part.md"), parent: "E-1" },
-  { ...t("E-3", "Backlog", 0, 2, null), parent: "E-1" },
-  t("E-4", "Backlog", 0, 2, null),
-  { ...t("E-5", "Backlog", 0, 2, null), parent: "E-4" },
+  planned(viewTicket("E-1", "Backlog", 0, 2, null), "E-1-0001-plan-epic.md"),
+  { ...planned(viewTicket("E-2", "Backlog", 0, 2, null), "E-2-0001-plan-part.md"), parent: "E-1" },
+  { ...viewTicket("E-3", "Backlog", 0, 2, null), parent: "E-1" },
+  viewTicket("E-4", "Backlog", 0, 2, null),
+  { ...viewTicket("E-5", "Backlog", 0, 2, null), parent: "E-4" },
 ];
 
 test("an epic is never work for a worker: only the tickets under none count, and the filter keeps an epic only for a ticket it keeps under it", () => {
@@ -96,16 +96,16 @@ test("chosen priorities show only their tickets, several at once, and No priorit
 });
 
 test("a priority keeps the epic above a ticket it keeps, whatever the epic's own priority", () => {
-  const tree = [t("P-1", "Backlog", 0, 4, null), { ...t("P-2", "Backlog", 0, 1, null), parent: "P-1" }, { ...t("P-3", "Backlog", 0, 3, null), parent: "P-1" }];
+  const tree = [viewTicket("P-1", "Backlog", 0, 4, null), { ...viewTicket("P-2", "Backlog", 0, 1, null), parent: "P-1" }, { ...viewTicket("P-3", "Backlog", 0, 3, null), parent: "P-1" }];
   assert.deepEqual(keys(visibleTickets(tree, { priorities: new Set([1]) })), ["P-1", "P-2"]);
   assert.deepEqual(keys(visibleTickets(tree, { priorities: new Set([4]) })), [], "the epic's own Low is not a ticket of that priority");
 });
 
 test("the plan and priority filters are met by one ticket together, so an epic is not kept for two tickets that each meet one", () => {
   const tree = [
-    t("E", "Backlog", 0, 2, null),
-    { ...planned(t("A", "Backlog", 0, 4, null), "A-0001-plan-a.md"), parent: "E" },
-    { ...t("B", "Backlog", 0, 1, null), parent: "E" },
+    viewTicket("E", "Backlog", 0, 2, null),
+    { ...planned(viewTicket("A", "Backlog", 0, 4, null), "A-0001-plan-a.md"), parent: "E" },
+    { ...viewTicket("B", "Backlog", 0, 1, null), parent: "E" },
   ];
   assert.deepEqual(keys(visibleTickets(tree, { plan: { pattern: PLAN, choice: "with" }, priorities: new Set([1]) })), []);
   assert.deepEqual(keys(visibleTickets(tree, { plan: { pattern: PLAN, choice: "without" }, priorities: new Set([1]) })), ["E", "B"]);
@@ -113,7 +113,7 @@ test("the plan and priority filters are met by one ticket together, so an epic i
 
 test("the priority chips count the tickets a worker can be given, most urgent first and none last, and leave out a priority no ticket has", () => {
   assert.deepEqual(priorityCounts(TICKETS), [[1, 1], [2, 1], [3, 1], [0, 2]]);
-  assert.deepEqual(priorityCounts([t("P-1", "Backlog", 0, 4, null), { ...t("P-2", "Backlog", 0, 1, null), parent: "P-1" }]), [[1, 1]], "an epic is not counted");
+  assert.deepEqual(priorityCounts([viewTicket("P-1", "Backlog", 0, 4, null), { ...viewTicket("P-2", "Backlog", 0, 1, null), parent: "P-1" }]), [[1, 1]], "an epic is not counted");
   assert.deepEqual([1, 2, 3, 4, 0].map((p) => PRIORITY_NAMES[p]), ["Urgent", "High", "Medium", "Low", "No priority"]);
 });
 
@@ -133,9 +133,9 @@ test("only a remembered with or without is a plan filter; anything else the brow
 });
 
 test("a ticket with no plan says so, and says when its parent's plan is what a worker reads instead", () => {
-  const epic = planned(t("NBF-10", "Backlog", 0, 2, null), "NBF-10-0001-plan-epic.md");
-  const bare = { ...t("NBF-11", "Backlog", 0, 2, null), parent: "NBF-10" };
-  const orphan = { ...t("NBF-12", "Backlog", 0, 2, null), parent: "NBF-3" };
+  const epic = planned(viewTicket("NBF-10", "Backlog", 0, 2, null), "NBF-10-0001-plan-epic.md");
+  const bare = { ...viewTicket("NBF-11", "Backlog", 0, 2, null), parent: "NBF-10" };
+  const orphan = { ...viewTicket("NBF-12", "Backlog", 0, 2, null), parent: "NBF-3" };
   const known = [...PLANNED, epic, bare, orphan];
   assert.equal(missingPlan(PLANNED[0], PLAN, known), null, "it has its own");
   assert.deepEqual(missingPlan(bare, PLAN, known), { note: "No plan of its own. A worker reads its parent NBF-10's plan.", covered: true });
@@ -176,11 +176,11 @@ test("groups follow the workflow's order, and within a group urgent comes first 
 
 test("a ticket sits under its shown parent whatever its own status, and one whose parent is not shown stands in its own status", () => {
   const nested = [
-    { ...t("NBF-1917", "In Progress", 2, 2, null, "Lint rules across the fleet"), parent: null },
-    { ...t("NBF-1936", "Todo", 1, 2, null, "Shared config"), parent: "NBF-1917" },
-    { ...t("NBF-1999", "Backlog", 0, 2, null, "A part of a part"), parent: "NBF-1936" },
-    { ...t("VE-65", "Backlog", 0, 1, null, "Visual Explorer"), parent: "NBF-1917" },
-    { ...t("VAL-11", "Backlog", 0, 2, null, "Validation"), parent: "NBF-1000" },
+    { ...viewTicket("NBF-1917", "In Progress", 2, 2, null, "Lint rules across the fleet"), parent: null },
+    { ...viewTicket("NBF-1936", "Todo", 1, 2, null, "Shared config"), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1999", "Backlog", 0, 2, null, "A part of a part"), parent: "NBF-1936" },
+    { ...viewTicket("VE-65", "Backlog", 0, 1, null, "Visual Explorer"), parent: "NBF-1917" },
+    { ...viewTicket("VAL-11", "Backlog", 0, 2, null, "Validation"), parent: "NBF-1000" },
   ];
   const groups = groupByStatus(nested);
   assert.deepEqual(groups.map(([status, nodes]) => [status, nodes.map((n) => n.ticket.key)]), [["Backlog", ["VAL-11"]], ["In Progress", ["NBF-1917"]]],
@@ -193,11 +193,11 @@ test("a ticket sits under its shown parent whatever its own status, and one whos
 
 test("a tree counts every ticket in it and names every parent, at any depth", () => {
   const nested = [
-    { ...t("NBF-1917", "In Progress", 2, 2, null), parent: null },
-    { ...t("NBF-1936", "Todo", 1, 2, null), parent: "NBF-1917" },
-    { ...t("NBF-1999", "Backlog", 0, 2, null), parent: "NBF-1936" },
-    { ...t("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
-    { ...t("NBF-1", "Backlog", 0, 2, null), parent: null },
+    { ...viewTicket("NBF-1917", "In Progress", 2, 2, null), parent: null },
+    { ...viewTicket("NBF-1936", "Todo", 1, 2, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1999", "Backlog", 0, 2, null), parent: "NBF-1936" },
+    { ...viewTicket("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1", "Backlog", 0, 2, null), parent: null },
   ];
   const heads = groupByStatus(nested).flatMap(([, nodes]) => nodes);
   assert.equal(ticketCount(heads), 5);
@@ -207,11 +207,11 @@ test("a tree counts every ticket in it and names every parent, at any depth", ()
 
 test("a parent's checkbox takes the tickets under it that can still be picked, ticked when all are selected and part ticked when some are", () => {
   const nested = [
-    { ...t("NBF-1917", "In Progress", 2, 2, null), parent: null },
-    { ...t("NBF-1936", "Todo", 1, 2, null), parent: "NBF-1917" },
-    { ...t("NBF-1999", "Backlog", 0, 2, null), parent: "NBF-1936" },
-    { ...t("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
-    { ...t("VE-66", "Backlog", 0, 1, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1917", "In Progress", 2, 2, null), parent: null },
+    { ...viewTicket("NBF-1936", "Todo", 1, 2, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1999", "Backlog", 0, 2, null), parent: "NBF-1936" },
+    { ...viewTicket("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
+    { ...viewTicket("VE-66", "Backlog", 0, 1, null), parent: "NBF-1917" },
   ];
   const [[, [epic]]] = groupByStatus(nested);
   const queued: ViewEntry[] = [{ ticket: { key: "VE-66" }, phase: "queued" }];
@@ -225,20 +225,20 @@ test("a parent's checkbox takes the tickets under it that can still be picked, t
 
 test("a parent that is not the person's heads its shown children in its own status, and is not one of the person's tickets", () => {
   const mine = [
-    { ...t("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
-    { ...t("NBF-1936", "In Progress", 2, 2, null), parent: "NBF-1917" },
-    { ...t("NBF-1", "Backlog", 0, 2, null), parent: null },
+    { ...viewTicket("VE-65", "Backlog", 0, 1, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1936", "In Progress", 2, 2, null), parent: "NBF-1917" },
+    { ...viewTicket("NBF-1", "Backlog", 0, 2, null), parent: null },
   ];
   const parents = [
-    { ...t("NBF-1917", "Todo", 1, 2, null, "Lint rules across the fleet"), parent: null },
-    { ...t("NBF-1000", "Todo", 1, 2, null, "No shown child"), parent: null },
+    { ...viewTicket("NBF-1917", "Todo", 1, 2, null, "Lint rules across the fleet"), parent: null },
+    { ...viewTicket("NBF-1000", "Todo", 1, 2, null, "No shown child"), parent: null },
   ];
   const groups = groupByStatus(mine, parents);
   assert.deepEqual(groups.map(([status, nodes]) => [status, nodes.map((n) => `${n.ticket.key}${n.context ? " (context)" : ""}`)]),
     [["Backlog", ["NBF-1"]], ["Todo", ["NBF-1917 (context)"]]], "a parent with no shown child is left out");
   assert.deepEqual(groups[1][1][0].children.map((n) => n.ticket.key), ["VE-65", "NBF-1936"]);
   assert.deepEqual(keys(flatten(groups[1][1])), ["VE-65", "NBF-1936"], "the context parent cannot be picked");
-  assert.deepEqual(groupByStatus(mine, [{ ...t("NBF-1", "Backlog", 0, 2, null), parent: null }]).flatMap(([, nodes]) => nodes.filter((n) => n.context)), [],
+  assert.deepEqual(groupByStatus(mine, [{ ...viewTicket("NBF-1", "Backlog", 0, 2, null), parent: null }]).flatMap(([, nodes]) => nodes.filter((n) => n.context)), [],
     "a parent that is the person's own is never a context node");
 });
 
@@ -305,13 +305,13 @@ test("a finished run's outcome decides its status until the tracker settles the 
 test("a run that opened pull requests is settled by them once each has merged or closed, even while its ticket is in progress", () => {
   const prs = [{ url: "https://github.com/o/a/pull/1" }, { url: "https://github.com/o/b/pull/2" }];
   const settled = (states: Record<string, string>, trackerState = "started") => runStatus(run({ outcome: { kind: "draft-pr", prs }, pullStates: states, trackerState }));
-  const [a, b] = prs.map(({ url }) => url);
-  assert.equal(settled({ [a]: "merged", [b]: "merged" }), "completed");
-  assert.equal(settled({ [a]: "merged", [b]: "open" }), "awaiting-review", "one still open");
-  assert.equal(settled({ [a]: "merged" }), "awaiting-review", "one the tracker has not reported");
-  assert.equal(settled({ [a]: "merged", [b]: "closed" }), "completed", "some of the work landed");
-  assert.equal(settled({ [a]: "closed", [b]: "closed" }), "cancelled", "none of it landed");
-  assert.equal(settled({ [a]: "merged", [b]: "merged" }, "canceled"), "cancelled", "the tracker's word still wins");
+  const [pullInA, pullInB] = prs.map(({ url }) => url);
+  assert.equal(settled({ [pullInA]: "merged", [pullInB]: "merged" }), "completed");
+  assert.equal(settled({ [pullInA]: "merged", [pullInB]: "open" }), "awaiting-review", "one still open");
+  assert.equal(settled({ [pullInA]: "merged" }), "awaiting-review", "one the tracker has not reported");
+  assert.equal(settled({ [pullInA]: "merged", [pullInB]: "closed" }), "completed", "some of the work landed");
+  assert.equal(settled({ [pullInA]: "closed", [pullInB]: "closed" }), "cancelled", "none of it landed");
+  assert.equal(settled({ [pullInA]: "merged", [pullInB]: "merged" }, "canceled"), "cancelled", "the tracker's word still wins");
   assert.equal(runStatus(run({ outcome: { kind: "draft-pr", prs: [] }, pullStates: {} })), "awaiting-review", "a run with no pull requests is not settled by them");
 });
 
@@ -529,12 +529,12 @@ test("A11-153: a needs-human run reads its pull request's answer: approved at it
   const url = "https://github.com/x/y/pull/1";
   const other = "https://github.com/x/y/pull/2";
   const asked = run({ outcome: { kind: "needs-human", reason: "Does a copy run satisfy the done-when?" }, review: [{ url }], pullStates: { [url]: "open" }, outcomeHeads: { [url]: "h1" } });
-  const heads = (head: string, approved = false) => ({ ...asked, pullHeads: { [url]: { head, approved } } });
+  const heads = (head: string, { approved = false }: { approved?: boolean } = {}) => ({ ...asked, pullHeads: { [url]: { head, approved } } });
   assert.equal(pullAnswer(asked), null, "no head read yet: nothing answers it");
   assert.equal(pullAnswer(heads("h1")), null, "the head it ended at, not approved");
   assert.equal(pullAnswer(heads("h2")), "answered");
-  assert.equal(pullAnswer(heads("h1", true)), "approved", "an approval at the head, with no push");
-  assert.equal(pullAnswer(heads("h2", true)), "approved", "approved wins over answered");
+  assert.equal(pullAnswer(heads("h1", { approved: true })), "approved", "an approval at the head, with no push");
+  assert.equal(pullAnswer(heads("h2", { approved: true })), "approved", "approved wins over answered");
   assert.equal(pullAnswer({ ...heads("h2"), outcomeHeads: undefined }), null, "with no head it ended at there is nothing to compare");
   const two = { ...asked, review: [{ url }, { url: other }], pullStates: { [url]: "open", [other]: "open" }, outcomeHeads: { [url]: "h1", [other]: "k1" } };
   assert.equal(pullAnswer({ ...two, pullHeads: { [url]: { head: "h1", approved: true }, [other]: { head: "k1", approved: false } } }), null, "approved needs every open pull request");
@@ -543,7 +543,7 @@ test("A11-153: a needs-human run reads its pull request's answer: approved at it
   assert.equal(pullAnswer({ ...heads("h2"), outcome: { kind: "needs-human", reason: "the outcome file", unreadable: true } }), null, "a push does not fix an outcome file nobody could read");
   assert.equal(pullAnswer({ ...heads("h2"), outcome: { kind: "wrong-repo", where: "a/b" } }), null, "only needs-human is answered on its pull request");
   assert.equal(pullAnswer({ ...heads("h2"), phase: "running" }), null);
-  assert.deepEqual([asked, heads("h1"), heads("h2"), heads("h1", true)].map((entry) => runStatus(entry)), ["needs-you", "needs-you", "awaiting-review", "awaiting-review"]);
+  assert.deepEqual([asked, heads("h1"), heads("h2"), heads("h1", { approved: true })].map((entry) => runStatus(entry)), ["needs-you", "needs-you", "awaiting-review", "awaiting-review"]);
 });
 
 test("A11-153: a card says Answered or Approved in place of the question, keeps the question one click away, and never says a note twice", () => {
@@ -594,7 +594,7 @@ test("a run planning its ticket is Planning, with its own filter after In progre
 
 test("the tickets to be planned first are those with no plan of their own", () => {
   const plan = /-plan-[^/]*\.md$/;
-  const tickets = [{ ...t("A", "Backlog", 0, 2, null), uploads: ["A-0001-plan-x.md"] }, t("B", "Backlog", 0, 2, null), { ...t("C", "Backlog", 0, 2, null), uploads: ["screenshot.png"] }];
+  const tickets = [{ ...viewTicket("A", "Backlog", 0, 2, null), uploads: ["A-0001-plan-x.md"] }, viewTicket("B", "Backlog", 0, 2, null), { ...viewTicket("C", "Backlog", 0, 2, null), uploads: ["screenshot.png"] }];
   assert.equal(unplannedCount(tickets, plan), 2);
 });
 
@@ -1183,20 +1183,20 @@ test("a run's terminal opens the page's worker link for its connection, with the
  */
 
 test("a new-ticket request needs its text, and grill needs a terminal; the body carries only the choices made", () => {
-  assert.deepEqual(boardView_0.writerStart({ request: "  ", mode: "quick" }, { grill: true }), { enabled: false, reason: "Write what the ticket is for, in plain words" });
-  assert.deepEqual(boardView_0.writerStart({ request: "x", mode: "grill" }, { grill: false }), { enabled: false, reason: "Grill needs a terminal: name tickets.terminal in the host file" });
-  assert.deepEqual(boardView_0.writerStart({ request: "x", mode: "grill" }, { grill: true }), { enabled: true, reason: null });
-  assert.deepEqual(boardView_0.writerBody({ request: "  Show requests  ", mode: "quick", project: "", repo: "nbl-ui-netbox", goal: "Keep honest", priority: "high", parent: " " }),
+  assert.deepEqual(boardView.writerStart({ request: "  ", mode: "quick" }, { grill: true }), { enabled: false, reason: "Write what the ticket is for, in plain words" });
+  assert.deepEqual(boardView.writerStart({ request: "x", mode: "grill" }, { grill: false }), { enabled: false, reason: "Grill needs a terminal: name tickets.terminal in the host file" });
+  assert.deepEqual(boardView.writerStart({ request: "x", mode: "grill" }, { grill: true }), { enabled: true, reason: null });
+  assert.deepEqual(boardView.writerBody({ request: "  Show requests  ", mode: "quick", project: "", repo: "nbl-ui-netbox", goal: "Keep honest", priority: "high", parent: " " }),
     { request: "Show requests", mode: "quick", repo: "nbl-ui-netbox", goal: "Keep honest", priority: "high" });
 });
 
 test("A11-199: the body names the placement when the form does: auto sends no choices, manual sends the ones made, and a form with none sends the choices alone", () => {
   const choices = { request: " Show requests ", mode: "quick", project: "Board", repo: "nbl-ui-netbox", goal: "", priority: "low", parent: " A11-12 " };
-  assert.deepEqual(boardView_0.writerBody({ ...choices, placement: "auto" }), { request: "Show requests", mode: "quick", placement: "auto" }, "auto: the writer chooses, so no choice is sent");
-  assert.deepEqual(boardView_0.writerBody({ ...choices, placement: "manual" }),
+  assert.deepEqual(boardView.writerBody({ ...choices, placement: "auto" }), { request: "Show requests", mode: "quick", placement: "auto" }, "auto: the writer chooses, so no choice is sent");
+  assert.deepEqual(boardView.writerBody({ ...choices, placement: "manual" }),
     { request: "Show requests", mode: "quick", placement: "manual", project: "Board", repo: "nbl-ui-netbox", priority: "low", parent: "A11-12" }, "manual: the choices made, as given");
-  assert.deepEqual(boardView_0.writerBody({ request: "x", mode: "grill", placement: "manual" }), { request: "x", mode: "grill", placement: "manual" }, "manual with every choice left unset sends none");
-  assert.equal("placement" in boardView_0.writerBody(choices), false, "a form that names no placement sends none, as before");
+  assert.deepEqual(boardView.writerBody({ request: "x", mode: "grill", placement: "manual" }), { request: "x", mode: "grill", placement: "manual" }, "manual with every choice left unset sends none");
+  assert.equal("placement" in boardView.writerBody(choices), false, "a form that names no placement sends none, as before");
 });
 
 test("the goals and projects the form offers are those the listed tickets carry, once each and sorted", () => {
@@ -1205,21 +1205,21 @@ test("the goals and projects the form offers are those the listed tickets carry,
     { ...ticketOf("A-2"), project: "Board", labels: [{ name: "Keep honest", group: "Goal" }, { name: "Speed", group: "Goal" }] },
     { ...ticketOf("A-3"), project: null },
   ];
-  assert.deepEqual(boardView_0.goalNames(tickets), ["Keep honest", "Speed"]);
-  assert.deepEqual(boardView_0.projectNames(tickets), ["Board", "Visual"]);
+  assert.deepEqual(boardView.goalNames(tickets), ["Keep honest", "Speed"]);
+  assert.deepEqual(boardView.projectNames(tickets), ["Board", "Visual"]);
 });
 
 test("a run offers Stop while it is not finished, Dismiss once it is finished, and Open terminal while its agent works", () => {
-  assert.deepEqual(boardView_0.writerRunActions({ phase: "running", workspace: "w1" }), { stop: true, dismiss: false, terminal: true });
-  assert.deepEqual(boardView_0.writerRunActions({ phase: "queued" }), { stop: true, dismiss: false, terminal: false });
-  assert.deepEqual(boardView_0.writerRunActions({ phase: "creating", workspace: "w1" }), { stop: true, dismiss: false, terminal: false }, "its tickets are being made: no agent to open");
-  assert.deepEqual(boardView_0.writerRunActions({ phase: "finished", workspace: "w1" }), { stop: false, dismiss: true, terminal: false });
+  assert.deepEqual(boardView.writerRunActions({ phase: "running", workspace: "w1" }), { stop: true, dismiss: false, terminal: true });
+  assert.deepEqual(boardView.writerRunActions({ phase: "queued" }), { stop: true, dismiss: false, terminal: false });
+  assert.deepEqual(boardView.writerRunActions({ phase: "creating", workspace: "w1" }), { stop: true, dismiss: false, terminal: false }, "its tickets are being made: no agent to open");
+  assert.deepEqual(boardView.writerRunActions({ phase: "finished", workspace: "w1" }), { stop: false, dismiss: true, terminal: false });
 });
 
 test("a run shows its status in the words the board uses, and the request's model and effort", () => {
-  assert.deepEqual(Object.values(boardView_0.WRITER_STATUS_LABEL), ["Queued", "Writing", "Waiting for you", "Done", "Failed"]);
-  assert.equal(boardView_0.writerChoiceLabel({ model: "opus", effort: "high" }), "opus/high");
-  assert.equal(boardView_0.writerChoiceLabel({}), "", "a run queued before the choice was stamped names none");
+  assert.deepEqual(Object.values(boardView.WRITER_STATUS_LABEL), ["Queued", "Writing", "Waiting for you", "Done", "Failed"]);
+  assert.equal(boardView.writerChoiceLabel({ model: "opus", effort: "high" }), "opus/high");
+  assert.equal(boardView.writerChoiceLabel({}), "", "a run queued before the choice was stamped names none");
 });
 
 
@@ -1234,9 +1234,9 @@ function ticketOf(key: string) {
 test("A11-106: a finished run shows what its stacked pull requests need said of their bases, and no other run does", () => {
   const note = "Needs retarget: https://github.com/a11ign/agent-org/pull/1749 still targets nbf-1-fit, whose branch is gone: retarget it by hand";
   const finished = { ticket: { key: "NBF-2" }, phase: "finished", retargets: { "https://github.com/a11ign/agent-org/pull/1749": note } } as ViewEntry;
-  assert.equal(boardView_1.retargetNote(finished), note);
-  assert.equal(boardView_1.retargetNote({ ...finished, phase: "running" } as ViewEntry), null, "a running run says nothing of its bases");
-  assert.equal(boardView_1.retargetNote({ ticket: { key: "NBF-3" }, phase: "finished" } as ViewEntry), null, "a run with no note says nothing");
+  assert.equal(pullStatusAndNotes.retargetNote(finished), note);
+  assert.equal(pullStatusAndNotes.retargetNote({ ...finished, phase: "running" } as ViewEntry), null, "a running run says nothing of its bases");
+  assert.equal(pullStatusAndNotes.retargetNote({ ticket: { key: "NBF-3" }, phase: "finished" } as ViewEntry), null, "a run with no note says nothing");
   assert.equal(runStatus(finished), runStatus({ ticket: { key: "NBF-2" }, phase: "finished" } as ViewEntry), "the run's status does not change for the note");
 });
 
@@ -1370,20 +1370,20 @@ const A183 = { key: "A11-183", state: "started", status: "In Progress", branch: 
 /** A11-204, queued behind A11-183 in the fleet repository, with A11-183's merged pull request read as declaring nothing. */
 const behind183 = (fields: Partial<ViewEntry> = {}, blocker: object = A183) =>
   run({ ticket: { key: "A11-204" }, phase: "queued", plannedRepo: "screenreader-fleet", blockers: [blocker as never], blockersDeclared: { [FLEET_PULL]: { kind: "none" } }, ...fields });
-const run183 = (fields: Partial<ViewEntry>): ViewEntry => run({ ticket: { key: "A11-183" }, ...fields });
+const blockerRun = (fields: Partial<ViewEntry>): ViewEntry => run({ ticket: { key: "A11-183" }, ...fields });
 const heldWords = (dependent: ViewEntry, blocker: ViewEntry): string[] => [runStatus(dependent, [dependent, blocker]), waitNote(dependent, [dependent, blocker]) ?? ""];
 
 test("A11-206: a blocker whose ticket has a live run holds the run, whatever its pull requests so far did, and the card names where the run is", () => {
   const live: [string, ViewEntry, string][] = [
-    ["running", run183({ phase: "running" }), "running"],
-    ["starting", run183({ phase: "starting" }), "running"],
-    ["queued", run183({ phase: "queued" }), "queued"],
-    ["a planning run", run183({ phase: "running", plan: { model: "opus", effort: "max" } }), "planning"],
-    ["a queued planning run", run183({ phase: "queued", plan: { model: "opus", effort: "max" } }), "planning"],
-    ["a queued review round", run183({ phase: "queued", review: [{ url: FLEET_PULL }] }), "in a review round"],
-    ["a running review round", run183({ phase: "running", review: [{ url: FLEET_PULL }] }), "in a review round"],
-    ["an agent waiting on a dialog", run183({ phase: "running", waiting: true }), "waiting on a question"],
-    ["a run parked on a question", run183({ phase: "finished", workspace: "w1", outcome: { kind: "needs-human", reason: "which?" } }), "waiting on a question"],
+    ["running", blockerRun({ phase: "running" }), "running"],
+    ["starting", blockerRun({ phase: "starting" }), "running"],
+    ["queued", blockerRun({ phase: "queued" }), "queued"],
+    ["a planning run", blockerRun({ phase: "running", plan: { model: "opus", effort: "max" } }), "planning"],
+    ["a queued planning run", blockerRun({ phase: "queued", plan: { model: "opus", effort: "max" } }), "planning"],
+    ["a queued review round", blockerRun({ phase: "queued", review: [{ url: FLEET_PULL }] }), "in a review round"],
+    ["a running review round", blockerRun({ phase: "running", review: [{ url: FLEET_PULL }] }), "in a review round"],
+    ["an agent waiting on a dialog", blockerRun({ phase: "running", waiting: true }), "waiting on a question"],
+    ["a run parked on a question", blockerRun({ phase: "finished", workspace: "w1", outcome: { kind: "needs-human", reason: "which?" } }), "waiting on a question"],
   ];
   for (const [name, blocker, word] of live) {
     const dependent = behind183();
@@ -1395,27 +1395,27 @@ test("A11-206: a blocker whose ticket has a live run holds the run, whatever its
 
 test("A11-206: a live run holds a blocker that is marked to wait for its merge, and the card says both", () => {
   const dependent = behind183({ waitMerged: ["A11-183"] });
-  const blocker = run183({ phase: "running" });
+  const blocker = blockerRun({ phase: "running" });
   assert.equal(waitNote(dependent, [dependent, blocker]), "Waits for A11-183 (running) to merge");
   assert.equal(waitNote(behind183({ waitMerged: ["A11-183"], blockers: [{ ...A183, pulls: { [FLEET_PULL]: "open" } }] }), [blocker]), "Waits for A11-183 (running) to merge", "with its pull request open too");
 });
 
 test("A11-206: a blocker with a live run that has pushed its branch and no pull request is still stacked on, as before", () => {
   const dependent = behind183({}, { ...A183, pulls: {} });
-  assert.deepEqual(stackedOn(dependent, [dependent, run183({ phase: "running" })]).map((base) => base.key), ["A11-183"]);
-  assert.deepEqual(waitsOn(dependent, [dependent, run183({ phase: "running" })]), []);
+  assert.deepEqual(stackedOn(dependent, [dependent, blockerRun({ phase: "running" })]).map((base) => base.key), ["A11-183"]);
+  assert.deepEqual(waitsOn(dependent, [dependent, blockerRun({ phase: "running" })]), []);
 });
 
 test("A11-206: a Talk session is not a live run: it is judged by the finished run it resumes", () => {
-  const finished = run183({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
-  const talking = run183({ phase: "running", talk: true, talkFrom: finished });
+  const finished = blockerRun({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
+  const talking = blockerRun({ phase: "running", talk: true, talkFrom: finished });
   const dependent = behind183();
   assert.deepEqual(waitsOn(dependent, [dependent, talking]), [], "a Talk session on a finished run whose pull requests merged: released (A11-154)");
-  const queuedTalk = run183({ phase: "queued", talk: true, talkFrom: finished });
+  const queuedTalk = blockerRun({ phase: "queued", talk: true, talkFrom: finished });
   assert.deepEqual(waitsOn(dependent, [dependent, queuedTalk]), [], "a queued one too");
-  const parkedTalk = run183({ phase: "running", talk: true, talkFrom: { ...finished, workspace: "w1" } });
+  const parkedTalk = blockerRun({ phase: "running", talk: true, talkFrom: { ...finished, workspace: "w1" } });
   assert.deepEqual(heldWords(dependent, parkedTalk), ["blocked", "Waits for A11-183 (waiting on a question)"], "the run it resumes is parked on a question: that holds");
-  const midRound = run183({ phase: "running", talk: true, talkFrom: run183({ phase: "running" }) });
+  const midRound = blockerRun({ phase: "running", talk: true, talkFrom: blockerRun({ phase: "running" }) });
   assert.equal(waitsOn(dependent, [dependent, midRound]).length, 1, "a session over a run that is itself live holds");
 });
 
@@ -1423,7 +1423,7 @@ test("A11-206: a blocker whose merged pull request declared Partial: holds, unti
   const step = { kind: "partial", remains: "step 1 of 2: the control pull request" } as const;
   const holdingStep = behind183({ blockersDeclared: { [FLEET_PULL]: step } });
   assert.deepEqual(waitsOn(holdingStep, [holdingStep]).map((b) => b.key), ["A11-183"], "no live run, the ticket In Progress, one pull request merged and partial");
-  assert.deepEqual(heldWords(holdingStep, run183({ phase: "finished" })), ["blocked", "Waits for A11-183 (step 1 of 2 merged)"]);
+  assert.deepEqual(heldWords(holdingStep, blockerRun({ phase: "finished" })), ["blocked", "Waits for A11-183 (step 1 of 2 merged)"]);
   assert.equal(waitNote(behind183({ blockersDeclared: { [FLEET_PULL]: { kind: "partial", remains: "the control pull request" } } }), []), "Waits for A11-183 (its last merged pull request is partial)", "a Partial: line that names no step");
   const withClosing = behind183({ blockersDeclared: { [FLEET_PULL]: step, [CONTROL_PULL]: { kind: "closes" } } }, { ...A183, pulls: { [FLEET_PULL]: "merged", [CONTROL_PULL]: "merged" } });
   assert.deepEqual(waitsOn(withClosing, [withClosing]), [], "a later pull request with the closing keyword merged: released");
@@ -1436,7 +1436,7 @@ test("A11-206: a blocker whose merged pull request declared Partial: holds, unti
 });
 
 test("A11-206: a blocker's own finished run that declared Partial: and merged holds without any pull request body read, and releases once it closes or its ticket is Done", () => {
-  const stalled = run183({ phase: "finished", partial: "step 1 of 2: the control pull request", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
+  const stalled = blockerRun({ phase: "finished", partial: "step 1 of 2: the control pull request", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
   const unread = behind183({ blockersDeclared: undefined });
   assert.equal(runStatus(stalled), "needs-you", "the board shows that run as Needs you");
   assert.deepEqual(heldWords(unread, stalled), ["blocked", "Waits for A11-183 (step 1 of 2 merged)"], "before the sweep read a body");
@@ -1453,9 +1453,9 @@ test("A11-206: no live run and every pull request merged and read as complete: r
   assert.deepEqual(waitsOn(dependent, [dependent]), [], "a blocker the board holds no run for");
   assert.equal(runStatus(dependent, [dependent]), "queued");
   assert.equal(waitNote(dependent, [dependent]), null);
-  const ended = run183({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
+  const ended = blockerRun({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
   assert.deepEqual(waitsOn(dependent, [dependent, ended]), [], "a blocker whose finished run is Completed");
-  const refs = run183({ phase: "finished", outcome: { kind: "needs-human", reason: "x" }, pullStates: {} });
+  const refs = blockerRun({ phase: "finished", outcome: { kind: "needs-human", reason: "x" }, pullStates: {} });
   assert.deepEqual(waitsOn(dependent, [dependent, refs]), [], "a finished run that is not parked and whose ticket the tracker left In Progress holds nothing, as before");
   const withOpen = behind183({}, { ...A183, pulls: { [FLEET_PULL]: "merged", [CONTROL_PULL]: "open" }, branch: undefined });
   assert.equal(waitsOn(withOpen, [withOpen]).length, 1, "one pull request still open holds it");
@@ -1469,18 +1469,18 @@ test("A11-206: a blocker whose merged pull request is not read yet holds the run
   assert.equal(waitNote(oneRead, [oneRead]), "Waits for A11-183 (its merged pull requests are not read yet)", "every merged pull request has to be read");
   const done = behind183({ blockersDeclared: undefined }, { ...A183, state: "completed" });
   assert.deepEqual(waitsOn(done, [done]), [], "a Done blocker needs no read");
-  const ended = run183({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
+  const ended = blockerRun({ phase: "finished", outcome: { kind: "ready-pr", prs: [{ url: FLEET_PULL }] }, pullStates: { [FLEET_PULL]: "merged" } });
   assert.deepEqual(waitsOn(unread, [unread, ended]), [], "and a blocker whose own run is Completed needs none either");
 });
 
 test("A11-206: Done releases a blocker that has a live run, and one whose merged pull request declared Partial:", () => {
   const done = behind183({ blockersDeclared: { [FLEET_PULL]: { kind: "partial", remains: "step 1 of 2" } } }, { ...A183, state: "completed" });
-  assert.deepEqual(waitsOn(done, [done, run183({ phase: "running" })]), [], "Done with a live run on the queue");
+  assert.deepEqual(waitsOn(done, [done, blockerRun({ phase: "running" })]), [], "Done with a live run on the queue");
   assert.deepEqual(waitsOn(done, [done]), [], "Done with a partial declaration");
   for (const state of ["canceled", "duplicate"]) {
     const gone = behind183({}, { ...A183, state });
-    assert.deepEqual(waitsOn(gone, [gone, run183({ phase: "running" })]), [], `a ${state} blocker lets go, with a live run too: the tracker's word that it will never finish wins (A11-497)`);
-    assert.equal(waitNote(gone, [gone, run183({ phase: "running" })]), null);
+    assert.deepEqual(waitsOn(gone, [gone, blockerRun({ phase: "running" })]), [], `a ${state} blocker lets go, with a live run too: the tracker's word that it will never finish wins (A11-497)`);
+    assert.equal(waitNote(gone, [gone, blockerRun({ phase: "running" })]), null);
     assert.equal(releasedNote(gone), `Not waiting on A11-183: it was ${state === "canceled" ? "canceled" : "marked a duplicate"}, so it will never finish`);
   }
 });
