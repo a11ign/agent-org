@@ -30,9 +30,21 @@ export function releaseJobsOf({ repo, runId, window, shape, run }: { repo: strin
   return JSON.parse(run(["api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=${window}`, "--jq", jq]));
 }
 
-/** The names of the files in `.changeset/` on `main`. THROWS when the answer is refused or is not JSON. */
-export function changesetNamesOf({ repo, run }: { repo: string; run: RowsRun }): any {
-  return JSON.parse(run(["api", `repos/${repo}/contents/.changeset?ref=main`, "--jq", "[.[].name]"]));
+/** The `.changeset` tree of `main` as the Git Trees API answers it: `truncated` is the API's own statement that it cut the list, and `names` are the files (blobs) in it. */
+const CHANGESET_TREE_JQ = "{truncated, names: [.tree[] | select(.type == \"blob\") | .path]}";
+
+/**
+ * The names of the files in `.changeset/` on `main`. THROWS when the answer is refused or is not JSON, and when the API says it cut the list short: a cut list is never handed back as a whole one.
+ *
+ * It reads the folder's git TREE, not the Contents API: that lists at most 1000 entries and says nothing when it cut (A11-540: agent-org's folder reached exactly 1000), while the Trees API holds 100,000 and
+ * says `truncated` when it cuts.
+ */
+export function changesetNamesOf({ repo, run }: { repo: string; run: RowsRun }): string[] {
+  const tree = JSON.parse(run(["api", `repos/${repo}/git/trees/main:.changeset`, "--jq", CHANGESET_TREE_JQ]));
+  if (tree?.truncated !== false || !Array.isArray(tree.names)) {
+    throw new Error(`the .changeset/ tree of ${repo} on main was cut short by GitHub's Git Trees API (its limit is 100,000 entries), so its list of changesets is not whole`);
+  }
+  return tree.names;
 }
 
 /** The newest `limit` open rows of `repo` with their number and labels. THROWS when the answer is refused or is not JSON. */
