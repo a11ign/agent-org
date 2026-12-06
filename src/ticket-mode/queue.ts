@@ -21,6 +21,7 @@ import { isCheckRun } from "./after-merge/verify.ts";
 import { isCiHeld } from "./ci-spend/hold.ts";
 import { startReadHold } from "./queue/start-reads.ts";
 import { isCyclePlanner } from "./queue/queue-cycle.ts";
+import { stepPaused } from "./queue/queue-stacked-step.ts";
 import { runOf, slotsHeld } from "./queue/queue-transitions.ts";
 import type { ToolPin } from "./queue/queue-pins.ts";
 import { withoutKeys } from "../lib/without-keys.ts";
@@ -37,6 +38,7 @@ export const recordClosedByBoard = (queue: Queue, key: string): Queue => replace
  * OVERLAP MEANS STACK, NOT WAIT (A11-374): a queued run that overlaps a run it can stack on is not passed over. It is returned with the run it stacks on as its `overlapStack`, and starts on that run's branch.
  * A run whose blockers or plan paths are not known holds back like the rest, and takes no slot (A11-364): `startReadHold` says which (never read; or read longer ago than `BLOCKERS_MAX_AGE_MS` before `now`), so a run left unread never
  * takes a slot from one that can start. So is every run but a talk session while the Claude allowance is spent until a reset still ahead of `now` ({@link allowanceHolds}, A11-434). The pool gives `now`; without it nothing about what was read is judged, and a run is held back for the other reasons alone.
+ * A STEP STACKED ON THE OPEN PULL REQUEST OF THE STEP BELOW IT IS PAUSED while that pull request reads changes requested at its head (A11-557, {@link stepPaused}): it, and the next round of a run that has started, is passed over and holds no slot, until the head no longer reads so. A talk session is a person's, and is not held. A worker already running is not stopped.
  * A STACK IS A PRIORITY (A11-370): a queued run whose pull request has another stacked on it ({@link keysWithStackAbove}) starts before the other queued runs of its model, since that run is waiting for it. The queue order holds among the runs that are equal in this.
  */
 export function nextStarts(queue: Queue, load: number, cores: number, now?: number): Entry[] {
@@ -91,7 +93,7 @@ const heldForItsOwnReasons = (entry: Entry, entries: readonly Entry[], now?: num
  * can see the limit and act on it, so the allowance holds every start but that one. PURE.
  */
 const startable = (entry: Entry, queue: Queue, now: number | undefined): boolean =>
-  entry.phase === "queued" && !isHeldBack(entry, queue.entries, now) && (entry.talk === true || !allowanceHolds(queue, now));
+  entry.phase === "queued" && (entry.talk === true || !stepPaused(entry)) && !isHeldBack(entry, queue.entries, now) && (entry.talk === true || !allowanceHolds(queue, now));
 
 /** The entry as it is once a start is recorded: starting, so it holds what a live run holds. */
 const asStarting = (entry: Entry): Entry => ({ ...entry, phase: "starting" });
