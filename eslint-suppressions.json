@@ -25809,10 +25809,10 @@
       "count": 29
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 61
+      "count": 58
     },
     "clean-code-book/max-block-statements": {
-      "count": 12
+      "count": 11
     },
     "complexity": {
       "count": 3
@@ -28903,9 +28903,6 @@
       "count": 4
     },
     "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "complexity": {
       "count": 1
     },
     "max-lines-per-function": {

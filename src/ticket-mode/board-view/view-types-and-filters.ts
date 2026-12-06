@@ -1,4 +1,4 @@
-import type { MergedStep } from "./plan-steps.ts";
+import type { MergedStep, StepBase } from "./plan-steps.ts";
 import type { RerunRecord } from "./check-rerun-record.ts";
 import type { QueueHead } from "./queue-head.ts";
 import type { CancelledStop } from "./cancelled-rerun-words.ts";
@@ -107,6 +107,8 @@ export type ViewEntry = Readonly<{
   partialOverruled?: PartialOverruled;
   /** The plan steps of this ticket whose pull requests merged, in order, with the pull requests that finished each: the run is the next step (A11-168). */
   steps?: readonly MergedStep[];
+  /** The open pull request of the step before this run's, which the run is stacked on (A11-557). */
+  stepBase?: StepBase;
   /** Set when a person moved the ticket to its completed state while the run's work was partial: the person's move wins and the run reads Completed (A11-178). */
   completedBy?: "person";
   /** Why the board could not put back a ticket the tracker's integration completed while the run's work was partial: the card flags the run (A11-178). */

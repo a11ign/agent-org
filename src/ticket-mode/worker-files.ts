@@ -12,7 +12,9 @@ import { join } from "node:path";
 import type { StackBase } from "./board-view/pull-status-and-notes.ts";
 import { neverFinishes } from "./board-view/waits-on.ts";
 import type { OverlapStackRecord } from "./board-view/overlap-stack.ts";
-import type { MergedStep } from "./board-view/plan-steps.ts";
+import type { MergedStep, StepBase } from "./board-view/plan-steps.ts";
+import { isStackedOnOpenStep } from "./board-view/step-stack.ts";
+import { stackedStepText } from "./stacked-step-text.ts";
 import type { DenyRule } from "./settings.ts";
 import type { PullRequest, WriterForm, WriterMode } from "./queue/queue-entries-and-outcomes.ts";
 import type { TicketWriterMode } from "./queue/writer-modes.ts";
@@ -540,14 +542,15 @@ const DESIGN_CHECK_DONE = "7. If a design gate asks for a design check, do it: r
  * waited on, and `stackedOn` the ones it starts on top of. `drafts` false (`tickets.drafts`) has the worker open its pull requests ready for review.
  * `prReview` is the skill `tickets.prReview` names, which the worker runs on its whole diff before any push or pull request, or null for none.
  * `keywords` are the two words the tracker reads a pull request's body by (`source.ts`), which the brief names; a source without its own gets the defaults.
+ * `stepBase` is the open pull request of the step before this run's, when the run is stacked on it (A11-557): the brief then says so, and how to make the worktree and open the pull request on it.
  * `numberedSteps` is true when the run's plan numbers its steps, which has the worker write the step it is on in its outcome file (A11-219).
  * `localReviewCommand` is the command that runs the reviewer on the worker's local diff (`ticket:review-local`), given when the machine has `tickets.localReview: true` (A11-440); absent, the brief asks for no such review.
  * `replaced` is why the board replaced the run's agent with this fresh one (A11-490), when it did: the brief opens with it, and with where the earlier agent's work is.
  */
-export function briefText({ ticket, folder, ticketDir, attachments, parent = null, blockers = [], stackedOn = [], overlapStack, steps = [], clones, worktreeCommand, prOpenCommand, notes,
+export function briefText({ ticket, folder, ticketDir, attachments, parent = null, blockers = [], stackedOn = [], overlapStack, steps = [], stepBase, clones, worktreeCommand, prOpenCommand, notes,
   connectors = [], planned = false, drafts = true, designTools = false, capture = false, prReview = null, keywords = DEFAULT_KEYWORDS, repo = null, read, comments, findings = [], closed = [], numberedSteps = false, opened = [], held, lost, replaced, localReviewCommand, lessons = [] }: {
   ticket: Ticket; folder: string; ticketDir: string; attachments: readonly string[]; parent?: ParentTicket | null; blockers?: readonly Blocker[];
-  stackedOn?: readonly StackBase[]; overlapStack?: OverlapStackRecord; steps?: readonly MergedStep[]; clones: Readonly<Record<string, string>>; worktreeCommand: string; prOpenCommand: string; notes?: string;
+  stackedOn?: readonly StackBase[]; overlapStack?: OverlapStackRecord; steps?: readonly MergedStep[]; stepBase?: StepBase; clones: Readonly<Record<string, string>>; worktreeCommand: string; prOpenCommand: string; notes?: string;
   connectors?: readonly string[]; planned?: boolean; drafts?: boolean; designTools?: boolean; capture?: boolean; prReview?: string | null; keywords?: Keywords; repo?: string | null;
   read?: TicketRead; comments?: CommentsRead; findings?: readonly Finding[]; closed?: readonly KeptClosedWork[]; numberedSteps?: boolean; opened?: readonly OpenedPull[]; held?: string;
   /** When the board found the run lost in a restart and queued it again (A11-279), for the section that says its worktree holds the earlier run's work. */
@@ -582,7 +585,7 @@ ${ticketCommentsText(comments, ticket, "pull request")}
 ## Files from the ticket
 
 ${filesText(attachments)}
-${parentText(parent)}${blockersText(blockers.filter(({ key }) => !stacked.has(key)), findings)}${stackText(stackedOn, worktreeCommand, drafts ? STACK_OPENED_AS_DRAFT : STACK_OPENED_READY, overlapStack)}${stepsText(steps)}${openedText(opened)}${closedWorkText(closed, "pull request")}
+${parentText(parent)}${blockersText(blockers.filter(({ key }) => !stacked.has(key)), findings)}${stackText(stackedOn, worktreeCommand, drafts ? STACK_OPENED_AS_DRAFT : STACK_OPENED_READY, overlapStack)}${stepsText(steps, { base: stepBase, worktreeCommand, opening: drafts ? STACK_OPENED_AS_DRAFT : STACK_OPENED_READY })}${openedText(opened)}${closedWorkText(closed, "pull request")}
 ## Where the work lands: you decide
 
 You are in this ticket's own folder, \`${folder}\`. These are the repositories on this machine, checked out by the person you work for. Read them, but never commit or change branches in them:
@@ -686,11 +689,12 @@ function plannedText({ planned }: { planned: boolean; }): string {
 
 /**
  * The section naming the plan steps already merged, or nothing for a run that is not a later step (A11-168). The board queued this run when a `Partial` pull request of the
- * ticket merged: its worktree is the earlier step's branch, whose pull request is merged, so the worker brings the default branch into it and opens a NEW pull request.
+ * ticket merged: its worktree is the earlier step's branch, whose pull request is merged, so the worker brings the default branch into it and opens a NEW pull request. A run stacked on the open pull request of the step before it (`stack`, A11-557) is given {@link stackedStepText} instead.
  */
-function stepsText(steps: readonly MergedStep[]): string {
+function stepsText(steps: readonly MergedStep[], stack: Readonly<{ base: StepBase | undefined; worktreeCommand: string; opening: string }>): string {
   const last = steps.at(-1);
   if (last === undefined) return "";
+  if (stack.base !== undefined && isStackedOnOpenStep({ stepBase: stack.base })) return stackedStepText({ steps, base: stack.base, worktreeCommand: stack.worktreeCommand, opening: stack.opening });
   const merged = steps.map(({ step, of, prs, counted }) => `- step ${step} of ${of}: ${prs.join(", ") || "no pull request recorded"}${counted ? " (counted by the board: the Partial line named no step)" : ""}`).join("\n");
   const counting = last.counted
     ? `\nThe Partial line of step ${last.step}'s pull request named no step, so the board counted it as step ${last.step} of ${last.of}. Check the merged pull requests above against the plan before you start, do the first step none of them did, and name it \`step <N> of <M>\` in your \`Partial:\` line.\n`

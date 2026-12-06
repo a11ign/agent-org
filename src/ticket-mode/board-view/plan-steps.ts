@@ -20,7 +20,22 @@ export type StepRecord = PlanStep & Readonly<{ counted?: true }>;
  * A step whose pull requests merged: the step, the web address of each pull request that finished it, and `counted` when the board counted the step because the declaration did not name it (A11-173). `cleared` is set when
  * the run that merged it had ended `needs-human`: its merge cleared the blocker it asked about, and the next step's card says so (A11-258).
  */
-export type MergedStep = StepRecord & Readonly<{ prs: readonly string[]; cleared?: true }>;
+export type MergedStep = StepRecord & Readonly<{ prs: readonly string[]; cleared?: true; open?: true }>;
+
+/**
+ * The open pull request of the step before a run, which the run is stacked on (A11-557): the step it finished, the repository and web address of its pull request, its branch, and the commit that branch was at when the next step was queued
+ * (`head`, null when unread). `started` is set when a worker of the step was started and the run queued again: its worktree is on its own branch. `ended` is set once the pull request merged or closed: the run's own pull request is then moved to the default branch, and the run no longer counts toward the stack's depth.
+ */
+export type StepBase = Readonly<{ step: number; repo: string; url: string; branch: string; head: string | null; started?: true; ended?: "merged" | "closed" }>;
+
+/** A step branch's suffix: `-step-<n>`. */
+const STEP_BRANCH_SUFFIX = /-step-\d+$/;
+
+/** Whether `branch` is the branch of a plan step stacked on the step before it ({@link stepBranchOf}). PURE. */
+export const isStepBranch = (branch: string): boolean => STEP_BRANCH_SUFFIX.test(branch);
+
+/** The branch step `step` of a ticket works on when it is stacked on the step before it: the ticket's own `branch`, with `-step-<step>` after it. A `branch` that already ends in a step suffix is the ticket's, so it is replaced and never doubled. PURE. */
+export const stepBranchOf = (branch: string, step: number): string => `${branch.replace(STEP_BRANCH_SUFFIX, "")}-step-${step}`;
 
 /** `step <N> of <M>`, as the ticket's plan numbers its steps and the brief tells a worker to word the `Partial:` line. */
 const STEP_WORDS = /\bstep\s+(\d+)\s+of\s+(\d+)\b/i;
@@ -112,7 +127,7 @@ function beyondPlan({ step, size, counted }: Readonly<{ step: number; size: numb
 }
 
 /** A step of the plan's record as a card words it: the pull requests and `cleared` are what a card of a step that cleared a blocker adds (A11-258). */
-type StepOnCard = StepRecord & Partial<Pick<MergedStep, "prs" | "cleared">>;
+type StepOnCard = StepRecord & Partial<Pick<MergedStep, "prs" | "cleared" | "open">>;
 
 /**
  * The line a run queued for the next step carries, `step 1 of 9 merged; step 2 queued`, or null for a run that is no later step. After a step that cleared a `needs-human` blocker it names the merged pull
@@ -126,10 +141,21 @@ export const stepRunningLine = (merged: readonly StepOnCard[]): string | null =>
 /** What a step the board counted says of it: the declaration named no step (A11-173). */
 const COUNTED_WORDS = "counted by the board: the Partial line named no step";
 
+/** What a card says of a step queued, or running, while the pull request of the step before it, `last`, is still in review (A11-557): it is stacked on it, and that step is open, not merged. `counted` is what the card adds of a step the board counted, and `state` says whether it is queued or running. PURE. */
+const stackedStepLine = (last: StepOnCard, counted: string, state: "queued" | "running"): string =>
+  `Stacked on step ${last.step} (${(last.prs ?? []).map(pullNumberOf).join(", ")}); step ${last.step} of ${last.of} is open${counted}; step ${last.step + 1} ${state}`;
+
 function stepLine(merged: readonly StepOnCard[], state: "queued" | "running"): string | null {
   const last = merged.at(-1);
   if (last === undefined) return null;
   const counted = last.counted ? ` (${COUNTED_WORDS})` : "";
+  if (last.open === true) return stackedStepLine(last, counted, state);
   if (last.cleared === true && last.prs !== undefined && last.prs.length > 0) return `${blockerClearedHead(last.prs.map(pullLabel).join(", "))}${counted}; step ${last.step + 1} of ${last.of} ${state}`;
   return `step ${last.step} of ${last.of} merged${counted}; step ${last.step + 1} ${state}`;
+}
+
+/** The number of a pull request, with its hash, as a card names it (`#811`), read off its web address `url`; the address itself when it is no pull request's. PURE. */
+export function pullNumberOf(url: string): string {
+  const found = /\/pull\/(\d+)\/?$/.exec(url);
+  return found === null ? url : `#${found[1]}`;
 }
