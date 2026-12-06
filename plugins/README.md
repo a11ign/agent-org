@@ -57,6 +57,8 @@ were core's. `tooling.connectors` are the read-only tools a worker may call; `co
 tracker's `tooling.writer` is what a new-ticket run files with (tracker contract 1.1): the tools it is granted, what the hook refuses, how a created ticket's key is read back, and the
 priority numbers. It is data and not code because the PreToolUse hook is a process started for every tool call, which must not import a plugin to answer one.
 
+**Tracker contract 1.13 adds the optional `labelled(label)` and `Ticket.createdAt`** (A11-559): `labelled` lists the open tickets of the whole workspace that carry a label and have not started (state type `backlog` or `unstarted`), each with its labels, priority, description, open sub-issues and `createdAt`, read in a page-at-a-time query and never one request per ticket; the board fills idle slots from them. A 1.12 tracker without it passes, and the board says once in its log that it fills nothing.
+
 **Tracker contract 1.12 adds the optional `unlink(key, other, kind)`** (A11-507): it removes the relation `link(key, other, kind)` would have made (`blocks` that key blocks other, `duplicate` that key is a
 duplicate of other, `related` from whichever ticket stores it), and answers `removed: false`, writing nothing, when the tracker has no such relation. It throws for a key the tracker has none of. A person's
 session reaches it through `agent-org mcp`'s `unlink` and the board's route, which records the removal in the ticket's Decisions first; a 1.11 tracker without it is refused there with a sentence. The Linear

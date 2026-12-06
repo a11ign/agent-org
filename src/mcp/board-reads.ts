@@ -4,6 +4,7 @@
 // The routes answer the board's own views (`queue-view.ts`, `health-route.ts`, `session-asks.ts`, `read-routes.ts`, `board-log-route.ts`, `host-route.ts`, `pane-route.ts`); these are the parts of them a tool reads. A field an older instance does not send is optional here,
 // so a tool says less of an older board rather than fails on it.
 import type { BoardClient } from "./board-client.ts";
+import type { IdleFillFigure } from "../ticket-mode/board-view/idle-fill-text.ts";
 import type { ViewEntry } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import type { LiveRun } from "../ticket-mode/queue/live-runs.ts";
 import type { LogKind } from "../ticket-mode/board-log-kinds.ts";
@@ -27,6 +28,8 @@ export type QueueRead = Readonly<{
   max: number;
   held?: unknown;
   update?: Readonly<{ version: string | null }>;
+  /** The idle fill's count of the day beside its cap, or whether it is off (A11-559): absent from a board older than it, and from one whose ledger cannot be read. */
+  idleFill?: IdleFillFigure;
 }>;
 
 /** What `GET /api/queue/<key>` answers: the run in full and its log, oldest event first. */

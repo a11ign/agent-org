@@ -69,6 +69,18 @@ test("board_status says the board is up, its version, slots, runs, why each queu
   ].join("\n"));
 });
 
+test("A11-559: board_status says the idle fill's count of the day beside its cap, that the cap is reached, or that it is off, and nothing when the board sends none", async () => {
+  const line = async (idleFill?: { on: boolean; count: number; cap: number }) => {
+    const queue = { ...(ROUTES["GET /api/queue"] as object), ...(idleFill === undefined ? {} : { idleFill }) };
+    const { text } = await call("board_status", {}, { ...ROUTES, "GET /api/queue": queue });
+    return text.split("\n").filter((each) => each.startsWith("Idle fill"));
+  };
+  assert.deepEqual(await line({ on: true, count: 4, cap: 10 }), ["Idle fill: 4 of 10 today"]);
+  assert.deepEqual(await line({ on: true, count: 10, cap: 10 }), ["Idle fill: cap reached"]);
+  assert.deepEqual(await line({ on: false, count: 0, cap: 10 }), ["Idle fill: off"]);
+  assert.deepEqual(await line(), []);
+});
+
 /** board_status's four host lines (A11-478) for `host`. */
 async function hostLinesOf(host: HostRead): Promise<string[]> {
   const { text } = await call("board_status", {}, { ...ROUTES, "GET /api/host": host });

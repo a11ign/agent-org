@@ -74,7 +74,7 @@ function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, 
   const ago = agoOf(event.at, now);
   const note = event.rebuilt === true ? "from the run's times" : null;
   switch (event.kind) {
-    case "queued": return { text: "Queued", when: joined(ago, choiceOf(event.model, event.effort, event.planFirst ? "plan first" : null), note), tone: "grey" };
+    case "queued": return { text: event.by === "board" ? "Queued by the board to fill an idle slot" : "Queued", when: joined(ago, choiceOf(event.model, event.effort, event.planFirst ? "plan first" : null), note), tone: "grey" };
     case "planned": return { text: "Plan written", when: joined(ago, note), tone: "grey" };
     case "started": return { text: "Started", when: joined(ago, choiceOf(event.model, event.effort, planned ? "unattended plan" : null), note), tone: newest && going ? "amber" : "grey" };
     case "round": return { text: ROUND_WORDS[event.cause], when: joined(ago, event.reason, note), tone: "amber" };

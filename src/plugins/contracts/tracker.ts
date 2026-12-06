@@ -1,5 +1,5 @@
 // @ts-check
-// module: the tracker contract, version 1.12 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
+// module: the tracker contract, version 1.13 -- ticket mode's `TicketSource`, and what a new-ticket run needs of the tracker (A11-158, A11-159)
 //
 // A TYPE FILE, WITH TWO CONSTANTS: it imports nothing, so a plugin that implements it reaches no file of core. `TicketSource` is what the Linear plugin's `linearSource`
 // implements (`plugins/linear/linear.ts`), and NOT `TicketPort` of `src/ticket-port/port.ts`, which is the row-mode gate's tracker of GitHub issues.
@@ -46,8 +46,9 @@
  * the tickets the tracker holds against its plan's limit, reports one near or at it, and archives a ticket some days after it closed, so a tracker on a plan with a limit (Linear's free plan, 250) keeps taking new tickets.
  * Each is optional, so a 1.10 tracker still passes: the board then counts nothing and archives nothing. 1.12 (A11-507) adds the optional `unlink`: a person's session removes a relation `link` would have made, such as
  * a stale blocker, through `agent-org mcp` and the board's route, never a tracker client of its own. It is optional, so a 1.11 tracker still passes: the board's route refuses the removal with a sentence naming the tracker.
+ * 1.13 (A11-559) adds the optional `labelled` and `Ticket.createdAt`: the open tickets that carry a label and have not started, which the board fills idle slots from. Both are optional, so a 1.12 tracker still passes: the board then fills nothing.
  */
-export const TRACKER_CONTRACT_VERSION = "1.12";
+export const TRACKER_CONTRACT_VERSION = "1.13";
 
 /**
  * A label on a ticket, and the GROUP it belongs to: the label above it, where the tracker nests labels, or `null` for a label that stands alone.
@@ -71,6 +72,10 @@ export type Ticket = Readonly<{
    * is shown and never compared: a changed description is told by its hash (`ticket-read.ts`). Absent from a ticket stored on the queue before it was read, and from a source that does not read it.
    */
   updatedAt?: string;
+  /**
+   * When the tracker created the ticket, as an ISO time (contract 1.13, A11-559): the board fills idle slots oldest first within a priority. Absent from a ticket stored on the queue before it was read, and from a source that does not read it.
+   */
+  createdAt?: string;
   /** The status's name and its position in the team's workflow, for grouping the board the way the tracker does. */
   status: string;
   /** The state's type as the tracker names it, such as `started` for In Progress: absent from a source that does not read it (A11-144). */
@@ -285,6 +290,12 @@ export interface TicketSource {
    * of the two tickets stores it. A relation the tracker does not have answers `removed: false` and writes nothing. Throws for a key the tracker has none of, and when the tracker refuses.
    */
   unlink?(key: string, other: string, kind: LinkKind): Promise<Readonly<{ removed: boolean }>>;
+  /**
+   * The open tickets of the whole workspace that carry the label named `label` and have not started: their state's type is `backlog` or `unstarted` (Backlog or Todo), whoever holds them and whatever their project (contract 1.13, A11-559).
+   * Each comes with its labels, priority, description, open sub-issues and `createdAt`, read in one paged query, never one request per ticket. A label no ticket carries gives none. A source without it gets no idle fill. Throws when the
+   * tracker cannot be asked.
+   */
+  labelled?(label: string): Promise<readonly Ticket[]>;
   /** One ticket by key, or `null` when the tracker has none by that key. Throws when the tracker cannot be asked. */
   read(key: string): Promise<Ticket | null>;
   /**
