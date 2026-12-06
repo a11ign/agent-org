@@ -28,7 +28,7 @@ const GREEN = feedbackOf([], 0);
 test("A11-542: changes requested at the head for 21 minutes is listed, with the pull request, its author, the head and the review's first line", () => {
   const signal = ticketlessSignal({ url: URL, state: stateOf([review("CHANGES_REQUESTED", 21 * MIN)], HEAD, ["The sweep drops a file.\n\nMore detail."]), feedback: GREEN }, NOW);
   assert.deepEqual(signal, {
-    kind: "ticketless-pull", key: null, since: NOW - 21 * MIN,
+    kind: "ticketless-pull", key: null, since: NOW - 21 * MIN, target: URL,
     reason: `a11ign/a11ign #5755 (no ticket holds it): changes requested by ${REVIEWER} at abcdef1: "The sweep drops a file."`,
     act: `no board action: a person answers the review on ${URL} (a wrong verdict: push or reply, and the reviewer looks again), or closes it if a scheduled workflow opens it again; or file a ticket for it so a run takes it`,
   });

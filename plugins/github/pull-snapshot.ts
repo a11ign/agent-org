@@ -49,7 +49,7 @@ const AUTHOR = "author { login __typename }";
 
 /** What is asked of each pull request. THE SHAPE `pull-feedback.ts` has always read, with the pull request's own fields (`number`, `url`, `title`, `headRefName`, `isDraft`, `isCrossRepository`, `author`) and the replies' text beside it. */
 const PULL_SELECTION = `
-  number url state title body isDraft isCrossRepository headRefName headRefOid baseRefName
+  number url state title body isDraft isCrossRepository headRefName headRefOid baseRefName updatedAt
   ${AUTHOR}
   reviewDecision mergeable mergeStateStatus
   mergeQueueEntry { state }

@@ -9,7 +9,7 @@ import type { CodeHostPolicy } from "../../src/plugins/manifest.ts";
 import { flowGateOf, rollupOf, type PullNode, type PullSnapshots, type RepoFlow } from "./pull-snapshot.ts";
 
 /** The fields of `gh pr view --json` that {@link ghViewOf} supplies: the policy may name no other (a field it names that is not here THROWS the read, which a test of the real policy holds to). */
-export const VIEW_FIELDS: readonly string[] = ["headRefOid", "reviews", "author", "isCrossRepository", "isDraft", "statusCheckRollup", "body", "state", "number", "baseRefName", "headRefName", "title", "url"];
+export const VIEW_FIELDS: readonly string[] = ["headRefOid", "reviews", "author", "isCrossRepository", "isDraft", "statusCheckRollup", "body", "state", "number", "baseRefName", "headRefName", "title", "url", "updatedAt"];
 
 /** The login `gh` prints for an author: a bot is `app/<login>`, as `gh pr view --json author` spells it, and the policy's declared identities are written for that. */
 const authorOf = (author: { login?: unknown; __typename?: unknown } | null | undefined): { login: string; is_bot: boolean } | null => {
@@ -121,7 +121,7 @@ async function waitedOnChecksOf(node: PullNode, flow: RepoFlow, repository: stri
 /** The pull request as `gh pr view --json` gave it to the policy. */
 function ghViewOf(node: PullNode): Record<string, any> {
   return {
-    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName,
+    number: node.number, url: node.url, title: node.title, body: node.body, state: node.state, headRefOid: node.headRefOid, headRefName: node.headRefName, baseRefName: node.baseRefName, updatedAt: node.updatedAt,
     isCrossRepository: node.isCrossRepository, isDraft: node.isDraft, author: authorOf(node.author),
     reviews: (node.reviews?.nodes ?? []).map((r: Record<string, any>) => ({ author: r.author === null ? null : { login: r.author?.login }, state: r.state, body: r.body, commit: r.commit, submittedAt: r.submittedAt })),
     statusCheckRollup: rollupOf(node).checks.map(checkOf),
