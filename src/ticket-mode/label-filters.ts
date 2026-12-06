@@ -43,7 +43,7 @@ export type LabelRow = Readonly<{ group: string | null; name: string; chips: rea
 export const labelChoice = (group: string | null, label: string | null): string => JSON.stringify([group, label]);
 
 /** The ticket's labels of one row: those of the group, or, for `null`, those in no group. */
-const labelsOf = (ticket: Labelled, group: string | null): string[] => (ticket.labels ?? []).filter((l) => l.group === group).map((l) => l.name);
+const labelsOf = (ticket: Labelled, group: string | null): string[] => (ticket.labels ?? []).filter((label) => label.group === group).map((label) => label.name);
 
 /** A row's chips in order: its labels, most tickets first and then by name, and the chip of the tickets with none of its labels last. */
 const chipOrder = (a: LabelChip, b: LabelChip): number => (a.label === null ? 1 : 0) - (b.label === null ? 1 : 0) || b.count - a.count || a.text.localeCompare(b.text);
@@ -93,10 +93,10 @@ export function labelRows(tickets: readonly Labelled[], chosen: ReadonlySet<stri
 /** The rows of `tickets` alone, with their chips counted over them: see {@link labelRows}. */
 function rowsOf(tickets: readonly Labelled[], chosen: ReadonlySet<string>): LabelRow[] {
   const groups = new Map<string | null, Map<string, number>>();
-  for (const t of tickets) {
+  for (const ticket of tickets) {
     // A ticket counts once for a label, however many times a tracker lists it.
     const seen = new Set<string>();
-    for (const { name, group } of t.labels ?? []) {
+    for (const { name, group } of ticket.labels ?? []) {
       const counts = groups.get(group) ?? new Map<string, number>();
       groups.set(group, counts);
       if (seen.has(labelChoice(group, name))) continue;
@@ -135,4 +135,4 @@ function choiceGroup(choice: string): string | null | undefined {
 
 /** The labels a ticket's row shows as tags: those in a group, by group and then by name. A label in no group is filtered by, but not tagged. */
 export const groupTags = (ticket: Labelled): ViewLabel[] =>
-  (ticket.labels ?? []).filter((l) => l.group !== null).sort((a, b) => (a.group ?? "").localeCompare(b.group ?? "") || a.name.localeCompare(b.name));
+  (ticket.labels ?? []).filter((label) => label.group !== null).sort((a, b) => (a.group ?? "").localeCompare(b.group ?? "") || a.name.localeCompare(b.name));

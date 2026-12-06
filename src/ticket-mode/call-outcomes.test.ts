@@ -75,7 +75,7 @@ test("A11-399: the network is up since a crash only when a call succeeded after 
   const ledger = createCallLedger(() => clock);
   const crashedAt = clock;
   /** One millisecond on, `service` is called and fails or not; whether the network is up since the crash then. */
-  const upAfter = (service: "linear" | "github", failed: boolean): boolean => {
+  const upAfter = (service: "linear" | "github", { failed }: { failed: boolean }): boolean => {
     clock += 1;
     ledger.record(service, failed);
     return networkUpSince(ledger, crashedAt);
@@ -83,10 +83,10 @@ test("A11-399: the network is up since a crash only when a call succeeded after 
   assert.equal(networkUpSince(ledger, crashedAt), false, "no call at all");
   ledger.record("linear", false);
   assert.equal(networkUpSince(ledger, crashedAt), false, "a good call at the moment of the crash is not after it");
-  assert.equal(upAfter("linear", false), true, "a good Linear call, and GitHub not called");
-  assert.equal(upAfter("github", true), false, "GitHub's latest call failed");
-  assert.equal(upAfter("github", false), true, "and answers again");
-  assert.equal(upAfter("linear", true), false, "Linear's latest call failed");
+  assert.equal(upAfter("linear", { failed: false }), true, "a good Linear call, and GitHub not called");
+  assert.equal(upAfter("github", { failed: true }), false, "GitHub's latest call failed");
+  assert.equal(upAfter("github", { failed: false }), true, "and answers again");
+  assert.equal(upAfter("linear", { failed: true }), false, "Linear's latest call failed");
   clock += CALL_WINDOW_MS;
   assert.equal(networkUpSince(ledger, crashedAt), false, "calls of an hour ago are no evidence");
 });

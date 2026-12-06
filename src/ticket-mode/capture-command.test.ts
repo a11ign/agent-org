@@ -73,7 +73,7 @@ function harness(over: Partial<CaptureDeps> = {}, start: () => Child = () => chi
   return { deps, dir, outDir, spawned, children, shots, copies, hosts, request: { route: "/settings", size: { width: 1280, height: 800 }, out: outDir, queue: null } };
 }
 
-function childThat(stderr = "", exited = false): Child {
+function childThat(stderr = "", { exited = false }: { exited?: boolean } = {}): Child {
   let done = exited;
   const running: Child = { stopped: false, exited: () => done, stderr: () => stderr, kill: () => { done = true; }, stop: async () => { running.stopped = true; done = true; } };
   return running;
@@ -81,34 +81,34 @@ function childThat(stderr = "", exited = false): Child {
 
 test("a capture refuses before anything starts when a Chromium build is missing, and names the command", async () => {
   const missing: ChromiumReport = { builds: [{ build: "chromium", binary: null, missing: [] }, READY.builds[1]], unchecked: null };
-  const h = harness({ chromium: () => missing });
-  await assert.rejects(captureRoute(h.request, h.deps), (err: Error) => err instanceof CaptureRefusal && err.message === chromiumProblems(missing).join("\n"));
-  assert.equal(h.spawned.length, 0, "no child starts");
-  assert.equal(existsSync(h.dir), true, "nothing was made, so nothing needed removing");
+  const rig = harness({ chromium: () => missing });
+  await assert.rejects(captureRoute(rig.request, rig.deps), (err: Error) => err instanceof CaptureRefusal && err.message === chromiumProblems(missing).join("\n"));
+  assert.equal(rig.spawned.length, 0, "no child starts");
+  assert.equal(existsSync(rig.dir), true, "nothing was made, so nothing needed removing");
 });
 
 test("A11-202: a capture refuses before anything starts when the checkout has no UI build, and names the command that makes it", async () => {
-  const h = harness({ build: () => null });
-  await assert.rejects(captureRoute(h.request, h.deps), (err: Error) => err instanceof CaptureRefusal && /no board UI build/.test(err.message) && /pnpm ui:build/.test(err.message));
-  assert.equal(h.spawned.length, 0, "no child starts");
+  const rig = harness({ build: () => null });
+  await assert.rejects(captureRoute(rig.request, rig.deps), (err: Error) => err instanceof CaptureRefusal && /no board UI build/.test(err.message) && /pnpm ui:build/.test(err.message));
+  assert.equal(rig.spawned.length, 0, "no child starts");
 });
 
 test("a capture starts the throwaway instance and board, pairs, shoots the route at the size, and writes the file named for it", async () => {
-  const h = harness();
-  const written = await captureRoute(h.request, h.deps);
-  assert.equal(written, join(h.outDir, "settings-1280x800.png"));
+  const rig = harness();
+  const written = await captureRoute(rig.request, rig.deps);
+  assert.equal(written, join(rig.outDir, "settings-1280x800.png"));
   assert.equal(readFileSync(written, "utf8"), "png");
-  assert.deepEqual(h.spawned.map((s) => s.args.slice(1)), [["ticket:serve"], ["ticket:ui", "--no-open"]]);
-  for (const s of h.spawned) {
-    assert.equal(s.file, process.execPath);
-    assert.equal(s.args[0], "/work/agent-org/src/bin.ts", "the checkout the command runs from");
-    assert.equal(s.env.XDG_CONFIG_HOME, join(h.dir, "xdg"), "no real connections file is read");
-    assert.equal(s.env.AGENT_ORG_HOST, join(h.dir, "host.json"), "the throwaway host file");
-    assert.equal(s.env.PATH, `${join(h.dir, "stub")}:/usr/bin:/bin`, "the stub herdr is first, and the rest of PATH is kept");
-    assert.equal(s.env.HOME, "/home/me", "the rest of the environment is kept");
+  assert.deepEqual(rig.spawned.map((call) => call.args.slice(1)), [["ticket:serve"], ["ticket:ui", "--no-open"]]);
+  for (const call of rig.spawned) {
+    assert.equal(call.file, process.execPath);
+    assert.equal(call.args[0], "/work/agent-org/src/bin.ts", "the checkout the command runs from");
+    assert.equal(call.env.XDG_CONFIG_HOME, join(rig.dir, "xdg"), "no real connections file is read");
+    assert.equal(call.env.AGENT_ORG_HOST, join(rig.dir, "host.json"), "the throwaway host file");
+    assert.equal(call.env.PATH, `${join(rig.dir, "stub")}:/usr/bin:/bin`, "the stub herdr is first, and the rest of PATH is kept");
+    assert.equal(call.env.HOME, "/home/me", "the rest of the environment is kept");
   }
-  assert.equal(h.shots.length, 1);
-  const [shot] = h.shots;
+  assert.equal(rig.shots.length, 1);
+  const [shot] = rig.shots;
   assert.equal(shot.url, `http://127.0.0.1:${shot.origin.split(":")[2]}/settings`);
   assert.deepEqual(shot.size, { width: 1280, height: 800 });
   assert.deepEqual(shot.cookie, { name: "ticket_session", value: "session-1" }, "the browser carries the session the board gave");
@@ -116,47 +116,47 @@ test("a capture starts the throwaway instance and board, pairs, shoots the route
 });
 
 test("the UI is on a port the capture chose, distinct from the instance's, and both children and the directory are gone at the end", async () => {
-  const h = harness();
-  await captureRoute(h.request, h.deps);
-  const uiPort = Number(h.shots[0].origin.split(":")[2]);
-  const instancePort = Number(JSON.parse(h.hosts[0]).tickets.providers.exposure.port);
+  const rig = harness();
+  await captureRoute(rig.request, rig.deps);
+  const uiPort = Number(rig.shots[0].origin.split(":")[2]);
+  const instancePort = Number(JSON.parse(rig.hosts[0]).tickets.providers.exposure.port);
   assert.notEqual(uiPort, instancePort, "the instance and the board never share a port");
-  assert.equal(h.children.every((running) => (running as Child).stopped), true, "both children are stopped");
-  assert.equal(existsSync(h.dir), false, "the throwaway directory is removed");
+  assert.equal(rig.children.every((running) => (running as Child).stopped), true, "both children are stopped");
+  assert.equal(existsSync(rig.dir), false, "the throwaway directory is removed");
 });
 
 test("the throwaway directory and both children are removed when the browser fails", async () => {
-  const h = harness({ shoot: async () => { throw new Error("the browser could not start"); } });
-  await assert.rejects(captureRoute(h.request, h.deps), /the browser could not start/);
-  assert.equal(h.children.every((running) => running.stopped), true);
-  assert.equal(existsSync(h.dir), false);
+  const rig = harness({ shoot: async () => { throw new Error("the browser could not start"); } });
+  await assert.rejects(captureRoute(rig.request, rig.deps), /the browser could not start/);
+  assert.equal(rig.children.every((running) => running.stopped), true);
+  assert.equal(existsSync(rig.dir), false);
 });
 
 test("a server that stops before it answers is refused with what it printed, and the rest is removed", async () => {
-  const h = harness({ listening: async () => false }, () => childThat("ERROR: the state folder is locked", true));
-  await assert.rejects(captureRoute(h.request, h.deps), (err: Error) => err instanceof CaptureRefusal && /ticket:serve stopped before it answered .*the state folder is locked/.test(err.message));
-  assert.equal(existsSync(h.dir), false);
-  assert.equal(h.children.every((running) => running.stopped), true);
+  const rig = harness({ listening: async () => false }, () => childThat("ERROR: the state folder is locked", { exited: true }));
+  await assert.rejects(captureRoute(rig.request, rig.deps), (err: Error) => err instanceof CaptureRefusal && /ticket:serve stopped before it answered .*the state folder is locked/.test(err.message));
+  assert.equal(existsSync(rig.dir), false);
+  assert.equal(rig.children.every((running) => running.stopped), true);
 });
 
 test("a server that never answers is refused once its start time has passed, and the rest is removed", async () => {
   let tick = 0;
-  const h = harness({ listening: async () => false, now: () => { tick += 20_000; return tick; } });
-  await assert.rejects(captureRoute(h.request, h.deps), (err: Error) => err instanceof CaptureRefusal && /ticket:serve did not answer on 127\.0\.0\.1:\d+ within 30 seconds/.test(err.message));
-  assert.equal(existsSync(h.dir), false);
-  assert.equal(h.children.every((running) => running.stopped), true);
+  const rig = harness({ listening: async () => false, now: () => { tick += 20_000; return tick; } });
+  await assert.rejects(captureRoute(rig.request, rig.deps), (err: Error) => err instanceof CaptureRefusal && /ticket:serve did not answer on 127\.0\.0\.1:\d+ within 30 seconds/.test(err.message));
+  assert.equal(existsSync(rig.dir), false);
+  assert.equal(rig.children.every((running) => running.stopped), true);
 });
 
 test("a --queue file is copied into the throwaway state folder, where the board reads it", async () => {
-  const h = harness();
-  await captureRoute({ ...h.request, queue: "/tmp/queue.json" }, h.deps);
-  assert.deepEqual(h.copies, [["/tmp/queue.json", join(h.dir, "state", "tickets", "queue.json")]]);
+  const rig = harness();
+  await captureRoute({ ...rig.request, queue: "/tmp/queue.json" }, rig.deps);
+  assert.deepEqual(rig.copies, [["/tmp/queue.json", join(rig.dir, "state", "tickets", "queue.json")]]);
 });
 
 test("a capture writes to the file it is given, making the folders it needs", async () => {
-  const h = harness();
-  const target = join(h.outDir, "deep", "settings.png");
-  const written = await captureRoute({ ...h.request, out: target }, h.deps);
+  const rig = harness();
+  const target = join(rig.outDir, "deep", "settings.png");
+  const written = await captureRoute({ ...rig.request, out: target }, rig.deps);
   assert.equal(written, target);
   assert.equal(existsSync(target), true);
 });

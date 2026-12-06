@@ -300,8 +300,8 @@ export const QUEUE_CHILDREN_TITLE = "Queue this ticket's open sub-issues, in the
 
 /** What a parent's row says of its open sub-issues. PURE. */
 export const childrenNote = (ticket: ViewTicket): string => {
-  const n = openChildCount(ticket);
-  return `Parent · ${n} open sub-issue${n === 1 ? "" : "s"}`;
+  const openCount = openChildCount(ticket);
+  return `Parent · ${openCount} open sub-issue${openCount === 1 ? "" : "s"}`;
 };
 
 /** The Pick list's filters. An empty set, an empty search or no plan filter keeps every ticket. */
@@ -396,9 +396,9 @@ export const inProject = <T extends ViewTicket>(tickets: readonly T[], project: 
   tickets.filter((t) => project !== null && projectOf(t) === project);
 
 /** The Pick list's order: the workflow's, then by priority (urgent first, none last). */
-const pickOrder = (a: ViewTicket, b: ViewTicket): number => {
+const pickOrder = (first: ViewTicket, second: ViewTicket): number => {
   const rank = (p: number) => (p === 0 ? 5 : p);
-  return a.statusOrder - b.statusOrder || rank(a.priority) - rank(b.priority);
+  return first.statusOrder - second.statusOrder || rank(first.priority) - rank(second.priority);
 };
 
 /** The tree's heads grouped by their own status, in the Pick list's order. A ticket under a head shows in the head's group, whatever its status. */

@@ -146,28 +146,30 @@ test("A11-302: ci-history, absent: a failed run after the window began fails the
 
 // --- THE DOCTOR ---
 
-const line = (name: string, ok: boolean, detail = ""): DoctorLine => ({ name, ok, detail });
+const passingLine = (name: string, detail = ""): DoctorLine => ({ name, ok: true, detail });
+const failingLine = (name: string, detail = ""): DoctorLine => ({ name, ok: false, detail });
 
 test("A11-302: doctor, present: the named check passing on the named host passes the check; failing, or a doctor that cannot be read, does not", () => {
   const check = watching(spec("doctor agents-host herdr-web-ui", "present", "6h"));
   const doctor = (lines: DoctorLine[] | null) => facts({ doctor: (host) => (host === "agents-host" ? lines : null) });
-  assert.equal(closedBy(watchWindows(fileOf(check), doctor([line("herdr-web-ui", false, "0.4.1, not the newest")]), BEGAN + HOUR)).state, "open", "failing");
-  const passed = closedBy(watchWindows(fileOf(check), doctor([line("node", true), line("herdr-web-ui", true, "0.5.0")]), BEGAN + HOUR));
+  assert.equal(closedBy(watchWindows(fileOf(check), doctor([failingLine("herdr-web-ui", "0.4.1, not the newest")]), BEGAN + HOUR)).state, "open", "failing");
+  const passed = closedBy(watchWindows(fileOf(check), doctor([passingLine("node"), passingLine("herdr-web-ui", "0.5.0")]), BEGAN + HOUR));
   assert.deepEqual([passed.state, passed.result], ["passed", "agents-host doctor: herdr-web-ui ok (0.5.0) at 1970-04-11 01:00"]);
   const unread = closedBy(watchWindows(fileOf(check), doctor(null), BEGAN + 6 * HOUR));
   assert.deepEqual([unread.state, unread.runner], ["open", "agent"], "a doctor the board cannot read hands the check on when the window closes");
   assert.match(unread.handedOff ?? "", /^the window of 6 h closed and the board could not read /);
-  assert.equal(closedBy(watchWindows(fileOf(check), doctor([line("node", true)]), BEGAN + 6 * HOUR)).runner, "agent", "a doctor that shows no such check says nothing either");
+  assert.equal(closedBy(watchWindows(fileOf(check), doctor([passingLine("node")]), BEGAN + 6 * HOUR)).runner, "agent", "a doctor that shows no such check says nothing either");
 });
 
 test("A11-302: doctor, absent: the named check failing fails the check, citing the line; ok for the whole window passes it", () => {
   const check = watching(spec("doctor agents-host herdr-web-ui", "absent", "1h"));
-  const doctor = (ok: boolean) => facts({ doctor: () => [line("herdr-web-ui", ok, ok ? "" : "stale")] });
-  const failed = closedBy(watchWindows(fileOf(check), doctor(false), BEGAN + 10 * MINUTE));
+  const staleDoctor = () => facts({ doctor: () => [failingLine("herdr-web-ui", "stale")] });
+  const healthyDoctor = () => facts({ doctor: () => [passingLine("herdr-web-ui")] });
+  const failed = closedBy(watchWindows(fileOf(check), staleDoctor(), BEGAN + 10 * MINUTE));
   assert.deepEqual([failed.state, failed.result?.startsWith("agents-host doctor: herdr-web-ui not ok (stale)")], ["failed", true]);
-  const begun = watchWindows(fileOf(check), doctor(true), BEGAN + 10 * MINUTE);
+  const begun = watchWindows(fileOf(check), healthyDoctor(), BEGAN + 10 * MINUTE);
   assert.equal(closedBy(begun).state, "open");
-  assert.equal(closedBy(watchWindows(begun, doctor(true), BEGAN + HOUR)).state, "passed");
+  assert.equal(closedBy(watchWindows(begun, healthyDoctor(), BEGAN + HOUR)).state, "passed");
 });
 
 // --- A RELEASE'S ASSETS ---

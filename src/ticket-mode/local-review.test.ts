@@ -94,16 +94,16 @@ function fakeGit({ head = HEAD, status = "", diff = DIFF, fetch = null }: { head
 }
 
 test("A11-440: the review of a blocking finding exits 1, records not convinced at this commit for this tree, and the reviewer read the diff against the base in the worktree", async () => {
-  const r = await reviewWith("1. Blocking: the new branch has no test.\n\nVERDICT: not convinced\n");
-  assert.equal(r.result.code, 1);
-  assert.match(r.result.out, /1\. Blocking: the new branch has no test\.[\s\S]*ticket:review-local: not convinced at c0ffee12 \(origin\/main\.\.\.HEAD\)/);
-  assert.equal(r.records[TREE]?.head, HEAD);
-  assert.equal(r.records[TREE]?.verdict, "not convinced");
-  assert.equal(r.reviews.length, 1);
-  assert.equal(r.reviews[0].cwd, TREE, "the reviewer works in the worker's tree");
-  assert.ok(r.asked.some((args) => args.join(" ") === `diff ${BASE}...HEAD`), "the diff is three-dot against the base");
-  assert.equal(r.diff, DIFF, "the diff the reviewer read is kept beside the outcome file");
-  assert.match(r.reply ?? "", /VERDICT: not convinced/, "and so is its reply");
+  const reviewed = await reviewWith("1. Blocking: the new branch has no test.\n\nVERDICT: not convinced\n");
+  assert.equal(reviewed.result.code, 1);
+  assert.match(reviewed.result.out, /1\. Blocking: the new branch has no test\.[\s\S]*ticket:review-local: not convinced at c0ffee12 \(origin\/main\.\.\.HEAD\)/);
+  assert.equal(reviewed.records[TREE]?.head, HEAD);
+  assert.equal(reviewed.records[TREE]?.verdict, "not convinced");
+  assert.equal(reviewed.reviews.length, 1);
+  assert.equal(reviewed.reviews[0].cwd, TREE, "the reviewer works in the worker's tree");
+  assert.ok(reviewed.asked.some((args) => args.join(" ") === `diff ${BASE}...HEAD`), "the diff is three-dot against the base");
+  assert.equal(reviewed.diff, DIFF, "the diff the reviewer read is kept beside the outcome file");
+  assert.match(reviewed.reply ?? "", /VERDICT: not convinced/, "and so is its reply");
 });
 
 test("A11-440: a convinced review exits 0; a reviewer that cannot run, or gives no verdict line, exits 2 and is recorded with the reason", async () => {

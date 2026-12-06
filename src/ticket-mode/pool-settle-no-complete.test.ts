@@ -52,7 +52,7 @@ async function logged(act: () => Promise<void>): Promise<string> {
 }
 
 /** The fake tracker without its `complete` call, and, with `withComment` false, without `comment` either. */
-function noCompleteTracker(withComment = true) {
+function noCompleteTracker({ withComment = true }: { withComment?: boolean } = {}) {
   const tracker = createFakeTracker([fakeTicket(KEY)]);
   const rest = withoutKeys(tracker, "complete", "comment");
   return { tracker, source: (withComment ? { ...rest, comment: tracker.comment } : rest) as TicketSource };
@@ -70,7 +70,7 @@ test("A11-491: a done on a tracker that cannot complete a ticket posts the worke
 });
 
 test("A11-491: a tracker with neither complete nor comment still ends the run done, and the board's log names the ticket", async () => {
-  const { tracker, source } = noCompleteTracker(false);
+  const { tracker, source } = noCompleteTracker({ withComment: false });
   const run = await doneRun(source);
   assert.deepEqual(tracker.comments, []);
   assert.deepEqual(run.entry(KEY).outcome, DONE);

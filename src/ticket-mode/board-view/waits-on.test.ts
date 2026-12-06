@@ -29,9 +29,9 @@ test("A11-272: a worker woken from its wait, or at work again, waits on nothing 
 
 test("A11-272: a blocker the tracker settled, or whose pull requests all merged, is not followed", () => {
   const merged = { ...blocker("B-1"), pulls: { "https://github.com/a11ign/lab/pull/1": "merged" } };
-  const a = entry("A-1", { phase: "running", blockers: [blocker("C-1", "completed"), merged, blocker("D-1", "canceled")] });
-  const c = entry("C-1", { phase: "finished", blockers: [blocker("E-1")] });
-  assert.deepEqual(["B-1", "C-1", "D-1", "E-1"].map((key) => waitersOn(key, [a, c]).size), [0, 0, 0, 1], "only C-1 itself waits on E-1");
+  const waiter = entry("A-1", { phase: "running", blockers: [blocker("C-1", "completed"), merged, blocker("D-1", "canceled")] });
+  const finishedBlocker = entry("C-1", { phase: "finished", blockers: [blocker("E-1")] });
+  assert.deepEqual(["B-1", "C-1", "D-1", "E-1"].map((key) => waitersOn(key, [waiter, finishedBlocker]).size), [0, 0, 0, 1], "only C-1 itself waits on E-1");
 });
 
 test("A11-497: completed, canceled and a duplicate end every wait on a ticket, the stopped run's ticket wait among them; only canceled and a duplicate never finish", () => {
@@ -47,10 +47,10 @@ test("A11-272: a queued run's declared waits are not its wait: only a live run's
 });
 
 test("A11-272: waits are followed back through blockers, each ticket once, through a cycle, and never to the ticket asked about", () => {
-  const a = entry("A-1", { phase: "running", working: { reason: "w", waiting: true, waits: [{ kind: "ticket", key: "B-1" }] } });
-  const b = entry("B-1", { blockers: [blocker("C-1")] });
-  const c = entry("C-1", { blockers: [blocker("A-1"), blocker("B-1")] });
-  assert.deepEqual([...waitersOn("C-1", [a, b, c])].sort(), ["A-1", "B-1"], "B-1 is blocked by C-1, and A-1 waits on B-1; C-1 itself is left out though it waits on B-1");
+  const waitsOnB = entry("A-1", { phase: "running", working: { reason: "w", waiting: true, waits: [{ kind: "ticket", key: "B-1" }] } });
+  const blockedByC = entry("B-1", { blockers: [blocker("C-1")] });
+  const blockedByBoth = entry("C-1", { blockers: [blocker("A-1"), blocker("B-1")] });
+  assert.deepEqual([...waitersOn("C-1", [waitsOnB, blockedByC, blockedByBoth])].sort(), ["A-1", "B-1"], "B-1 is blocked by C-1, and A-1 waits on B-1; C-1 itself is left out though it waits on B-1");
 });
 
 test("A11-272: the tickets a run's idle worker declared a wait on are the tickets it names and the owners of the pull requests it names, and only while it is live and idle in the wait", () => {

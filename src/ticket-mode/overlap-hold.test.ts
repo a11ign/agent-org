@@ -76,10 +76,10 @@ test("A11-212: the file the card names for that hold is the narrower claim, and 
   assert.deepEqual(overlapWait(entries[1], entries)?.overlaps, [{ path: "ui/src/shell/App.tsx", folderOf: "A11-200", folder: "ui/src/shell/" }]);
 });
 
-const URL_12 = "https://github.com/a11ign/agent-org/pull/12";
+const AGENT_ORG_PULL = "https://github.com/a11ign/agent-org/pull/12";
 /** A finished run with a pull request open whose files are not read yet, and a queued run in its repository. */
 function unreadHold() {
-  const holder = { ticket: { key: "A11-196" }, phase: "finished", paths: [], outcome: { kind: "draft-pr", prs: [{ url: URL_12, repo: "agent-org" }] } } as unknown as ViewEntry;
+  const holder = { ticket: { key: "A11-196" }, phase: "finished", paths: [], outcome: { kind: "draft-pr", prs: [{ url: AGENT_ORG_PULL, repo: "agent-org" }] } } as unknown as ViewEntry;
   const waiting = { ticket: { key: "A11-200" }, phase: "queued", paths: ["agent-org:ui/src/a.ts"] } as unknown as ViewEntry;
   return { holder, waiting, entries: [holder, waiting] };
 }
@@ -106,7 +106,7 @@ test("A11-212: a hold over many files names the first five and how many more, an
 });
 
 const MIDDLEWARE = ["lab:middleware/runtime/main.py", "lab:middleware/README.md", "lab:middleware/src/", "lab:middleware-spike.yml"];
-const URL_7 = "https://github.com/a11ign/lab/pull/7";
+const LAB_PULL = "https://github.com/a11ign/lab/pull/7";
 
 /** A run parked on its worker's declared wait (A11-245), holding the middleware files: `waits` is what its note declares. */
 const parked = (key: string, waits: readonly unknown[], over: Record<string, unknown> = {}) =>
@@ -123,11 +123,11 @@ test("A11-272: a run parked on a ticket wait does not hold that ticket behind it
 });
 
 test("A11-272: a run parked on a pull request does not hold a ticket that pull request's ticket is blocked by, directly or two tickets down", () => {
-  const owner = { ticket: { key: "B-1" }, phase: "finished", paths: [], outcome: { kind: "ready-pr", prs: [{ url: URL_7, repo: "lab" }] }, pullFiles: { [URL_7]: ["docs/x.md"] },
+  const owner = { ticket: { key: "B-1" }, phase: "finished", paths: [], outcome: { kind: "ready-pr", prs: [{ url: LAB_PULL, repo: "lab" }] }, pullFiles: { [LAB_PULL]: ["docs/x.md"] },
     blockers: [{ key: "C-1", state: "started", status: "In Progress" }] } as unknown as ViewEntry;
   const middle = needsMiddleware("C-1", { blockers: [{ key: "D-1", state: "started", status: "In Progress" }] });
   const deepest = needsMiddleware("D-1");
-  const holder = parked("A-1", [{ kind: "pullRequest", url: URL_7, until: "merged" }]);
+  const holder = parked("A-1", [{ kind: "pullRequest", url: LAB_PULL, until: "merged" }]);
   const entries = [holder, owner, middle, deepest];
   assert.equal(overlapWait(middle, entries), null, "C-1 blocks the ticket whose pull request A-1 waits on");
   assert.equal(overlapWait(deepest, entries), null, "D-1 blocks C-1");

@@ -122,8 +122,8 @@ export function siblingClaims(key: string, plans: readonly Readonly<{ key: strin
     .map((plan) => ({ key: plan.key, state: "planned in this batch", paths: plan.paths }));
 }
 
-/** Whether the batch's order sequences `a` and `b` on purpose: one is `after` the other, directly or through the tickets between them. */
-function sequenced(order: Order, a: string, b: string): boolean {
+/** Whether the batch's order sequences `first` and `second` on purpose: one is `after` the other, directly or through the tickets between them. */
+function sequenced(order: Order, first: string, second: string): boolean {
   const reaches = (from: string, to: string): boolean => {
     const seen = new Set<string>();
     const queue = [from];
@@ -136,7 +136,7 @@ function sequenced(order: Order, a: string, b: string): boolean {
     }
     return false;
   };
-  return reaches(a, b) || reaches(b, a);
+  return reaches(first, second) || reaches(second, first);
 }
 
 /** The text of `claims-given.json` as a list of held claims, or null when it is not one. PURE. */
