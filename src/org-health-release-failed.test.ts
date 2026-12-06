@@ -18,6 +18,7 @@ import { workGateSource } from "./lib/work-gate-source.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { watchedRows } from "./plugins/fakes/watched-rows.test.support.ts";
+import { changesetNamesOf } from "../plugins/github/rows/health-rows.ts";
 
 afterEach(() => forgetActivation());
 
@@ -235,6 +236,15 @@ test("the reader's refusals are nulls, never an empty answer: the list, the jobs
   changesetsRefused.world.failures.set("changesetNamesOf", new Error("HTTP 404"));
   const half = changesetsRefused.read();
   assert.deepEqual([half?.jobs, half?.pending], [failedJobsOf, null]);
+});
+
+test("A11-540: a `.changeset/` list GitHub says it cut short is a stated unknown (`pending: null`), never a shorter list read as the whole one", () => {
+  let cut: unknown;
+  assert.throws(() => changesetNamesOf({ repo: "a11ign/agent-org", run: () => JSON.stringify({ truncated: true, names: ["a.md"] }) }), (error) => (cut = error) instanceof Error);
+  const truncated = world({ runs: THAT_DAY, jobs: { 37643562214: FAILED_GUARDS } });
+  truncated.world.failures.set("changesetNamesOf", cut as Error);
+  const read = truncated.read();
+  assert.deepEqual([read?.jobs, read?.pending], [failedJobsOf, null]);
 });
 
 // --- the gate: the signal is WIRED, which is what "within one tick" means

@@ -176,7 +176,7 @@ for (const { name, entry, stdout } of UNITS) {
     const host = scratchHost();
     const started = startUnit(renderedToolForm(name, host, TOOL_ROOT), host.home);
     assert.equal(started.workingDirectory, TOOL_ROOT, "the unit starts in the TOOL's checkout");
-    assert.ok(!existsSync(join(started.workingDirectory, ".agent-org")), "and that directory holds no declaration: the property the defect lives in");
+    assert.ok(!existsSync(join(started.workingDirectory, ".agent-org", "project.json")), "and that directory holds no project declaration (it may hold the tool's own `.agent-org/generated.json`, A11-558): the property the defect lives in");
     assert.equal(started.env.AGENT_ORG_HOST, host.hostFile, "the unit tells the tool where the project is");
     assert.equal(started.env.HOME, host.home, "a scratch HOME: the host's real ~/.config/agent-org is never read");
     assert.equal(started.status, 0, `${started.execStart}: ${started.stderr}`);

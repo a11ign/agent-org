@@ -733,8 +733,8 @@ export interface CodeHostRows extends RowsPullwork, RowsAudit, RowsClosing, Rows
   releaseRunsOf(request: { repo: string; window: number; run: RowsRun }): any;
   /** The jobs of a run of the release workflow: `named` is `{ name, conclusion }` of each, `failed` the failed jobs with the names of their failed steps. */
   releaseJobsOf(request: { repo: string; runId: number; window: number; shape: "named" | "failed"; run: RowsRun }): any;
-  /** The names of the files in `.changeset/` on `main`. */
-  changesetNamesOf(request: { repo: string; run: RowsRun }): any;
+  /** The names of the files in `.changeset/` on `main`, read from its git tree. THROWS when the read is refused or the answer says it was cut short (A11-540). */
+  changesetNamesOf(request: { repo: string; run: RowsRun }): string[];
   /** The newest `limit` open rows of `repo` with their number and labels. */
   openRowLabelsOf(request: { repo: string; limit: number; run: RowsRun }): any[];
   /** The newest `limit` open pull requests of `repo` with number, body, branch and labels. */
