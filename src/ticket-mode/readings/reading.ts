@@ -5,7 +5,7 @@
  *
  * ```json
  * { "schema": 1, "name": "ci-health", "title": "CI health", "period": "2026-11-30", "cadenceDays": 7, "text": "<plain text>",
- *   "misses": [ { "id": "a11ign/a11ign firstRunPassRate", "label": "a11ign/a11ign: First-run pass rate", "value": "72%", "target": "at least 80%" } ] }
+ *   "misses": [ { "id": "acme/app firstRunPassRate", "label": "acme/app: First-run pass rate", "value": "72%", "target": "at least 80%" } ] }
  * ```
  *
  * `name` is `[a-z0-9-]+` of at most {@link MAX_NAME} characters and names the reading for good: the announcement's key and the run of misses are both kept by it. `title` (optional) heads the announcement; without it the name is the title. `period` is the UTC date the period
