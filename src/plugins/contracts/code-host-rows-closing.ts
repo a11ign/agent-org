@@ -71,6 +71,12 @@ export interface RowsClosing {
    * From `close-rows-sweep.ts`'s `Closes: none` lookup.
    */
   declaredBuildRowOf(request: { repo: string; number: number; run?: RowsRun }): { row: DeclaredRow; build: BuildRowRead | null } | null;
+  /**
+   * Whether `number` of `repo` is a pull request, which a `Closes: none` reason can name where it means a row (A11-539: a Dependabot pull request's number, read as a row that "could not be read"). One read of
+   * `issueOrPullRequest`. THROWS when the read is refused, and when the number is neither an issue nor a pull request: a caller reads a throw as "not known to be a pull request", never as "is one".
+   * From `close-rows-sweep.ts`'s and `close-rows-for-merged-pr.ts`'s `Closes: none` lookups. `request` names the repository, the number and the runner.
+   */
+  isPullRequestNumber(request: { repo: string; number: number; run?: RowsRun }): boolean;
   /** A closed row read as a build row (title, body, labels, milestone, parent). `null` when it is no issue there. THROWS when the read is refused. From `close-rows-for-merged-pr.ts`'s `liveReadBuildRow`. */
   buildRowOf(request: { repo: string; number: number; run?: RowsRun }): BuildRowRead | null;
   /** The merge facts of pull request `number` of `repo` and the rows its closing references name. THROWS when the read is refused. From `close-rows-for-merged-pr.ts`'s `readClosingReferences`. */
