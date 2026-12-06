@@ -113,7 +113,7 @@ function sweep(fx: Fixture, openPullRequest = ""): { status: number | null; outp
   chmodSync(join(bin, "gh"), 0o755);
   writeFileSync(join(fx.scratch, "sweep.sh"), SWEEP_STEP);
   const log = join(fx.scratch, "gh.log");
-  const env = { ...sandboxGitEnv(), ...IDENTITY, PATH: `${bin}:${process.env.PATH}`, HOME: fx.scratch, GH_TOKEN: "token", REPO: "o/r", GH_LOG: log, OPEN_PR: openPullRequest,
+  const env = { ...sandboxGitEnv(), ...IDENTITY, PATH: `${bin}:${process.env.PATH}`, HOME: fx.scratch, GH_TOKEN: "token", TMPDIR: fx.scratch, REPO: "o/r", GH_LOG: log, OPEN_PR: openPullRequest,
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(fx.scratch, "host")}/.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/" };
   const ran = spawnSync("bash", [join(fx.scratch, "sweep.sh")], { cwd: fx.checkout, env, encoding: "utf8" });
   return { status: ran.status, output: ran.stdout + ran.stderr, ghCalls: existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [] };
