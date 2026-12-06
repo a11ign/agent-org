@@ -8,7 +8,9 @@ import { readBlockersRecorded } from "./pool-start-reads.ts";
 import { conflictRoundLeft, type ConflictAt, type ConflictOn } from "./queue/queue-conflict-rounds.ts";
 import { completableRuns, MAX_FEEDBACK_ROUNDS, recordPullStates, recordRetargets, recordStackBase, recordTrackerStates, unsettledKeys } from "./queue/queue-transitions.ts";
 import { SETTLED, type Entry } from "./queue/queue-entries-and-outcomes.ts";
-import { earlyCompletions, nextStepRuns, queueNextStep } from "./queue/queue-next-step.ts";
+import { earlyCompletions } from "./queue/queue-next-step.ts";
+import { queueSteps } from "./pool-step-stack.ts";
+import { basePullsOf, stackBaseOf } from "./pool-stack-base.ts";
 import { afterMergeDue, afterMergeUnposted, markAfterMergePosted, markAfterMergeUnposted, recordAfterMerge } from "./queue/queue-after-merge.ts";
 import { moveOutcomeHeads } from "./queue/queue-pull-heads.ts";
 import { log, messageOf, update } from "./pool-state.ts";
@@ -25,7 +27,7 @@ import { settledByPulls } from "./board-view/pull-settled.ts";
 import { recordClosedByBoard } from "./queue.ts";
 import type { StackMergeFacts } from "../plugins/contracts/code-host.ts";
 import { generatedOf } from "./generated-files/read.ts";
-import { afterConflictCleared, afterMerge, conflictFeedback, mergedIn, mergeBaseIn, mergeDue, protectStack, readStackBase, releaseStack, remoteHead, stackBaseFile, stackBaseIn, stackRef, type MergeResult } from "./stack-rebase.ts";
+import { afterConflictCleared, afterMerge, conflictFeedback, mergedIn, mergeBaseIn, mergeDue, protectStack, releaseStack, remoteHead, stackBaseIn, stackRef, type MergeResult } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { followTicketTexts, learnFromBlockers } from "./pool-ticket-text.ts";
 import { readPlanSteps } from "./pool-plan-steps.ts";
@@ -77,7 +79,7 @@ export async function refreshTracker(ctx: PoolContext): Promise<void> {
   // A parked needs-human run whose pull requests merged lets go of its workspace, which the next-step and plan-count sweeps below require (A11-258).
   await releaseMergedBlockers(ctx);
   await readPlanSteps(ctx);
-  queueNextSteps(ctx);
+  await queueSteps(ctx);
   await completeMerged(ctx);
   await noteAfterMerge(ctx);
   // What each queued run's blockers' merged pull requests found reaches its planner, and a change in a ticket's description reaches its stamped plan or its live worker (A11-167).
@@ -98,20 +100,6 @@ export async function refreshTracker(ctx: PoolContext): Promise<void> {
   await syncAfterMergeChecks(ctx);
   // Then the board-reliability tickets, each watched on the figure it names and reopened once when it does not hold (A11-366); last, the board's signals for `needs_attention` (A11-533), and the tickets filed for them (A11-554).
   await syncReliabilityWatches(ctx).then(() => syncBoardSignals(ctx)).then(() => syncBoardFiling(ctx));
-}
-
-/**
- * Queue the next plan step of each run whose partial pull requests merged (A11-168): the finished entry is replaced by a queued one on the same plan, which starts like any
- * queued run, with the slot cap, its blockers and the overlap wait applying. Run on every sweep, ahead of {@link completeMerged}, which leaves a partial run's ticket open
- * and so would have left the run on the board as finished. A run with no next step to queue is left finished, and the board says why on its card.
- */
-function queueNextSteps(ctx: PoolContext): void {
-  const { now, store } = ctx;
-  for (const { entry, step } of nextStepRuns(store.get())) {
-    update(ctx, (queue) => queueNextStep(queue, entry.ticket.key, step, now()));
-    const counted = step.counted ? `the Partial line named no step; counted as step ${step.step} of ${step.of}; ` : `step ${step.step} of ${step.of} merged; `;
-    log(`${entry.ticket.key}: ${counted}step ${step.step + 1} queued`);
-  }
 }
 
 /**
@@ -228,14 +216,6 @@ async function rebaseOneStack(ctx: PoolContext, entry: Entry): Promise<void> {
   }
 }
 
-/** The branch a run was branched from, as the pool keeps it: the one it recorded, or the one `ticket:worktree --from` wrote, matched to its blocker. */
-function stackBaseOf(ctx: PoolContext, entry: Entry): StackBaseRecord | undefined {
-  if (entry.stackBase !== undefined) return entry.stackBase;
-  const file = readStackBase(stackBaseFile(ctx.settings, entry.ticket.key));
-  const blocker = file === null ? undefined : stackBlockersOf(entry).find((b) => b.branch === file.branch);
-  return file === null || blocker === undefined ? undefined : { key: blocker.key, repo: file.repo, branch: file.branch, sha: file.sha };
-}
-
 /** Whether a run's branch may be merged into: the run is finished, and no workspace is open in it. PURE. */
 const mergeable = (entry: Entry): boolean => entry.phase === "finished" && entry.workspace === undefined;
 
@@ -299,7 +279,7 @@ async function retargetEach(ctx: PoolContext): Promise<void> {
     // Only a finished run is asked: the board shows its note on a finished run alone, and a run that is not finished is not written to here. Only a run
     // stacked on a blocker's branch has a base the board moves; any other pull request's base is the worker's own, and is left as it is.
     if (entry.phase !== "finished") continue;
-    const stacked = new Set(stackBlockersOf(entry).flatMap(({ branch }) => (branch ? [branch] : [])));
+    const stacked = new Set([...stackBlockersOf(entry).flatMap(({ branch }) => (branch ? [branch] : [])), ...(entry.stepBase === undefined ? [] : [entry.stepBase.branch])]);
     const urls = openPulls(entry).map(({ url }) => url);
     if (urls.length === 0) continue;
     const previous = entry.retargets ?? {};
@@ -429,7 +409,7 @@ function restackMembers(ctx: PoolContext, entry: Entry, bases: Readonly<Record<s
   const members = openPulls(entry).filter((pr) => pr.repo === stack.repo && bases[pr.url] === undefined);
   if (members.length === 0) return null;
   const blocker = ctx.store.get().entries.find((e) => e.ticket.key === stack.key);
-  const candidates = blocker === undefined ? [] : pullsOf(blocker).filter((pr) => pr.repo === stack.repo).map((pr) => pr.url);
+  const candidates = basePullsOf(entry, stack, blocker);
   if (candidates.length > 0) return { stack, members, candidates };
   const said = `${entry.ticket.key}:${stack.key}`;
   if (!ctx.restackSaid.has(said)) {

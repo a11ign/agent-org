@@ -7,7 +7,7 @@
 // A TICKET THE TRACKER'S OWN INTEGRATION COMPLETED ON THAT MERGE (A11-178) is put back first, so the step is queued: {@link earlyCompletions} are the runs to ask the tracker about, and {@link earlyCompletionComment} is what the board posts when it puts one back.
 import { isParked } from "../board-view/pull-status-and-notes.ts";
 import { completedEarly, settledByPulls } from "../board-view/pull-settled.ts";
-import { afterPartialMerge, stepNamed, type MergedStep, type PlanStep } from "../board-view/plan-steps.ts";
+import { afterPartialMerge, stepBranchOf, stepNamed, type MergedStep, type PlanStep, type StepBase } from "../board-view/plan-steps.ts";
 import { pullLabel } from "../board-view/pull-label.ts";
 import { pullsOf } from "../board-view/view-types-and-filters.ts";
 import { find, replace, SETTLED, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
@@ -41,9 +41,12 @@ export const planStepsUnread = (queue: Queue): Entry[] => queue.entries.filter((
 /** Record how many numbered steps `key`'s plan has, on its finished run; 0 is recorded too, so a plan with none is not read again. */
 export const recordPlanSteps = (queue: Queue, key: string, planSteps: number): Queue => replace(queue, key, (entry) => (entry.phase === "finished" ? { ...entry, planSteps } : entry));
 
-/** Queue the next plan step of `key`'s run at `now`, in place of its finished run (A11-168): see {@link nextStepRun}. A run that is not finished is left as it is. */
-export function queueNextStep(queue: Queue, key: string, step: MergedStep, now: number): Queue {
-  const queued = replace(queue, key, (entry) => (entry.phase === "finished" ? nextStepRun(entry, step, now) : entry));
+/**
+ * Queue the next plan step of `key`'s run at `now`, in place of its finished run (A11-168): see {@link nextStepRun}. A run that is not finished is left as it is. With `base`, the step is stacked on the open pull request of the step before it
+ * (A11-557, `queue-stacked-step.ts`).
+ */
+export function queueNextStep(queue: Queue, key: string, step: MergedStep, now: number, base?: StepBase): Queue {
+  const queued = replace(queue, key, (entry) => (entry.phase === "finished" ? nextStepRun(entry, { step, base }, now) : entry));
   return find(queue, key)?.phase === "finished" ? logEvent(queued, key, now, { kind: "requeued", why: "next-step" }) : queued;
 }
 
@@ -52,10 +55,13 @@ export function queueNextStep(queue: Queue, key: string, step: MergedStep, now: 
  * plan paths (and the paths of each of its steps) and repositories, and `steps` with `step` appended. It is a fresh worker: it has no session, no plan to wait for (the plan is attached), and none of the finished
  * run's outcome, pull requests, declaration or state move. Not `movedFrom`: the first step merged, so the ticket has started, and a later step that ends with no pull
  * request must not put it back in Todo. PURE.
+ * `next` is the step that finished and, for a step stacked on the open pull request of the one before it (`base`, A11-557), that base: the step works on a branch of its own, `<ticket branch>-step-<n>` ({@link stepBranchOf}), made from the lower step's branch, and records the lower pull request as its `stepBase`.
  */
-function nextStepRun(entry: Entry, step: MergedStep, now: number): Entry {
-  const { ticket, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, brokenBlockers, steps = [] } = entry;
-  return { ticket, repos, model, effort, ...(planned ? { planned } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
+function nextStepRun(entry: Entry, next: Readonly<{ step: MergedStep; base: StepBase | undefined }>, now: number): Entry {
+  const { step, base } = next;
+  const { ticket: own, repos, model, effort, planned, paths, stepPaths, plannedRepo, projectRepo, planSteps, brokenBlockers, steps = [] } = entry;
+  const ticket = base === undefined ? own : { ...own, branch: stepBranchOf(base.branch, step.step + 1) };
+  return { ticket, repos, model, effort, ...(base === undefined ? {} : { stepBase: base }), ...(planned ? { planned } : {}), ...(brokenBlockers ? { brokenBlockers } : {}), ...(paths ? { paths } : {}), ...(stepPaths ? { stepPaths } : {}), ...(plannedRepo !== undefined ? { plannedRepo } : {}),
     ...(projectRepo !== undefined ? { projectRepo } : {}), ...(planSteps !== undefined ? { planSteps } : {}), steps: [...steps, step], phase: "queued", queuedAt: now };
 }
 

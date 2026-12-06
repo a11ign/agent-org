@@ -2,6 +2,7 @@
 // module: the reason line a run's card shows, and the question it keeps one click away (PURE)
 import { pullAnswer, type PullAnswer } from "./pull-answer.ts";
 import { afterPartialMerge, stepQueuedLine, stepRunningLine } from "./plan-steps.ts";
+import { stackDepthLine } from "./step-stack.ts";
 import { completedEarly, settledByPulls } from "./pull-settled.ts";
 import { mergeWaitLine } from "./pull-readiness.ts";
 import { notMergingLine } from "./not-merging.ts";
@@ -120,7 +121,7 @@ function stepNote(entry: ViewEntry): string | null {
   if (entry.phase !== "finished") return entry.phase === "queued" ? stepQueuedLine(merged) : stepRunningLine(merged);
   if (completedEarly(entry)) return completedEarlyLine(entry);
   const settled = entry.trackerState === "completed" || entry.trackerState === "canceled" || entry.trackerState === "duplicate";
-  if (entry.partial === undefined || settled || settledByPulls(entry) !== "completed") return null;
+  if (entry.partial === undefined || settled || settledByPulls(entry) !== "completed") return stackDepthLine(entry);
   // Its outcome's words are not acted on until the merged bodies are read against them: said, so a run held on a read that cannot be answered is not a silent Needs you (A11-181).
   if (entry.declared === undefined) return `reading what ${mergedLabels(entry).join(", ")} declared (Closes or Partial:) before acting on its merge`;
   const after = afterPartialMerge(entry.partial, merged, entry.planSteps);

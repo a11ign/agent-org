@@ -8,6 +8,7 @@
 //
 // A BRANCH THAT ALREADY EXISTS IS NOT REUSED. It is somebody's work (an earlier run, or a person's), and a worker started on it would build on
 // commits nobody briefed it about. The caller reports it and starts nothing.
+import { isStepBranch } from "./board-view/plan-steps.ts";
 import { execFile } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -51,12 +52,29 @@ export function parseDefaultBranch(lsRemote: string): string {
 
 /**
  * The worktree an earlier run of the same ticket left, to continue in on a retry: it must be at `path` and on `branch`. Throws when it is not,
- * because then it is not that run's.
+ * because then it is not that run's. A worktree on the branch `from`, which a step stacked on it is made from, is moved to `branch` ({@link advanceWorktree}).
  */
-export async function reuseWorktree({ repo, clone, path, branch }: { repo: string; clone: string; path: string; branch: string }, git: Git = defaultGit): Promise<Prepared> {
+export async function reuseWorktree({ repo, clone, path, branch, from }: { repo: string; clone: string; path: string; branch: string; from?: string }, git: Git = defaultGit): Promise<Prepared> {
   const on = (await git(path, ["rev-parse", "--abbrev-ref", "HEAD"])).trim();
+  if (on !== branch && isStepOn(branch, from, on)) return advanceWorktree({ repo, clone, path, branch, from }, git);
   if (on !== branch) throw new Error(`${repo}: ${path} is on ${on}, not ${branch}, so it is not this ticket's earlier run`);
   return { repo, path, base: parseDefaultBranch(await git(clone, ["ls-remote", "--symref", "origin", "HEAD"])) };
+}
+
+/** Whether `branch` is the branch of a plan step stacked on `from` (A11-557), and the worktree is still on `from`, the branch it is made from: `on`. PURE. */
+const isStepOn = (branch: string, from: string | undefined, on: string): from is string => isStepBranch(branch) && on === from;
+
+/**
+ * The worktree an earlier step of the ticket left, at `path` on the branch `from`, moved to a new branch `branch` made from the remote's `from` in `clone` (A11-557), through `git`. A STEP STACKED ON THE STEP BEFORE IT works in the folder that step used, on a branch of its own.
+ * REFUSES, changing nothing, when the worktree holds uncommitted work, which the earlier step's worker did not finish, or when `branch` exists in the clone already, since it is earlier work that is not reused. `repo` names the repository in the refusal.
+ */
+async function advanceWorktree({ repo, clone, path, branch, from }: { repo: string; clone: string; path: string; branch: string; from: string }, git: Git): Promise<Prepared> {
+  if ((await git(path, ["status", "--porcelain"])).trim() !== "") throw new Error(`${repo}: ${path} holds uncommitted work on ${from}, so ${branch} is not made from it`);
+  await git(clone, ["fetch", "--quiet", "origin", from]);
+  const exists = await git(clone, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]).then(() => true, () => false);
+  if (exists) throw new Error(`${repo}: branch ${branch} already exists in ${clone}; it is earlier work, so it is not reused`);
+  await git(path, ["checkout", "--quiet", "-b", branch, `origin/${from}`]);
+  return { repo, path, base: from, sha: (await git(path, ["rev-parse", `origin/${from}`])).trim() };
 }
 
 /** Where a ticket's worktree for one repository goes: `<root>/<ticket>/<repo>`, so one ticket's repositories sit side by side. */
