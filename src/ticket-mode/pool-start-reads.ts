@@ -55,7 +55,7 @@ export function refreshStartReads(ctx: PoolContext, wake: () => Promise<void>): 
 
 /**
  * Read beside the pass the generated files each repository declares (A11-558), which the overlap hold leaves out of every claim: the repositories of the pool `ctx` whose declaration was never read or was read ten minutes ago, one read at a
- * time. The pass is woken only when the read changed what the pool knows of the declarations, since only then does a start decided on them differ.
+ * time. `wake` runs the pass only when the read changed what the pool `ctx` knows of the declarations, since only then does a start decided on them differ.
  */
 function readGeneratedBeside(ctx: PoolContext, wake: () => Promise<void>): void {
   if (ctx.startReads.reading.has(GENERATED_READING)) return;

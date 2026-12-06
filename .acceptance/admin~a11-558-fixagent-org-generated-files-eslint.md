@@ -2,7 +2,7 @@ A repository declares its generated files in `.agent-org/generated.json` (`{ "ge
 
 Acceptance:
 ```bash
-npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/generated-files/ src/ticket-mode/overlap-hold.test.ts src/ticket-mode/stack-rebase.test.ts src/ticket-mode/pool-merge-queue.test.ts
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/generated-files/ src/ticket-mode/overlap-hold.test.ts src/ticket-mode/stack-rebase.test.ts src/ticket-mode/pool-merge-queue.test.ts src/ticket-mode/queue-view.test.ts src/packaging/messaging-units-start.test.ts src/remedies-say-pnpm.test.ts
 node -e 'const j=JSON.parse(require("fs").readFileSync(".agent-org/generated.json","utf8")); if(j.generated.length!==3) process.exit(1)'
 ```
 
