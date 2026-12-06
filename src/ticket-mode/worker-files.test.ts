@@ -805,8 +805,8 @@ const teamBrief = (team: string | null, pickTeam: string | null) =>
 const teamRuleOf = (brief: string): string => /- \*\*Team:\*\*[^\n]*\n(?: {2}\d\. [^\n]*\n?)+/.exec(brief)![0];
 
 const STEP_1_NONE = /1\. \*\*The request's own team:\*\* the request sets no team of its own, so the team of the parent ticket the form names, if it names one\. A parent you choose yourself under Auto placement takes its team in the same way\./;
-const STEP_3 = /3\. \*\*The workspace's only team:\*\* list the teams with the read-only Fake tools, leave out each team that is retired or archived, and use the one team left when exactly one is\./;
-const STEP_4 = /4\. \*\*Otherwise\*\* end needs-human, since no team is known\. Never choose among several teams\./;
+const ONLY_TEAM_STEP = /3\. \*\*The workspace's only team:\*\* list the teams with the read-only Fake tools, leave out each team that is retired or archived, and use the one team left when exactly one is\./;
+const NO_TEAM_STEP = /4\. \*\*Otherwise\*\* end needs-human, since no team is known\. Never choose among several teams\./;
 
 test("A11-267: the Team rule is one ordered list: the request's own team, the configured tracker team, the workspace's only team, and needs-human when none is left", () => {
   const brief = teamBrief("OPS", "A11");
@@ -815,8 +815,8 @@ test("A11-267: the Team rule is one ordered list: the request's own team, the co
     /the first of these four that gives a team\. The skill's Step 6 takes the team from this brief, and asks nobody\./,
     /1\. \*\*The request's own team:\*\* `OPS`, the team the board set on this request\. File the ticket in it\./,
     /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./,
-    STEP_3,
-    STEP_4,
+    ONLY_TEAM_STEP,
+    NO_TEAM_STEP,
   ]);
   assert.ok(rule.indexOf("1. ") < rule.indexOf("2. ") && rule.indexOf("2. ") < rule.indexOf("3. ") && rule.indexOf("3. ") < rule.indexOf("4. "), "in that order");
 });
@@ -826,9 +826,9 @@ test("A11-267: a request that carries a team names it first, over the Pick team;
   assert.match(requested, /1\. \*\*The request's own team:\*\* `OPS`/);
   assert.match(requested, /2\. \*\*The configured tracker team:\*\* `A11`/, "the Pick team is still the second step, and OPS is not the Pick team");
   const configured = teamRuleOf(teamBrief(null, "A11"));
-  assertSaysEach(configured, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./, STEP_3, STEP_4]);
+  assertSaysEach(configured, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* `A11`, the team the Pick view lists\./, ONLY_TEAM_STEP, NO_TEAM_STEP]);
   const neither = teamRuleOf(teamBrief(null, null));
-  assertSaysEach(neither, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./, STEP_3, STEP_4]);
+  assertSaysEach(neither, [STEP_1_NONE, /2\. \*\*The configured tracker team:\*\* no team is set on this machine\./, ONLY_TEAM_STEP, NO_TEAM_STEP]);
 });
 
 test("A11-267: a board-filed request on a host with no Pick team names the team and does not tell the run to end needs-human for want of one", () => {
@@ -956,21 +956,21 @@ test("A11-134: a Grill run's brief grills one ticket, asks its open line and its
 });
 
 test("step 7 has a worker decline a design check by default, and do it on a machine with design tools", () => {
-  const brief = (designTools?: boolean) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...(designTools === undefined ? {} : { designTools }) });
-  for (const text of [brief(), brief(false)]) {
+  const brief = (options: { designTools?: boolean } = {}) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...options });
+  for (const text of [brief(), brief({ designTools: false })]) {
     assert.match(text, /7\. If a design gate asks for a design check, decline it with "unattended worker, no design tool access"/);
     assert.doesNotMatch(text, /do it: read the design's values/);
   }
-  const done = brief(true);
+  const done = brief({ designTools: true });
   assert.match(done, /7\. If a design gate asks for a design check, do it: read the design's values with the design tool, measure your result in the running app, look at the design node/);
   assert.match(done, /Decline it only when a design tool call is refused, quoting the refusal in the pull request body\./);
   assert.doesNotMatch(done, /no design tool access/);
 });
 
 test("step 5a has a worker capture a changed page before step 6 opens the pull request, only on a machine that can capture", () => {
-  const brief = (capture?: boolean) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...(capture === undefined ? {} : { capture }) });
-  for (const text of [brief(), brief(false)]) assert.doesNotMatch(text, /ticket:capture/, "a machine that cannot capture is not told to");
-  const capturing = brief(true);
+  const brief = (options: { capture?: boolean } = {}) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...options });
+  for (const text of [brief(), brief({ capture: false })]) assert.doesNotMatch(text, /ticket:capture/, "a machine that cannot capture is not told to");
+  const capturing = brief({ capture: true });
   assert.ok(capturing.indexOf("\n5a. ") > capturing.indexOf("\n5. "), "5a follows the commit step");
   assert.ok(capturing.indexOf("\n5a. ") < capturing.indexOf("\n6. Push the branch"), "5a comes before the step that opens the pull request");
   assert.match(capturing, /^5a\. If your change alters what a page of the board looks like, capture each such page before you open the pull request in step 6: run `agent-org ticket:capture <route> --size 1280x800 --out \/d\/captures\/`/m);
@@ -1152,14 +1152,14 @@ test("A11-175: both planner briefs tell the planner to give each step of a numbe
 });
 
 test("A11-219: a plan with numbered steps has its worker write the step it is on in its outcome file, and a run without steps is not told to", () => {
-  const brief = (numberedSteps?: boolean) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...(numberedSteps === undefined ? {} : { numberedSteps }) });
+  const brief = (options: { numberedSteps?: boolean } = {}) => briefText({ ticket, folder: "/f", ticketDir: "/d", attachments: [], clones, worktreeCommand: "w", prOpenCommand: "/node /tool/src/bin.ts pr:open", ...options });
   const line = '{ "kind": "working", "reason": "<the step you are on>", "currentStep": <N> }';
-  assert.ok(brief(true).includes(line), "the brief shows the progress note");
-  assert.match(brief(true), /That is the one `working` that is not about background work: it is only a progress note, and your turn still ends on a real outcome/, "and says it is not the background-work `working`");
-  assert.equal(brief(false).includes("currentStep"), false);
+  assert.ok(brief({ numberedSteps: true }).includes(line), "the brief shows the progress note");
+  assert.match(brief({ numberedSteps: true }), /That is the one `working` that is not about background work: it is only a progress note, and your turn still ends on a real outcome/, "and says it is not the background-work `working`");
+  assert.equal(brief({ numberedSteps: false }).includes("currentStep"), false);
   assert.equal(brief().includes("currentStep"), false);
   assert.match(brief(), /nothing will wake you\.\n\nA person may answer you here/, "the paragraphs around the working rule are as they were without steps");
-  assert.match(brief(true), /nothing will wake you\.\n\nThe plan has numbered steps[^\n]*\n\nA person may answer you here/, "and with steps the new paragraph stands alone between them");
+  assert.match(brief({ numberedSteps: true }), /nothing will wake you\.\n\nThe plan has numbered steps[^\n]*\n\nA person may answer you here/, "and with steps the new paragraph stands alone between them");
 });
 
 test("A11-355: a worker is told to name a repository of the organisation as owner/repo in a wrong-repo outcome, and that the board clones it and starts it again", () => {

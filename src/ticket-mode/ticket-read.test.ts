@@ -18,8 +18,8 @@ test("a ticket read records the description, its hash, when the tracker last cha
 });
 
 test("two reads hold the same description when their hashes agree, whatever time the tracker gives the ticket", () => {
-  const a = ticketReadOf({ description: "Same.", updatedAt: "2026-10-21T09:00:00.000Z" }, 1);
-  const b = ticketReadOf({ description: "Same.", updatedAt: "2026-10-21T10:00:00.000Z" }, 2);
-  assert.equal(sameDescription(a, b), true, "a state move that moved updatedAt is not a change");
-  assert.equal(sameDescription(a, ticketReadOf({ description: "Other." }, 3)), false);
+  const earlier = ticketReadOf({ description: "Same.", updatedAt: "2026-10-21T09:00:00.000Z" }, 1);
+  const later = ticketReadOf({ description: "Same.", updatedAt: "2026-10-21T10:00:00.000Z" }, 2);
+  assert.equal(sameDescription(earlier, later), true, "a state move that moved updatedAt is not a change");
+  assert.equal(sameDescription(earlier, ticketReadOf({ description: "Other." }, 3)), false);
 });

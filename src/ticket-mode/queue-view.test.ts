@@ -16,7 +16,7 @@ import { hostShapedQueue, serveBoard, type Served } from "./queue-view-fixture.t
 import { listEntry, LIST_FIELDS, queueView, shownEntry, type QueueEntryView, type QueueView } from "./queue-view.ts";
 
 /** What a client sends the instance: the key and the host the instance answers to, as the page's service does, and `Accept-Encoding: gzip` unless `packed` is false. */
-function read(served: Served, path: string, packed = true) {
+function read(served: Served, path: string, { packed = true }: { packed?: boolean } = {}) {
   return new Promise<{ status: number; encoding: string | undefined; wireBytes: number; body: string }>((done, fail) => {
     const headers = { host: served.host, "x-ticket-token": served.key, ...(packed ? { "accept-encoding": "gzip" } : {}) };
     request({ socketPath: served.socket, path, headers }, (response) => {
@@ -40,7 +40,7 @@ test("A11-270: the queue read is the runs' list fields, a third of the full queu
   assert.equal(answer.encoding, "gzip", "the instance packs an answer this size for a client that takes gzip");
   assert.ok(answer.wireBytes < 200 * 1024, `the read is ${answer.wireBytes} bytes on the wire`);
   assert.ok(answer.body.length < fullView.length / 3, `the list is ${answer.body.length} bytes of JSON, the full queue ${fullView.length}`);
-  const plain = await read(served, "/api/queue", false);
+  const plain = await read(served, "/api/queue", { packed: false });
   assert.equal(plain.encoding, undefined, "a client that does not take gzip is sent the text as it was");
   assert.equal(plain.body, answer.body, "and the same text");
 });

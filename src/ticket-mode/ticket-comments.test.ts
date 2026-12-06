@@ -16,7 +16,7 @@ import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 
 const URL = "https://tracker.example.invalid/ABC-7";
 const said = (author: string, createdAt: string, body: string): TicketComment => ({ author, createdAt, body });
-const read = (comments: readonly TicketComment[], complete = true): CommentsRead => ({ kind: "read", comments, complete });
+const read = (comments: readonly TicketComment[], { complete = true }: { complete?: boolean } = {}): CommentsRead => ({ kind: "read", comments, complete });
 
 test("every comment is given oldest first with its author and date, quoted, and the reader is told a later comment can supersede the description", () => {
   const text = commentsText(read([
@@ -103,7 +103,7 @@ test("a comment longer than the cap is cut, and the cut says how much is left an
 });
 
 test("a tracker that read only part of the thread, or none of it, is said, never passed over", () => {
-  assert.match(commentsText(read([said("Pat", "2026-10-20T10:00:00.000Z", "Hi")], false), { url: URL, audience: "plan" }),
+  assert.match(commentsText(read([said("Pat", "2026-10-20T10:00:00.000Z", "Hi")], { complete: false }), { url: URL, audience: "plan" }),
     new RegExp(`The tracker holds more comments than the board read, and the ones it did not read may be the newest: read the rest at ${URL.replace(/[.]/g, "\\.")} before you plan\\.`));
   const unread = commentsText({ kind: "unread", why: "the tracker answered 503" }, { url: URL, audience: "pull request" });
   assert.match(unread, /^\n## The ticket's comments\n\nThe board could not read this ticket's comments \(the tracker answered 503\)\./);

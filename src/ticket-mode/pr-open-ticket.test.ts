@@ -71,14 +71,14 @@ function open(args: string[], over: Partial<Parameters<typeof main>[1]> = {}) {
 }
 
 test("A11-74: a ticket run's pull request is checked and sent once, its checks printed, and nothing is armed or labelled", () => {
-  const r = open(["--body", BODY, "--title", "fix: the thing"]);
-  assert.equal(r.code, 0, r.refused);
-  assert.equal(r.sent.length, 1, "one create, and nothing after it");
-  assert.deepEqual(r.sent[0], ["fake-pull-write", "create", "--body", BODY, "--title", "fix: the thing"], "the create is sent as given: pr:open adds no flag");
-  assert.ok(r.sent.every((argv) => argv[0] === "fake-pull-write"), "no arm and no session label step follows the create");
-  assert.match(r.said, /CLOSES: A11-74 -- `Closes` completes it when the pull request merges/);
-  assert.match(r.said, /REGION: 1 changed path\(s\) against A11-74's Region .* 1 inside/);
-  assert.match(r.said, /CHANGESET: not checked -- this repository has no \.changeset\/config\.json/);
+  const result = open(["--body", BODY, "--title", "fix: the thing"]);
+  assert.equal(result.code, 0, result.refused);
+  assert.equal(result.sent.length, 1, "one create, and nothing after it");
+  assert.deepEqual(result.sent[0], ["fake-pull-write", "create", "--body", BODY, "--title", "fix: the thing"], "the create is sent as given: pr:open adds no flag");
+  assert.ok(result.sent.every((argv) => argv[0] === "fake-pull-write"), "no arm and no session label step follows the create");
+  assert.match(result.said, /CLOSES: A11-74 -- `Closes` completes it when the pull request merges/);
+  assert.match(result.said, /REGION: 1 changed path\(s\) against A11-74's Region .* 1 inside/);
+  assert.match(result.said, /CHANGESET: not checked -- this repository has no \.changeset\/config\.json/);
 });
 
 test("A11-74: a changed path outside the ticket's Region is refused with the path named, and nothing is sent", () => {
@@ -111,9 +111,9 @@ test("A11-74: a Region entry keyed to another repository covers nothing in this 
 });
 
 test("A11-74: a ticket with no Region section is not checked, and says so", () => {
-  const r = open(["--body", BODY, "--title", "t"], { ticket: ticket({ regionText: "Fix the thing." }) });
-  assert.equal(r.code, 0);
-  assert.match(r.said, /REGION: not checked -- the ticket has no Region section/);
+  const result = open(["--body", BODY, "--title", "t"], { ticket: ticket({ regionText: "Fix the thing." }) });
+  assert.equal(result.code, 0);
+  assert.match(result.said, /REGION: not checked -- the ticket has no Region section/);
 });
 
 test("A11-74: a body that declares no ticket, closes another, or closes none is refused, and so is a branch that is not the run's", () => {
@@ -124,11 +124,11 @@ test("A11-74: a body that declares no ticket, closes another, or closes none is 
     ["Fixes the thing", "names no ticket"],
   ];
   for (const [line, why] of cases) {
-    const r = open(["--body", `${line}\n\nMutation: none -- x\n`, "--title", "t"]);
-    assert.equal(r.code, EXIT_NOTHING_SENT, line);
+    const result = open(["--body", `${line}\n\nMutation: none -- x\n`, "--title", "t"]);
+    assert.equal(result.code, EXIT_NOTHING_SENT, line);
     // the body's own reports print on `out` and the refusal on `err`; the reason is in either
-    assert.match(r.said + r.refused, new RegExp(why.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), line);
-    assert.equal(r.sent.length, 0, `${line}: nothing sent`);
+    assert.match(result.said + result.refused, new RegExp(why.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), line);
+    assert.equal(result.sent.length, 0, `${line}: nothing sent`);
   }
 
   const elsewhere = open(["--body", BODY, "--title", "t"], { git: gitFor({ branch: "main" }) });
@@ -255,8 +255,8 @@ test("A11-92: a create that links its ticket with Refs alone is refused and noth
 
 test("A11-92: a create names its ticket with the keywords its tracker reads, not Closes and Refs", () => {
   const custom = { closing: "Resolves", nonClosing: "Relates" };
-  const r = open(["--body", `Resolves ${KEY}\n\nMutation: none -- x\n`, "--title", "t"], { ticket: ticket({ keywords: custom }) });
-  assert.equal(r.code, 0, r.refused);
+  const result = open(["--body", `Resolves ${KEY}\n\nMutation: none -- x\n`, "--title", "t"], { ticket: ticket({ keywords: custom }) });
+  assert.equal(result.code, 0, result.refused);
   const other = open(["--body", `Closes ${KEY}\n\nMutation: none -- x\n`, "--title", "t"], { ticket: ticket({ keywords: custom }) });
   assert.equal(other.code, EXIT_NOTHING_SENT, "Closes is not this tracker's word, so the body names no ticket");
 });
@@ -385,9 +385,9 @@ test("A11-125: a plan with only a Paths section is the Region pr:open checks, re
 });
 
 test("A11-125: pr:open's pass line says which section the Region came from", () => {
-  const r = open(["--body", BODY, "--title", "fix: the thing"], { ticket: ticket({ regionText: "## Region\n\n```\nagent-org:src/x.ts\n```\n", regionFrom: "the plan's `## Paths`" }) });
-  assert.equal(r.code, 0, r.refused);
-  assert.match(r.said, /REGION: 1 changed path\(s\) against A11-74's Region .* 1 inside.* The Region is read from the plan's `## Paths`\./);
+  const result = open(["--body", BODY, "--title", "fix: the thing"], { ticket: ticket({ regionText: "## Region\n\n```\nagent-org:src/x.ts\n```\n", regionFrom: "the plan's `## Paths`" }) });
+  assert.equal(result.code, 0, result.refused);
+  assert.match(result.said, /REGION: 1 changed path\(s\) against A11-74's Region .* 1 inside.* The Region is read from the plan's `## Paths`\./);
 });
 
 test("A11-74: the run's folder and drafts setting come from the host file named by AGENT_ORG_TICKET_HOST, and the ready mark beside its outcome", async () => {
@@ -527,9 +527,9 @@ test("A11-440: the run's context carries the local review only when the pool mar
   const settings = () => parseTicketSettings({ clones: { "agent-org": TREE }, stateDir: "/state" });
   const runDir = join("/state", "tickets", KEY);
   const records = JSON.stringify({ [TREE]: localReviewAt("abc1234").record, "/elsewhere": localReviewAt("ffff").record });
-  const context = (marked: boolean, read: (path: string) => string) => readTicketContext(env, { settings, source: () => tracker, git: gitFor(),
+  const context = ({ marked }: { marked: boolean }, read: (path: string) => string) => readTicketContext(env, { settings, source: () => tracker, git: gitFor(),
     exists: (path) => marked && path === join(runDir, LOCAL_REVIEW_FILE), read });
-  assert.equal((await context(false, () => records)).localReview, undefined, "unmarked: off");
-  assert.equal((await context(true, (path) => { assert.equal(path, join(runDir, LOCAL_REVIEW_RECORD_FILE)); return records; })).localReview?.record?.head, "abc1234");
-  assert.deepEqual((await context(true, () => { throw new Error("ENOENT"); })).localReview, { record: null }, "marked with no record: a review is owed");
+  assert.equal((await context({ marked: false }, () => records)).localReview, undefined, "unmarked: off");
+  assert.equal((await context({ marked: true }, (path) => { assert.equal(path, join(runDir, LOCAL_REVIEW_RECORD_FILE)); return records; })).localReview?.record?.head, "abc1234");
+  assert.deepEqual((await context({ marked: true }, () => { throw new Error("ENOENT"); })).localReview, { record: null }, "marked with no record: a review is owed");
 });

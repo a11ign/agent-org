@@ -73,11 +73,11 @@ const source: TicketSource = { assigned: fake.assigned, read: fake.read, downloa
 function stopDuringStart(queue: Queue, key: string, deps: Omit<Parameters<typeof createPool>[1], "herdr" | "herdrAsync">) {
   let current = queue;
   const store = { get: () => current, set: (next: Queue) => { current = next; } };
-  const h = herdr(new Map());
+  const fakeHerdr = herdr(new Map());
   let pool: ReturnType<typeof createPool>;
-  const herdrAsync = async (args: string[]) => { if (args[2] === "agent" && args[3] === "start") pool.stop(key); return h.run(args); };
-  pool = createSettledPool(store, { ...deps, herdr: h.run, herdrAsync });
-  return { pool, store, h };
+  const herdrAsync = async (args: string[]) => { if (args[2] === "agent" && args[3] === "start") pool.stop(key); return fakeHerdr.run(args); };
+  pool = createSettledPool(store, { ...deps, herdr: fakeHerdr.run, herdrAsync });
+  return { pool, store, fakeHerdr };
 }
 
 /** A herdr that opens workspaces and starts agents, and reports each label's status from `status`. A verb in `refused` fails as herdr does. */
@@ -118,13 +118,13 @@ function herdr(status: Map<string, string>, screen: { text: string } = { text: "
 }
 
 test("a tick starts as many as `max` allows, each in ticket mode's own herdr session, prompt first and the tool list last", async () => {
-  const { pool, h, entry, settings } = setup(2);
+  const { pool, fakeHerdr, entry, settings } = setup(2);
   await pool.tick();
   assert.deepEqual(["NBF-1", "NBF-2", "NBF-3"].map((k) => entry(k).phase), ["running", "running", "queued"]);
-  assert.ok(h.calls.every((args) => args[0] === "--session" && args[1] === "tickets"), "never the org's session");
-  assert.ok(h.calls.some((args) => args.includes("start") && args.includes("t-nbf-1")), "herdr's agent name is the key in lower case, which herdr requires");
+  assert.ok(fakeHerdr.calls.every((args) => args[0] === "--session" && args[1] === "tickets"), "never the org's session");
+  assert.ok(fakeHerdr.calls.some((args) => args.includes("start") && args.includes("t-nbf-1")), "herdr's agent name is the key in lower case, which herdr requires");
   // The two runs open side by side (A11-442), so NBF-1's calls are found by its name, not by coming first.
-  const start = h.calls.find((args) => args.includes("start") && args.includes("t-nbf-1"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start") && args.includes("t-nbf-1"))!;
   const tail = start.slice(start.indexOf("--") + 1);
   assert.equal(tail[0], `Read ${ticketDir(settings, "NBF-1")}/brief.md and follow it.`);
   assert.deepEqual(tail.slice(-2), ["--disallowedTools", "AskUserQuestion"]);
@@ -134,7 +134,7 @@ test("a tick starts as many as `max` allows, each in ticket mode's own herdr ses
   assert.equal(written.permissions.defaultMode, "bypassPermissions", "the settings sit in the ticket's folder, where the worker starts");
   assert.deepEqual(worktreesIn(folder), [], "no worktree is made for it: the worker chooses the repository");
   assert.ok(existsSync(join(ticketDir(settings, "NBF-1"), "brief.md")));
-  const create = h.calls.find((args) => args.includes("create") && args.includes("t-nbf-1"))!;
+  const create = fakeHerdr.calls.find((args) => args.includes("create") && args.includes("t-nbf-1"))!;
   assert.ok(create.includes("--cwd") && create.includes(folder), "the worker starts in the ticket's folder");
   for (const pair of ["AGENT_ORG_TICKET=NBF-1", "AGENT_ORG_TICKET_BRANCH=nbf-1", "AGENT_ORG_TICKET_HOST=/work/.agent-org/host.json"]) {
     assert.ok(create.includes(pair), `its shell carries ${pair}, which ticket:worktree reads`);
@@ -171,9 +171,9 @@ test("a ticket's parent joins its brief, quoted, with the parent's files in a fo
       reads.push(key);
       return key === "NBF-100" ? { ...ticket(key), description: "Every app moves to error." } : null;
     },
-    download: async (t, dir) => {
-      downloads.push(`${t.key} ${dir}`);
-      return [join(dir, `attachment-1-${t.key}-0001-plan.md`)];
+    download: async (toDownload, dir) => {
+      downloads.push(`${toDownload.key} ${dir}`);
+      return [join(dir, `attachment-1-${toDownload.key}-0001-plan.md`)];
     },
   };
   const { pool, settings } = setup(3, ["NBF-1", "NBF-2", "NBF-3"], {}, { source: tracker, parents: { "NBF-1": "NBF-100", "NBF-2": "NBF-404" } });
@@ -195,13 +195,13 @@ test("a run is briefed from its ticket as the tracker has it now, on the branch 
     ...source,
     read: async (key) => (key === "NBF-1" ? { ...ticket(key), title: "Edited title", description: "Edited after it was queued.", branch: "nbf-1-edited-title" } : null),
   };
-  const { pool, settings, h } = setup(2, ["NBF-1", "NBF-2"], {}, { source: tracker });
+  const { pool, settings, fakeHerdr } = setup(2, ["NBF-1", "NBF-2"], {}, { source: tracker });
   await pool.tick();
   const brief = readFileSync(join(ticketDir(settings, "NBF-1"), "brief.md"), "utf8");
   assert.match(brief, /^# NBF-1: Edited title\n/);
   assert.ok(brief.includes("Edited after it was queued."));
   assert.ok(brief.includes("`nbf-1`") && !brief.includes("nbf-1-edited-title"), "Linear renames the branch with the title; a retry's worktree is on the queued one");
-  assert.ok(h.calls.find((args) => args.includes("create") && args.includes("AGENT_ORG_TICKET=NBF-1"))!.includes("AGENT_ORG_TICKET_BRANCH=nbf-1"));
+  assert.ok(fakeHerdr.calls.find((args) => args.includes("create") && args.includes("AGENT_ORG_TICKET=NBF-1"))!.includes("AGENT_ORG_TICKET_BRANCH=nbf-1"));
   assert.match(readFileSync(join(ticketDir(settings, "NBF-2"), "brief.md"), "utf8"), /^# NBF-2: NBF-2\n/, "a ticket the tracker no longer has is briefed as queued");
 });
 
@@ -251,7 +251,7 @@ function writeTranscript(root: string, id: string, lines: readonly string[]): st
 
 test("a run resumed for round 2 in the same session records each round's own tokens, and no turn in both (A11-430)", async () => {
   const clock = { at: 100 };
-  const { pool, status, entry, settings, root, store, h } = setup(1, ["NBF-1"], {}, { now: () => clock.at });
+  const { pool, status, entry, settings, root, store, fakeHerdr } = setup(1, ["NBF-1"], {}, { now: () => clock.at });
   await pool.tick();
   status.set(herdrName("NBF-1"), "idle");
   const dir = ticketDir(settings, "NBF-1");
@@ -266,7 +266,7 @@ test("a run resumed for round 2 in the same session records each round's own tok
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "running", "round 2 resumed the same session");
   // herdr lists the resumed agent in the round's own workspace, with the session it resumed.
-  h.extra.push({ workspace_id: entry("NBF-1").workspace ?? "", label: "round-2", name: null, session: "session-t-nbf-1", status: "idle" });
+  fakeHerdr.extra.push({ workspace_id: entry("NBF-1").workspace ?? "", label: "round-2", name: null, session: "session-t-nbf-1", status: "idle" });
   // The resumed session's transcript holds round 1's turn again, and round 2's own.
   writeFileSync(file, `${[turnLine("m1", 160, { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 7 }), turnLine("m2", 1_500, { input_tokens: 2, output_tokens: 3 })].join("\n")}\n`);
   writeFileSync(join(dir, "outcome.json"), JSON.stringify({ kind: "reviewed" }));
@@ -301,8 +301,8 @@ const approvedPr = { repo: "nbl-ui-netbox", url: "https://github.com/x/nbl-ui-ne
 /** The repository the sweep tests open pull requests in: the org's own, a clone of this host (`clones` names it under the primary's owner). */
 const SWEPT_REPO = "a11ign/nbl-ui-netbox";
 const sweptPr = `https://github.com/${SWEPT_REPO}/pull/1`;
-const SWEPT_REPO_PULL_2 = `https://github.com/${SWEPT_REPO}/pull/2`;
-const SWEPT_REPO_PULL_3 = `https://github.com/${SWEPT_REPO}/pull/3`;
+const SWEPT_OTHER_PR = `https://github.com/${SWEPT_REPO}/pull/2`;
+const SWEPT_STARTED_PR = `https://github.com/${SWEPT_REPO}/pull/3`;
 
 test("an approved run starts a review run that resumes the worker's own session, told it was approved, with the machine's review notes", async () => {
   const notes = join(tmpDir("ticket-review-notes-"), "review.md");
@@ -401,7 +401,7 @@ test("a ticket folder's newest session is found in that folder's own project, by
 });
 
 test("A11-490: working then idle with no outcome gets the run one fresh agent on its branch, and the fresh agent that stops the same way is `no-outcome`; a workspace gone from two listings is `crashed`", async () => {
-  const { pool, status, entry, h: herdr, settings, store } = setup(2, ["NBF-1", "NBF-2"]);
+  const { pool, status, entry, fakeHerdr: herdr, settings, store } = setup(2, ["NBF-1", "NBF-2"]);
   await pool.tick();
   status.set(herdrName("NBF-1"), "working");
   status.set(herdrName("NBF-2"), "working");
@@ -448,11 +448,11 @@ test("an agent waiting on a person is shown as waiting and keeps running", async
 });
 
 test("stop closes a live run's workspace and records it", async () => {
-  const { pool, entry, h } = setup(1, ["NBF-1"]);
+  const { pool, entry, fakeHerdr } = setup(1, ["NBF-1"]);
   await pool.tick();
   pool.stop("NBF-1");
   assert.deepEqual(entry("NBF-1").outcome, { kind: "stopped" });
-  assert.ok(h.calls.some((args) => args.includes("close")));
+  assert.ok(fakeHerdr.calls.some((args) => args.includes("close")));
 });
 
 test("after a restart, a run herdr no longer lists is lost and queued again, and one it lists carries on", async () => {
@@ -504,19 +504,19 @@ test("the session's herdr server is spawned directly, with no systemd-run: the u
 });
 
 test("an instance that starts up sends a live worker's pane nothing: no key, no prompt and no second start, whatever its pane shows", async () => {
-  const { pool, status, h, entry, settings, screen, restart } = setup(1, ["NBF-1"]);
+  const { pool, status, fakeHerdr, entry, settings, screen, restart } = setup(1, ["NBF-1"]);
   await pool.tick();
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
   // Mid-turn, the worker waits on a prompt, and its pane quotes the trust dialog for its own folder: the worst a restarted pool could misread.
   status.set(herdrName("NBF-1"), "blocked");
   screen.text = TRUST(ticketFolder(settings, "NBF-1"));
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   const next = restart();
   await next.ensureSession();
   await next.reconcile();
   for (let i = 0; i < 3; i += 1) await next.tick();
-  const touched = h.calls.filter((args) => ["send-keys", "prompt", "start", "create", "close"].some((verb) => args.includes(verb)));
+  const touched = fakeHerdr.calls.filter((args) => ["send-keys", "prompt", "start", "create", "close"].some((verb) => args.includes(verb)));
   assert.deepEqual(touched, [], "only listings and reads reach herdr");
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").workspace, entry("NBF-1").waiting], ["running", "w1", true], "adopted, and shown waiting on the person");
   status.set(herdrName("NBF-1"), "idle");
@@ -547,15 +547,15 @@ test("the two start dialogs are recognised for the pool's own worktree, a wrappe
 });
 
 test("a run showing a start dialog for its worktree is answered with down-enter rather than marked waiting, a bounded number of times", async () => {
-  const { pool, status, entry, settings, h, screen } = setup(1, ["NBF-1"]);
+  const { pool, status, entry, settings, fakeHerdr, screen } = setup(1, ["NBF-1"]);
   await pool.tick();
   status.set(herdrName("NBF-1"), "blocked");
   screen.text = TRUST(ticketFolder(settings, "NBF-1"));
   await pool.tick();
-  const answers = () => h.calls.filter((args) => args.includes("send-keys"));
+  const answers = () => fakeHerdr.calls.filter((args) => args.includes("send-keys"));
   assert.deepEqual(answers()[0], ["--session", "tickets", "agent", "send-keys", "w1:p1", "down", "enter"]);
   assert.notEqual(entry("NBF-1").waiting, true, "an answered dialog is not a person's to clear");
-  assert.deepEqual([promptsSent(h.calls), entry("NBF-1").declined], [[], undefined], "A11-174: a start dialog is answered Yes, and is not read as a safety prompt: no esc, no message");
+  assert.deepEqual([promptsSent(fakeHerdr.calls), entry("NBF-1").declined], [[], undefined], "A11-174: a start dialog is answered Yes, and is not read as a safety prompt: no esc, no message");
   for (let i = 0; i < 6; i += 1) await pool.tick();
   assert.equal(answers().length, 4, "a dialog that keeps coming back is answered four times, then left");
   assert.equal(entry("NBF-1").waiting, true);
@@ -567,8 +567,8 @@ async function declinedButUntold() {
   await agentIs(made, herdrName("NBF-1"), "working");
   made.status.set(herdrName("NBF-1"), "blocked");
   made.screen.text = DANGEROUS_RM;
-  made.h.refused.add("prompt");
-  made.h.reasons.set("prompt", "agent_blocked");
+  made.fakeHerdr.refused.add("prompt");
+  made.fakeHerdr.reasons.set("prompt", "agent_blocked");
   await made.pool.tick();
   return made;
 }
@@ -593,11 +593,11 @@ function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<stri
   const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
   const status = new Map<string, string>();
   const screen = { text: "" };
-  const h = herdr(status, screen);
+  const fakeHerdr = herdr(status, screen);
   /** Each pre-trust of a run's folders (A11-468), with how many herdr calls had been made when it came: the real `~/.claude.json` is never written. */
   const trusted: { dirs: string[]; at: number }[] = [];
-  const recordTrust = (dirs: readonly string[]) => { trusted.push({ dirs: [...dirs], at: h.calls.length }); };
-  const deps = { trustDirs: trustDirs ?? recordTrust, settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
+  const recordTrust = (dirs: readonly string[]) => { trusted.push({ dirs: [...dirs], at: fakeHerdr.calls.length }); };
+  const deps = { trustDirs: trustDirs ?? recordTrust, settings, source: tracker, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: fakeHerdr.run, hostFile: "/work/.agent-org/host.json", now, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
     pluginRecord: pluginRecord ?? join(root, "no-plugin-record.json"), codeHost: gh?.codeHost ?? codeHost ?? createFakeCodeHost(), ...(reviewerPort ? { reviewer: reviewerOver(reviewerPort) } : {}),
     // The publisher plugin, as the fake: what the host file names as its connectors, model and effort (A11-161).
     ...(settings.publish === null ? {} : { publisher: createFakePublisher(settings.publish.connectors, { model: settings.publish.model, effort: settings.publish.effort }) }), ...(preflight ? { preflight } : {}), ...(wait ? { wait } : {}), ...(queueWritten ? { queueWritten } : {}) };
@@ -605,7 +605,7 @@ function setup(max = 2, keys = ["NBF-1", "NBF-2", "NBF-3"], tickets: Record<stri
   const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
   /** A pool started over the same queue and state directory, as the board's pool is after a restart. */
   const restart = () => createSettledPool(store, deps);
-  return { settings, pool, restart, status, h, entry, store, root, screen, trusted };
+  return { settings, pool, restart, status, fakeHerdr, entry, store, root, screen, trusted };
 }
 
 /** `setup` on NBF-1 alone, then one tick: the run is started, and `dir` is its ticket folder. */
@@ -620,10 +620,10 @@ const keysSent = (calls: string[][]) => calls.filter((args) => args.includes("se
 const promptsSent = (calls: string[][]) => calls.filter((args) => args.includes("agent") && args.includes("prompt"));
 
 test("A11-174: a run on the dangerous-rm prompt is answered esc, never enter or a digit, told once which command and to guard it with ${VAR:?}, and recorded as declined, not waiting", async () => {
-  const { pool, status, entry, h, screen } = await blockedOn(DANGEROUS_RM);
+  const { pool, status, entry, fakeHerdr, screen } = await blockedOn(DANGEROUS_RM);
   await pool.tick();
-  assert.deepEqual(keysSent(h.calls), [SEND_KEYS("w1:p1", "esc")], "the one key is esc: never enter, never a digit, so a reordered menu cannot be answered Yes");
-  const told = promptsSent(h.calls);
+  assert.deepEqual(keysSent(fakeHerdr.calls), [SEND_KEYS("w1:p1", "esc")], "the one key is esc: never enter, never a digit, so a reordered menu cannot be answered Yes");
+  const told = promptsSent(fakeHerdr.calls);
   assert.equal(told.length, 1, "one message");
   assert.deepEqual(told[0].slice(0, 5), ["--session", "tickets", "agent", "prompt", "w1:p1"]);
   assert.equal(told[0][5], declineMessage({ command: "rm -f $SC/*.done Remove the done markers", warning: "Dangerous rm operation on possibly-empty variable path" }));
@@ -634,7 +634,7 @@ test("A11-174: a run on the dangerous-rm prompt is answered esc, never enter or 
   status.set(herdrName("NBF-1"), "working");
   screen.text = "";
   await pool.tick();
-  assert.deepEqual([keysSent(h.calls).length, promptsSent(h.calls).length], [1, 1], "a pane that has moved on is sent nothing more");
+  assert.deepEqual([keysSent(fakeHerdr.calls).length, promptsSent(fakeHerdr.calls).length], [1, 1], "a pane that has moved on is sent nothing more");
 });
 
 const RM_COMMAND = 'S=/tmp/scratch/cap; cd "$S/x" && rm -rf *';
@@ -644,9 +644,9 @@ const RM_WARNING = "Dangerous rm operation on statically-unresolvable target: /t
 async function declinedOn(pane: string) {
   const made = await blockedOn(pane);
   await made.pool.tick();
-  assert.deepEqual(keysSent(made.h.calls), [SEND_KEYS("w1:p1", "esc")], "the one key is esc, as for the main agent");
-  assert.equal(promptsSent(made.h.calls).length, 1, "one message");
-  return { entry: made.entry, message: promptsSent(made.h.calls)[0][5] };
+  assert.deepEqual(keysSent(made.fakeHerdr.calls), [SEND_KEYS("w1:p1", "esc")], "the one key is esc, as for the main agent");
+  assert.equal(promptsSent(made.fakeHerdr.calls).length, 1, "one message");
+  return { entry: made.entry, message: promptsSent(made.fakeHerdr.calls)[0][5] };
 }
 
 /** NBF-1 started, with its agent blocked on a screen showing `pane`: the next pass reads it (A11-174). */
@@ -685,7 +685,7 @@ test("A11-509: a run on Claude Code 2.1.337's parse-safety prompt is answered es
 });
 
 test("A11-209: a subagent's prompt counts toward the run's bound together with the main agent's", async () => {
-  const { pool, status, entry, h, screen } = await blockedOn(SUBAGENT_RM);
+  const { pool, status, entry, fakeHerdr, screen } = await blockedOn(SUBAGENT_RM);
   await pool.tick();
   /** The agent works on, then blocks on `pane`; one pass reads it. */
   const blockOn = async (pane: string) => {
@@ -699,14 +699,14 @@ test("A11-209: a subagent's prompt counts toward the run's bound together with t
   await blockOn(SUBAGENT_RM);
   assert.equal(entry("NBF-1").declined?.count, 3);
   await blockOn(SUBAGENT_RM);
-  assert.deepEqual([keysSent(h.calls).length, entry("NBF-1").waiting, entry("NBF-1").declined?.count], [3, true, 3], "the fourth is left for a person");
+  assert.deepEqual([keysSent(fakeHerdr.calls).length, entry("NBF-1").waiting, entry("NBF-1").declined?.count], [3, true, 3], "the fourth is left for a person");
 });
 
 test("A11-174: an unrecognised dialog is not answered: no key and no message are sent, the run is waiting, and its first line is recorded", async () => {
-  const { pool, status, entry, h, screen, store } = await blockedOn(ASK_USER);
+  const { pool, status, entry, fakeHerdr, screen, store } = await blockedOn(ASK_USER);
   store.set({ ...store.get(), entries: store.get().entries.map((each) => ({ ...each, fallbacks: ["unknown-dialog" as const] })) });
   await pool.tick();
-  assert.deepEqual([keysSent(h.calls), promptsSent(h.calls)], [[], []]);
+  assert.deepEqual([keysSent(fakeHerdr.calls), promptsSent(fakeHerdr.calls)], [[], []]);
   assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").prompt, entry("NBF-1").declined], [true, "Which database should the migration use?", undefined]);
   assert.equal(promptNote(entry("NBF-1")), "Waiting on a person: Which database should the migration use?");
   screen.text = "";
@@ -718,63 +718,63 @@ test("A11-174: an unrecognised dialog is not answered: no key and no message are
 });
 
 test("A11-174: a message herdr refuses while the agent is blocked is sent on the next pass that finds it not blocked, and the idle run is not ended as no-outcome meanwhile", async () => {
-  const { pool, status, entry, h, screen, store } = await declinedButUntold();
+  const { pool, status, entry, fakeHerdr, screen, store } = await declinedButUntold();
   spendNoOutcomeFallback(store);
-  assert.deepEqual([keysSent(h.calls).length, entry("NBF-1").declined?.told], [1, false]);
+  assert.deepEqual([keysSent(fakeHerdr.calls).length, entry("NBF-1").declined?.told], [1, false]);
   status.set(herdrName("NBF-1"), "idle");
   screen.text = "";
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "running", "an agent idle with no outcome is not over while its decline is untold");
   assert.equal(entry("NBF-1").declined?.told, false);
-  h.refused.delete("prompt");
+  fakeHerdr.refused.delete("prompt");
   await pool.tick();
   assert.equal(entry("NBF-1").declined?.told, true);
-  assert.equal(promptsSent(h.calls).length, 3, "refused twice, then sent once");
+  assert.equal(promptsSent(fakeHerdr.calls).length, 3, "refused twice, then sent once");
   assert.equal(entry("NBF-1").phase, "running", "the status read before the message is not the agent's answer to it");
   await agentIs({ pool, status }, herdrName("NBF-1"), "working");
   await agentIs({ pool, status }, herdrName("NBF-1"), "idle");
   assert.deepEqual(entry("NBF-1").outcome, { kind: "no-outcome" }, "told, an idle run with no outcome ends as it always has");
-  assert.equal(promptsSent(h.calls).length, 3, "told once");
+  assert.equal(promptsSent(fakeHerdr.calls).length, 3, "told once");
 });
 
 test("A11-174: an idle run that has written its outcome is settled as it was: the message its decline still owes is not sent to a run that is ending", async () => {
-  const { pool, status, entry, h, screen, settings } = await declinedButUntold();
-  h.refused.delete("prompt");
+  const { pool, status, entry, fakeHerdr, screen, settings } = await declinedButUntold();
+  fakeHerdr.refused.delete("prompt");
   screen.text = "";
   writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "needs-human", reason: "asked" }));
   await agentIs({ pool, status }, herdrName("NBF-1"), "idle");
   assert.equal(entry("NBF-1").outcome?.kind, "needs-human");
-  assert.equal(promptsSent(h.calls).length, 1, "only the refused attempt: nothing was sent to the run that ended");
+  assert.equal(promptsSent(fakeHerdr.calls).length, 1, "only the refused attempt: nothing was sent to the run that ended");
 });
 
 test("A11-174: the fourth safety prompt on a run is left waiting for a person, with its first line", async () => {
-  const { pool, entry, h } = await blockedOn(DANGEROUS_RM);
+  const { pool, entry, fakeHerdr } = await blockedOn(DANGEROUS_RM);
   for (let i = 0; i < 4; i += 1) await pool.tick();
-  assert.equal(keysSent(h.calls).length, 3, "three declines, then the bound");
+  assert.equal(keysSent(fakeHerdr.calls).length, 3, "three declines, then the bound");
   assert.deepEqual([entry("NBF-1").declined?.count, entry("NBF-1").waiting, entry("NBF-1").prompt], [3, true, "Do you want to proceed?"]);
   assert.equal(promptNote(entry("NBF-1")), "Waiting on a person: Do you want to proceed?");
 });
 
 test("A11-174: a talk session is never declined: a person is at its terminal, so the prompt is theirs", async () => {
-  const { pool, status, entry, h, screen, store } = setup(1, ["NBF-1"]);
+  const { pool, status, entry, fakeHerdr, screen, store } = setup(1, ["NBF-1"]);
   await pool.tick();
   store.set({ ...store.get(), entries: store.get().entries.map((e) => ({ ...e, talk: true })) });
   status.set(herdrName("NBF-1"), "blocked");
   screen.text = DANGEROUS_RM;
   await pool.tick();
-  assert.deepEqual([keysSent(h.calls), promptsSent(h.calls)], [[], []]);
+  assert.deepEqual([keysSent(fakeHerdr.calls), promptsSent(fakeHerdr.calls)], [[], []]);
   assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").declined], [true, undefined]);
 });
 
 test("A11-174: a batch run's decline is recorded on every ticket of the batch, and the agent is told once", async () => {
   const { tracker } = batchTracker();
-  const { pool, status, entry, h, screen } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, status, entry, fakeHerdr, screen } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
   status.set(herdrName(BATCH), "blocked");
   screen.text = DANGEROUS_RM;
   await pool.tick();
-  assert.deepEqual(keysSent(h.calls), [SEND_KEYS("w1:p1", "esc")], "A11-279: the batch's agent is reached by its pane");
-  assert.equal(promptsSent(h.calls).length, 1);
+  assert.deepEqual(keysSent(fakeHerdr.calls), [SEND_KEYS("w1:p1", "esc")], "A11-279: the batch's agent is reached by its pane");
+  assert.equal(promptsSent(fakeHerdr.calls).length, 1);
   for (const key of ["NBF-1", "NBF-2"]) assert.deepEqual([entry(key).declined?.count, entry(key).declined?.told, entry(key).waiting], [1, true, false], key);
 });
 
@@ -804,7 +804,7 @@ test("a run stopped while it was starting stays stopped, and the workspace its s
   });
   await racing.pool.tick();
   assert.deepEqual(racing.store.get().entries[0].outcome, { kind: "stopped" });
-  assert.ok(racing.h.calls.some((args) => args.includes("close") && args.includes("w1")), "the raced workspace is closed");
+  assert.ok(racing.fakeHerdr.calls.some((args) => args.includes("close") && args.includes("w1")), "the raced workspace is closed");
 });
 
 test("a tick asked for during a tick runs once more after it, so a ticket queued meanwhile does not wait for the next interval", async () => {
@@ -817,11 +817,11 @@ test("a tick asked for during a tick runs once more after it, so a ticket queued
 });
 
 test("a paused queue starts nothing, however much room there is", async () => {
-  const { pool, store, entry, h } = setup(3, ["NBF-1"]);
+  const { pool, store, entry, fakeHerdr } = setup(3, ["NBF-1"]);
   store.set(pauseQueue(store.get()));
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "queued");
-  assert.ok(!h.calls.some((args) => args.includes("create")), "no workspace was opened");
+  assert.ok(!fakeHerdr.calls.some((args) => args.includes("create")), "no workspace was opened");
 });
 
 test("the tracker is asked about finished runs only, its answer is recorded, and a refused read changes nothing", async () => {
@@ -1133,15 +1133,15 @@ function spendNoOutcomeFallback(store: { get: () => Queue; set: (queue: Queue) =
 
 test("a run that hands its ticket back is parked: its workspace and pane stay, and it holds no slot", async () => {
   for (const outcome of [{ kind: "needs-human", reason: "which colour?" }, { kind: "wrong-repo", where: "netbox" }, null]) {
-    const { entry, h } = await endedOn(outcome, 1, ["NBF-1", "NBF-2"]);
+    const { entry, fakeHerdr } = await endedOn(outcome, 1, ["NBF-1", "NBF-2"]);
     assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").workspace, entry("NBF-1").pane], ["finished", "w1", "w1:p1"], JSON.stringify(outcome));
-    assert.equal(closes(h, "w1"), 0, "the person can still answer it");
+    assert.equal(closes(fakeHerdr, "w1"), 0, "the person can still answer it");
     assert.equal(entry("NBF-2").phase, "running", "NBF-2 took the one slot as NBF-1 parked");
   }
 });
 
 test("a parked run whose agent works again is resumed: its outcome is marked stale and left in place, its stop count cleared, and it ends again on a new one", async () => {
-  const { pool, status, entry, settings, h } = await endedOn({ kind: "needs-human", reason: "which colour?" });
+  const { pool, status, entry, settings, fakeHerdr } = await endedOn({ kind: "needs-human", reason: "which colour?" });
   const dir = ticketDir(settings, "NBF-1");
   writeFileSync(join(dir, "stop-refusals"), "2");
   await pool.tick();
@@ -1159,25 +1159,25 @@ test("a parked run whose agent works again is resumed: its outcome is marked sta
   status.set(herdrName("NBF-1"), "idle");
   await pool.tick();
   assert.equal(entry("NBF-1").outcome?.kind, "draft-pr");
-  assert.equal(closes(h, "w1"), 1, "a draft pull request closes the workspace");
+  assert.equal(closes(fakeHerdr, "w1"), 1, "a draft pull request closes the workspace");
 });
 
 test("Close closes a parked run's workspace and keeps its outcome; a refused close leaves it parked and says why", async () => {
-  const { pool, entry, h } = await endedOn({ kind: "needs-human", reason: "which colour?" });
-  h.refused.add("close");
+  const { pool, entry, fakeHerdr } = await endedOn({ kind: "needs-human", reason: "which colour?" });
+  fakeHerdr.refused.add("close");
   await assert.rejects(async () => pool.close("NBF-1"), /herdr could not close NBF-1's workspace \(workspace_not_found\)/);
   assert.equal(entry("NBF-1").workspace, "w1");
-  h.refused.clear();
+  fakeHerdr.refused.clear();
   await pool.close("NBF-1");
-  assert.deepEqual(h.calls.at(-1), ["--session", "tickets", "workspace", "close", "w1"]);
+  assert.deepEqual(fakeHerdr.calls.at(-1), ["--session", "tickets", "workspace", "close", "w1"]);
   assert.deepEqual([entry("NBF-1").workspace, entry("NBF-1").pane, entry("NBF-1").outcome?.kind], [undefined, undefined, "needs-human"]);
 });
 
 test("Close does nothing to a run that is not parked", async () => {
-  const { pool, entry, h } = setup(1, ["NBF-1"]);
+  const { pool, entry, fakeHerdr } = setup(1, ["NBF-1"]);
   await pool.tick();
   await pool.close("NBF-1");
-  assert.equal(closes(h, "w1"), 0);
+  assert.equal(closes(fakeHerdr, "w1"), 0);
   assert.equal(entry("NBF-1").phase, "running");
 });
 
@@ -1231,12 +1231,12 @@ async function withStderrCaptured<T>(act: () => Promise<T>): Promise<{ value: T;
 
 test("a ticket queued to be planned first starts a planning run: it plans and changes no code, on the planning model, with the planning refusals added", async () => {
   const { tracker } = planTracker();
-  const { h, settings, dir } = await startedRun(PLANNER, { source: tracker, planFirst: ["NBF-1"] });
+  const { fakeHerdr, settings, dir } = await startedRun(PLANNER, { source: tracker, planFirst: ["NBF-1"] });
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
   assert.match(brief, /^# Plan NBF-1: NBF-1\n/);
   assert.ok(brief.includes(`Run the planner with: unattended: plan NBF-1 into ${join(dir, "plan")}`), "the machine's instruction, with the ticket and its plan folder filled in");
   assert.match(brief, /\{ "kind": "planned" \}/);
-  const tail = h.calls.find((args) => args.includes("start"))!;
+  const tail = fakeHerdr.calls.find((args) => args.includes("start"))!;
   assert.deepEqual([tail[tail.indexOf("--model") + 1], tail[tail.indexOf("--effort") + 1]], ["opus", "max"], "the planning model and effort, not the run's");
   assert.equal(JSON.parse(readFileSync(join(ticketFolder(settings, "NBF-1"), ".claude", "settings.local.json"), "utf8")).model, "opus");
   const deny = JSON.parse(readFileSync(join(dir, "deny.json"), "utf8")) as { pattern: string }[];
@@ -1248,7 +1248,7 @@ test("a ticket queued to be planned first starts a planning run: it plans and ch
 
 test("a planning run that writes planned has its plan attached, and its ticket is queued again to be worked on its own model, told the plan was not a person's", async () => {
   const { tracker, attached } = planTracker();
-  const { pool, h, status, entry, settings } = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
+  const { pool, fakeHerdr, status, entry, settings } = setup(1, ["NBF-1"], PLANNER, { source: tracker, planFirst: ["NBF-1"] });
   await pool.tick();
   const dir = ticketDir(settings, "NBF-1");
   writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
@@ -1257,13 +1257,13 @@ test("a planning run that writes planned has its plan attached, and its ticket i
   await pool.tick();
   await settled();
   assert.deepEqual(attached, [{ key: "NBF-1", files: [join(dir, "plan", "NBF-1-0001-plan-fit.md")], state: "Planned" }]);
-  assert.ok(h.calls.some((args) => args.includes("close") && args.includes("w1")), "the planning run's workspace is closed");
+  assert.ok(fakeHerdr.calls.some((args) => args.includes("close") && args.includes("w1")), "the planning run's workspace is closed");
   // The slot it freed is filled in the same tick, so the ticket is worked at once, as a fresh run.
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").workspace, entry("NBF-1").plan, entry("NBF-1").planned, entry("NBF-1").outcome], ["running", "w2", undefined, true, undefined]);
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
   assert.match(brief, /^# NBF-1: NBF-1\n/);
   assert.match(brief, /written by an unattended planning run, not agreed with a person/);
-  const start = h.calls.filter((args) => args.includes("start")).at(-1)!;
+  const start = fakeHerdr.calls.filter((args) => args.includes("start")).at(-1)!;
   assert.equal(start[start.indexOf("--model") + 1], "sonnet");
 });
 
@@ -1286,19 +1286,19 @@ test("a plan the tracker will not take, a planning run that wrote no plan, and a
     { name: "no plan", tracker: planTracker().tracker, files: false, planFirst: ["NBF-1"], reason: /the planning run wrote no plan in .*plan/ },
     { name: "not planning", tracker: planTracker().tracker, files: false, planFirst: [], reason: /wrote a planned outcome, but its run was not a planning run/ },
   ];
-  for (const c of cases) {
-    const { pool, status, entry, settings, store } = setup(1, ["NBF-1"], PLANNER, { source: c.tracker, planFirst: c.planFirst });
+  for (const scenario of cases) {
+    const { pool, status, entry, settings, store } = setup(1, ["NBF-1"], PLANNER, { source: scenario.tracker, planFirst: scenario.planFirst });
     await pool.tick();
     spendFreshPlanner(store);
     const dir = ticketDir(settings, "NBF-1");
     spendSendBack(dir);
-    if (c.files) writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
+    if (scenario.files) writeFileSync(join(dir, "plan", "NBF-1-0001-plan-fit.md"), "# Fit\n");
     await endWith({ pool, status }, dir, herdrName("NBF-1"), { kind: "planned" });
     await settled();
     const outcome = entry("NBF-1").outcome;
-    assert.equal(outcome?.kind, "needs-human", c.name);
-    assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", c.reason, c.name);
-    if (c.files) assert.ok(existsSync(join(dir, "plan", "NBF-1-0001-plan-fit.md")), "the refused plan's files are kept");
+    assert.equal(outcome?.kind, "needs-human", scenario.name);
+    assert.match(outcome?.kind === "needs-human" ? outcome.reason : "", scenario.reason, scenario.name);
+    if (scenario.files) assert.ok(existsSync(join(dir, "plan", "NBF-1-0001-plan-fit.md")), "the refused plan's files are kept");
   }
 });
 
@@ -1422,11 +1422,11 @@ test("a plan attached without the planner's state still sends the ticket to be w
 test("a run whose plugin is installed only for another folder is not started, and says how to install it for every folder", async () => {
   const record = join(tmpDir("ticket-plugins-"), "installed_plugins.json");
   writeFileSync(record, JSON.stringify({ version: 2, plugins: { "nbl-ui@applied-ai": [{ scope: "project", projectPath: "/work", installPath: "/cache/nbl-ui/0.17.0" }] } }));
-  const { h, entry } = await startedRun({ plugins: ["nbl-ui@applied-ai"] }, { pluginRecord: record });
+  const { fakeHerdr, entry } = await startedRun({ plugins: ["nbl-ui@applied-ai"] }, { pluginRecord: record });
   const outcome = entry("NBF-1").outcome;
   assert.equal(outcome?.kind, "crashed");
   assert.match(outcome?.kind === "crashed" ? outcome.reason : "", /nbl-ui@applied-ai is installed only for \/work, so a worker in .* runs without it: install it for every folder with `claude plugin install nbl-ui@applied-ai --scope user`/);
-  assert.equal(h.calls.some((args) => args.includes("start")), false, "no worker was started");
+  assert.equal(fakeHerdr.calls.some((args) => args.includes("start")), false, "no worker was started");
 });
 
 /** A plugin installed for the user, whose files hold `manifest` when it is given one, and the record that names those files. */
@@ -1442,17 +1442,17 @@ function installedPlugin(manifest: unknown = null): string {
 const contractManifest = (needs: unknown) => ({ name: "a11ign", metadata: { agentOrg: { contract: "1.0", agentOrg: ">=0.0.0 <1.0.0", provides: {}, needs } } });
 
 test("a run whose plugin declares a contract the host's keys do not meet is not started, and the mismatch is named", async () => {
-  const { h, entry } = await startedRun({ plugins: ["a11ign@m"] }, { pluginRecord: installedPlugin(contractManifest({ connectors: ["^mcp__linear__get_"] })) });
+  const { fakeHerdr, entry } = await startedRun({ plugins: ["a11ign@m"] }, { pluginRecord: installedPlugin(contractManifest({ connectors: ["^mcp__linear__get_"] })) });
   const { outcome } = entry("NBF-1");
-  assert.deepEqual([outcome?.kind, h.calls.some((args) => args.includes("start"))], ["crashed", false], "refused before any worker started");
+  assert.deepEqual([outcome?.kind, fakeHerdr.calls.some((args) => args.includes("start"))], ["crashed", false], "refused before any worker started");
   assert.match(outcome?.kind === "crashed" ? outcome.reason : "", /^a11ign@m needs the connector tools matched by \^mcp__linear__get_, which tickets\.connectors does not allow: add the pattern to tickets\.connectors\.$/);
 });
 
 test("a run whose plugin's contract the host's keys meet starts, and so does one whose plugin declares no contract", async () => {
   const matched = await startedRun({ plugins: ["a11ign@m"], connectors: ["^mcp__linear__get_"] }, { pluginRecord: installedPlugin(contractManifest({ connectors: ["^mcp__linear__get_"] })) });
-  assert.deepEqual([matched.entry("NBF-1").outcome, matched.h.calls.some((args) => args.includes("start"))], [undefined, true]);
+  assert.deepEqual([matched.entry("NBF-1").outcome, matched.fakeHerdr.calls.some((args) => args.includes("start"))], [undefined, true]);
   const none = await startedRun({ plugins: ["a11ign@m"] }, { pluginRecord: installedPlugin() });
-  assert.deepEqual([none.entry("NBF-1").outcome, none.h.calls.some((args) => args.includes("start"))], [undefined, true]);
+  assert.deepEqual([none.entry("NBF-1").outcome, none.fakeHerdr.calls.some((args) => args.includes("start"))], [undefined, true]);
 });
 
 /** A tracker that records each ticket it is asked to move as work starts, answering with `note`, or failing with `failure`. */
@@ -1620,7 +1620,7 @@ test("a restore the tracker refuses is logged at the run's end and kept, the nex
   refused.control.refuseRestore = "Linear answered 500";
   await assert.rejects(parked.pool.dismiss("NBF-1"), /NBF-1 could not be put back to Todo: Linear answered 500/);
   assert.deepEqual([parked.entry("NBF-1").phase, parked.entry("NBF-1").workspace], ["finished", "w1"], "the run stays on the board, parked and answerable");
-  assert.equal(closes(parked.h, "w1"), 0, "its workspace is not closed for a restore that did not happen");
+  assert.equal(closes(parked.fakeHerdr, "w1"), 0, "its workspace is not closed for a restore that did not happen");
   refused.control.refuseRestore = null;
   await parked.pool.dismiss("NBF-1");
   assert.deepEqual([refused.current.get("NBF-1"), parked.store.get().entries], ["Todo", []]);
@@ -1637,7 +1637,7 @@ test("Remove of a queued retry whose ticket the tracker refuses to put back thro
 test("no tick starts a queued run while Remove puts its ticket back, so the run Remove takes off is the one that was queued", async () => {
   const { tracker, current, control } = stateTracker();
   const parked = await retriedParked(tracker);
-  const starts = () => parked.h.calls.filter((args) => args.includes("start")).length;
+  const starts = () => parked.fakeHerdr.calls.filter((args) => args.includes("start")).length;
   const before = starts();
   let release: () => void = () => { throw new Error("released before the hold was made"); };
   control.hold = new Promise<void>((resolve) => { release = resolve; });
@@ -1701,7 +1701,7 @@ function writePlans(plan: string, files: Record<string, string>) {
 
 test("the tickets queued together are planned by one run in one slot: each shows Planning on the run's workspace and pane, and one agent starts", async () => {
   const { tracker } = batchTracker({ ...source, download: async (t, dir) => [join(dir, `attachment-1-${t.key}.png`)] });
-  const { pool, h, entry, settings, store } = setup(2, ["NBF-1", "NBF-2", "NBF-3", "NBF-4"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2", "NBF-3"], batch: true });
+  const { pool, fakeHerdr, entry, settings, store } = setup(2, ["NBF-1", "NBF-2", "NBF-3", "NBF-4"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2", "NBF-3"], batch: true });
   await pool.tick();
   // The batch's run and NBF-4's open side by side (A11-442), so which workspace herdr numbers first is not asserted: that the batch shares one, and NBF-4 has another, is.
   const shared = entry("NBF-1").workspace;
@@ -1710,7 +1710,7 @@ test("the tickets queued together are planned by one run in one slot: each shows
   }
   assert.equal(entry("NBF-4").phase, "running", "the batch held one of the two slots, so NBF-4 took the other");
   assert.ok(entry("NBF-4").workspace !== undefined && entry("NBF-4").workspace !== shared, "in a workspace of its own");
-  const starts = h.calls.filter((args) => args.includes("start"));
+  const starts = fakeHerdr.calls.filter((args) => args.includes("start"));
   assert.equal(starts.length, 2);
   const batchStart = starts.find((args) => args.includes(herdrName(BATCH)));
   assert.ok(batchStart !== undefined, "the batch's run is named after the batch, not one of its tickets");
@@ -1726,14 +1726,14 @@ test("the tickets queued together are planned by one run in one slot: each shows
   assert.ok(written.hooks.Stop[0].hooks[0].args.includes(dir), "the stop hook reads the run's outcome file, in the batch's folder");
   const deny = JSON.parse(readFileSync(join(dir, "deny.json"), "utf8")) as { pattern: string }[];
   assert.ok(deny.some(({ pattern }) => new RegExp(pattern).test("git commit -m plan")), "the planning refusals hold for a batch too");
-  const create = h.calls.find((args) => args.includes("create") && args.includes(herdrName(BATCH)))!;
+  const create = fakeHerdr.calls.find((args) => args.includes("create") && args.includes(herdrName(BATCH)))!;
   assert.equal(create.some((arg) => arg.startsWith("AGENT_ORG_TICKET=")), false, "a batch's run has no one ticket to make a worktree for");
 });
 
 test("a batch's planned outcome attaches each ticket's plan, hands back the one it asked about and the one it wrote nothing for, and records the order as blockers", async () => {
   const { tracker, attached, relations } = batchTracker();
   const keys = ["NBF-1", "NBF-2", "NBF-3", "NBF-4", "NBF-5"];
-  const { pool, h, status, entry, settings, store } = setup(1, keys, BATCH_PLANNER, { source: tracker, planFirst: keys, batch: true, now: Date.now });
+  const { pool, fakeHerdr, status, entry, settings, store } = setup(1, keys, BATCH_PLANNER, { source: tracker, planFirst: keys, batch: true, now: Date.now });
   await pool.tick();
   spendFreshPlanner(store);
   const plan = join(batchDir(settings, BATCH), "plan");
@@ -1749,7 +1749,7 @@ test("a batch's planned outcome attaches each ticket's plan, hands back the one 
   await settled();
   assert.deepEqual(attached, ["NBF-1", "NBF-2"]);
   assert.deepEqual([...relations], [["NBF-2", ["NBF-1"]]], "NBF-1 blocks NBF-2, as the order said");
-  assert.equal(h.calls.some((args) => args.includes("close") && args.includes("w1")), false, "the run's workspace stays open: it asked a person, who answers it there (A11-171)");
+  assert.equal(fakeHerdr.calls.some((args) => args.includes("close") && args.includes("w1")), false, "the run's workspace stays open: it asked a person, who answers it there (A11-171)");
   assert.deepEqual(["NBF-3", "NBF-4", "NBF-5"].map((key) => [entry(key).phase, entry(key).workspace, entry(key).pane, entry(key).batch, isParked(entry(key))]),
     [3, 4, 5].map(() => ["finished", "w1", "w1:p1", BATCH, true]), "the tickets it handed back are parked on the run's one pane");
   const asked = entry("NBF-3").outcome;
@@ -1770,10 +1770,10 @@ test("a batch's planned outcome attaches each ticket's plan, hands back the one 
 test("a batch planning run's outcome records carry each ticket a share of its tokens, and the shares add up to the run's (A11-430)", async () => {
   const { tracker } = batchTracker();
   const keys = ["NBF-1", "NBF-2", "NBF-3"];
-  const { settings } = await plannedBatch(tracker, (plan, { entry, h, root }) => {
+  const { settings } = await plannedBatch(tracker, (plan, { entry, fakeHerdr, root }) => {
     for (const key of keys) put(join(plan, key, `${key}-0001-plan-x.md`), "# X\n");
     // herdr lists the planner's agent in the run's workspace, with its session.
-    h.extra.push({ workspace_id: entry("NBF-1").workspace ?? "", label: "planner", name: null, session: "session-planner", status: "idle" });
+    fakeHerdr.extra.push({ workspace_id: entry("NBF-1").workspace ?? "", label: "planner", name: null, session: "session-planner", status: "idle" });
     writeTranscript(root, "session-planner", [turnLine("m1", 50, { input_tokens: 10, cache_read_input_tokens: 101, output_tokens: 7 })]);
   }, keys);
   const records = latestOutcomes(readOutcomes(outcomesPath(settings.stateDir)));
@@ -1885,7 +1885,7 @@ test("A11-152: a Grill question waits while its stop hook reads the outcome, and
 
 test("a batch's run that hands back hands back every ticket on its one workspace, which a person answers once and closes once", async () => {
   const { tracker } = batchTracker();
-  const { pool, status, entry, settings, h } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, status, entry, settings, fakeHerdr } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
   const dir = batchDir(settings, BATCH);
   writeFileSync(join(dir, "outcome.json"), JSON.stringify({ kind: "needs-human", reason: "which design?", escalation: "reserved" }));
@@ -1901,7 +1901,7 @@ test("a batch's run that hands back hands back every ticket on its one workspace
   await pool.tick();
   await pool.close("NBF-2");
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => [entry(key).workspace, entry(key).outcome?.kind]), [[undefined, "needs-human"], [undefined, "needs-human"]]);
-  assert.equal(h.calls.filter((args) => args.includes("close")).length, 1, "the one workspace is closed once");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("close")).length, 1, "the one workspace is closed once");
 });
 
 test("only a batch's run is watched: its tickets without an agent are never crashed, and every one crashes when the run's workspace is gone", async () => {
@@ -1922,40 +1922,40 @@ test("only a batch's run is watched: its tickets without an agent are never cras
 
 test("stopping any ticket of a batch stops its whole run, and a retried ticket is planned again on its own", async () => {
   const { tracker } = batchTracker();
-  const { pool, h, entry, settings, store } = setup(1, ["NBF-1", "NBF-2", "NBF-3"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2", "NBF-3"], batch: true });
+  const { pool, fakeHerdr, entry, settings, store } = setup(1, ["NBF-1", "NBF-2", "NBF-3"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2", "NBF-3"], batch: true });
   await pool.tick();
   pool.stop("NBF-2");
   assert.deepEqual(["NBF-1", "NBF-2", "NBF-3"].map((key) => entry(key).outcome?.kind), ["stopped", "stopped", "stopped"]);
-  assert.equal(h.calls.filter((args) => args.includes("close")).length, 1, "their one workspace is closed once");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("close")).length, 1, "their one workspace is closed once");
   store.set(retry(store.get(), "NBF-2", 200));
   await pool.tick();
   assert.deepEqual([entry("NBF-2").phase, entry("NBF-2").batch, entry("NBF-2").workspace], ["running", undefined, "w2"]);
-  assert.ok(h.calls.filter((args) => args.includes("start")).at(-1)!.includes(herdrName("NBF-2")), "its own run, named after it");
+  assert.ok(fakeHerdr.calls.filter((args) => args.includes("start")).at(-1)!.includes(herdrName("NBF-2")), "its own run, named after it");
   assert.match(readFileSync(join(ticketDir(settings, "NBF-2"), "brief.md"), "utf8"), /^# Plan NBF-2: NBF-2\n/);
 });
 
 test("a machine whose planner names only {key} plans each ticket of a batch alone, and a batch left with one ticket to plan plans it alone", async () => {
-  const { pool, h, entry } = setup(3, ["NBF-1", "NBF-2"], PLANNER, { source: batchTracker().tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, fakeHerdr, entry } = setup(3, ["NBF-1", "NBF-2"], PLANNER, { source: batchTracker().tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => [entry(key).workspace, entry(key).batch]), [["w1", undefined], ["w2", undefined]]);
-  assert.ok(h.calls.some((args) => args.includes("start") && args.includes(herdrName("NBF-2"))));
+  assert.ok(fakeHerdr.calls.some((args) => args.includes("start") && args.includes(herdrName("NBF-2"))));
   const reached: TicketSource = { ...batchTracker().tracker, read: async (key) => (key === "NBF-1" ? { ...ticket(key), uploads: ["NBF-1-0001-plan-x.md"] } : null) };
   const second = setup(3, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: reached, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await second.pool.tick();
   assert.deepEqual([second.entry("NBF-1").plan, second.entry("NBF-1").batch], [undefined, undefined], "NBF-1's plan reached it, so it is worked from that");
   assert.deepEqual([second.entry("NBF-2").batch, second.entry("NBF-2").phase], [undefined, "running"]);
-  assert.ok(second.h.calls.some((args) => args.includes("start") && args.includes(herdrName("NBF-2"))), "NBF-2 is planned alone, in its own run");
+  assert.ok(second.fakeHerdr.calls.some((args) => args.includes("start") && args.includes(herdrName("NBF-2"))), "NBF-2 is planned alone, in its own run");
 });
 
 test("a batch's run is answered at its own folder's trust dialog, and a QUESTION.md that is a link is not read", async () => {
   const { tracker } = batchTracker();
-  const { pool, status, entry, settings, h, screen, store } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, status, entry, settings, fakeHerdr, screen, store } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
   spendFreshPlanner(store);
   status.set(herdrName(BATCH), "blocked");
   screen.text = TRUST(batchFolder(settings, BATCH));
   await pool.tick();
-  assert.deepEqual(h.calls.find((args) => args.includes("send-keys")), ["--session", "tickets", "agent", "send-keys", "w1:p1", "down", "enter"]);
+  assert.deepEqual(fakeHerdr.calls.find((args) => args.includes("send-keys")), ["--session", "tickets", "agent", "send-keys", "w1:p1", "down", "enter"]);
   const plan = join(batchDir(settings, BATCH), "plan");
   const secret = join(settings.stateDir, "secret.txt");
   put(secret, "lin_api_secret");
@@ -2038,7 +2038,7 @@ test("a batch whose start fails crashes every ticket of it, and a stop while it 
   });
   await racing.pool.tick();
   assert.deepEqual(racing.store.get().entries.map((e) => e.outcome), [{ kind: "stopped" }, { kind: "stopped" }]);
-  assert.ok(racing.h.calls.some((args) => args.includes("close") && args.includes("w1")), "the raced workspace is closed");
+  assert.ok(racing.fakeHerdr.calls.some((args) => args.includes("close") && args.includes("w1")), "the raced workspace is closed");
 });
 
 /** Run a batch of NBF-1 and NBF-2 to a planned outcome, after `write` has filled its plan folder. Returns the setup and the board's log. */
@@ -2234,14 +2234,14 @@ test("A11-150: a stacked run whose blocker's moved branch conflicts with it is h
 });
 
 test("A11-150: a parked run's workspace is open, so the sweep merges nothing into its worktree; its round merges the base when it starts", async () => {
-  const { pool, entry, worktree, branchedAt, setRun, moveBlocker, h } = stackedRun("ticket-pool-stack-parked-");
+  const { pool, entry, worktree, branchedAt, setRun, moveBlocker, fakeHerdr } = stackedRun("ticket-pool-stack-parked-");
   setRun({ phase: "finished", outcome: { kind: "needs-human", reason: "which colour?" }, review: [PULL], workspace: "w1", finishedAt: 1 });
   const before = gitIn(worktree, ["rev-parse", "HEAD"]);
   moveBlocker("ticket.txt", "theirs\n");
   await pool.rebaseStacked();
   assert.equal(gitIn(worktree, ["rev-parse", "HEAD"]), before, "the worktree is left as it was");
   assert.deepEqual([entry("NBF-2").phase, entry("NBF-2").rounds, entry("NBF-2").stackBase?.sha], ["finished", undefined, branchedAt]);
-  assert.equal(closes(h, "w1"), 0, "the parked workspace is not closed by the sweep");
+  assert.equal(closes(fakeHerdr, "w1"), 0, "the parked workspace is not closed by the sweep");
 });
 
 test("A11-150: a conflicting merge at the board's round cap, at the head the last conflict round was started against, starts no worker's round: the cap round's deciding agent decides (A11-495), and the card names the cap only while the run is handed back", async () => {
@@ -2379,19 +2379,19 @@ async function approvedRun(tickets: Record<string, unknown> = {},
   await pool.tick();
   status.delete(herdrName("NBF-1"));
   store.set(approve(store.get(), "NBF-1", 200));
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.calls.length = 0;
   await pool.tick();
-  const start = ctx.h.calls.find((args) => args.includes("start"))!;
+  const start = ctx.fakeHerdr.calls.find((args) => args.includes("start"))!;
   return { ...ctx, tail: start.slice(start.indexOf("--") + 1), dir: ticketDir(settings, "NBF-1") };
 }
 
 test("a parked review run whose worker wrote reviewed between two looks, never seen working, settles Ready to merge and closes its workspace", async () => {
-  const { pool, entry, dir, h, status } = await parkedReview();
+  const { pool, entry, dir, fakeHerdr, status } = await parkedReview();
   await endWith({ pool, status }, dir, herdrName("NBF-1"), { kind: "reviewed" });
   assert.deepEqual(entry("NBF-1").outcome, { kind: "reviewed", prs: [approvedPr] });
   assert.equal(runStatus(entry("NBF-1")), "awaiting-review", "reviewed, and no watch has read the pull requests yet");
   assert.equal(entry("NBF-1").workspace, undefined);
-  assert.equal(closes(h, "w2"), 1);
+  assert.equal(closes(fakeHerdr, "w2"), 1);
   assert.ok(existsSync(join(dir, "outcome.json")), "the outcome is read where the worker wrote it, not moved aside");
 });
 
@@ -2601,12 +2601,12 @@ test("new review feedback on a run Ready to merge starts a feedback round that r
   const gh = ghFor({ 1: feedbackPull({
     reviews: [{ state: "COMMENTED", submittedAt: at(300), author: { login: "worker-bot" } }, { state: "CHANGES_REQUESTED", submittedAt: at(200), author: { login: "a11ign-reviewer" } }],
   }) });
-  const { pool, entry, dir, h } = await readyRun(gh);
-  h.calls.length = 0;
+  const { pool, entry, dir, fakeHerdr } = await readyRun(gh);
+  fakeHerdr.calls.length = 0;
   await watchRound(pool);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").review], ["running", 1, [approvedPr]]);
   assert.equal(entry("NBF-1").feedback, `New review feedback on ${approvedPr.url}, the newest from a11ign-reviewer.`);
-  const start = h.calls.find((args) => args.includes("start"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start"))!;
   const tail = start.slice(start.indexOf("--") + 1);
   assert.equal(tail[0], `New feedback reached this ticket's pull requests. Read ${dir}/brief.md and follow it.`);
   assert.deepEqual(tail.slice(tail.indexOf("--resume"), tail.indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"]);
@@ -2712,14 +2712,14 @@ async function readyPrRun(gh: World) {
 
 test("A11-82: a pull request that conflicts with its base resumes its worker once, the round names the conflict and its base, and the brief has the worker merge the base in", async () => {
   const gh = ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) });
-  const { pool, entry, dir, h } = await readyRun(gh);
-  h.calls.length = 0;
+  const { pool, entry, dir, fakeHerdr } = await readyRun(gh);
+  fakeHerdr.calls.length = 0;
   await pool.watchFeedback();
   await pool.watchFeedback();
   await roundStarted();
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").review], ["running", 1, [approvedPr]], "no clone is read here, so the base is not known and the round counts as every conflict round did");
   assert.equal(entry("NBF-1").feedback, `Conflict 1 on #1:\n${approvedPr.url} conflicts with its base branch main.`);
-  const starts = h.calls.filter((args) => args.includes("start"));
+  const starts = fakeHerdr.calls.filter((args) => args.includes("start"));
   assert.equal(starts.length, 1, "the same worker is started once, not once per watch");
   assert.deepEqual(starts[0].slice(starts[0].indexOf("--resume"), starts[0].indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"]);
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
@@ -2750,7 +2750,7 @@ test("A11-82: a merged pull request that reads conflicting gets no round, and a 
 
   const capped = await readyRun(ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING" }) }));
   capped.store.set({ ...capped.store.get(), entries: capped.store.get().entries.map((e) => (e.ticket.key === "NBF-1" ? { ...e, rounds: 3 } : e)) });
-  capped.h.calls.length = 0;
+  capped.fakeHerdr.calls.length = 0;
   await capped.pool.watchFeedback();
   await roundStarted();
   assert.deepEqual([capped.entry("NBF-1").rounds, capped.entry("NBF-1").handedBack], [3, undefined], "the fourth conflict counts no round and hands nothing to a person");
@@ -2758,14 +2758,14 @@ test("A11-82: a merged pull request that reads conflicting gets no round, and a 
 });
 
 test("A11-89: a parked run whose pull request conflicts is resumed: its workspace is closed once, the same worker resumes once with the conflict named, and its brief merges the base in", async () => {
-  const { pool, entry, dir, h } = await parkedOnQuestion(ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }));
-  h.calls.length = 0;
+  const { pool, entry, dir, fakeHerdr } = await parkedOnQuestion(ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }) }));
+  fakeHerdr.calls.length = 0;
   await pool.watchFeedback();
   await watchRound(pool);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").review], ["running", 1, [approvedPr]]);
   assert.equal(entry("NBF-1").feedback, `Conflict 1 on #1:\n${approvedPr.url} conflicts with its base branch main.`);
-  const starts = h.calls.filter((args) => args.includes("start"));
-  assert.equal(closes(h, "w2"), 1, "the parked workspace is closed once, before the round starts");
+  const starts = fakeHerdr.calls.filter((args) => args.includes("start"));
+  assert.equal(closes(fakeHerdr, "w2"), 1, "the parked workspace is closed once, before the round starts");
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
   assert.equal(starts.length, 1, "the same worker is started once, not once per watch");
   assert.deepEqual(starts[0].slice(starts[0].indexOf("--resume"), starts[0].indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"]);
@@ -2780,13 +2780,13 @@ test("A11-89: a parked run whose pull request is clear, unknown, or has only new
     feedbackPull({ reviews: [{ state: "CHANGES_REQUESTED", submittedAt: at(300), author: { login: "a11ign-reviewer" } }] }),
   ];
   for (const pull of pulls) {
-    const { pool, entry, h } = await parkedOnQuestion(ghFor({ 1: pull }));
-    h.calls.length = 0;
+    const { pool, entry, fakeHerdr } = await parkedOnQuestion(ghFor({ 1: pull }));
+    fakeHerdr.calls.length = 0;
     await pool.watchFeedback();
     await roundStarted();
     assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").workspace, entry("NBF-1").outcome?.kind], ["finished", undefined, "w2", "needs-human"],
       "a parked run with no conflict is not woken, and keeps its question");
-    assert.deepEqual(h.calls, [], "no workspace is closed and no worker is started");
+    assert.deepEqual(fakeHerdr.calls, [], "no workspace is closed and no worker is started");
   }
 });
 
@@ -2798,21 +2798,21 @@ test("A11-89: a parked run whose conflicting pull request merged, or whose run w
 
   const stopped = await parkedOnQuestion(ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING" }) }));
   stopped.store.set({ ...stopped.store.get(), entries: stopped.store.get().entries.map((e) => (e.ticket.key === "NBF-1" ? { ...e, outcome: { kind: "stopped" as const } } : e)) });
-  stopped.h.calls.length = 0;
+  stopped.fakeHerdr.calls.length = 0;
   await stopped.pool.watchFeedback();
   await roundStarted();
   assert.deepEqual([stopped.entry("NBF-1").phase, stopped.entry("NBF-1").rounds, stopped.entry("NBF-1").workspace], ["finished", undefined, "w2"], "stopped is a person's act");
-  assert.deepEqual(stopped.h.calls, [], "nothing is closed or started");
+  assert.deepEqual(stopped.fakeHerdr.calls, [], "nothing is closed or started");
 });
 
 test("A11-89: a parked run whose workspace herdr will not close stays parked, names it in the log, and the next watch asks again", async () => {
   const gh = ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING" }) });
-  const { pool, entry, h } = await parkedOnQuestion(gh);
-  h.refused.add("close");
+  const { pool, entry, fakeHerdr } = await parkedOnQuestion(gh);
+  fakeHerdr.refused.add("close");
   const logged = await captureStderr(async () => { await pool.watchFeedback(); await roundStarted(); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").workspace], ["finished", undefined, "w2"], "still parked, no round queued");
   assert.ok(logged.some((line) => line.includes("NBF-1: its workspace could not be closed, so the conflict round was not started")), logged.join("\n"));
-  h.refused.clear();
+  fakeHerdr.refused.clear();
   await pool.watchFeedback();
   await roundStarted();
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds], ["running", 1], "the next watch asks again, and the round starts");
@@ -2822,10 +2822,10 @@ test("A11-89: a parked run at the cap of rounds is left parked: nothing is close
   const gh = ghFor({ 1: feedbackPull({ mergeable: "CONFLICTING" }) });
   const capped = await parkedOnQuestion(gh);
   capped.store.set({ ...capped.store.get(), entries: capped.store.get().entries.map((e) => (e.ticket.key === "NBF-1" ? { ...e, rounds: 3 } : e)) });
-  capped.h.calls.length = 0;
+  capped.fakeHerdr.calls.length = 0;
   await watchRound(capped.pool);
   assert.deepEqual([capped.entry("NBF-1").phase, capped.entry("NBF-1").rounds, capped.entry("NBF-1").workspace, capped.entry("NBF-1").handedBack], ["finished", 3, "w2", undefined]);
-  assert.deepEqual(capped.h.calls, [], "nothing is closed or started");
+  assert.deepEqual(capped.fakeHerdr.calls, [], "nothing is closed or started");
 });
 
 test("A11-82: a run waits on a path a live run holds and starts once that run's pull request merges, while runs sharing no path start beside both", async () => {
@@ -3015,7 +3015,7 @@ async function publishing() {
   const ctx = await readyRun(ghFor({}), PUBLISH);
   const { pool, store, settings } = ctx;
   store.set(pauseQueue(queuePublish(readRatherReady(store.get()), ["NBF-1"], 300)));
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.calls.length = 0;
   await pool.tick();
   const publish = store.get().publish!;
   return { ...ctx, publish, name: herdrName(`publish-${publish.id}`), pdir: publishDir(settings, publish.id) };
@@ -3034,9 +3034,9 @@ async function readyRun(gh: World, tickets: Record<string, unknown> = {}, review
 }
 
 test("Publish starts one publish run in a folder of its own, on haiku at low effort, with the hook's mark naming the connectors only it may call", async () => {
-  const { h, publish, pdir } = await publishing();
+  const { fakeHerdr, publish, pdir } = await publishing();
   assert.equal(publish.phase, "running", "it starts though workers are paused");
-  const start = h.calls.find((args) => args.includes("start"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start"))!;
   const tail = start.slice(start.indexOf("--") + 1);
   assert.equal(tail[0], `Read ${pdir}/brief.md and follow it.`);
   assert.ok(tail.join(" ").includes("--model haiku --effort low"));
@@ -3050,7 +3050,7 @@ test("a started publish run records its workspace and pane, which the board's pa
 });
 
 test("a publish run that writes published marks each run it posted Published, linking the first message, and closes its workspace", async () => {
-  const { pool, status, entry, h, store, name, pdir, publish } = await publishing();
+  const { pool, status, entry, fakeHerdr, store, name, pdir, publish } = await publishing();
   status.set(name, "working");
   await pool.tick();
   writeFileSync(join(pdir, "published.json"), JSON.stringify({ links: ["https://x.slack.com/archives/C1/p1", "https://x.slack.com/archives/C2/p2"] }));
@@ -3060,7 +3060,7 @@ test("a publish run that writes published marks each run it posted Published, li
   assert.deepEqual(entry("NBF-1").published, { link: "https://x.slack.com/archives/C1/p1", at: 100 });
   assert.equal(runStatus(entry("NBF-1")), "published");
   assert.equal(store.get().publish?.phase, "finished");
-  assert.equal(closes(h, publish.workspace!), 1);
+  assert.equal(closes(fakeHerdr, publish.workspace!), 1);
 });
 
 test("a publish run that fails leaves its runs Ready to merge and says why", async () => {
@@ -3101,11 +3101,11 @@ test("a parked run that wrote a new outcome while a dialog waits on a person is 
 });
 
 test("Respond to review resumes the worker, told a person asked it to answer the feedback", async () => {
-  const { pool, entry, dir, h, store } = await readyRun(ghFor({}));
+  const { pool, entry, dir, fakeHerdr, store } = await readyRun(ghFor({}));
   store.set(respond(store.get(), "NBF-1", 300));
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   await pool.tick();
-  const start = h.calls.find((args) => args.includes("start"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start"))!;
   const tail = start.slice(start.indexOf("--") + 1);
   assert.equal(entry("NBF-1").phase, "running");
   assert.equal(tail[0], `A person asked you to answer the feedback on this ticket's pull requests. Read ${dir}/brief.md and follow it.`);
@@ -3159,12 +3159,12 @@ test("with no tickets.publish, Publish starts no run and posts nothing: the requ
   const ctx = await readyRun(gh);
   const queued = pauseQueue(queuePublish(readRatherReady(ctx.store.get()), ["NBF-1"], 300));
   ctx.store.set({ ...queued, publish: { ...queued.publish!, ...RETRY_SPENT } });
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.calls.length = 0;
   gh.host.calls.length = 0;
   await ctx.pool.tick();
   const publish = ctx.store.get().publish!;
   assert.match(publish.failure ?? "", /tickets\.publish/, "the failure names the setting");
-  assert.equal(ctx.h.calls.some((args) => args.includes("start")), false, "no publish agent starts");
+  assert.equal(ctx.fakeHerdr.calls.some((args) => args.includes("start")), false, "no publish agent starts");
   assert.equal(existsSync(join(publishDir(ctx.settings, publish.id), "brief.md")), false, "no publish run folder is written");
   assert.deepEqual([gh.host.calls, gh.host.reviewRequests, gh.host.armed, gh.host.retargets, gh.host.checksAndClaims.reruns], [[], [], [], [], []], "GitHub is not asked or written to: no call, no review requested, no merge armed, no base moved, no check rerun");
   assert.equal(runStatus(ctx.entry("NBF-1")), "ready-to-merge", "the run stays Ready to merge, unpublished");
@@ -3337,24 +3337,24 @@ test("a reviewer memory file that cannot be read is said once in the board's log
 
 test("a checked outcome is read with its reason, ends the run Checked rather than Needs you, and closes its workspace at once", async () => {
   assert.deepEqual(parseOutcome(JSON.stringify({ kind: "checked", reason: "the toast already shows" })), { kind: "checked", reason: "the toast already shows" });
-  const { entry, h } = await endedOn({ kind: "checked", reason: "the toast already shows" }, 1, ["NBF-1", "NBF-2"]);
+  const { entry, fakeHerdr } = await endedOn({ kind: "checked", reason: "the toast already shows" }, 1, ["NBF-1", "NBF-2"]);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").outcome], ["finished", { kind: "checked", reason: "the toast already shows" }]);
   assert.equal(runStatus(entry("NBF-1")), "checked", "nothing is asked of the person");
   assert.deepEqual([entry("NBF-1").workspace, entry("NBF-1").pane], [undefined, undefined], "not parked: nobody will answer its agent");
-  assert.equal(closes(h, "w1"), 1, "its workspace is closed as the outcome is recorded");
+  assert.equal(closes(fakeHerdr, "w1"), 1, "its workspace is closed as the outcome is recorded");
   assert.equal(entry("NBF-2").phase, "running", "the slot it freed is filled");
 });
 
 test("a parked run whose worker then writes checked or planned has its workspace closed as that outcome is recorded", async () => {
-  const { pool, status, entry, settings, h } = await endedOn({ kind: "needs-human", reason: "which colour?" });
-  assert.equal(closes(h, "w1"), 0, "POSITIVE CONTROL: a needs-human run stays open for the person's answer");
+  const { pool, status, entry, settings, fakeHerdr } = await endedOn({ kind: "needs-human", reason: "which colour?" });
+  assert.equal(closes(fakeHerdr, "w1"), 0, "POSITIVE CONTROL: a needs-human run stays open for the person's answer");
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
   writeFileSync(join(ticketDir(settings, "NBF-1"), "outcome.json"), JSON.stringify({ kind: "checked", reason: "the person said it is fixed already" }));
   status.set(herdrName("NBF-1"), "idle");
   await pool.tick();
   assert.deepEqual([entry("NBF-1").outcome?.kind, entry("NBF-1").workspace], ["checked", undefined]);
-  assert.equal(closes(h, "w1"), 1);
+  assert.equal(closes(fakeHerdr, "w1"), 1);
   // A planning run's `planned` closes its workspace too: "a planning run that writes planned has its plan attached ..." above asserts it.
 });
 
@@ -3427,7 +3427,7 @@ test("A11-91: a done outcome is read with its reason and evidence, and a bare or
 test("A11-91: a done outcome completes its ticket through the tracker, posts the reason and evidence on it, closes the workspace, and the run is Completed", async () => {
   const made = doneTracker();
   const evidence = ["npm test: 12 pass", "the toast shows on refresh (read src/toast.ts:40)"];
-  const { entry, h, pool } = await doneRun({ kind: "done", reason: "every Done-when holds", evidence }, made);
+  const { entry, fakeHerdr, pool } = await doneRun({ kind: "done", reason: "every Done-when holds", evidence }, made);
   await settled();
   assert.equal(made.calls.length, 1, "the tracker is asked once");
   assert.equal(made.calls[0].op, "complete");
@@ -3438,7 +3438,7 @@ test("A11-91: a done outcome completes its ticket through the tracker, posts the
   assert.equal(entry("NBF-1").movedFrom, undefined, "its move is cleared, so nothing puts the ticket back");
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").outcome?.kind], ["finished", "done"]);
   assert.equal(runStatus(entry("NBF-1")), "completed");
-  assert.equal(closes(h, "w1"), 1, "its workspace is closed as the outcome is recorded");
+  assert.equal(closes(fakeHerdr, "w1"), 1, "its workspace is closed as the outcome is recorded");
   assert.equal(made.current.get("NBF-1"), "Done", "and no restore put it back to Todo after the completion");
   void pool;
 });
@@ -3590,32 +3590,32 @@ test("A11-91: a proposed edit a planning run cannot take keeps the worker's own 
 test("Dismiss takes a finished run off the board, closing its workspace when it is still open, and keeps the run's files", async () => {
   const parked = await endedOn({ kind: "needs-human", reason: "which colour?" });
   await parked.pool.dismiss("NBF-1");
-  assert.deepEqual(parked.h.calls.at(-1), ["--session", "tickets", "workspace", "close", "w1"], "its open workspace is closed first");
+  assert.deepEqual(parked.fakeHerdr.calls.at(-1), ["--session", "tickets", "workspace", "close", "w1"], "its open workspace is closed first");
   assert.deepEqual(parked.store.get().entries, [], "and the run is gone from the board");
   const closed = await endedOn({ kind: "checked", reason: "nothing to change" });
-  const calls = closed.h.calls.length;
+  const calls = closed.fakeHerdr.calls.length;
   await closed.pool.dismiss("NBF-1");
-  assert.equal(closed.h.calls.length, calls, "a run whose workspace is closed already asks nothing of herdr");
+  assert.equal(closed.fakeHerdr.calls.length, calls, "a run whose workspace is closed already asks nothing of herdr");
   assert.deepEqual(closed.store.get().entries, []);
   assert.ok(existsSync(join(ticketDir(closed.settings, "NBF-1"), "outcome.json")), "the run's files stay: only the board's record goes");
 });
 
 test("Dismiss is refused for a queued or live run, and a refused close leaves a parked run on the board, parked", async () => {
-  const { pool, entry, h } = setup(1, ["NBF-1", "NBF-2"]);
+  const { pool, entry, fakeHerdr } = setup(1, ["NBF-1", "NBF-2"]);
   await pool.tick();
   await assert.rejects(pool.dismiss("NBF-1"), /NBF-1 is still running: Stop it first/);
   await assert.rejects(pool.dismiss("NBF-2"), /NBF-2 is queued, not finished: Remove takes it off the queue/);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-2").phase], ["running", "queued"]);
-  assert.equal(closes(h, "w1"), 0, "a live run's workspace is Stop's to close");
+  assert.equal(closes(fakeHerdr, "w1"), 0, "a live run's workspace is Stop's to close");
   const parked = await endedOn({ kind: "needs-human", reason: "which colour?" });
-  parked.h.refused.add("close");
+  parked.fakeHerdr.refused.add("close");
   await assert.rejects(parked.pool.dismiss("NBF-1"), /herdr could not close NBF-1's workspace/);
   assert.deepEqual([parked.entry("NBF-1").phase, parked.entry("NBF-1").workspace], ["finished", "w1"]);
 });
 
 test("Dismissing one ticket of a parked batch closes the batch's one workspace, unparks the rest, and takes only that ticket off", async () => {
   const { tracker } = batchTracker();
-  const { pool, status, entry, settings, h, store } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
+  const { pool, status, entry, settings, fakeHerdr, store } = setup(1, ["NBF-1", "NBF-2"], BATCH_PLANNER, { source: tracker, planFirst: ["NBF-1", "NBF-2"], batch: true });
   await pool.tick();
   writeFileSync(join(batchDir(settings, BATCH), "outcome.json"), JSON.stringify({ kind: "needs-human", reason: "which design?" }));
   status.set(herdrName(BATCH), "idle");
@@ -3623,7 +3623,7 @@ test("Dismissing one ticket of a parked batch closes the batch's one workspace, 
   await pool.dismiss("NBF-1");
   assert.deepEqual(store.get().entries.map((e) => e.ticket.key), ["NBF-2"]);
   assert.deepEqual([entry("NBF-2").workspace, entry("NBF-2").outcome?.kind], [undefined, "needs-human"]);
-  assert.equal(closes(h, "w1"), 1);
+  assert.equal(closes(fakeHerdr, "w1"), 1);
 });
 
 test("A11-70: a batch ticket placed in a repository that is no clone is given none and handed to a person by name, and the rest of its order stands", async () => {
@@ -3645,10 +3645,10 @@ test("A11-70: a batch ticket placed in a repository that is no clone is given no
 
 test("A11-80: a working outcome is read with its reason and does not end the run: it stays In progress, holds its slot and is watched", async () => {
   assert.deepEqual(parseOutcome(JSON.stringify({ kind: "working", reason: "the roll is still running" })), { kind: "working", reason: "the roll is still running" });
-  const { pool, status, entry, settings, h } = await endedOn({ kind: "working", reason: "the roll is still running" }, 1, ["NBF-1", "NBF-2"]);
+  const { pool, status, entry, settings, fakeHerdr } = await endedOn({ kind: "working", reason: "the roll is still running" }, 1, ["NBF-1", "NBF-2"]);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").outcome, entry("NBF-1").working?.reason], ["running", undefined, "the roll is still running"]);
   assert.equal(runStatus(entry("NBF-1")), "working", "In progress, not Needs you");
-  assert.deepEqual([entry("NBF-1").workspace, closes(h, "w1")], ["w1", 0], "its workspace stays, as a live run's");
+  assert.deepEqual([entry("NBF-1").workspace, closes(fakeHerdr, "w1")], ["w1", 0], "its workspace stays, as a live run's");
   assert.equal(entry("NBF-2").phase, "queued", "it still holds the one slot");
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "running", "reading the same file again ends nothing");
@@ -3664,8 +3664,8 @@ test("A11-80: a working outcome is read with its reason and does not end the run
 
 test("A11-80: a working run idle with no newer outcome for tickets.stallMinutes is marked stalled, once, and is neither ended nor prompted", async () => {
   let clock = 100;
-  const { pool, status, entry, settings, h } = setup(1, ["NBF-1"], { stallMinutes: 30 }, { now: () => clock });
-  h.refused.add("read");  // a pane that cannot be read leaves the idle clock to decide alone: with a shell shown on it the run would be waiting (A11-236)
+  const { pool, status, entry, settings, fakeHerdr } = setup(1, ["NBF-1"], { stallMinutes: 30 }, { now: () => clock });
+  fakeHerdr.refused.add("read");  // a pane that cannot be read leaves the idle clock to decide alone: with a shell shown on it the run would be waiting (A11-236)
   await pool.tick();
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
@@ -3673,13 +3673,13 @@ test("A11-80: a working run idle with no newer outcome for tickets.stallMinutes 
   clock += 30 * 60_000 - 1;
   await pool.tick();
   assert.equal(entry("NBF-1").working?.stalled, undefined, "not before the stall time");
-  const calls = h.calls.length;
+  const calls = fakeHerdr.calls.length;
   clock += 1;
   const logged = await captureStderr(async () => { await pool.tick(); await pool.tick(); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").working?.stalled, entry("NBF-1").working?.reason], ["running", true, "the roll is still running"]);
   assert.equal(runStatus(entry("NBF-1")), "working", "still In progress");
   assert.equal(logged.filter((line) => line.includes("NBF-1 has been idle for 30 minutes or more since it wrote working")).length, 1, "said once");
-  assert.equal(h.calls.slice(calls).some((args) => args.includes("send-keys") || args.includes("close")), false, "no key sent and nothing closed");
+  assert.equal(fakeHerdr.calls.slice(calls).some((args) => args.includes("send-keys") || args.includes("close")), false, "no key sent and nothing closed");
   status.set(herdrName("NBF-1"), "working");
   await pool.tick();
   assert.equal(entry("NBF-1").working?.stalled, undefined, "its work woke it: the stall is cleared");
@@ -3701,54 +3701,54 @@ async function idleWithWork(screen: string, { refuseRead = false, wait = {} }: {
   utimesSync(join(ticketDir(made.settings, "NBF-1"), "outcome.json"), new Date(clock), new Date(clock));
   made.status.set(herdrName("NBF-1"), "idle");
   made.screen.text = screen;
-  if (refuseRead) made.h.refused.add("read");
+  if (refuseRead) made.fakeHerdr.refused.add("read");
   await made.pool.tick();
   return { ...made, advance: (ms: number) => { clock += ms; }, pass: async (ms: number) => { clock += ms; await made.pool.tick(); } };
 }
 
 test("A11-85: a working run whose pane shows no background work for BACKGROUND_GONE_MS is marked stalled and prompted once, not before", async () => {
-  const { pool, entry, h, advance } = await idleWithWork(PANE());
+  const { pool, entry, fakeHerdr, advance } = await idleWithWork(PANE());
   advance(BACKGROUND_GONE_MS - 1);
   await pool.tick();
   assert.equal(entry("NBF-1").working?.stalled, undefined, "not before the background time");
-  const calls = h.calls.length;
+  const calls = fakeHerdr.calls.length;
   advance(1);
   const logged = await captureStderr(async () => { await pool.tick(); await pool.tick(); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").working?.stalled, entry("NBF-1").working?.stallReason], ["running", true, "background work gone"]);
   assert.equal(runStatus(entry("NBF-1")), "working", "still In progress, not ended");
-  assert.deepEqual(h.calls.slice(calls).filter((args) => args.includes("prompt")),
+  assert.deepEqual(fakeHerdr.calls.slice(calls).filter((args) => args.includes("prompt")),
     [["--session", "tickets", "agent", "prompt", "w1:p1", "your background work is gone; check it and carry on"]], "prompted once, with the resume text, at its pane (A11-279)");
   assert.equal(logged.filter((line) => line.includes("NBF-1 wrote working with no background work running")).length, 1, "said once");
-  assert.equal(h.calls.slice(calls).some((args) => args.includes("send-keys") || args.includes("close")), false, "no key sent and nothing closed");
+  assert.equal(fakeHerdr.calls.slice(calls).some((args) => args.includes("send-keys") || args.includes("close")), false, "no key sent and nothing closed");
 });
 
 test("A11-85: a pane that shows a shell or a Monitor is not stalled however long the worker sits idle with it", async () => {
-  const { pool, entry, h, advance } = await idleWithWork(PANE("1 shell, 1 monitor"));
+  const { pool, entry, fakeHerdr, advance } = await idleWithWork(PANE("1 shell, 1 monitor"));
   advance(BACKGROUND_GONE_MS * 2);
   await pool.tick();
   assert.deepEqual([entry("NBF-1").working?.stalled, entry("NBF-1").working?.resumed], [undefined, undefined]);
-  assert.equal(resumes(h), 0, "not prompted");
+  assert.equal(resumes(fakeHerdr), 0, "not prompted");
 });
 
 test("A11-236: a run whose pane shows 2 shells is waiting on background work past tickets.stallMinutes: still running, not stalled, and no stall line is logged", async () => {
-  const { pool, entry, h, pass } = await idleWithWork(PANE("2 shells"));
+  const { pool, entry, fakeHerdr, pass } = await idleWithWork(PANE("2 shells"));
   const logged = await captureStderr(async () => { await pass(31 * 60_000); await pass(60_000); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").working?.stalled, entry("NBF-1").working?.waiting], ["running", undefined, true]);
   assert.equal(runStatus(entry("NBF-1")), "waiting", "Waiting on its background work, and not In progress (A11-272)");
   assert.equal(logged.filter((line) => line.includes("NBF-1") && line.includes("idle")).length, 0, "no stall line");
-  assert.equal(resumes(h), 0, "not prompted");
+  assert.equal(resumes(fakeHerdr), 0, "not prompted");
   await pool.tick();
 });
 
 test("A11-236: past the three-hour bound the shells no longer excuse an idle run: the worker is prompted once, and after tickets.stallMinutes more it is stalled once, and the log says it waited past the bound", async () => {
-  const { entry, pass, h } = await idleWithWork(PANE("2 shells"), { wait: { waitingOn: "the fleet captures on three boxes" } });
+  const { entry, pass, fakeHerdr } = await idleWithWork(PANE("2 shells"), { wait: { waitingOn: "the fleet captures on three boxes" } });
   await pass(3 * 60 * 60_000 - 200_000);
   assert.equal(entry("NBF-1").working?.stalled, undefined, "inside the bound");
-  assert.equal(resumes(h), 0, "not prompted inside the bound");
+  assert.equal(resumes(fakeHerdr), 0, "not prompted inside the bound");
   const promptedLogs = await captureStderr(async () => { await pass(200_000); await pass(60_000); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").working?.stalled], ["running", undefined], "at the bound the run is not stalled yet");
-  assert.equal(resumes(h), 1, "prompted once at the bound, however many ticks pass");
-  assert.match(h.calls.filter((args) => args.includes("prompt")).at(-1)?.at(-1) ?? "", /^your wait has passed its bound \(\d{4}-\d\d-\d\dT[\d:.]+Z\); check it and carry on$/);
+  assert.equal(resumes(fakeHerdr), 1, "prompted once at the bound, however many ticks pass");
+  assert.match(fakeHerdr.calls.filter((args) => args.includes("prompt")).at(-1)?.at(-1) ?? "", /^your wait has passed its bound \(\d{4}-\d\d-\d\dT[\d:.]+Z\); check it and carry on$/);
   assert.equal(promptedLogs.filter((line) => line.includes("NBF-1 was prompted once because its wait passed its deadline")).length, 1, "said once");
   const logged = await captureStderr(async () => { await pass(30 * 60_000); await pass(60_000); });
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").working?.stalled], ["running", true]);
@@ -3756,37 +3756,37 @@ test("A11-236: past the three-hour bound the shells no longer excuse an idle run
   const lines = logged.filter((line) => line.includes("NBF-1 was waiting on background work"));
   assert.equal(lines.length, 1, "said once");
   assert.ok(lines[0].includes("on the fleet captures on three boxes"), "naming the job");
-  assert.equal(resumes(h), 1, "and still prompted only once");
+  assert.equal(resumes(fakeHerdr), 1, "and still prompted only once");
 });
 
 test("A11-236: an until in the outcome file is the bound: a run with a named job and no shells is waiting until then, prompted once at it, and stalled naming the job after the grace", async () => {
   const until = new Date(100 + 2 * 60 * 60_000).toISOString();
-  const { entry, pass, h } = await idleWithWork(PANE(), { wait: { waitingOn: "the Linux runs", until } });
+  const { entry, pass, fakeHerdr } = await idleWithWork(PANE(), { wait: { waitingOn: "the Linux runs", until } });
   await pass(90 * 60_000);
   assert.deepEqual([entry("NBF-1").working?.waiting, entry("NBF-1").working?.stalled], [true, undefined], "inside until, with no shells on the pane");
   await pass(31 * 60_000);
   assert.deepEqual([entry("NBF-1").working?.stalled, entry("NBF-1").working?.woke?.why], [undefined, "late"], "at until: woken, not stalled");
   await pass(30 * 60_000);
   assert.deepEqual([entry("NBF-1").working?.stalled, entry("NBF-1").working?.stallReason], [true, `waited past ${until} on the Linux runs`]);
-  assert.equal(h.calls.filter((args) => args.includes("prompt") && String(args.at(-1)).startsWith("your wait has passed its bound")).length, 1, "one late prompt");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("prompt") && String(args.at(-1)).startsWith("your wait has passed its bound")).length, 1, "one late prompt");
 });
 
 test("A11-85: a pane that cannot be read leaves the thirty-minute rule to decide alone: no background stall, no prompt", async () => {
-  const { pool, entry, h, advance } = await idleWithWork(PANE(), { refuseRead: true });
+  const { pool, entry, fakeHerdr, advance } = await idleWithWork(PANE(), { refuseRead: true });
   advance(BACKGROUND_GONE_MS * 2);
   await pool.tick();
   assert.equal(entry("NBF-1").working?.stalled, undefined, "not stalled by its background work");
-  assert.equal(resumes(h), 0, "not prompted");
+  assert.equal(resumes(fakeHerdr), 0, "not prompted");
   advance(30 * 60_000);
   await pool.tick();
   assert.deepEqual([entry("NBF-1").working?.stalled, entry("NBF-1").working?.stallReason], [true, undefined], "the thirty-minute rule stalls it, by idleness");
 });
 
 test("A11-85: background work seen again clears the mark, so a later gone is a new one; a second working with nothing running is not prompted again", async () => {
-  const { pool, entry, h, screen, advance, settings, pass } = await idleWithWork(PANE());
+  const { pool, entry, fakeHerdr, screen, advance, settings, pass } = await idleWithWork(PANE());
   advance(BACKGROUND_GONE_MS);
   await pool.tick();
-  assert.equal(resumes(h), 1, "the first gone is prompted");
+  assert.equal(resumes(fakeHerdr), 1, "the first gone is prompted");
   screen.text = PANE("1 shell");
   await pool.tick();
   assert.deepEqual([entry("NBF-1").working?.stalled, entry("NBF-1").working?.resumed], [undefined, undefined], "seen again: the mark is cleared");
@@ -3799,13 +3799,13 @@ test("A11-85: background work seen again clears the mark, so a later gone is a n
   advance(BACKGROUND_GONE_MS);
   await pool.tick();
   assert.equal(entry("NBF-1").working?.stalled, true, "a fresh working note with nothing running is stalled again");
-  assert.equal(resumes(h), 2, "and prompted: the mark was cleared by real work");
+  assert.equal(resumes(fakeHerdr), 2, "and prompted: the mark was cleared by real work");
   writeFileSync(outcome, JSON.stringify({ kind: "working", reason: "a third play, still nothing running" }));
   utimesSync(outcome, new Date(later.getTime() + 60_000), new Date(later.getTime() + 60_000));
   await pool.tick();
   await pass(BACKGROUND_GONE_MS);
   assert.equal(entry("NBF-1").working?.stalled, true, "stalled again");
-  assert.equal(resumes(h), 2, "not prompted again without real work between");
+  assert.equal(resumes(fakeHerdr), 2, "not prompted again without real work between");
 });
 
 test("A11-80: a parked run whose worker, woken between two looks, writes working is live again with that note, not ended", async () => {
@@ -3971,7 +3971,7 @@ test("A11-119: a start ticket:review recorded is kept by the pool's next write, 
   const ctx = await sweptPool(port, pulls);
   await ctx.pool.reviewNewHeads();
   const path = reviewerMemoryPath(ctx.settings.stateDir);
-  const handStarted = `${SWEPT_REPO_PULL_2}@h9`;
+  const handStarted = `${SWEPT_OTHER_PR}@h9`;
   // ticket:review starts pull request 2 between the pool's sweeps, and records it in the file the pool shares.
   const recorded = readReviewerMemory(path).memory;
   recorded.started.add(handStarted);
@@ -4928,7 +4928,7 @@ test("a grill run idle between its questions stays running and holds its slot; i
 
 test("a Grill turn that ends in a question and no outcome file is Waiting: its pane and slot stay, and the answer resumes it, and its ticket is shown when it is filed", async () => {
   const fixture = writing({ mode: "grill" }, WRITER, trackerOf({ "NBF-1": {} }));
-  const { pool, name, dir, run, store, h } = fixture;
+  const { pool, name, dir, run, store, fakeHerdr } = fixture;
   await pool.tick();
   await agentIs(fixture, name, "working");
   // The stop hook records the question the agent ended its turn with, beside the outcome file the agent did not write (A11-129).
@@ -4938,7 +4938,7 @@ test("a Grill turn that ends in a question and no outcome file is Waiting: its p
   assert.deepEqual([writerStatus(run()), run().waiting?.question, run().phase, run().failure], ["waiting", "Q1: editable or read-only?", "running", undefined],
     "POSITIVE: a turn that ends in a question is Waiting, not failed");
   assert.equal(run().workspace, "w1", "its workspace stays on the record");
-  assert.equal(h.calls.some((args) => args.includes("close")), false, "its pane is not closed");
+  assert.equal(fakeHerdr.calls.some((args) => args.includes("close")), false, "its pane is not closed");
   assert.equal(liveRunCount(store.get()), 1, "it holds its slot while the person answers");
   await agentIs(fixture, name, "idle");
   assert.equal(run().waiting?.question, "Q1: editable or read-only?", "a later idle pass keeps the same question");
@@ -5033,9 +5033,9 @@ test("a ticket is filed in each mode by a stubbed writer whose record and outcom
 });
 
 test("a grill run's first prompt asks its first question, and its brief names the board's mode, which is not the instruction's", async () => {
-  const { pool, dir, h, name } = writing({ mode: "grill" }, { writer: { run: "Run the a11ign:create-ticket skill for this request: {request}, in {dir}. Mode: {mode}." } });
+  const { pool, dir, fakeHerdr, name } = writing({ mode: "grill" }, { writer: { run: "Run the a11ign:create-ticket skill for this request: {request}, in {dir}. Mode: {mode}." } });
   await pool.tick();
-  const start = h.calls.find((args) => args.includes("start") && args.includes(name))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start") && args.includes(name))!;
   assert.ok(start.some((arg) => arg.endsWith("Your first message to me is your first question.")), "the first prompt says the first message is a question");
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
   assert.match(brief, /## The mode\n\nThe board chose this run's mode, and it decides how the run works, whatever the instruction under "What to do" says: `grill`\./);
@@ -5076,7 +5076,7 @@ test("a new-ticket run that never ends is failed after 30 minutes of running, an
 });
 
 test("a new-ticket run starts on a free slot, with the writer's model, its brief naming the request, and the mark that lets it file its ticket and read the tracker", async () => {
-  const { pool, settings, dir, name, h, run } = writing();
+  const { pool, settings, dir, name, fakeHerdr, run } = writing();
   await pool.tick();
   assert.equal(run().phase, "running", "it starts");
   assert.deepEqual([run().workspace, run().pane], ["w1", "w1:p1"]);
@@ -5088,7 +5088,7 @@ test("a new-ticket run starts on a free slot, with the writer's model, its brief
     "the mark names the run's mode, and the three tools the board grants it, which lets a grill run end its turn");
   const deny = JSON.parse(readFileSync(join(dir, "deny.json"), "utf8")) as { pattern: string }[];
   assert.ok(deny.some(({ pattern }) => pattern.includes("ticket:worktree")), "a writer changes no repository: the planning refusals apply to it");
-  const start = h.calls.find((args) => args.includes("start") && args.includes(name))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start") && args.includes(name))!;
   assert.ok(start.includes("opus") && start.includes("high"), "the writer's default model and effort");
   assert.equal(settings.writer?.model, "opus");
   assert.ok(existsSync(join(settings.stateDir, "tickets", "writer", "w1")));
@@ -5175,13 +5175,13 @@ test("a new-ticket run starts on the model and effort it was queued with, whatev
   const host = { writer: { ...WRITER.writer, model: "haiku", effort: "low" } };
   const stamped = writing({ model: "sonnet", effort: "max" }, host);
   await stamped.pool.tick();
-  const start = stamped.h.calls.find((args) => args.includes("start") && args.includes(stamped.name))!;
+  const start = stamped.fakeHerdr.calls.find((args) => args.includes("start") && args.includes(stamped.name))!;
   assert.ok(start.includes("sonnet") && start.includes("max") && !start.includes("haiku"), "the stamp is in the agent's flags, and the host file's is not");
   const settingsFile = JSON.parse(readFileSync(join(writerFolder(stamped.settings, "w1"), ".claude", "settings.local.json"), "utf8")) as { model: string };
   assert.equal(settingsFile.model, "sonnet", "and in the run's settings file");
   const unstamped = writing({}, host);
   await unstamped.pool.tick();
-  const hostStart = unstamped.h.calls.find((args) => args.includes("start") && args.includes(unstamped.name))!;
+  const hostStart = unstamped.fakeHerdr.calls.find((args) => args.includes("start") && args.includes(unstamped.name))!;
   assert.ok(hostStart.includes("haiku") && hostStart.includes("low"), "a run with no stamp starts on the host file's");
 });
 
@@ -5194,16 +5194,16 @@ test("a new-ticket run starts though the queue is paused, as a person asked for 
 
 test("stopping a new-ticket run closes its workspace, and keeps the tickets it had filed; a run that has ended is left alone", async () => {
   const fixture = await workingRun({ id: "w4" });
-  const { run, h, store } = fixture;
+  const { run, fakeHerdr, store } = fixture;
   recordFiled(fixture.dir, ["NBF-1"]);
   fixture.pool.stopWriterRun("w4");
-  assert.equal(closes(h, "w1"), 1, "the workspace is closed");
+  assert.equal(closes(fakeHerdr, "w1"), 1, "the workspace is closed");
   assert.equal(run().phase, "finished");
   assert.equal(run().failure, "stopped on the board");
   assert.deepEqual(run().tickets.map(({ key }) => key), ["NBF-1"], "the ticket it filed before the stop stays, and is shown");
   assert.equal(store.get().writers?.length, 1);
   fixture.pool.stopWriterRun("w4");
-  assert.equal(closes(h, "w1"), 1, "a second stop closes nothing");
+  assert.equal(closes(fakeHerdr, "w1"), 1, "a second stop closes nothing");
 });
 
 test("a stopped run whose record cannot be read says so, and shows no ticket it cannot read (A11-135)", async () => {
@@ -5287,10 +5287,10 @@ const answering = (answers: { status: number | null; output: string }[]) => {
 
 test("preflight: a failing command holds every start, the runs stay Queued, and the pool says which command and why", async () => {
   const { exec } = answering([{ status: 1, output: "EXPIRED: run assume repo-resources\nsecond line" }]);
-  const { pool, entry, h } = setup(2, ["NBF-1", "NBF-2"], { preflight: [FAILING_LOGIN] }, { preflight: exec });
+  const { pool, entry, fakeHerdr } = setup(2, ["NBF-1", "NBF-2"], { preflight: [FAILING_LOGIN] }, { preflight: exec });
   await pool.tick();
   assert.deepEqual(["NBF-1", "NBF-2"].map((k) => entry(k).phase), ["queued", "queued"]);
-  assert.ok(!h.calls.some((args) => args.includes("start")), "no worker was started");
+  assert.ok(!fakeHerdr.calls.some((args) => args.includes("start")), "no worker was started");
   assert.deepEqual({ ...pool.held()!, since: 0 }, { name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 0 });
 });
 
@@ -5345,28 +5345,28 @@ const BUSY = "agent_pane_busy";
 async function startRefused(refusals: string[]) {
   const waits: number[] = [];
   const made = setup(1, ["NBF-1"], {}, { wait: async (ms) => { waits.push(ms); } });
-  made.h.refusals.push(...refusals);
+  made.fakeHerdr.refusals.push(...refusals);
   await made.pool.tick();
-  const starts = made.h.calls.filter((args) => args.includes("start")).length;
+  const starts = made.fakeHerdr.calls.filter((args) => args.includes("start")).length;
   return { ...made, starts, shellWaits: waits.filter((ms) => ms === SHELL_TRY_MS) };
 }
 
 test("a start waits for a new pane's shell, and goes on once herdr accepts it", async () => {
-  const { h, entry, starts, shellWaits } = await startRefused([BUSY, BUSY, BUSY]);
+  const { fakeHerdr, entry, starts, shellWaits } = await startRefused([BUSY, BUSY, BUSY]);
   assert.equal(entry("NBF-1").phase, "running");
   assert.equal(shellWaits.length, 3, "one half-second wait for each refusal");
-  assert.equal(h.calls.filter((args) => args.includes("create")).length, 1, "the same workspace is started again, not a new one");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create")).length, 1, "the same workspace is started again, not a new one");
   assert.equal(starts, 4);
 });
 
 test("a pane whose shell never comes up fails the run after 30 tries, and closes its workspace", async () => {
-  const { h, entry, starts, shellWaits } = await startRefused(Array(1000).fill(BUSY));
+  const { fakeHerdr, entry, starts, shellWaits } = await startRefused(Array(1000).fill(BUSY));
   const outcome = entry("NBF-1").outcome;
   assert.equal(outcome?.kind, "crashed");
   assert.match(outcome?.kind === "crashed" ? outcome.reason : "", /herdr could not start Claude for NBF-1/);
   assert.equal(starts, SHELL_TRIES);
   assert.equal(shellWaits.length, SHELL_TRIES - 1);
-  assert.ok(h.calls.some((args) => args.includes("close")), "the workspace it opened is closed");
+  assert.ok(fakeHerdr.calls.some((args) => args.includes("close")), "the workspace it opened is closed");
 });
 
 test("any other refusal fails the start at once, without waiting", async () => {
@@ -5389,7 +5389,7 @@ const OPEN_DECISION = "## Acceptance\n\n### 4. Decide whether to isolate the fai
 /** NBF-1's work run starts although its ticket holds an open decision: the planner settled it, and a worker decides the rest (A11-257, which replaced A11-134's hold). */
 function assertStartedDespiteDecision(made: ReturnType<typeof setup>): void {
   assert.notEqual(made.entry("NBF-1").outcome?.kind, "needs-human", "it is not handed to a person");
-  assert.equal(made.h.calls.some((args) => args.includes("start")), true, "a worker is started");
+  assert.equal(made.fakeHerdr.calls.some((args) => args.includes("start")), true, "a worker is started");
 }
 
 test("A11-257: a work run starts on a ticket with an open decision: nothing holds it for a person", async () => {
@@ -5401,9 +5401,9 @@ test("A11-257: a work run starts on a ticket with an open decision: nothing hold
 });
 
 /** NBF-1 planned by a planning run whose one plan file says `plan`, once the run is read: the plans the tracker took, and the ticket (A11-134). `ticket` is what the queued ticket says of itself, such as its description or its labels. */
-/** The board's words a planning run whose folder is `dir` was sent back to its planner with, in its `n`th send-back (A11-484); empty when none was sent. */
-function sentBackWords(dir: string, n = 1): string {
-  const file = join(dir, `plan-refused-${n}.md`);
+/** The board's words a planning run whose folder is `dir` was sent back to its planner with, in its send-back number `round` (A11-484); empty when none was sent. */
+function sentBackWords(dir: string, round = 1): string {
+  const file = join(dir, `plan-refused-${round}.md`);
   return existsSync(file) ? [...readFileSync(file, "utf8").matchAll(/^The board's words: (.*)$/gm)].map((match) => match[1]).join("\n") : "";
 }
 
@@ -5529,17 +5529,17 @@ async function draftOfNbf1(options: { transcript?: boolean } = {}) {
   }
   await pool.tick();
   status.delete(herdrName("NBF-1"));
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.calls.length = 0;
   return { ...ctx, dir };
 }
 
 test("a person who talks to a finished draft's run resumes its own session, told a person is here", async () => {
-  const { pool, h, entry, dir } = await draftOfNbf1();
+  const { pool, fakeHerdr, entry, dir } = await draftOfNbf1();
   assert.equal(entry("NBF-1").phase, "finished");
   pool.talk("NBF-1");
   assert.equal(entry("NBF-1").talk, true);
   await pool.tick();
-  const start = h.calls.find((args) => args.includes("start"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start"))!;
   const tail = start.slice(start.indexOf("--") + 1);
   assert.match(tail[0], /^A person has opened this session to talk to you\./);
   assert.deepEqual(tail.slice(tail.indexOf("--resume"), tail.indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"]);
@@ -5547,7 +5547,7 @@ test("a person who talks to a finished draft's run resumes its own session, told
   assert.ok(entry("NBF-1").workspace !== undefined, "its terminal is open");
   assert.equal(existsSync(join(dir, "outcome.json")), true, "the outcome it ended on stays where it is");
   assert.equal(existsSync(join(dir, STALE_OUTCOME_FILE)), true, "and is marked stale, so the stop hook asks for a new one");
-  assert.equal(h.calls.filter((args) => args.includes("create")).length, 1);
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create")).length, 1);
 });
 
 test("a talk session that ends on a new outcome ends the run as any run ends", async () => {
@@ -5570,9 +5570,9 @@ test("a run with no saved session cannot be talked to, and is left as it was", a
 });
 
 test("a talk session that cannot start puts the finished run back on the board as it was", async () => {
-  const { pool, h, entry } = await draftOfNbf1();
+  const { pool, fakeHerdr, entry } = await draftOfNbf1();
   pool.talk("NBF-1");
-  h.refused.add("start");
+  fakeHerdr.refused.add("start");
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "finished");
   assert.equal(entry("NBF-1").outcome?.kind, "draft-pr");
@@ -5602,13 +5602,13 @@ test("a talk session whose agent waits for the person keeps the draft's pull req
 });
 
 test("a queued talk session taken off the board puts the finished run back, and a failed start takes its stale mark off", async () => {
-  const { pool, h, entry, dir } = await draftOfNbf1();
+  const { pool, fakeHerdr, entry, dir } = await draftOfNbf1();
   pool.talk("NBF-1");
   await pool.remove("NBF-1");
   assert.equal(entry("NBF-1").phase, "finished");
   assert.equal(entry("NBF-1").outcome?.kind, "draft-pr");
   pool.talk("NBF-1");
-  h.refused.add("start");
+  fakeHerdr.refused.add("start");
   await pool.tick();
   assert.equal(existsSync(join(dir, "outcome.json")), true, "the outcome file was never moved");
   assert.equal(existsSync(join(dir, STALE_OUTCOME_FILE)), false, "and the run is back on the board as it was, with no stale mark");
@@ -5746,8 +5746,8 @@ test("A11-153: the end of a run reads its pull requests' heads only for a draft 
 });
 
 // A11-154: a red check at a pull request's current head starts a fix round by itself, once for each head, with the failing checks and their log lines.
-const HEAD_1 = `1a2b3c4d${"0".repeat(32)}`;
-const HEAD_2 = `5e6f7a8b${"0".repeat(32)}`;
+const FIRST_HEAD = `1a2b3c4d${"0".repeat(32)}`;
+const SECOND_HEAD = `5e6f7a8b${"0".repeat(32)}`;
 const jobPage = (id: number) => `https://github.com/x/nbl-ui-netbox/actions/runs/${id * 10}/job/${id}`;
 const redCheck = (name: string, id: number, minute = 400) => ({ __typename: "CheckRun", name, conclusion: "FAILURE", completedAt: at(minute), detailsUrl: jobPage(id), isRequired: false });
 const stamped = (lines: string[]) => lines.map((line) => `2026-10-20T10:00:00.1234567Z ${line}`).join("\n");
@@ -5759,7 +5759,7 @@ const NETWORK_DOWN = stamped(["Run npm ci", "npm error code ECONNRESET", "npm er
 
 /** A run made by `make` over a gh that serves one pull request at `head` with `checks` failing and the logs of `logs` by job id; `pulls` is changed to change what it serves later. */
 async function redRun(checks: unknown[], logs: Record<number, string>, make: (gh: World) => ReturnType<typeof readyRun> = readyRun) {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks }) };
   const ci = withCi(ghFor(pulls), logs);
   return { pulls, ci, ctx: await make(ci) };
 }
@@ -5783,14 +5783,14 @@ test("A11-154: a red check at the current head starts one fix round for a run Re
     "parked on a question": (gh: World) => parkedOnQuestion(gh),
   };
   for (const [kind, make] of Object.entries(kinds)) {
-    const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) };
+    const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) };
     const ci = withCi(ghFor(pulls), { 11: TEST_FAILED });
     const ctx = await make(ci);
     await rerunThenRound(ctx.pool);
     assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ctx.entry("NBF-1").review], ["running", 1, [approvedPr]], `${kind}: one round`);
     assert.equal(briefWithoutAdvice(ctx.entry("NBF-1").feedback), [`test failed on the head commit of ${approvedPr.url}:`, "  not ok 3 - git spawn classification", "  AssertionError: expected 1 to equal 2"].join("\n"),
       `${kind}: the check and its error lines, without the runner's noise, its timestamps or its exit-code line`);
-    assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: HEAD_1, step: "round" } }, `${kind}: the head is answered`);
+    assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: FIRST_HEAD, step: "round" } }, `${kind}: the head is answered`);
     assert.match(readFileSync(join(ctx.dir, "brief.md"), "utf8"), /^>   AssertionError: expected 1 to equal 2$/m, `${kind}: the brief quotes the log lines`);
     assert.deepEqual([ci.logReads, ci.reruns], [[11, 11], [[jobPage(11)]]], `${kind}: the job is rerun once, and the log is read for the rerun and for the brief`);
   }
@@ -5808,17 +5808,17 @@ test("A11-300: a job that is green on rerun starts no round and is written to fl
   await watchRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ci.reruns], ["finished", undefined, [[jobPage(11)]]], "reran once, no round");
   assert.equal(ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.rerun?.for, "code");
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [{ ...redCheck("test", 11), conclusion: null, status: "IN_PROGRESS", isRequired: true }] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [{ ...redCheck("test", 11), conclusion: null, status: "IN_PROGRESS", isRequired: true }] });
   await watchRound(ctx.pool);
   assert.deepEqual(flakesHeld(flakesPath(ctx.settings.stateDir)), [], "while the rerun is under way nothing is recorded");
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [{ ...redCheck("test", 11), conclusion: "SUCCESS", isRequired: true }] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [{ ...redCheck("test", 11), conclusion: "SUCCESS", isRequired: true }] });
   await watchRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["finished", undefined], "green on rerun: no round");
   assert.deepEqual(flakesHeld(flakesPath(ctx.settings.stateDir)).map(({ test, check, run, head, pull }) => ({ test, check, run, head, pull })),
-    [{ test: "src/a.test.ts > flakes sometimes", check: "test", run: jobPage(11), head: HEAD_1, pull: approvedPr.url }], "the test that failed, the run and the head");
+    [{ test: "src/a.test.ts > flakes sometimes", check: "test", run: jobPage(11), head: FIRST_HEAD, pull: approvedPr.url }], "the test that failed, the run and the head");
   await watchRound(ctx.pool);
   assert.equal(flakesHeld(flakesPath(ctx.settings.stateDir)).length, 1, "recorded once");
-  const more = [60, 70].map((at) => ({ test: "src/a.test.ts > flakes sometimes", check: "test", run: jobPage(100 + at), head: HEAD_2, pull: approvedPr.url, at }));
+  const more = [60, 70].map((at) => ({ test: "src/a.test.ts > flakes sometimes", check: "test", run: jobPage(100 + at), head: SECOND_HEAD, pull: approvedPr.url, at }));
   recordFlakes(flakesPath(ctx.settings.stateDir), more, 100);
   assert.deepEqual(flakesView(flakesHeld(flakesPath(ctx.settings.stateDir)), 1000).tests.map(({ test, count }) => [test, count]), [["src/a.test.ts > flakes sometimes", 3]], "the third flake in seven days lists the test");
 });
@@ -5828,11 +5828,11 @@ test("A11-300: a round that ends with no push and a worker's reply that says the
   await rerunThenRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").rounds, ci.reruns.length], [1, 1], "the rerun was red again: one round");
   await finishRound(ctx);
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)], comments: [{ ...replyAt("worker-bot", 30), body: "No change: this failure is unrelated to my pull request, it is the runner's." }] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)], comments: [{ ...replyAt("worker-bot", 30), body: "No change: this failure is unrelated to my pull request, it is the runner's." }] });
   await watchRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ci.reruns.length], ["finished", 1, 2], "no second round, and the failed jobs are rerun once more");
   assert.equal(ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.rerun?.for, "reply");
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11, 900)], comments: [{ ...replyAt("worker-bot", 30), body: "No change: this failure is unrelated to my pull request, it is the runner's." }] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11, 900)], comments: [{ ...replyAt("worker-bot", 30), body: "No change: this failure is unrelated to my pull request, it is the runner's." }] });
   await watchRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ci.reruns.length, ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.step], ["finished", 1, 2, "named"], "red again: a person decides, and nothing more is rerun");
 });
@@ -5859,18 +5859,18 @@ test("A11-154: a head that stays red after its round starts no second round, a r
   await watchRound(ctx.restart());
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["finished", 1], "the worker pushed nothing and the head is red still: it was answered");
   assert.deepEqual(ci.logReads, [11, 11], "and its log is not read again");
-  pulls[1] = feedbackPull({ head: HEAD_2, checks: [redCheck("test", 12)] });
+  pulls[1] = feedbackPull({ head: SECOND_HEAD, checks: [redCheck("test", 12)] });
   await rerunThenRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["running", 2], "the worker pushed a head that is red: it is rerun, and red again one more round");
-  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: HEAD_2, step: "round" } }, "the record follows the head");
+  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: SECOND_HEAD, step: "round" } }, "the record follows the head");
   await finishRound(ctx);
-  pulls[1] = feedbackPull({ head: HEAD_2 });
+  pulls[1] = feedbackPull({ head: SECOND_HEAD });
   await watchRound(ctx.pool);
   assert.equal(ctx.entry("NBF-1").rounds, 2, "green: nothing more");
 });
 
 test("A11-154: red checks wake no run the board does not resume: a draft awaiting Approve, a run that concluded, a run a person stopped, and one whose pull request merged", async () => {
-  const red = () => ghFor({ 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) });
+  const red = () => ghFor({ 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) });
   const draft = withCi(red(), { 11: TEST_FAILED });
   const drafted = await draftRun(draft);
   await watchRound(drafted.pool);
@@ -5884,21 +5884,21 @@ test("A11-154: red checks wake no run the board does not resume: a draft awaitin
     assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["finished", undefined], why);
     assert.deepEqual(ci.logReads, [], `${why}: its log is not read`);
   }
-  const merged = withCi(ghFor({ 1: feedbackPull({ state: "MERGED", head: HEAD_1, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
+  const merged = withCi(ghFor({ 1: feedbackPull({ state: "MERGED", head: FIRST_HEAD, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
   const done = await needsHumanRun(merged);
   await watchRound(done.pool);
   assert.deepEqual([done.entry("NBF-1").rounds, merged.logReads], [undefined, []], "a merged pull request has no checks to answer");
 });
 
 test("A11-154: a check whose log cannot be read is named as such, and a head with several failing checks names each with a share of the log lines", async () => {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("lint", 21), redCheck("typecheck", 22)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("lint", 21), redCheck("typecheck", 22)] }) };
   const ci = withCi(ghFor(pulls), { 22: TEST_FAILED });
   const ctx = await readyRun(ci);
   await captureStderr(async () => { await rerunThenRound(ctx.pool); });
   assert.equal(briefWithoutAdvice(ctx.entry("NBF-1").feedback), [`lint failed on the head commit of ${approvedPr.url}; its log could not be read.`,
     `typecheck failed on the head commit of ${approvedPr.url}:`, "  not ok 3 - git spawn classification", "  AssertionError: expected 1 to equal 2"].join("\n"));
   const long = stamped(Array.from({ length: 100 }, (_, i) => `Error: failure number ${i}`));
-  const many: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_2, checks: [redCheck("a", 31), redCheck("b", 32)] }) };
+  const many: Record<number, unknown> = { 1: feedbackPull({ head: SECOND_HEAD, checks: [redCheck("a", 31), redCheck("b", 32)] }) };
   const heavy = await readyRun(withCi(ghFor(many), { 31: long, 32: long }));
   await rerunThenRound(heavy.pool);
   const quoted = briefWithoutAdvice(heavy.entry("NBF-1").feedback).split("\n").filter((line) => line.startsWith("  "));
@@ -5907,23 +5907,23 @@ test("A11-154: a check whose log cannot be read is named as such, and a head wit
 });
 
 test("A11-154: at the round cap a red check hands a run the board does not watch to a person, who reads Needs you and answers with Respond; a watched one goes to the cap round's deciding agent (A11-495)", async () => {
-  const watchedCi = withCi(ghFor({ 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
+  const watchedCi = withCi(ghFor({ 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
   const watched = await readyRun(watchedCi);
   watched.store.set({ ...watched.store.get(), entries: watched.store.get().entries.map((e) => ({ ...e, rounds: 3 })) });
   await rerunThenRound(watched.pool);
   assert.deepEqual([watched.entry("NBF-1").rounds, watched.entry("NBF-1").handedBack, watched.entry("NBF-1").capRound?.latest.startsWith("test failed on the head commit")], [3, undefined, true]);
   assert.notEqual(runStatus(watched.entry("NBF-1")), "needs-you");
   for (const make of [needsHumanRun, (gh: World) => parkedOnQuestion(gh)]) {
-    const ci = withCi(ghFor({ 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
+    const ci = withCi(ghFor({ 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) }), { 11: TEST_FAILED });
     const ctx = await make(ci);
     ctx.store.set({ ...ctx.store.get(), entries: ctx.store.get().entries.map((e) => ({ ...e, rounds: 3 })) });
-    ctx.h.calls.length = 0;
+    ctx.fakeHerdr.calls.length = 0;
     await rerunThenRound(ctx.pool);
     const run = ctx.entry("NBF-1");
     assert.deepEqual([run.phase, run.rounds], ["finished", 3], "no round is started");
     assert.match(run.handedBack ?? "", /The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: test failed on the head commit/);
     assert.equal(runStatus(run), "needs-you");
-    assert.deepEqual(ctx.h.calls.filter((args) => args.includes("close") || args.includes("start")), [], "nothing is closed or started");
+    assert.deepEqual(ctx.fakeHerdr.calls.filter((args) => args.includes("close") || args.includes("start")), [], "nothing is closed or started");
     const handed = run.handedBack;
     await watchRound(ctx.pool);
     assert.equal(ctx.entry("NBF-1").handedBack, handed, "the head was answered with the hand-back: it is not said again");
@@ -5939,7 +5939,7 @@ test("A11-154: a check that failed for an infrastructure reason is rerun once fo
     assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ctx.entry("NBF-1").feedback], ["finished", undefined, undefined], `${reason}: no round`);
     assert.deepEqual(ci.reruns, [[jobPage(11)]], `${reason}: the failed jobs of its workflow run are rerun, asked for by the page of the check`);
     const note = `Reran test on 1a2b3c4d: ${reason}`;
-    assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: HEAD_1, step: "rerun", note } }, `${reason}: recorded for the head`);
+    assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: FIRST_HEAD, step: "rerun", note } }, `${reason}: recorded for the head`);
     assert.equal(checkNote(ctx.entry("NBF-1")), note, `${reason}: said on the run's card`);
     await watchRound(ctx.pool);
     assert.equal(ci.reruns.length, 1, `${reason}: asked again, it is not rerun twice`);
@@ -5950,13 +5950,13 @@ test("A11-154: an infrastructure check red again on the same head after its reru
   const { pulls, ci, ctx } = await redRun([redCheck("test", 11)], { 11: RUNNER_LOST });
   await watchRound(ctx.pool);
   assert.equal(ci.reruns.length, 1);
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [{ ...redCheck("test", 11), conclusion: null, status: "IN_PROGRESS" }] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [{ ...redCheck("test", 11), conclusion: null, status: "IN_PROGRESS" }] });
   await watchRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.step, ci.logReads], ["rerun", [11]], "while the rerun is under way there is nothing red, and nothing is read");
-  pulls[1] = feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11, 500)] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11, 500)] });
   const logged = await captureStderr(async () => { await watchRound(ctx.pool); });
   const note = "test failed again on 1a2b3c4d after a rerun (a runner was lost or a rate limit was hit): a person decides";
-  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: HEAD_1, step: "named", note } });
+  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: FIRST_HEAD, step: "named", note } });
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ci.reruns.length], ["finished", undefined, 1], "no worker is handed it, and it is not rerun again");
   assert.equal(checkNote(ctx.entry("NBF-1")), note);
   assert.ok(logged.some((line) => line.includes(`NBF-1: ${note}`)), "said in the log");
@@ -5982,34 +5982,34 @@ test("A11-154: a code host whose read of a log throws leaves the check unread, n
 });
 
 test("A11-154: a rerun GitHub refuses names the check for a person and is not asked again, and a parked run's workspace is not touched by a rerun", async () => {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) };
   const ci = withCi(ghFor(pulls), { 11: RUNNER_LOST }, "gh: Resource not accessible by integration (HTTP 403)");
   const ctx = await parkedOnQuestion(ci);
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.calls.length = 0;
   const logged = await captureStderr(async () => { await watchRound(ctx.pool); });
   const note = "test failed on 1a2b3c4d for an infrastructure reason (a runner was lost or a rate limit was hit) and could not be rerun (gh: Resource not accessible by integration (HTTP 403)): a person decides";
   assert.ok(logged.some((line) => line.includes(`NBF-1: ${note}`)), logged.join("\n"));
-  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: HEAD_1, step: "named", note } }, "named, so no watch reads its log and is refused again");
+  assert.deepEqual(ctx.entry("NBF-1").checkHeads, { [approvedPr.url]: { head: FIRST_HEAD, step: "named", note } }, "named, so no watch reads its log and is refused again");
   assert.deepEqual([ctx.entry("NBF-1").workspace, ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["w2", "finished", undefined], "the run stays parked, and no round is started");
   await watchRound(ctx.pool);
   assert.deepEqual(ci.logReads, [11], "and the next watch asks nothing");
-  assert.deepEqual(ctx.h.calls.filter((args) => args.includes("close")), []);
+  assert.deepEqual(ctx.fakeHerdr.calls.filter((args) => args.includes("close")), []);
 });
 
 test("A11-154: a name for a person is dropped once nothing fails on the head any more, and the head stays answered", async () => {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("test", 11)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("test", 11)] }) };
   const ci = withCi(ghFor(pulls), { 11: RUNNER_LOST }, "gh: HTTP 403");
   const ctx = await readyRun(ci);
   await captureStderr(async () => { await watchRound(ctx.pool); });
   assert.match(checkNote(ctx.entry("NBF-1")) ?? "", /a person decides$/);
-  pulls[1] = feedbackPull({ head: HEAD_1 });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD });
   await watchRound(ctx.pool);
-  assert.deepEqual([checkNote(ctx.entry("NBF-1")), ctx.entry("NBF-1").checkHeads?.[approvedPr.url]], [null, { head: HEAD_1, step: "named" }]);
+  assert.deepEqual([checkNote(ctx.entry("NBF-1")), ctx.entry("NBF-1").checkHeads?.[approvedPr.url]], [null, { head: FIRST_HEAD, step: "named" }]);
 });
 
-/** NBF-1's pull request as GitHub gives it at `HEAD_1`: a required `gate` that is `conclusion`, and whatever else `over` adds. */
+/** NBF-1's pull request as GitHub gives it at `FIRST_HEAD`: a required `gate` that is `conclusion`, and whatever else `over` adds. */
 const gated = (conclusion: string | null, over: Parameters<typeof feedbackPull>[0] = {}) =>
-  feedbackPull({ head: HEAD_1, checks: [{ name: "gate", __typename: "CheckRun", conclusion, completedAt: conclusion === null ? null : at(400), isRequired: true }], ...over });
+  feedbackPull({ head: FIRST_HEAD, checks: [{ name: "gate", __typename: "CheckRun", conclusion, completedAt: conclusion === null ? null : at(400), isRequired: true }], ...over });
 
 test("A11-179: a run that ended reviewed reads Awaiting review until a watch reads its pull request approved at its head with every required check green, and says what it waits on", async () => {
   const pulls: Record<number, unknown> = { 1: gated("SUCCESS") };
@@ -6018,33 +6018,33 @@ test("A11-179: a run that ended reviewed reads Awaiting review until a watch rea
   assert.deepEqual(status(), ["awaiting-review", "not read yet", "reviewed"], "the round ended, and no watch has read the pull request");
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["awaiting-review", "review: none yet at 1a2b3c4d", "reviewed"], "green checks and no review at all: A11-177's pull request");
-  assert.deepEqual(ctx.entry("NBF-1").pullHeads, { [approvedPr.url]: { head: HEAD_1, approved: false, review: "none", red: [], pending: [] } });
-  pulls[1] = gated("SUCCESS", { reviews: [approvalAt(HEAD_1)], reviewDecision: "review-required" });
+  assert.deepEqual(ctx.entry("NBF-1").pullHeads, { [approvedPr.url]: { head: FIRST_HEAD, approved: false, review: "none", red: [], pending: [] } });
+  pulls[1] = gated("SUCCESS", { reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "review-required" });
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["awaiting-review", "review: none yet at 1a2b3c4d", "reviewed"], "an approval does not outrank GitHub's own review decision");
-  pulls[1] = gated(null, { reviews: [approvalAt(HEAD_1)], reviewDecision: "approved" });
+  pulls[1] = gated(null, { reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "approved" });
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["awaiting-review", "checks not passed: gate", "reviewed"], "a required check that has not concluded is not green");
   assert.equal(ctx.entry("NBF-1").rounds, undefined, "and no round was started for any of it");
-  pulls[1] = gated("SUCCESS", { reviews: [approvalAt(HEAD_1)], reviewDecision: "approved" });
+  pulls[1] = gated("SUCCESS", { reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "approved" });
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["ready-to-merge", null, "reviewed"], "approved at the head by the required review, with the required checks green there");
   assert.equal(publishable(ctx.entry("NBF-1")), true);
-  pulls[1] = gated("SUCCESS", { head: HEAD_2, reviews: [approvalAt(HEAD_1)], reviewDecision: "approved" });
+  pulls[1] = gated("SUCCESS", { head: SECOND_HEAD, reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "approved" });
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["awaiting-review", "review: none yet at 5e6f7a8b", "reviewed"], "a push takes the approval of the earlier head with it: a reviewed run is watched until it merges");
   assert.equal(publishable(ctx.entry("NBF-1")), false);
-  pulls[1] = gated("SUCCESS", { head: HEAD_2, reviews: [approvalAt(HEAD_2), { ...approvalAt(HEAD_2), state: "CHANGES_REQUESTED", submittedAt: at(9) }] });
+  pulls[1] = gated("SUCCESS", { head: SECOND_HEAD, reviews: [approvalAt(SECOND_HEAD), { ...approvalAt(SECOND_HEAD), state: "CHANGES_REQUESTED", submittedAt: at(9) }] });
   await ctx.pool.watchFeedback();
   assert.deepEqual(status(), ["awaiting-review", "changes requested at 5e6f7a8b", "reviewed"], "the newest verdict on the head decides");
 });
 
 test("A11-179: a pull request that merged is not read as 'not read yet' in the minutes before the tracker says so: the watch keeps its head record", async () => {
-  const pulls: Record<number, unknown> = { 1: gated("SUCCESS", { reviews: [approvalAt(HEAD_1)], reviewDecision: "approved" }) };
+  const pulls: Record<number, unknown> = { 1: gated("SUCCESS", { reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "approved" }) };
   const ctx = await readyRun(ghFor(pulls));
   await ctx.pool.watchFeedback();
   assert.equal(runStatus(ctx.entry("NBF-1")), "ready-to-merge");
-  pulls[1] = gated("SUCCESS", { state: "MERGED", reviews: [approvalAt(HEAD_1)], reviewDecision: "approved" });
+  pulls[1] = gated("SUCCESS", { state: "MERGED", reviews: [approvalAt(FIRST_HEAD)], reviewDecision: "approved" });
   await ctx.pool.watchFeedback();
   assert.deepEqual([runStatus(ctx.entry("NBF-1")), reasonOf(ctx.entry("NBF-1")).line], ["ready-to-merge", null], "the tracker has not been asked yet; the run does not flicker to 'not read yet'");
 });
@@ -6052,7 +6052,7 @@ test("A11-179: a pull request that merged is not read as 'not read yet' in the m
 test("A11-179: a check red on the default branch starts no fix round, is not rerun, and is named on the card as red on main with the ticket that owns it; once main is green without a passing report it is the run's again", async () => {
   const roll = { ...redCheck("gate", 40), isRequired: true };
   const owned = stamped(["refusal: refusalOwners is retired by NBF-127", "##[error]Process completed with exit code 1."]);
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [roll, redCheck("refusalOwners", 41)], reviews: [approvalAt(HEAD_1)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [roll, redCheck("refusalOwners", 41)], reviews: [approvalAt(FIRST_HEAD)] }) };
   const ci = withCi(ghFor(pulls), { 40: stamped(["a job reported 'failure', not success"]), 41: owned });
   ci.host.seedDefaultBranch("x/nbl-ui-netbox", ["refusalOwners", "gate"]);
   const ctx = await readyRun(ci);
@@ -6060,7 +6060,7 @@ test("A11-179: a check red on the default branch starts no fix round, is not rer
   const run = ctx.entry("NBF-1");
   const note = "refusalOwners is red on main / not this run's; owned by NBF-127";
   assert.deepEqual([run.phase, run.rounds, run.feedback, ci.reruns], ["finished", undefined, undefined, []], "no round and no rerun");
-  assert.deepEqual(run.checkHeads, { [approvedPr.url]: { head: HEAD_1, step: "not-ours", note, notOurs: { refusalOwners: "NBF-127", gate: "NBF-127" }, waitingOnMain: ["refusalOwners", "gate"] } });
+  assert.deepEqual(run.checkHeads, { [approvedPr.url]: { head: FIRST_HEAD, step: "not-ours", note, notOurs: { refusalOwners: "NBF-127", gate: "NBF-127" }, waitingOnMain: ["refusalOwners", "gate"] } });
   assert.equal(checkNote(run), note, "the card names it, and the ticket that owns it");
   assert.deepEqual([runStatus(run), reasonOf(run).line], ["awaiting-review", "checks red: gate (not this run's)"], "and it is still red there, so the run is not Ready to merge");
   assert.deepEqual(ci.logReads, [41], "the log that names the owner is read once, for the check behind the gate");
@@ -6068,7 +6068,7 @@ test("A11-179: a check red on the default branch starts no fix round, is not rer
   assert.deepEqual([ctx.entry("NBF-1").rounds, ci.logReads], [undefined, [41]], "looked at again on the next watch, it is the same: nothing more is read or started");
   ci.host.seedDefaultBranch("x/nbl-ui-netbox", []);
   await rerunThenRound(ctx.pool);
-  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ctx.entry("NBF-1").checkHeads], ["running", 1, { [approvedPr.url]: { head: HEAD_1, step: "round" } }], "main stops failing it but reports nothing passing (as a host of 1.14 does): the check is the run's, and gets its round (A11-215: with a passing report the pull request is updated from main instead)");
+  assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds, ctx.entry("NBF-1").checkHeads], ["running", 1, { [approvedPr.url]: { head: FIRST_HEAD, step: "round" } }], "main stops failing it but reports nothing passing (as a host of 1.14 does): the check is the run's, and gets its round (A11-215: with a passing report the pull request is updated from main instead)");
   assert.match(ctx.entry("NBF-1").feedback ?? "", /^refusalOwners failed on the head commit of /);
 });
 
@@ -6079,7 +6079,7 @@ const HELD_NOTE = "ui is red on main / not this run's";
 
 /** NBF-1 ended needs-human on a pull request whose `ui` is red, held by a first watch because `ui` is red on main. */
 async function needsHumanRunHeldOnMain() {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("ui", 41)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("ui", 41)] }) };
   const ci = withCi(ghFor(pulls), { 41: TEST_FAILED });
   ci.host.seedDefaultBranch(MAIN, ["ui"], { passing: [], pending: [] });
   const ctx = await needsHumanRun(ci);
@@ -6114,14 +6114,14 @@ async function parkedOnQuestion(gh: World, tracker?: TicketSource) {
 
 /** Two finished runs, each Awaiting review on a pull request whose `ui` is red, held by a first watch because `ui` is red on main. */
 async function twoRunsHeldOnMain() {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, checks: [redCheck("ui", 41)] }), 2: feedbackPull({ head: HEAD_2, checks: [redCheck("ui", 42)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, checks: [redCheck("ui", 41)] }), 2: feedbackPull({ head: SECOND_HEAD, checks: [redCheck("ui", 42)] }) };
   const ci = withCi(ghFor(pulls), { 41: TEST_FAILED, 42: TEST_FAILED });
   ci.host.seedDefaultBranch(MAIN, ["ui"], { passing: ["typecheck"], pending: [] });
   const ctx = setup(2, ["NBF-1", "NBF-2"], {}, { gh: ci });
   await ctx.pool.tick();
   ctx.store.set(finish(finish(ctx.store.get(), "NBF-1", { kind: "reviewed", prs: [approvedPr] }, 100), "NBF-2", { kind: "reviewed", prs: [PR_2] }, 100));
   await watchRound(ctx.pool);
-  for (const [key, pr, head] of [["NBF-1", approvedPr, HEAD_1], ["NBF-2", PR_2, HEAD_2]] as const) {
+  for (const [key, pr, head] of [["NBF-1", approvedPr, FIRST_HEAD], ["NBF-2", PR_2, SECOND_HEAD]] as const) {
     assert.deepEqual(ctx.entry(key).checkHeads, { [pr.url]: { head, step: "not-ours", note: HELD_NOTE, notOurs: { ui: null }, waitingOnMain: ["ui"], unowned: { ui: ["not ok 3 - git spawn classification", "AssertionError: expected 1 to equal 2"] } } }, `${key} is held as red on main, and records which check it waits on, and, with no owner named, its error lines for a fix ticket (A11-428)`);
     assert.deepEqual([ctx.entry(key).phase, ctx.entry(key).rounds], ["finished", undefined], `${key} has no round`);
   }
@@ -6138,8 +6138,8 @@ test("A11-215: when main reports the check green again, every pull request held 
   await watchRound(pool);
   await watchRound(pool);
   await watchRound(pool);
-  assert.deepEqual(asked(ci), [[approvedPr.url, HEAD_1], [PR_2.url, HEAD_2]], "each pull request is updated once, for the head it was read at, however many watches read it");
-  for (const [key, pr, head] of [["NBF-1", approvedPr, HEAD_1], ["NBF-2", PR_2, HEAD_2]] as const) {
+  assert.deepEqual(asked(ci), [[approvedPr.url, FIRST_HEAD], [PR_2.url, SECOND_HEAD]], "each pull request is updated once, for the head it was read at, however many watches read it");
+  for (const [key, pr, head] of [["NBF-1", approvedPr, FIRST_HEAD], ["NBF-2", PR_2, SECOND_HEAD]] as const) {
     assert.deepEqual([entry(key).phase, entry(key).rounds, entry(key).feedback], ["finished", undefined, undefined], `${key}: no worker turn`);
     assert.deepEqual(entry(key).checkHeads, { [pr.url]: { head, step: "updated", note: "main is green again: updated from main" } });
     assert.equal(checkNote(entry(key)), "main is green again: updated from main", `${key}: the card says why its checks run again`);
@@ -6154,7 +6154,7 @@ test("A11-215: a held pull request whose update conflicts gets the conflict roun
   await watchRound(pool);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").rounds, entry("NBF-1").feedback], ["running", 1, `${approvedPr.url} conflicts with its base branch main.`], "NBF-1 is queued the conflict round, and the brief names no check");
   assert.deepEqual([entry("NBF-2").phase, entry("NBF-2").checkHeads?.[PR_2.url]?.step], ["finished", "updated"], "NBF-2 is updated");
-  assert.deepEqual(asked(ci), [[approvedPr.url, HEAD_1], [PR_2.url, HEAD_2]]);
+  assert.deepEqual(asked(ci), [[approvedPr.url, FIRST_HEAD], [PR_2.url, SECOND_HEAD]]);
 });
 
 test("A11-215: a run the board does not watch, parked on a question, is resumed with the conflict line when its held pull request cannot be updated from main", async () => {
@@ -6171,14 +6171,14 @@ test("A11-215: the push the board makes to a run that ended needs-human is no pe
   ci.host.seedDefaultBranch(MAIN, [], { passing: ["ui"], pending: [] });
   await watchRound(ctx.pool);
   assert.equal(ctx.entry("NBF-1").checkHeads?.[approvedPr.url]?.step, "updated");
-  pulls[1] = feedbackPull({ head: HEAD_2, checks: [] });
+  pulls[1] = feedbackPull({ head: SECOND_HEAD, checks: [] });
   await watchRound(ctx.pool);
-  assert.deepEqual([ctx.entry("NBF-1").pullHeads?.[approvedPr.url]?.head, ctx.entry("NBF-1").outcomeHeads?.[approvedPr.url]], [HEAD_2, HEAD_2], "the outcome head followed the update");
+  assert.deepEqual([ctx.entry("NBF-1").pullHeads?.[approvedPr.url]?.head, ctx.entry("NBF-1").outcomeHeads?.[approvedPr.url]], [SECOND_HEAD, SECOND_HEAD], "the outcome head followed the update");
   assert.notEqual(reasonOf(ctx.entry("NBF-1")).line, "Answered: awaiting review", "and the run does not read as answered");
 });
 
 test("A11-154: a conflict and a rerun in one watch queue the conflict round and still record the rerun, so it is not made twice", async () => {
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", checks: [redCheck("test", 11)] }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY", checks: [redCheck("test", 11)] }) };
   const ci = withCi(ghFor(pulls), { 11: RUNNER_LOST });
   const ctx = await needsHumanRun(ci);
   await watchRound(ctx.pool);
@@ -6187,36 +6187,36 @@ test("A11-154: a conflict and a rerun in one watch queue the conflict round and 
 });
 
 test("A11-154: Respond to review on a run that ended needs-human queues a round that resumes its worker, whatever the run ended on", async () => {
-  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   await ctx.pool.respond("NBF-1");
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").asked, ctx.entry("NBF-1").review, ctx.entry("NBF-1").session], ["queued", true, [approvedPr], "session-t-nbf-1"]);
   await ctx.pool.tick();
   assert.equal(ctx.entry("NBF-1").phase, "running", "and the round starts");
-  const start = ctx.h.calls.filter((args) => args.includes("start")).at(-1)!;
+  const start = ctx.fakeHerdr.calls.filter((args) => args.includes("start")).at(-1)!;
   assert.deepEqual(start.slice(start.indexOf("--resume"), start.indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"]);
 });
 
 test("A11-154: Respond to review on a parked run closes its workspace first, once, and then queues the round; a workspace herdr will not close leaves it parked and says why", async () => {
-  const ctx = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
-  ctx.h.refused.add("close");
+  const ctx = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
+  ctx.fakeHerdr.refused.add("close");
   await assert.rejects(() => ctx.pool.respond("NBF-1"), /herdr could not close NBF-1's workspace/);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").workspace], ["finished", "w2"], "still parked, no round");
-  ctx.h.refused.clear();
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.refused.clear();
+  ctx.fakeHerdr.calls.length = 0;
   await ctx.pool.respond("NBF-1");
-  assert.equal(closes(ctx.h, "w2"), 1, "the workspace is closed once");
+  assert.equal(closes(ctx.fakeHerdr, "w2"), 1, "the workspace is closed once");
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").workspace, ctx.entry("NBF-1").asked], ["queued", undefined, true]);
   await assert.rejects(() => ctx.pool.respond("NBF-1"), /a round is already queued for NBF-1/, "a second press says a round is queued");
-  assert.equal(closes(ctx.h, "w2"), 1);
+  assert.equal(closes(ctx.fakeHerdr, "w2"), 1);
 });
 
 test("A11-154: Respond to review that cannot act says why and closes nothing: no pull request open, a settled ticket, a run still running", async () => {
-  const merged = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const merged = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   merged.store.set(recordPullStates(merged.store.get(), new Map([["NBF-1", { [approvedPr.url]: "merged" }]])));
-  merged.h.calls.length = 0;
+  merged.fakeHerdr.calls.length = 0;
   await assert.rejects(() => merged.pool.respond("NBF-1"), /NBF-1 has no pull request open/);
-  assert.deepEqual(merged.h.calls, [], "the parked workspace of a run Respond cannot act on is left open");
-  const settled = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  assert.deepEqual(merged.fakeHerdr.calls, [], "the parked workspace of a run Respond cannot act on is left open");
+  const settled = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   settled.store.set({ ...settled.store.get(), entries: settled.store.get().entries.map((e) => ({ ...e, trackerState: "completed" })) });
   await assert.rejects(() => settled.pool.respond("NBF-1"), /NBF-1's ticket is completed in the tracker/);
   const running = setup(1, ["NBF-1"]);
@@ -6236,18 +6236,18 @@ const talkLeftover = (status: string, fields: Partial<{ workspace_id: string; la
   ({ workspace_id: "w9", label: "t-nbf-1", name: "t-nbf-1", session: "session-t-nbf-1", status, ...fields });
 
 test("A11-154: a round never starts beside a Talk session that is working: it stays queued, says what it waits for, and starts once the session has ended", async () => {
-  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   await ctx.pool.respond("NBF-1");
-  ctx.h.extra.push(talkLeftover("working"));
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.extra.push(talkLeftover("working"));
+  ctx.fakeHerdr.calls.length = 0;
   await ctx.pool.tick();
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").sessionWait], ["queued", "Waits for the Talk session in w9 to end"]);
   assert.equal(waitNote(ctx.entry("NBF-1"), ctx.store.get().entries), "Waits for the Talk session in w9 to end");
   assert.equal(runStatus(ctx.entry("NBF-1"), ctx.store.get().entries), "blocked");
-  assert.deepEqual(ctx.h.calls.filter((args) => args.includes("start") || args.includes("create") || args.includes("close")), [], "nothing is started, and the working Talk is not closed");
+  assert.deepEqual(ctx.fakeHerdr.calls.filter((args) => args.includes("start") || args.includes("create") || args.includes("close")), [], "nothing is started, and the working Talk is not closed");
   await ctx.pool.tick();
   assert.equal(ctx.entry("NBF-1").phase, "queued", "and it waits on the next pass too");
-  ctx.h.extra.length = 0;
+  ctx.fakeHerdr.extra.length = 0;
   await ctx.pool.tick();
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").sessionWait], ["running", undefined], "the Talk ended: the round starts, holding no wait");
 });
@@ -6255,14 +6255,14 @@ test("A11-154: a round never starts beside a Talk session that is working: it st
 test("A11-154: a leftover that is idle, done or has no pane is closed before the round starts, in the log and on the run, and its note goes when the round ends", async () => {
   for (const [why, leftover] of [["idle", talkLeftover("idle")], ["done", talkLeftover("done")], ["no pane, held by the run's name alone", talkLeftover("unknown", { name: null, session: null })],
     ["held by the session alone, under another name", talkLeftover("idle", { label: "claude", name: null })]] as const) {
-    const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+    const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
     await ctx.pool.respond("NBF-1");
-    ctx.h.extra.push(leftover);
-    ctx.h.calls.length = 0;
+    ctx.fakeHerdr.extra.push(leftover);
+    ctx.fakeHerdr.calls.length = 0;
     const logged = await captureStderr(async () => { await ctx.pool.tick(); });
-    assert.equal(closes(ctx.h, "w9"), 1, `${why}: closed by its id`);
-    const closeAt = ctx.h.calls.findIndex((args) => args.includes("close") && args.includes("w9"));
-    assert.ok(closeAt < ctx.h.calls.findIndex((args) => args.includes("create")), `${why}: before the round's workspace is opened`);
+    assert.equal(closes(ctx.fakeHerdr, "w9"), 1, `${why}: closed by its id`);
+    const closeAt = ctx.fakeHerdr.calls.findIndex((args) => args.includes("close") && args.includes("w9"));
+    assert.ok(closeAt < ctx.fakeHerdr.calls.findIndex((args) => args.includes("create")), `${why}: before the round's workspace is opened`);
     assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").sessionNote], ["running", "Closed the Talk session in w9 before this round"], why);
     assert.ok(logged.some((line) => line.includes("NBF-1: Closed the Talk session in w9 before this round")), `${why}: said in the log`);
     await finishRound(ctx);
@@ -6271,39 +6271,39 @@ test("A11-154: a leftover that is idle, done or has no pane is closed before the
 });
 
 test("A11-154: what is not the run's own is left alone, and a workspace herdr will not close holds the round back, saying why", async () => {
-  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   await ctx.pool.respond("NBF-1");
-  ctx.h.extra.push(talkLeftover("idle", { workspace_id: "w7", label: "t-nbf-2", name: "t-nbf-2", session: "session-t-nbf-2" }));
-  ctx.h.calls.length = 0;
+  ctx.fakeHerdr.extra.push(talkLeftover("idle", { workspace_id: "w7", label: "t-nbf-2", name: "t-nbf-2", session: "session-t-nbf-2" }));
+  ctx.fakeHerdr.calls.length = 0;
   await ctx.pool.tick();
-  assert.equal(closes(ctx.h, "w7"), 0, "another run's idle workspace is not this run's leftover");
+  assert.equal(closes(ctx.fakeHerdr, "w7"), 0, "another run's idle workspace is not this run's leftover");
   assert.equal(ctx.entry("NBF-1").phase, "running");
-  const held = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const held = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   await held.pool.respond("NBF-1");
-  held.h.extra.push(talkLeftover("idle"));
-  held.h.refused.add("close");
+  held.fakeHerdr.extra.push(talkLeftover("idle"));
+  held.fakeHerdr.refused.add("close");
   await held.pool.tick();
   assert.match(held.entry("NBF-1").sessionWait ?? "", /^Waits for the Talk session in w9: herdr would not close it \(/);
   assert.equal(held.entry("NBF-1").phase, "queued");
-  held.h.refused.clear();
+  held.fakeHerdr.refused.clear();
   await held.pool.tick();
   assert.deepEqual([held.entry("NBF-1").phase, held.entry("NBF-1").sessionWait], ["running", undefined], "and starts once herdr closes it");
 });
 
 test("A11-154: a Talk session never starts beside a working agent that holds the run's session, and starts once it is closed", async () => {
-  const { pool, h, entry } = await draftOfNbf1();
+  const { pool, fakeHerdr, entry } = await draftOfNbf1();
   pool.talk("NBF-1");
-  h.extra.push(talkLeftover("working"));
+  fakeHerdr.extra.push(talkLeftover("working"));
   await pool.tick();
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").sessionWait], ["queued", "Waits for the Talk session in w9 to end"]);
-  assert.equal(h.calls.filter((args) => args.includes("start")).length, 0);
-  h.extra[0].status = "idle";
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("start")).length, 0);
+  fakeHerdr.extra[0].status = "idle";
   await pool.tick();
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").sessionNote], ["running", "Closed the Talk session in w9 before this talk session"]);
 });
 
 test("A11-154: a Talk is refused while a round of the run is queued or running, and the refusal names the round", async () => {
-  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
+  const ctx = await needsHumanRun(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
   await ctx.pool.respond("NBF-1");
   assert.throws(() => ctx.pool.talk("NBF-1"), /NBF-1 has a review round queued: talk to it once the round has ended, as the round and a talk session would share one session/);
   await ctx.pool.tick();
@@ -6320,24 +6320,24 @@ test("A11-154: a Talk is refused while a round of the run is queued or running, 
 });
 
 test("A11-154: a parked run whose agent drops out of herdr's listing has its workspace closed by its id as it is unparked, so no leftover keeps its name", async () => {
-  const ctx = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
-  ctx.h.calls.length = 0;
+  const ctx = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
+  ctx.fakeHerdr.calls.length = 0;
   ctx.status.delete(herdrName("NBF-1"));
   await ctx.pool.tick();
   assert.equal(ctx.entry("NBF-1").workspace, "w2", "one look missing it is not gone");
   await ctx.pool.tick();
-  assert.deepEqual([ctx.entry("NBF-1").workspace, closes(ctx.h, "w2")], [undefined, 1], "two looks in a row: unparked, and its workspace closed");
+  assert.deepEqual([ctx.entry("NBF-1").workspace, closes(ctx.fakeHerdr, "w2")], [undefined, 1], "two looks in a row: unparked, and its workspace closed");
   assert.equal(ctx.entry("NBF-1").outcome?.kind, "needs-human", "it keeps its outcome");
-  const refused = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
-  refused.h.refused.add("close");
-  refused.h.reasons.set("close", "workspace is busy");
+  const refused = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
+  refused.fakeHerdr.refused.add("close");
+  refused.fakeHerdr.reasons.set("close", "workspace is busy");
   refused.status.delete(herdrName("NBF-1"));
   await refused.pool.tick();
   const logged = await captureStderr(async () => { await refused.pool.tick(); });
   assert.equal(refused.entry("NBF-1").workspace, undefined, "a close herdr refuses still unparks the run, as it did");
   assert.ok(logged.some((line) => line.includes("NBF-1: its workspace w2 could not be closed as the run was unparked (workspace is busy)")), logged.join("\n"));
-  const gone = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: HEAD_1 }) }));
-  gone.h.refused.add("close");
+  const gone = await parkedOnQuestion(ghFor({ 1: feedbackPull({ head: FIRST_HEAD }) }));
+  gone.fakeHerdr.refused.add("close");
   gone.status.delete(herdrName("NBF-1"));
   await gone.pool.tick();
   assert.deepEqual(await captureStderr(async () => { await gone.pool.tick(); }), [], "a workspace that is gone already is no refusal worth saying");
@@ -6347,7 +6347,7 @@ test("A11-154 Done-when: a stacked pull request whose checks fail after its base
   await loadReviewerGate();
   const { port, starts } = fakeReviewer();
   const stacked = { base: "nbf-0-fit", blocker: "OPEN", edits: [] as string[][] };
-  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: HEAD_1, base: stacked.base }) };
+  const pulls: Record<number, unknown> = { 1: feedbackPull({ head: FIRST_HEAD, base: stacked.base }) };
   const answers = ghFor(pulls);
   // The code host's sweep: once the blocker's pull request merged, a pull request stacked on its branch is moved to the default branch, as the plugin's own is (its tests, not this one's).
   const sweeping: CodeHost = { ...answers.codeHost, sweepRetargets: async ({ urls, stacked: bases }) => {
@@ -6369,27 +6369,27 @@ test("A11-154 Done-when: a stacked pull request whose checks fail after its base
 
   // 1. Stacked on its blocker's branch, its checks are green: the reviewer reviews its head.
   await watchRound(ctx.pool);
-  assert.deepEqual([ctx.entry("NBF-1").phase, starts.map((ref) => ref.head)], ["finished", [HEAD_1]]);
+  assert.deepEqual([ctx.entry("NBF-1").phase, starts.map((ref) => ref.head)], ["finished", [FIRST_HEAD]]);
 
   // 2. The blocker's pull request merges, the sweep moves this pull request to main, and its checks fail there.
   stacked.blocker = "MERGED";
   await ctx.pool.retargetStacked();
   assert.deepEqual(stacked.edits, [[approvedPr.url]], "the sweep moves the one pull request of the run");
-  pulls[1] = feedbackPull({ head: HEAD_1, base: "main", checks: [redCheck("test", 11)] });
+  pulls[1] = feedbackPull({ head: FIRST_HEAD, base: "main", checks: [redCheck("test", 11)] });
 
   // 3. Nobody presses anything and nothing is retried by hand: the next watch reruns the failing check, and the one after it, red again, starts a fix round with the failing check and its log lines.
   await rerunThenRound(ctx.pool);
   assert.deepEqual([ctx.entry("NBF-1").phase, ctx.entry("NBF-1").rounds], ["running", 1]);
   assert.equal(briefWithoutAdvice(ctx.entry("NBF-1").feedback), [`test failed on the head commit of ${approvedPr.url}:`, "  not ok 3 - git spawn classification", "  AssertionError: expected 1 to equal 2"].join("\n"));
   assert.match(readFileSync(join(dir, "brief.md"), "utf8"), /^>   AssertionError: expected 1 to equal 2$/m);
-  assert.equal(ctx.h.calls.filter((args) => args.includes("start")).length, 2, "the first run and the round");
+  assert.equal(ctx.fakeHerdr.calls.filter((args) => args.includes("start")).length, 2, "the first run and the round");
 
   // 4. The round's worker pushes a fix and ends; the new head's checks settle green; the sweep gives it a reviewer.
-  pulls[1] = feedbackPull({ head: HEAD_2, base: "main" });
+  pulls[1] = feedbackPull({ head: SECOND_HEAD, base: "main" });
   await finishRound({ ...ctx, dir });
   assert.equal(ctx.entry("NBF-1").outcome?.kind, "reviewed", "the round ended reviewed");
   await ctx.pool.reviewNewHeads();
-  assert.deepEqual(starts.map((ref) => ref.head), [HEAD_1, HEAD_2], "the reviewer reviews the new head");
+  assert.deepEqual(starts.map((ref) => ref.head), [FIRST_HEAD, SECOND_HEAD], "the reviewer reviews the new head");
   assert.deepEqual(ci.reruns, [[jobPage(11)]], "and nothing was rerun by hand: the board reran the red job once, before the round (A11-300)");
 });
 
@@ -6421,13 +6421,13 @@ test("A11-161: switched back on, the reviewer resumes on the next head: one revi
   const pulls: Record<number, unknown> = { 1: feedbackPull({ head: "h1" }), 2: feedbackPull({ head: "h2" }), 3: feedbackPull({ head: "h3" }) };
   await loadReviewerGate();
   const made = setup(1, [], REVIEWING, { gh: ghFor(pulls), reviewerPort: fake });
-  writeReviewerMemory(reviewerMemoryPath(made.settings.stateDir), { heads: new Map(), started: new Set([`${SWEPT_REPO_PULL_3}@h3`]), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map(), carried: new Map(), starts: [] });
+  writeReviewerMemory(reviewerMemoryPath(made.settings.stateDir), { heads: new Map(), started: new Set([`${SWEPT_STARTED_PR}@h3`]), resumed: new Set(), reposts: new Map(), rereviewed: new Set(), seen: new Map(), unclaimed: new Map(), looks: new Map(), refusals: new Map(), carried: new Map(), starts: [] });
   const restarted = made.restart();
   await restarted.reviewNewHeads();
-  assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_REPO_PULL_2}@h2`], "one for each head, and none for the head the memory says was started");
+  assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_OTHER_PR}@h2`], "one for each head, and none for the head the memory says was started");
   await restarted.reviewNewHeads();
   await restarted.reviewNewHeads();
-  assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_REPO_PULL_2}@h2`, `${SWEPT_REPO_PULL_3}@h3`].sort(),
+  assert.deepEqual(fake.started.map(({ pr, head }) => `${pr}@${head}`).sort(), [`${sweptPr}@h1`, `${SWEPT_OTHER_PR}@h2`, `${SWEPT_STARTED_PR}@h3`].sort(),
     "later sweeps start nothing more for h1 and h2; h3's reviewer is gone, ended with no verdict file and was prompted once, so one fresh reviewer starts for it (A11-459)");
   await restarted.reviewNewHeads();
   assert.equal(fake.started.length, 3, "and only one per head");
@@ -6456,7 +6456,7 @@ test("A11-161: a reviewer that refuses to start on this host is off, and require
     const fake = createFakeReviewer("the gate's modules do not load");
     await fake.load();
     const made = setup(1, [], tickets, { gh: ghFor({ 1: feedbackPull() }), reviewerPort: fake });
-    const refusing = createSettledPool(made.store, { settings: made.settings, source, codeHost: createFakeCodeHost(), hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: made.h.run, reviewer: fake, hostFile: "/work/.agent-org/host.json", now: () => 100,
+    const refusing = createSettledPool(made.store, { settings: made.settings, source, codeHost: createFakeCodeHost(), hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: made.fakeHerdr.run, reviewer: fake, hostFile: "/work/.agent-org/host.json", now: () => 100,
       load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(made.root, "transcripts"), wait: async () => {}, pluginRecord: join(made.root, "no-plugin-record.json") });
     await refusing.reviewNewHeads();
     assert.deepEqual(fake.started, [], "nothing starts");
@@ -6505,13 +6505,13 @@ test("A11-161: a run Ready to merge waits through the publisher being off, and e
   const enabled = parseTicketSettings({ clones: { "nbl-ui-netbox": "/repos/nbl-ui-netbox", "nbl-ui-platform-libs": "/repos/libs" }, stateDir: off.settings.stateDir,
     tickets: { providers: { publish: { provider: "slack", run: "post {prs} into {dir}", connectors: ["^mcp__chat__send"] } } } });
   assert.notEqual(enabled.publish, null);
-  off.h.calls.length = 0;
-  const board = createSettledPool(off.store, { settings: enabled, source, codeHost: createFakeCodeHost(), hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: off.h.run, hostFile: "/work/.agent-org/host.json", now: () => 400,
+  off.fakeHerdr.calls.length = 0;
+  const board = createSettledPool(off.store, { settings: enabled, source, codeHost: createFakeCodeHost(), hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: off.fakeHerdr.run, hostFile: "/work/.agent-org/host.json", now: () => 400,
     load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(off.root, "transcripts"), wait: async () => {}, pluginRecord: join(off.root, "no-plugin-record.json"),
     publisher: createFakePublisher(["^mcp__chat__send"]) });
   await board.tick();
   assert.equal(off.store.get().publish, undefined, "no publish run is queued by enabling the publisher");
-  assert.equal(off.h.calls.some((args) => args.includes("start")), false, "and none is started");
+  assert.equal(off.fakeHerdr.calls.some((args) => args.includes("start")), false, "and none is started");
   assert.equal(runStatus(off.entry("NBF-1")), "ready-to-merge", "the run is as it was: a person's Publish is what publishes");
 });
 
@@ -6698,7 +6698,7 @@ function followed(keys: string[], description = FIT) {
   const tracker: TicketSource = { ...source,
     read: async (key) => (text.has(key) ? { ...ticket(key), ...text.get(key)!, uploads: [...files.get(key)!.keys()] } : null),
     texts: async (ks) => { asked.push([...ks]); return new Map(ks.filter((key) => text.has(key)).map((key) => [key, text.get(key)!])); },
-    download: async (t, dir) => [...(files.get(t.key) ?? [])].map(([name, body], index) => {
+    download: async (toDownload, dir) => [...(files.get(toDownload.key) ?? [])].map(([name, body], index) => {
       const path = join(dir, `attachment-${index + 1}-${name}`);
       writeFileSync(path, body);
       return path;
@@ -6777,7 +6777,7 @@ test("an attached plan is stamped with the updatedAt and description hash its pl
 test("a ticket edited after planning is re-planned before its worker starts, and the run says ticket changed since plan, re-planning first", async () => {
   const world = followed(["NBF-1"]);
   const made = setup(1, ["NBF-1"], PLANNER, { source: world.tracker, planFirst: ["NBF-1"], now: () => Date.UTC(2026, 9, 21, 12, 0, 0) });
-  const { pool, store, entry, settings, h } = made;
+  const { pool, store, entry, settings, fakeHerdr } = made;
   await pool.tick();
   store.set(pauseQueue(store.get()));
   const dir = ticketDir(settings, "NBF-1");
@@ -6795,13 +6795,13 @@ test("a ticket edited after planning is re-planned before its worker starts, and
   assert.equal(entry("NBF-1").phase, "queued");
   assert.deepEqual(world.detached, [], "nothing is detached until the re-plan starts");
   // Started, it plans again first, on the choice it was first planned with, from the new text.
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   store.set(resumeQueue(store.get()));
   await pool.tick();
   await settled();
   assert.equal(entry("NBF-1").phase, "running");
   assert.deepEqual(entry("NBF-1").plan, { model: "opus", effort: "max" }, "a planning run, on the model it was first planned with");
-  const start = h.calls.find((args) => args.includes("start"))!;
+  const start = fakeHerdr.calls.find((args) => args.includes("start"))!;
   assert.deepEqual([start[start.indexOf("--model") + 1], start[start.indexOf("--effort") + 1]], ["opus", "max"]);
   assert.equal(reasonOf(entry("NBF-1")).line, "planning (ticket changed)");
   const brief = readFileSync(join(dir, "brief.md"), "utf8");
@@ -6876,15 +6876,15 @@ test("the mark of a stale plan goes when the ticket holds the text the plan was 
 test("a description change while a worker runs is prompted to it, and its next round's brief carries the new text", async () => {
   const world = followed(["NBF-1"]);
   const made = setup(1, ["NBF-1"], {}, { source: world.tracker, now: () => Date.UTC(2026, 9, 21, 14, 5, 0) });
-  const { pool, h, entry, status, settings, root, store } = made;
+  const { pool, fakeHerdr, entry, status, settings, root, store } = made;
   await pool.tick();
   const dir = ticketDir(settings, "NBF-1");
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   await pool.refreshTracker();
-  assert.equal(h.calls.some((args) => args.includes("prompt")), false, "an unchanged ticket sends nothing");
+  assert.equal(fakeHerdr.calls.some((args) => args.includes("prompt")), false, "an unchanged ticket sends nothing");
   world.edit("NBF-1", FIT_AND_REPLAY);
   await pool.refreshTracker();
-  const prompts = h.calls.filter((args) => args.includes("prompt"));
+  const prompts = fakeHerdr.calls.filter((args) => args.includes("prompt"));
   assert.equal(prompts.length, 1);
   assert.deepEqual(prompts[0].slice(0, 5), ["--session", "tickets", "agent", "prompt", "w1:p1"]);
   assert.ok(prompts[0][5].includes(join(dir, "ticket-changed-1.md")), "the message names the file");
@@ -6893,7 +6893,7 @@ test("a description change while a worker runs is prompted to it, and its next r
   assert.deepEqual(entry("NBF-1").ticketChanges, [{ at: Date.UTC(2026, 9, 21, 14, 5, 0), from: FIT, to: FIT_AND_REPLAY }]);
   assert.equal(reasonOf(entry("NBF-1")).line, `ticket changed: sent to the worker at ${clock(Date.UTC(2026, 9, 21, 14, 5, 0))}`);
   await pool.refreshTracker();
-  assert.equal(h.calls.filter((args) => args.includes("prompt")).length, 1, "the same change is sent once");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("prompt")).length, 1, "the same change is sent once");
   // The worker's pull request is approved: the review round's brief carries the new text, and says nothing changed since the text the worker was sent.
   status.set(herdrName("NBF-1"), "idle");
   mkdirSync(join(root, "transcripts", "-Users-me-work"), { recursive: true });
@@ -6914,11 +6914,11 @@ test("a change that herdr refuses to deliver is said, not recorded, and sent aga
   const made = setup(1, ["NBF-1"], {}, { source: world.tracker });
   await made.pool.tick();
   world.edit("NBF-1", FIT_AND_REPLAY);
-  made.h.refused.add("prompt");
+  made.fakeHerdr.refused.add("prompt");
   const written = await captureStderr(() => made.pool.refreshTracker());
   assert.ok(written.some((line) => line.includes("NBF-1 could not be told its ticket changed")));
   assert.equal(made.entry("NBF-1").ticketChanges, undefined);
-  made.h.refused.delete("prompt");
+  made.fakeHerdr.refused.delete("prompt");
   await made.pool.refreshTracker();
   assert.equal(made.entry("NBF-1").ticketChanges?.length, 1);
 });
@@ -6927,10 +6927,10 @@ test("a planning run is not prompted when its ticket changes: its plan is stampe
   const world = followed(["NBF-1"]);
   const made = setup(1, ["NBF-1"], PLANNER, { source: world.tracker, planFirst: ["NBF-1"] });
   await made.pool.tick();
-  made.h.calls.length = 0;
+  made.fakeHerdr.calls.length = 0;
   world.edit("NBF-1", FIT_AND_REPLAY);
   await made.pool.refreshTracker();
-  assert.equal(made.h.calls.some((args) => args.includes("prompt")), false);
+  assert.equal(made.fakeHerdr.calls.some((args) => args.includes("prompt")), false);
   assert.equal(made.entry("NBF-1").ticketChanges, undefined);
 });
 
@@ -7161,7 +7161,7 @@ test("a dependent planned before its blocker merged is re-planned with the findi
   await made.pool.refreshTracker();
   assert.equal(learnsLine(made.entry("NBF-1")), "learns from A11-165 (#3 merged)");
   assert.equal(made.entry("NBF-1").ticketChange, undefined, "the description did not change");
-  made.h.calls.length = 0;
+  made.fakeHerdr.calls.length = 0;
   made.store.set(resumeQueue(made.store.get()));
   await made.pool.tick();
   await settled();
@@ -7210,9 +7210,9 @@ test("a run an update stopped while it worked is not planned again for a change 
   await freeTheSlot(made);
   assert.equal(made.entry("NBF-2").plan, undefined, "it resumes on the plan it has");
   made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((e) => (e.ticket.key === "NBF-2" ? { ...e, waiting: true } : e)) });
-  made.h.calls.length = 0;
+  made.fakeHerdr.calls.length = 0;
   await made.pool.refreshTracker();
-  assert.equal(made.h.calls.some((args) => args.includes("prompt")), false, "a worker waiting on a dialog is not typed into");
+  assert.equal(made.fakeHerdr.calls.some((args) => args.includes("prompt")), false, "a worker waiting on a dialog is not typed into");
 });
 
 test("a re-plan detaches the file that carries the stamp last, so an attempt cut off part way leaves the stamp", async () => {
@@ -7368,14 +7368,14 @@ const BATCH_KEYS = ["NBF-1", "NBF-2", "NBF-3", "NBF-4"];
 test("a single planner that ends needs-human keeps its pane, and its card links to it", async () => {
   const made = await endedOn({ kind: "needs-human", reason: "which colour?" }, 1, ["NBF-1"], BATCH_PLANNER, { planFirst: ["NBF-1"] });
   assert.deepEqual([made.entry("NBF-1").phase, made.entry("NBF-1").workspace, made.entry("NBF-1").pane, isParked(made.entry("NBF-1"))], ["finished", "w1", "w1:p1", true]);
-  assert.equal(closes(made.h, "w1"), 0, "its workspace is not closed");
+  assert.equal(closes(made.fakeHerdr, "w1"), 0, "its workspace is not closed");
   assert.equal(linkOf(made.entry("NBF-1")), "http://127.0.0.1:7318/?ws=w1&pane=w1%3Ap1&view=terminal", "Open terminal goes to the pane that is still there");
 });
 
 test("a batch planner that leaves a QUESTION.md keeps its pane, parked for every ticket it handed back, and the planned tickets leave the batch", async () => {
-  const { entry, h, attached } = await batchWithQuestions();
+  const { entry, fakeHerdr, attached } = await batchWithQuestions();
   assert.deepEqual(attached, ["NBF-1", "NBF-2"], "the plans were attached");
-  assert.equal(closes(h, "w1"), 0, "the batch's workspace stays open for the person to answer in");
+  assert.equal(closes(fakeHerdr, "w1"), 0, "the batch's workspace stays open for the person to answer in");
   for (const key of ["NBF-3", "NBF-4"]) {
     assert.deepEqual([entry(key).phase, entry(key).workspace, entry(key).pane, entry(key).batch, isParked(entry(key)), entry(key).outcome?.kind], ["finished", "w1", "w1:p1", BATCH, true, "needs-human"], key);
   }
@@ -7385,8 +7385,8 @@ test("a batch planner that leaves a QUESTION.md keeps its pane, parked for every
 });
 
 test("a batch planner that hands nothing back still closes its workspace", async () => {
-  const { entry, h } = await plannedBatch(batchTracker().tracker, ORDERED);
-  assert.ok(closes(h, "w1") > 0, "every ticket has its plan: nobody is left to answer");
+  const { entry, fakeHerdr } = await plannedBatch(batchTracker().tracker, ORDERED);
+  assert.ok(closes(fakeHerdr, "w1") > 0, "every ticket has its plan: nobody is left to answer");
   assert.deepEqual(["NBF-1", "NBF-2"].map((key) => entry(key).workspace === "w1"), [false, false], "neither holds the planner's workspace any more");
 });
 
@@ -7457,7 +7457,7 @@ test("a parked batch answered in its terminal settles its remaining tickets, rea
 
 test("a queued talk session or round never closes a parked run's pane: it waits, saying so", async () => {
   const made = await endedOn({ kind: "needs-human", reason: "which colour?" });
-  const { pool, h, entry, store, root } = made;
+  const { pool, fakeHerdr, entry, store, root } = made;
   store.set(enqueue(store.get(), [ticket("NBF-2")], { model: "sonnet", effort: "high" }, 0, null));
   assert.deepEqual([entry("NBF-1").workspace, entry("NBF-2").phase], ["w1", "queued"], "NBF-1 is parked on w1");
   mkdirSync(join(root, "transcripts", "-Users-me-work"), { recursive: true });
@@ -7466,29 +7466,29 @@ test("a queued talk session or round never closes a parked run's pane: it waits,
   const finishedNbf2 = { ...entry("NBF-2"), phase: "finished" as const, outcome: { kind: "needs-human", reason: "q" } as Outcome, session: "session-t-nbf-1", finishedAt: 5 };
   store.set({ ...store.get(), max: 2, entries: store.get().entries.map((e) => (e.ticket.key === "NBF-2" ? finishedNbf2 : e)) });
   pool.talk("NBF-2");
-  h.extra.push(talkLeftover("idle", { workspace_id: "w9", label: "claude", name: null }));
-  h.calls.length = 0;
+  fakeHerdr.extra.push(talkLeftover("idle", { workspace_id: "w9", label: "claude", name: null }));
+  fakeHerdr.calls.length = 0;
   await pool.tick();
-  assert.equal(closes(h, "w9"), 1, "an idle duplicate that is nobody's parked pane is still a leftover, and is closed");
-  assert.equal(closes(h, "w1"), 0, "the parked run's pane is not a leftover to close");
+  assert.equal(closes(fakeHerdr, "w9"), 1, "an idle duplicate that is nobody's parked pane is still a leftover, and is closed");
+  assert.equal(closes(fakeHerdr, "w1"), 0, "the parked run's pane is not a leftover to close");
   assert.deepEqual([entry("NBF-2").phase, entry("NBF-2").sessionWait], ["queued", "Waits for the person to answer in w1"]);
   assert.deepEqual([entry("NBF-1").phase, entry("NBF-1").workspace], ["finished", "w1"], "and NBF-1 is still parked on it");
 });
 
 test("Talk twice opens one pane", async () => {
-  const { pool, h, entry, status, dir } = await draftOfNbf1();
+  const { pool, fakeHerdr, entry, status, dir } = await draftOfNbf1();
   pool.talk("NBF-1");
   await pool.tick();
-  assert.equal(h.calls.filter((args) => args.includes("create")).length, 1, "the first press opens a pane");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create")).length, 1, "the first press opens a pane");
   pool.talk("NBF-1");
   await pool.tick();
-  assert.equal(h.calls.filter((args) => args.includes("create")).length, 1, "a second press while it runs opens none, and is not refused");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create")).length, 1, "a second press while it runs opens none, and is not refused");
   await endWith({ pool, status }, dir, herdrName("NBF-1"), { kind: "needs-human", reason: "waiting for the person in the terminal" });
   assert.equal(isParked(entry("NBF-1")), true, "the agent waits for the person");
   pool.talk("NBF-1");
   await pool.tick();
-  assert.equal(h.calls.filter((args) => args.includes("create")).length, 1, "a press while it waits for the person opens none either");
-  assert.equal(h.calls.filter((args) => args.includes("start")).length, 1, "and the session was started once");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create")).length, 1, "a press while it waits for the person opens none either");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("start")).length, 1, "and the session was started once");
 });
 
 /** A batch with questions, room for every run, its saved session on disk, and its pane closed by the person: tickets NBF-3 and NBF-4 are finished and Talk is offered on them. */
@@ -7510,13 +7510,13 @@ function saveBatchSession(made: { root: string; settings: ReturnType<typeof setu
 
 test("Talk on two tickets of one batch opens one pane for both", async () => {
   const made = await batchToTalkTo();
-  const { pool, h, entry } = made;
+  const { pool, fakeHerdr, entry } = made;
   assert.deepEqual(["NBF-3", "NBF-4"].map((key) => [entry(key).phase, entry(key).workspace]), [["finished", undefined], ["finished", undefined]], "the person closed the pane, so both are finished");
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   pool.talk("NBF-3");
   assert.deepEqual(["NBF-3", "NBF-4"].map((key) => [entry(key).phase, entry(key).talk]), [["queued", true], ["queued", true]], "Talk on one is Talk on both");
   await pool.tick();
-  const batchCalls = (verb: string) => h.calls.filter((args) => args.includes(verb) && args.includes(herdrName(BATCH)));
+  const batchCalls = (verb: string) => fakeHerdr.calls.filter((args) => args.includes(verb) && args.includes(herdrName(BATCH)));
   assert.equal(batchCalls("create").length, 1, "one pane");
   const starts = batchCalls("start");
   assert.deepEqual([starts.length, starts[0].includes("--resume"), starts[0].includes("session-batch")], [1, true, true], "resuming the batch's saved session");
@@ -7587,12 +7587,12 @@ test("a parked talk session keeps the run it replaced, so ending again on a pull
 
 test("Talk on a batch starts every ticket's session in the one pane even when a ticket of it waits on another", async () => {
   const made = await batchToTalkTo();
-  const { pool, h, entry, relations } = made;
+  const { pool, fakeHerdr, entry, relations } = made;
   relations.set("NBF-4", ["NBF-3"]);
-  h.calls.length = 0;
+  fakeHerdr.calls.length = 0;
   pool.talk("NBF-3");
   await pool.tick();
-  assert.equal(h.calls.filter((args) => args.includes("create") && args.includes(herdrName(BATCH))).length, 1, "one pane");
+  assert.equal(fakeHerdr.calls.filter((args) => args.includes("create") && args.includes(herdrName(BATCH))).length, 1, "one pane");
   assert.deepEqual(["NBF-3", "NBF-4"].map((key) => [entry(key).phase, entry(key).workspace]), [["running", "w3"], ["running", "w3"]], "both on it, though NBF-4 waits on NBF-3");
 });
 
@@ -7795,12 +7795,12 @@ test("A11-173: an unnumbered Partial on a plan with no numbered steps, or on its
 });
 
 test("A11-173: the next step after an unnumbered Partial starts with no dismissal and no state move in the tracker", async () => {
-  const { pool, entry, h, tracker } = await stepTwoMerged("step 2 of the plan");
+  const { pool, entry, fakeHerdr, tracker } = await stepTwoMerged("step 2 of the plan");
   const before = tracker.ticketOf("NBF-1");
   await pool.refreshTracker();
   await pool.tick();
   assert.equal(entry("NBF-1").phase, "running", "queued and started by the board alone");
-  assert.equal(h.calls.some((args) => args.includes("dismiss")), false, "nobody dismissed it");
+  assert.equal(fakeHerdr.calls.some((args) => args.includes("dismiss")), false, "nobody dismissed it");
   assert.deepEqual(tracker.ticketOf("NBF-1"), before, "and the ticket is where it was in the tracker");
   assert.deepEqual(tracker.claimed.length, 1, "this instance's claim is the one it already holds");
 });
@@ -7911,7 +7911,7 @@ test("A11-175: a queued run's plan is read with the paths of each step section, 
  * tests, `plugins/github/code-host.test.ts`, and the judge's, `work-gate/pr-orders.test.ts`, hold that reading), and `unrequiredRed` names the red check that holds nothing. What this file
  * holds is what the board does with that verdict.
  */
-function checksWorld(settled: boolean, unrequiredRed?: string[]) {
+function checksWorld({ settled, unrequiredRed }: { settled: boolean; unrequiredRed?: string[] }) {
   const host = createFakeCodeHost("worker-bot");
   host.seedPull(SWEPT_REPO, 1, { head: "h1", settled, ...(unrequiredRed === undefined ? {} : { unrequiredRed }) });
   // The pull request is in SWEPT_REPO only: every other repository the sweep asks about has none open.
@@ -7922,7 +7922,7 @@ function checksWorld(settled: boolean, unrequiredRed?: string[]) {
 test("A11-175: a pull request whose only red check is not required gets its reviewer", async () => {
   await loadReviewerGate();
   const { port, starts } = rereviewer();
-  const { world } = checksWorld(true, ["checks (cross-repo)"]);
+  const { world } = checksWorld({ settled: true, unrequiredRed: ["checks (cross-repo)"] });
   const ctx = setup(1, [], REVIEWING, { gh: world, reviewerPort: port });
   await ctx.pool.reviewNewHeads();
   assert.deepEqual(starts.map(({ ref }) => ref), [{ pr: sweptPr, head: "h1" }], "lab#144: every required check is green, so the reviewer starts");
@@ -7933,7 +7933,7 @@ test("A11-175: a pull request whose only red check is not required gets its revi
 test("A11-175: a pull request whose checks have not settled (a required one red or running, or the required ones unreadable) is not started, and the board says it is waiting for checks", async () => {
   await loadReviewerGate();
   const { port, starts } = rereviewer();
-  const ctx = setup(1, [], REVIEWING, { gh: checksWorld(false).world, reviewerPort: port });
+  const ctx = setup(1, [], REVIEWING, { gh: checksWorld({ settled: false }).world, reviewerPort: port });
   await ctx.pool.reviewNewHeads();
   assert.deepEqual(starts, []);
   assert.equal(ctx.pool.pullReviews()[sweptPr], "waiting for checks at h1");
@@ -7947,12 +7947,12 @@ test("A11-175: a pull request whose checks have not settled (a required one red 
 const agentStarts = (calls: string[][]) => calls.flatMap((args, at) => (args.includes("agent") && args.includes("start") ? [at] : []));
 
 /** The one pre-trust of a run that started, which came before herdr's `agent start` of it, and the `--add-dir` that start named. */
-function trustedBeforeStart({ trusted, h }: { trusted: { dirs: string[]; at: number }[]; h: { calls: string[][] } }) {
+function trustedBeforeStart({ trusted, fakeHerdr }: { trusted: { dirs: string[]; at: number }[]; fakeHerdr: { calls: string[][] } }) {
   assert.equal(trusted.length, 1, "one pre-trust for the one start");
   const [{ dirs, at }] = trusted;
-  const start = agentStarts(h.calls).find((index) => index >= at);
-  assert.ok(start !== undefined && agentStarts(h.calls.slice(0, at)).length === 0, "the pre-trust comes before herdr starts Claude");
-  const args = h.calls[start];
+  const start = agentStarts(fakeHerdr.calls).find((index) => index >= at);
+  assert.ok(start !== undefined && agentStarts(fakeHerdr.calls.slice(0, at)).length === 0, "the pre-trust comes before herdr starts Claude");
+  const args = fakeHerdr.calls[start];
   return { dirs, addDir: args[args.indexOf("--add-dir") + 1] };
 }
 
@@ -7972,11 +7972,11 @@ test("A11-468: a new-ticket run pre-trusts its folder and its directory before C
 });
 
 test("A11-468: a publish run pre-trusts its folder and its directory before Claude starts", async () => {
-  const { trusted, h, pdir, settings } = await publishing();
+  const { trusted, fakeHerdr, pdir, settings } = await publishing();
   const own = trusted.filter(({ dirs }) => dirs.includes(pdir));
   assert.deepEqual(own.map(({ dirs }) => dirs), [[publishFolder(settings), pdir]]);
-  const start = agentStarts(h.calls).find((index) => index >= own[0].at)!;
-  assert.equal(h.calls[start][h.calls[start].indexOf("--add-dir") + 1], pdir);
+  const start = agentStarts(fakeHerdr.calls).find((index) => index >= own[0].at)!;
+  assert.equal(fakeHerdr.calls[start][fakeHerdr.calls[start].indexOf("--add-dir") + 1], pdir);
 });
 
 /** What `run` resolves to, and the lines the board wrote to stderr while it ran. */
@@ -8000,8 +8000,8 @@ function stderrInto(said: string[]): () => void {
 test("A11-468, A11-511: a pre-trust that fails is said, and Claude is not started: no workspace is opened, and the run's reason names the folder", async () => {
   const notTrusted = (dirs: readonly string[]) => { throw new Error(`Claude Code's config does not trust ${dirs[1]}: /home/x/.claude.json lost its trust records after a first write and a second`); };
   const { value: made, said } = await saidWhile(() => startedRun({}, { trustDirs: notTrusted }));
-  assert.equal(agentStarts(made.h.calls).length, 0, "Claude is not started");
-  assert.deepEqual(made.h.calls.filter((args) => args.includes("workspace") && args.includes("create")), [], "no workspace is opened");
+  assert.equal(agentStarts(made.fakeHerdr.calls).length, 0, "Claude is not started");
+  assert.deepEqual(made.fakeHerdr.calls.filter((args) => args.includes("workspace") && args.includes("create")), [], "no workspace is opened");
   assert.notEqual(made.entry("NBF-1").phase, "running");
   const refused = `Claude was not started: Claude Code's config does not trust ${made.dir}: /home/x/.claude.json lost its trust records after a first write and a second (A11-511)`;
   assert.ok(said.some((line) => line.includes(`NBF-1: ${refused}`)), said.join("\n"));
@@ -8009,9 +8009,9 @@ test("A11-468, A11-511: a pre-trust that fails is said, and Claude is not starte
 });
 
 test("A11-468: a run whose pane shows the add-dir trust dialog is sent no key and no message, and its card names the dialog and the directory", async () => {
-  const { pool, entry, h } = await blockedOn(ADD_DIR_TRUST);
+  const { pool, entry, fakeHerdr } = await blockedOn(ADD_DIR_TRUST);
   await pool.tick();
-  assert.deepEqual([keysSent(h.calls), promptsSent(h.calls)], [[], []], "trusting a directory is a person's call");
+  assert.deepEqual([keysSent(fakeHerdr.calls), promptsSent(fakeHerdr.calls)], [[], []], "trusting a directory is a person's call");
   const sentence = `Claude Code is asking to trust ${ADD_DIR}: answer it in the terminal`;
   assert.deepEqual([entry("NBF-1").waiting, entry("NBF-1").prompt], [true, sentence]);
   assert.equal(promptNote(entry("NBF-1")), `Waiting on a person: ${sentence}`);
@@ -8026,7 +8026,7 @@ test("A11-511: a run whose pane shows the add-dir trust dialog for its own direc
     return blocked;
   });
   const dir = ticketDir(made.settings, "NBF-1");
-  assert.deepEqual([keysSent(made.h.calls), promptsSent(made.h.calls)], [[], []], "trusting a directory stays a person's call");
+  assert.deepEqual([keysSent(made.fakeHerdr.calls), promptsSent(made.fakeHerdr.calls)], [[], []], "trusting a directory stays a person's call");
   const sentence = `Claude Code is asking to trust ${dir}, a folder the board made and pre-trusted: a defect of the board's pre-trust (A11-511); answer it in the terminal`;
   assert.deepEqual([made.entry("NBF-1").waiting, made.entry("NBF-1").prompt], [true, sentence]);
   const defects = said.filter((line) => line.includes("pretrust defect (A11-511)"));

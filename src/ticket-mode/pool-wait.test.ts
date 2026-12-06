@@ -314,7 +314,7 @@ test("A11-245: the real exec seam: a stub `fleet` on the PATH answers `job statu
 
 /** Calls `step` until `done` holds, waiting for real processes between: at most three seconds. */
 async function until(done: () => boolean, step: () => Promise<void>): Promise<void> {
-  for (let i = 0; i < 60 && !done(); i += 1) {
+  for (let attempt = 0; attempt < 60 && !done(); attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     await step();
   }

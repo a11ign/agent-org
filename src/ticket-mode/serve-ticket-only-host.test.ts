@@ -298,7 +298,7 @@ const WRITER_HOST = { writer: { run: "Run the a11ign:create-ticket skill for thi
 
 /** Resolves once `ready` holds, polling the pool's background work; fails the test when it does not hold in time. */
 async function waitFor(ready: () => boolean): Promise<void> {
-  for (let i = 0; i < 200; i += 1) {
+  for (let attempt = 0; attempt < 200; attempt += 1) {
     if (ready()) return;
     await new Promise((done) => setTimeout(done, 10));
   }

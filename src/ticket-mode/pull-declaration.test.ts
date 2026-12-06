@@ -18,7 +18,7 @@ import { reasonOf } from "./board-view/run-reason.ts";
 import type { ViewEntry } from "./board-view/view-types-and-filters.ts";
 
 const PR = "https://github.com/a11ign/announcement-emulator/pull/2";
-const PR_2 = "https://github.com/a11ign/lab/pull/150";
+const LAB_PR = "https://github.com/a11ign/lab/pull/150";
 const DONE_LIST = "The fleet steps, the freezes and held-out measure, the miss attribution, and the Re-measure section with the Gate verdict.";
 const STEP_ONE = "step 1 of 3: the board reads a body; steps 2 and 3 remain";
 
@@ -148,11 +148,11 @@ test("A11-181: a merged Partial the outcome did not declare, naming no step, sta
 test("A11-181: pull requests that finish the ticket together say Refs with free-word Partial lines and the outcome has no partial: the declaration is none, and the board completes the ticket", async () => {
   const made = world();
   seed(made.codeHost, PR, "Refs NBF-1\n\nPartial: the lab half is a11ign/lab#150\n");
-  seed(made.codeHost, PR_2, "Refs NBF-1\n\nPartial: the emulator half is a11ign/announcement-emulator#2\n");
-  finishedOn(made, { urls: [PR, PR_2] });
+  seed(made.codeHost, LAB_PR, "Refs NBF-1\n\nPartial: the emulator half is a11ign/announcement-emulator#2\n");
+  finishedOn(made, { urls: [PR, LAB_PR] });
   await made.pool.refreshTracker();
   const left = run(made);
-  assert.deepEqual([left.declared, left.partial, left.partialOverruled], [{ kind: "none", urls: [PR, PR_2] }, undefined, undefined]);
+  assert.deepEqual([left.declared, left.partial, left.partialOverruled], [{ kind: "none", urls: [PR, LAB_PR] }, undefined, undefined]);
   assert.deepEqual([made.tracker.ticketOf("NBF-1")?.status, left.closedByBoard, runStatus(left), made.undone], ["Done", true, "completed", []]);
 });
 
@@ -218,12 +218,12 @@ const partial = (remains: string) => ({ kind: "partial", remains }) as const;
 test("A11-181: a run's declaration: one pull request's Partial line counts, a sibling's free words do not, and a named step always does", () => {
   assert.deepEqual(declare([read(PR, closes)], 1), { kind: "closes", urls: [PR] });
   assert.deepEqual(declare([read(PR, partial("the docs"))], 1), { kind: "partial", remains: "the docs", urls: [PR] }, "a run of one pull request");
-  assert.deepEqual(declare([read(PR, partial("the lab half is lab#150")), read(PR_2, partial("the emulator half"))], 2), { kind: "none", urls: [PR, PR_2] }, "siblings that finish the ticket together");
-  assert.deepEqual(declare([read(PR, partial("step 1 of 3: x")), read(PR_2, partial("step 2 of 3: y"))], 2), { kind: "partial", remains: "step 1 of 3: x", urls: [PR, PR_2] }, "a named step; the first body wins");
-  assert.deepEqual(declare([read(PR, partial("the emulator half")), read(PR_2, partial("step 2 of 3: y"))], 2), { kind: "partial", remains: "step 2 of 3: y", urls: [PR, PR_2] }, "the body that names a step wins over free words");
-  assert.deepEqual(declare([read(PR, closes), read(PR_2, null)], 2), { kind: "closes", urls: [PR, PR_2] }, "any body that closes it");
-  assert.deepEqual(declare([read(PR, null), read(PR_2, null)], 2), { kind: "none", urls: [PR, PR_2] });
-  assert.deepEqual(declare([read(PR, closes), read(PR_2, partial("step 1 of 3: x"))], 2), { kind: "partial", remains: "step 1 of 3: x", urls: [PR, PR_2] }, "a Partial line that names a step wins over a closing one, as it does within one body");
+  assert.deepEqual(declare([read(PR, partial("the lab half is lab#150")), read(LAB_PR, partial("the emulator half"))], 2), { kind: "none", urls: [PR, LAB_PR] }, "siblings that finish the ticket together");
+  assert.deepEqual(declare([read(PR, partial("step 1 of 3: x")), read(LAB_PR, partial("step 2 of 3: y"))], 2), { kind: "partial", remains: "step 1 of 3: x", urls: [PR, LAB_PR] }, "a named step; the first body wins");
+  assert.deepEqual(declare([read(PR, partial("the emulator half")), read(LAB_PR, partial("step 2 of 3: y"))], 2), { kind: "partial", remains: "step 2 of 3: y", urls: [PR, LAB_PR] }, "the body that names a step wins over free words");
+  assert.deepEqual(declare([read(PR, closes), read(LAB_PR, null)], 2), { kind: "closes", urls: [PR, LAB_PR] }, "any body that closes it");
+  assert.deepEqual(declare([read(PR, null), read(LAB_PR, null)], 2), { kind: "none", urls: [PR, LAB_PR] });
+  assert.deepEqual(declare([read(PR, closes), read(LAB_PR, partial("step 1 of 3: x"))], 2), { kind: "partial", remains: "step 1 of 3: x", urls: [PR, LAB_PR] }, "a Partial line that names a step wins over a closing one, as it does within one body");
 });
 
 const queueOf = (fields: Partial<Entry>): Queue => ({ ...emptyQueue(1), entries: [{ ticket: { key: "NBF-1" }, repos: [], model: "m", effort: "e", phase: "finished", ...fields } as Entry] });

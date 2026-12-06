@@ -43,12 +43,12 @@ function terminal(answer: { status?: number; body?: string } | { fail: Error } |
 }
 
 test("a worker's terminal code is asked from this machine's terminal, over loopback with the pairing header and no token when none is set", async () => {
-  const d = deps();
-  assert.deepEqual(await mintTerminalCode(machine(), 7318, d.mint), { code: "123456" });
-  assert.equal(d.fake.calls.length, 1);
-  assert.equal(d.fake.calls[0].url, START);
-  assert.equal(d.fake.calls[0].init.method, "POST");
-  assert.deepEqual(d.fake.calls[0].init.headers, { "content-type": "application/json", "x-herdr-machine": "1" }, "no Authorization without a token");
+  const world = deps();
+  assert.deepEqual(await mintTerminalCode(machine(), 7318, world.mint), { code: "123456" });
+  assert.equal(world.fake.calls.length, 1);
+  assert.equal(world.fake.calls[0].url, START);
+  assert.equal(world.fake.calls[0].init.method, "POST");
+  assert.deepEqual(world.fake.calls[0].init.headers, { "content-type": "application/json", "x-herdr-machine": "1" }, "no Authorization without a token");
 });
 
 test("the terminal's bearer token is read from its env file, and a .env file's value wins over it, as the plugin merges them", async () => {
@@ -69,8 +69,8 @@ test("pluginToken reads the token as the plugin does, and an empty one is no tok
 
 test("a terminal that refuses the request, answers something else, or names no six-digit code gives a note and no code", async () => {
   for (const answer of [{ status: 401, body: "{}" }, { status: 403, body: "{}" }, { body: "<html>not json</html>" }, { body: JSON.stringify({ code: "12 34 56" }) }, { body: JSON.stringify({ expires_at: "x" }) }]) {
-    const d = deps({}, { request: terminal(answer).request });
-    const minted = await mintTerminalCode(machine(), 7318, d.mint);
+    const world = deps({}, { request: terminal(answer).request });
+    const minted = await mintTerminalCode(machine(), 7318, world.mint);
     assert.equal(minted.code, null, JSON.stringify(answer));
     assert.match(minted.note ?? "", /worker terminal/);
   }
@@ -92,8 +92,8 @@ test("with tickets.terminal absent or served by another machine, no request is m
 });
 
 test("neither the code nor the token is ever in a note, even when the failure itself names them", async () => {
-  const d = deps({ env: "HERDR_WEB_TOKEN=secret-token-value\n" }, { request: terminal({ fail: new Error("socket hang up with Bearer secret-token-value") }).request });
-  const minted = await mintTerminalCode(machine(), 7318, d.mint);
+  const world = deps({ env: "HERDR_WEB_TOKEN=secret-token-value\n" }, { request: terminal({ fail: new Error("socket hang up with Bearer secret-token-value") }).request });
+  const minted = await mintTerminalCode(machine(), 7318, world.mint);
   assert.equal(minted.code, null);
   assert.ok(!JSON.stringify(minted).includes("secret-token-value"));
 });

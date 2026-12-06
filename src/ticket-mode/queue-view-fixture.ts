@@ -25,10 +25,10 @@ const MINUTE = 60_000;
 const pathsOf = (n: number): string[] => Array.from({ length: 12 }, (_, i) => `agent-org:src/ticket-mode/part-${(n + i) % 40}/file-${i}.ts`);
 const filesOf = (n: number): string[] => Array.from({ length: 30 }, (_, i) => `src/ticket-mode/part-${(n + i) % 40}/changed-${i}.ts`);
 
-const ticketOf = (n: number, status: string, statusType: string) => ({
-  key: `A11-${n}`, title: `Ticket ${n}: the board does something it should do faster, and says so in a sentence of about this length`, description: DESCRIPTION, url: `https://linear.app/a11ign/issue/A11-${n}/ticket-${n}-the-board-does-something-it-should-do-faster-and`,
-  branch: `admin/a11-${n}-ticket-${n}-the-board-does-something-it-should-do-faster`, updatedAt: "2026-10-25T19:35:35.946Z", status, statusType, statusOrder: 3, team: "A11", project: "Agent org",
-  projectSummary: "The board and its workers. Repository: github.com/a11ign/agent-org. ".repeat(4), priority: 2, parent: n % 7 === 0 ? "A11-1" : null, labels: [{ name: "Bug", group: null }], assignee: { name: "agent", id: "u-1" },
+const ticketOf = (ticketNumber: number, status: string, statusType: string) => ({
+  key: `A11-${ticketNumber}`, title: `Ticket ${ticketNumber}: the board does something it should do faster, and says so in a sentence of about this length`, description: DESCRIPTION, url: `https://linear.app/a11ign/issue/A11-${ticketNumber}/ticket-${ticketNumber}-the-board-does-something-it-should-do-faster-and`,
+  branch: `admin/a11-${ticketNumber}-ticket-${ticketNumber}-the-board-does-something-it-should-do-faster`, updatedAt: "2026-10-25T19:35:35.946Z", status, statusType, statusOrder: 3, team: "A11", project: "Agent org",
+  projectSummary: "The board and its workers. Repository: github.com/a11ign/agent-org. ".repeat(4), priority: 2, parent: ticketNumber % 7 === 0 ? "A11-1" : null, labels: [{ name: "Bug", group: null }], assignee: { name: "agent", id: "u-1" },
 });
 
 const DONE = { status: "Done", statusType: "completed" } as const;
@@ -37,49 +37,49 @@ const IN_PROGRESS = { status: "In Progress", statusType: "started" } as const;
 const pullOf = (n: number) => `https://github.com/a11ign/agent-org/pull/${1000 + n}`;
 
 /** A run that finished and whose ticket was completed: its pull request merged. */
-const settledOf = (n: number): Entry => ({
-  ...baseOf(n, "finished", DONE), startedAt: NOW - (180 - n) * 9 * MINUTE, finishedAt: NOW - (170 - n) * 8 * MINUTE, trackerState: "completed",
-  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(n) }] }, pullStates: { [pullOf(n)]: "merged" }, declared: { kind: "closes", urls: [pullOf(n)] },
-  ...(n % 2 === 0 ? { review: [{ repo: "agent-org", url: pullOf(n) }] } : {}),
+const settledOf = (ticketNumber: number): Entry => ({
+  ...baseOf(ticketNumber, "finished", DONE), startedAt: NOW - (180 - ticketNumber) * 9 * MINUTE, finishedAt: NOW - (170 - ticketNumber) * 8 * MINUTE, trackerState: "completed",
+  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(ticketNumber) }] }, pullStates: { [pullOf(ticketNumber)]: "merged" }, declared: { kind: "closes", urls: [pullOf(ticketNumber)] },
+  ...(ticketNumber % 2 === 0 ? { review: [{ repo: "agent-org", url: pullOf(ticketNumber) }] } : {}),
   afterMerge: [{ line: "On the chairman's Mac after the release, the page draws within 1 s.", owner: "Chairman session", role: null }],
 } as unknown as Entry);
 
 /** What every run carries: the choice it was queued with, its times, and the lists a worker leaves on it. */
-function baseOf(n: number, phase: Entry["phase"], state: Readonly<{ status: string; statusType: string }>): Record<string, unknown> {
+function baseOf(ticketNumber: number, phase: Entry["phase"], state: Readonly<{ status: string; statusType: string }>): Record<string, unknown> {
   return {
-    ticket: ticketOf(n, state.status, state.statusType), repos: ["agent-org"], model: "sonnet", effort: "high", planned: true, phase, queuedAt: NOW - (200 - n) * 10 * MINUTE, plannedRepo: "agent-org", projectRepo: "agent-org",
-    blockers: [{ key: `A11-${n - 1}`, state: "completed", status: "Done", pulls: { [pullOf(n - 1)]: "merged" }, titles: { [pullOf(n - 1)]: "an earlier pull request" } }],
-    blockersDeclared: { [pullOf(n - 1)]: { kind: "closes", urls: [pullOf(n - 1)] } },
-    learned: { [pullOf(n - 1)]: { key: `A11-${n - 1}`, number: 1000 + n - 1, file: "plan.md" } },
-    paths: pathsOf(n), stepPaths: { "1": pathsOf(n).slice(0, 6), "2": pathsOf(n + 1).slice(0, 6) }, pullFiles: { [pullOf(n)]: filesOf(n) },
-    pullHeads: { [pullOf(n)]: { sha: "1fbf0f661a2b3c4d", approved: true } }, outcomeHeads: { [pullOf(n)]: "1fbf0f661a2b3c4d" },
+    ticket: ticketOf(ticketNumber, state.status, state.statusType), repos: ["agent-org"], model: "sonnet", effort: "high", planned: true, phase, queuedAt: NOW - (200 - ticketNumber) * 10 * MINUTE, plannedRepo: "agent-org", projectRepo: "agent-org",
+    blockers: [{ key: `A11-${ticketNumber - 1}`, state: "completed", status: "Done", pulls: { [pullOf(ticketNumber - 1)]: "merged" }, titles: { [pullOf(ticketNumber - 1)]: "an earlier pull request" } }],
+    blockersDeclared: { [pullOf(ticketNumber - 1)]: { kind: "closes", urls: [pullOf(ticketNumber - 1)] } },
+    learned: { [pullOf(ticketNumber - 1)]: { key: `A11-${ticketNumber - 1}`, number: 1000 + ticketNumber - 1, file: "plan.md" } },
+    paths: pathsOf(ticketNumber), stepPaths: { "1": pathsOf(ticketNumber).slice(0, 6), "2": pathsOf(ticketNumber + 1).slice(0, 6) }, pullFiles: { [pullOf(ticketNumber)]: filesOf(ticketNumber) },
+    pullHeads: { [pullOf(ticketNumber)]: { sha: "1fbf0f661a2b3c4d", approved: true } }, outcomeHeads: { [pullOf(ticketNumber)]: "1fbf0f661a2b3c4d" },
     feedback: Array.from({ length: 6 }, (_, i) => ({ at: NOW - i * MINUTE, text: "a review finding, worded at about the length a reviewer words one", kind: "review" })),
-    tokens: { input: 19_351_777 + n, output: 215_932 }, session: `session-${n}`, plannedSteps: [{ n: 1, title: "the first step" }, { n: 2, title: "the second step" }],
+    tokens: { input: 19_351_777 + ticketNumber, output: 215_932 }, session: `session-${ticketNumber}`, plannedSteps: [{ n: 1, title: "the first step" }, { n: 2, title: "the second step" }],
   };
 }
 
 /** A run that finished with its pull request open and its ticket still in progress: it holds its files. */
-const openOf = (n: number): Entry => ({
-  ...baseOf(n, "finished", IN_PROGRESS), startedAt: NOW - 90 * MINUTE, finishedAt: NOW - 30 * MINUTE, trackerState: "started",
-  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(n) }] }, pullStates: { [pullOf(n)]: "open" },
+const openOf = (ticketNumber: number): Entry => ({
+  ...baseOf(ticketNumber, "finished", IN_PROGRESS), startedAt: NOW - 90 * MINUTE, finishedAt: NOW - 30 * MINUTE, trackerState: "started",
+  outcome: { kind: "ready-pr", prs: [{ repo: "agent-org", url: pullOf(ticketNumber) }] }, pullStates: { [pullOf(ticketNumber)]: "open" },
 } as unknown as Entry);
 
 /** A run waiting its turn: it contests the files the open and running runs hold, and its ticket changed since it was planned. */
-const queuedOf = (n: number): Entry => ({
-  ...baseOf(n, "queued", IN_PROGRESS), paths: pathsOf(n % 4), stepPaths: { "1": pathsOf(n % 4).slice(0, 6) },
+const queuedOf = (ticketNumber: number): Entry => ({
+  ...baseOf(ticketNumber, "queued", IN_PROGRESS), paths: pathsOf(ticketNumber % 4), stepPaths: { "1": pathsOf(ticketNumber % 4).slice(0, 6) },
   ticketChange: { at: NOW - 5 * MINUTE, from: DESCRIPTION, to: `${DESCRIPTION} And it says so in the pull request.` },
-  ...(n % 3 === 0 ? { lostInRestart: { at: NOW - 20 * MINUTE } } : {}),
+  ...(ticketNumber % 3 === 0 ? { lostInRestart: { at: NOW - 20 * MINUTE } } : {}),
 } as unknown as Entry);
 
 /** A run being worked: it holds its plan's files, and its worker has said it is on a step. */
-const runningOf = (n: number): Entry => ({
-  ...baseOf(n, "running", IN_PROGRESS), startedAt: NOW - 25 * MINUTE, paths: pathsOf(n % 4), stepPaths: { "1": pathsOf(n % 4).slice(0, 6) }, workspace: `w${n}`, pane: `p${n}`, currentStep: 1, worker: { instance: "agents" },
-  ...(n % 2 === 0 ? { readopted: { at: NOW - 10 * MINUTE, from: "starting" } } : {}),
+const runningOf = (ticketNumber: number): Entry => ({
+  ...baseOf(ticketNumber, "running", IN_PROGRESS), startedAt: NOW - 25 * MINUTE, paths: pathsOf(ticketNumber % 4), stepPaths: { "1": pathsOf(ticketNumber % 4).slice(0, 6) }, workspace: `w${ticketNumber}`, pane: `p${ticketNumber}`, currentStep: 1, worker: { instance: "agents" },
+  ...(ticketNumber % 2 === 0 ? { readopted: { at: NOW - 10 * MINUTE, from: "starting" } } : {}),
 } as unknown as Entry);
 
-const eventsOf = (n: number): RunEvent[] => [
+const eventsOf = (ticketNumber: number): RunEvent[] => [
   { kind: "started", at: NOW - 25 * MINUTE, cause: "queue" }, { kind: "round", cause: "asked", reason: null, at: NOW - 20 * MINUTE },
-  { kind: "answered", by: "respond", at: NOW - 15 * MINUTE }, ...(n % 3 === 0 ? [{ kind: "pr-opened", url: pullOf(n), at: NOW - 12 * MINUTE }] : []), { kind: "finished", at: NOW - 10 * MINUTE, outcome: "ready-pr", ticket: `A11-${n}` },
+  { kind: "answered", by: "respond", at: NOW - 15 * MINUTE }, ...(ticketNumber % 3 === 0 ? [{ kind: "pr-opened", url: pullOf(ticketNumber), at: NOW - 12 * MINUTE }] : []), { kind: "finished", at: NOW - 10 * MINUTE, outcome: "ready-pr", ticket: `A11-${ticketNumber}` },
 ] as unknown as RunEvent[];
 
 /** The host's queue: 134 settled runs, 12 with an open pull request, 12 queued and 5 running, with a log for each. */

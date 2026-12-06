@@ -50,9 +50,9 @@ test("once its plan is attached, a planned ticket is queued again where it was, 
   let queue = enqueue(emptyQueue(3), [ticket("A"), ticket("B")], choice, 1, { keys: new Set(["A"]), choice: planChoice });
   queue = markRunning(markStarting(queue, "A", 2), "A", "w1", "w1:p1");
   queue = planDone(observe(queue, "A", "working"), "A");
-  const [a] = queue.entries;
+  const [first] = queue.entries;
   assert.deepEqual(keys(queue), ["A", "B"]);
-  assert.deepEqual({ phase: a.phase, plan: a.plan, planned: a.planned, workspace: a.workspace, pane: a.pane, startedAt: a.startedAt, seenWorking: a.seenWorking, queuedAt: a.queuedAt },
+  assert.deepEqual({ phase: first.phase, plan: first.plan, planned: first.planned, workspace: first.workspace, pane: first.pane, startedAt: first.startedAt, seenWorking: first.seenWorking, queuedAt: first.queuedAt },
     { phase: "queued", plan: undefined, planned: true, workspace: undefined, pane: undefined, startedAt: undefined, seenWorking: undefined, queuedAt: 1 });
   assert.deepEqual(nextStarts(resumeQueue(queue), 0, 4).map((e) => e.ticket.key), ["A", "B"], "it starts in its old place");
 });
@@ -135,8 +135,8 @@ test("a ticket of a batch leaves it when it starts alone, when its plan is attac
   queue = recordBlockers(queue, new Map([["A", []], ["B", []]]));
   queue = ["A", "B"].reduce((q, key) => markRunning(markStarting(q, key, 2), key, "w1", "w1:p1"), queue);
   const done = batchPlanDone(queue, "A", "nbl-ui-netbox");
-  const [a] = done.entries;
-  assert.deepEqual({ phase: a.phase, batch: a.batch, plan: a.plan, planned: a.planned, plannedRepo: a.plannedRepo, blockers: a.blockers },
+  const [first] = done.entries;
+  assert.deepEqual({ phase: first.phase, batch: first.batch, plan: first.plan, planned: first.planned, plannedRepo: first.plannedRepo, blockers: first.blockers },
     { phase: "queued", batch: undefined, plan: undefined, planned: true, plannedRepo: "nbl-ui-netbox", blockers: undefined });
   assert.deepEqual(unreadBlockerKeys(done), ["A"], "its blockers are read again, since its batch's order was just recorded");
   assert.equal(batchPlanDone(queue, "B", null).entries[1].plannedRepo, null, "a ticket the planner named no repository for records none");
@@ -260,12 +260,12 @@ test("a parked run keeps its workspace and pane, holds no slot, and is not retri
   let queue = resumeQueue(enqueue(emptyQueue(1), [ticket("A"), ticket("B")], choice, 1));
   queue = markRunning(markStarting(queue, "A", 2), "A", "w1", "w1:p1");
   queue = park(queue, "A", { kind: "needs-human", reason: "which colour?" }, 5);
-  const a = () => queue.entries.find((e) => e.ticket.key === "A")!;
-  assert.deepEqual([a().phase, a().workspace, a().pane, isParked(a()), isLive(a())], ["finished", "w1", "w1:p1", true, false]);
+  const entryA = () => queue.entries.find((e) => e.ticket.key === "A")!;
+  assert.deepEqual([entryA().phase, entryA().workspace, entryA().pane, isParked(entryA()), isLive(entryA())], ["finished", "w1", "w1:p1", true, false]);
   assert.deepEqual(nextStarts(queue, 0, 14).map((e) => e.ticket.key), ["B"], "a parked run holds no slot");
   assert.equal(retry(queue, "A", 9), queue, "a second workspace would take the same herdr name");
   queue = unpark(queue, "A");
-  assert.deepEqual([a().workspace, a().pane, a().outcome?.kind, isParked(a())], [undefined, undefined, "needs-human", false], "closing keeps the outcome");
+  assert.deepEqual([entryA().workspace, entryA().pane, entryA().outcome?.kind, isParked(entryA())], [undefined, undefined, "needs-human", false], "closing keeps the outcome");
   assert.deepEqual(keys(retry(queue, "A", 9)), ["B", "A"]);
 });
 
@@ -275,8 +275,8 @@ test("finish drops the workspace and pane, and markResumed makes a parked run li
   assert.deepEqual([finished.entries[0].workspace, finished.entries[0].pane], [undefined, undefined]);
   assert.equal(markResumed(finished, "A").entries[0].phase, "finished", "a run with no workspace has nothing to resume in");
   const parked = recordPullStates(recordTrackerStates(park(running, "A", { kind: "no-outcome" }, 5), new Map([["A", "started"]])), new Map([["A", { u: "open" as const }]]));
-  const [a] = markResumed(parked, "A").entries;
-  assert.deepEqual([a.phase, a.outcome, a.finishedAt, a.trackerState, a.pullStates, a.workspace, a.pane, a.seenWorking],
+  const [first] = markResumed(parked, "A").entries;
+  assert.deepEqual([first.phase, first.outcome, first.finishedAt, first.trackerState, first.pullStates, first.workspace, first.pane, first.seenWorking],
     ["running", undefined, undefined, undefined, undefined, "w1", "w1:p1", true]);
   assert.equal(unpark(running, "A").entries[0].workspace, "w1", "unpark leaves a live run's workspace alone");
 });
@@ -336,16 +336,16 @@ test("A11-258: the pull requests a needs-human run ended with changes requested 
 });
 
 test("a run that ends records the Claude session its worker used, so a review run can resume it", () => {
-  const [a] = endedWith({ kind: "draft-pr", prs: [pr] }).entries;
-  assert.equal(a.session, "s1");
-  assert.deepEqual(a.tokens, { input: 1, output: 2 });
+  const [first] = endedWith({ kind: "draft-pr", prs: [pr] }).entries;
+  assert.equal(first.session, "s1");
+  assert.deepEqual(first.tokens, { input: 1, output: 2 });
 });
 
 test("approve queues a run's open pull requests again, at the end, as a review run that keeps the worker's session and nothing of the run", () => {
   const queue = approve(endedWith({ kind: "draft-pr", prs: [pr] }, { pullStates: { [pr.url]: "open" } }), "A", 9);
-  const a = queue.entries.find((e) => e.ticket.key === "A");
+  const entryA = queue.entries.find((e) => e.ticket.key === "A");
   assert.deepEqual(keys(queue), ["B", "A"]);
-  assert.deepEqual(a, { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", review: [pr], phase: "queued", queuedAt: 9, ciSince: 2 });
+  assert.deepEqual(entryA, { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", review: [pr], phase: "queued", queuedAt: 9, ciSince: 2 });
   const ready = endedWith({ kind: "reviewed", prs: [pr] });
   assert.deepEqual(approve(ready, "A", 9), ready, "pull requests ready already are not approved again: Respond to review is theirs");
 });
@@ -424,13 +424,13 @@ function endedWith(outcome: Parameters<typeof finish>[2], fields: Record<string,
   const ended = finish(queue, "A", outcome, 3, { tokens: { input: 1, output: 2 }, session: "s1" });
   return { ...ended, entries: ended.entries.map((e) => (e.ticket.key === "A" ? { ...e, ...fields } : e)) };
 }
-const a = (queue: Queue) => queue.entries.find((e) => e.ticket.key === "A")!;
+const entryOfA = (queue: Queue) => queue.entries.find((e) => e.ticket.key === "A")!;
 
 test("new feedback on a run Ready to merge queues a review round at the end that answers it, resuming the worker and keeping its Slack link", () => {
   const published = { link: "https://slack/1", at: 4 };
   const queue = feedbackRound(readyToMerge({ published }), "A", "New review feedback on x", 9);
   assert.deepEqual(keys(queue), ["B", "A"]);
-  assert.deepEqual(a(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", published, review: [pr], phase: "queued", queuedAt: 9,
+  assert.deepEqual(entryOfA(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", published, review: [pr], phase: "queued", queuedAt: 9,
     feedback: "New review feedback on x", rounds: 1, ciSince: 2 });
 });
 
@@ -445,12 +445,12 @@ test("a run the board does not watch gets no round: awaiting a person's review, 
 test("after three rounds of its own, the next feedback goes to the cap round's deciding agent, on any machine (A11-495); a run handed back is answered with Respond to review, which lets the board carry on", () => {
   assert.equal(MAX_FEEDBACK_ROUNDS, 3);
   const third = readyToMerge({ rounds: 2 });
-  assert.equal(a(feedbackRound(third, "A", "f", 9)).rounds, 3, "the third round still starts");
+  assert.equal(entryOfA(feedbackRound(third, "A", "f", 9)).rounds, 3, "the third round still starts");
   const fourth = feedbackRound(readyToMerge({ rounds: 3 }), "A", "a failing check", 9);
-  assert.deepEqual([a(fourth).phase, a(fourth).rounds, a(fourth).handedBack, a(fourth).capRound], ["queued", 3, undefined, { latest: "a failing check" }], "a deciding agent's round, counting no round, and no person");
+  assert.deepEqual([entryOfA(fourth).phase, entryOfA(fourth).rounds, entryOfA(fourth).handedBack, entryOfA(fourth).capRound], ["queued", 3, undefined, { latest: "a failing check" }], "a deciding agent's round, counting no round, and no person");
   const handed = readyToMerge({ rounds: 3, handedBack: "The pull requests keep getting feedback: the board answered 3 rounds on its own and stopped." });
   assert.deepEqual(approve(handed, "A", 10), handed, "its pull requests are ready: Approve is for drafts");
-  const asked = a(respond(handed, "A", 10));
+  const asked = entryOfA(respond(handed, "A", 10));
   assert.deepEqual([asked.phase, asked.rounds, asked.handedBack, asked.feedback, asked.asked], ["queued", undefined, undefined, undefined, true],
     "Respond to review starts the count again");
 });
@@ -469,14 +469,14 @@ test("A11-89: a parked run whose pull request conflicts is queued as a review ro
   const queue = conflictRound(parkedOn({ kind: "needs-human", reason: "which colour?" }), "A", "a conflict line", 9, ON_PR);
   assert.deepEqual(keys(queue), ["B", "A"]);
   // A conflict round answers no review (A11-374): it is no round of the board's own, and the run is told how often this pull request conflicted.
-  assert.deepEqual(a(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", review: [pr], phase: "queued", queuedAt: 9,
+  assert.deepEqual(entryOfA(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", review: [pr], phase: "queued", queuedAt: 9,
     feedback: `Conflict 1 on #${pr.url.split("/").pop()}:\na conflict line`, rounds: 0, conflictRounds: { [pr.url]: 1 }, conflictBase: { [pr.url]: "base-1" }, ciSince: 2 });
 });
 
 test("A11-89: a parked run whose conflict is at the base it was last asked to resolve, with its rounds used, is left parked with no handedBack, and a run the board watches or does not resume is left as it is", () => {
   const capped = parkedOn({ kind: "needs-human", reason: "x" }, { rounds: 3, conflictBase: { [pr.url]: "base-1" } });
   assert.deepEqual(conflictRound(capped, "A", "a conflict line", 9, ON_PR), capped, "nothing queued at the cap");
-  assert.equal(a(conflictRound(capped, "A", "a conflict line", 9, ON_PR)).handedBack, undefined, "no handedBack: a parked run reads Needs you already");
+  assert.equal(entryOfA(conflictRound(capped, "A", "a conflict line", 9, ON_PR)).handedBack, undefined, "no handedBack: a parked run reads Needs you already");
   for (const [why, queue] of [
     ["stopped", parkedOn({ kind: "stopped" })], ["checked", parkedOn({ kind: "checked", reason: "nothing to do" })], ["a draft", parkedOn({ kind: "draft-pr", prs: [pr] })],
     ["watched", readyToMerge()], ["tracker completed", parkedOn({ kind: "needs-human", reason: "x" }, { trackerState: "completed" })],
@@ -513,10 +513,10 @@ test("a publish run holds a slot while it is live, starts while workers are paus
   const running = markPublishRunning(markPublishStarting(queued, 37), "w9", "w9:p1");
   assert.equal(nextStarts({ ...resumeQueue(enqueue(running, [ticket("C"), ticket("D")], choice, 38)), max: 2 }, 1, 8).length, 1, "it holds one of two slots");
   const done = publishDone(running, ["https://slack/1", "https://slack/2"], 50);
-  assert.deepEqual(a(done).published, { link: "https://slack/1", at: 50 }, "the first link");
+  assert.deepEqual(entryOfA(done).published, { link: "https://slack/1", at: 50 }, "the first link");
   assert.deepEqual([done.publish?.phase, done.publish?.workspace, done.publish?.pane], ["finished", undefined, undefined]);
   const failed = publishFailed(running, "no channel for nbl-ui-netbox", 50);
-  assert.deepEqual([a(failed).published, failed.publish?.failure], [undefined, "no channel for nbl-ui-netbox"]);
+  assert.deepEqual([entryOfA(failed).published, failed.publish?.failure], [undefined, "no channel for nbl-ui-netbox"]);
   const path = join(tmpDir("ticket-queue-publish-"), "queue.json");
   saveQueue(path, done);
   assert.deepEqual(loadQueue(path, 3).publish, done.publish, "the publish run survives a restart of the board");
@@ -526,7 +526,7 @@ test("Respond to review queues a round now on a run Ready to merge or Published,
   const published = { link: "https://slack/1", at: 4 };
   const queue = respond(readyToMerge({ published, rounds: 2 }), "A", 9);
   assert.deepEqual(keys(queue), ["B", "A"]);
-  assert.deepEqual(a(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", published, review: [pr], phase: "queued", queuedAt: 9, asked: true, ciSince: 2 });
+  assert.deepEqual(entryOfA(queue), { ticket: ticket("A"), repos: [], model: "opus", effort: "high", session: "s1", published, review: [pr], phase: "queued", queuedAt: 9, asked: true, ciSince: 2 });
 });
 
 test("A11-154: Respond to review queues a round on a finished run with a pull request open whatever its outcome ended on, resuming the worker", () => {
@@ -535,7 +535,7 @@ test("A11-154: Respond to review queues a round on a finished run with a pull re
     { kind: "needs-human", reason: "which colour?" }, { kind: "crashed", reason: "herdr finds no agent in its workspace" }, { kind: "no-outcome" }, { kind: "wrong-repo", where: "a11ign/control" },
     { kind: "ready-pr", prs: [pr] }, { kind: "reviewed", prs: [pr] },
   ] as const) {
-    const asked = a(respond(endedWith(outcome, open), "A", 9));
+    const asked = entryOfA(respond(endedWith(outcome, open), "A", 9));
     assert.deepEqual([asked.phase, asked.review, asked.session, asked.asked, asked.outcome], ["queued", [pr], "s1", true, undefined], outcome.kind);
   }
 });
@@ -543,7 +543,7 @@ test("A11-154: Respond to review queues a round on a finished run with a pull re
 test("A11-154: Respond to review on a run whose pull requests are drafts approves them, marking them ready and starting the same round", () => {
   const draft = endedWith({ kind: "draft-pr", prs: [pr] }, { pullStates: { [pr.url]: "open" } });
   assert.deepEqual(respond(draft, "A", 9), approve(draft, "A", 9));
-  assert.deepEqual([a(respond(draft, "A", 9)).phase, a(respond(draft, "A", 9)).review], ["queued", [pr]]);
+  assert.deepEqual([entryOfA(respond(draft, "A", 9)).phase, entryOfA(respond(draft, "A", 9)).review], ["queued", [pr]]);
 });
 
 test("A11-154: Respond to review that cannot act throws the reason, and changes nothing", () => {
@@ -571,32 +571,32 @@ test("A11-125: Respond to review on a run the board handed back at its cap for a
   const conflict = "https://github.com/x/app/pull/1 conflicts with its base branch main.";
   const unwatched = () => endedWith({ kind: "crashed", reason: "gone" }, { review: [pr], pullStates: { [pr.url]: "open" }, rounds: 3 });
   const handed = checkRound(unwatched(), "A", conflict, 9, {});
-  assert.match(a(handed).handedBack ?? "", /The latest: https:\/\/github\.com\/x\/app\/pull\/1 conflicts with its base branch main\./);
-  const asked = a(respond(handed, "A", 10));
+  assert.match(entryOfA(handed).handedBack ?? "", /The latest: https:\/\/github\.com\/x\/app\/pull\/1 conflicts with its base branch main\./);
+  const asked = entryOfA(respond(handed, "A", 10));
   assert.deepEqual([asked.asked, asked.conflict, asked.handedBack], [true, conflict, undefined], "the round names the conflict it answers");
   const crashed = finish(markRunning(markStarting(respond(handed, "A", 10), "A", 10), "A", "w2", "w2:p1"), "A", { kind: "crashed", reason: "x" }, 11);
-  assert.equal(a(retry(crashed, "A", 12)).conflict, conflict, "a retried round keeps the conflict it answers");
-  const checked = a(respond(checkRound(unwatched(), "A", "a failing check", 9, {}), "A", 10));
+  assert.equal(entryOfA(retry(crashed, "A", 12)).conflict, conflict, "a retried round keeps the conflict it answers");
+  const checked = entryOfA(respond(checkRound(unwatched(), "A", "a failing check", 9, {}), "A", 10));
   assert.equal(checked.conflict, undefined, "a check that fails is no conflict, so the round has none");
-  assert.equal(a(feedbackRound(readyToMerge({ conflict }), "A", "a board round", 9)).conflict, undefined, "a board round drops it");
-  assert.equal(a(approve(endedWith({ kind: "draft-pr", prs: [pr] }, { pullStates: { [pr.url]: "open" }, conflict }), "A", 9)).conflict, undefined, "an approved round drops it");
+  assert.equal(entryOfA(feedbackRound(readyToMerge({ conflict }), "A", "a board round", 9)).conflict, undefined, "a board round drops it");
+  assert.equal(entryOfA(approve(endedWith({ kind: "draft-pr", prs: [pr] }, { pullStates: { [pr.url]: "open" }, conflict }), "A", 9)).conflict, undefined, "an approved round drops it");
 });
 
 test("a review round that failed is retried as the same round: its feedback, its asking and its count of the board's own rounds stay", () => {
   const round = feedbackRound(readyToMerge({ rounds: 1 }), "A", "f", 9);
   const crashed = finish(markRunning(markStarting(round, "A", 10), "A", "w2", "w2:p1"), "A", { kind: "crashed", reason: "x" }, 11);
-  const retried = a(retry(crashed, "A", 12));
+  const retried = entryOfA(retry(crashed, "A", 12));
   assert.deepEqual([retried.feedback, retried.rounds, retried.review], ["f", 2, [pr]], "the cap cannot be escaped by a retry");
   const asked = respond(readyToMerge(), "A", 9);
   const failed = finish(markRunning(markStarting(asked, "A", 10), "A", "w2", "w2:p1"), "A", { kind: "crashed", reason: "x" }, 11);
-  assert.equal(a(retry(failed, "A", 12)).asked, true);
+  assert.equal(entryOfA(retry(failed, "A", 12)).asked, true);
 });
 
 test("Publish posts each ticked run once, and a run queued for another round while it posts is still Published", () => {
   assert.deepEqual(queuePublish(readyToMerge(), ["A", "A"], 36).publish?.prs, [pr], "a run ticked twice is posted once");
   const publishing = markPublishRunning(markPublishStarting(queuePublish(readyToMerge(), ["A"], 36), 37), "w9", "w9:p1");
   const meanwhile = respond(publishing, "A", 40);
-  assert.deepEqual(a(publishDone(meanwhile, ["https://slack/1"], 50)).published, { link: "https://slack/1", at: 50 });
+  assert.deepEqual(entryOfA(publishDone(meanwhile, ["https://slack/1"], 50)).published, { link: "https://slack/1", at: 50 });
 });
 
 test("a ready pull request run is not approved: approve changes nothing, since only a draft waits for an Approve", () => {
@@ -677,13 +677,13 @@ test("the live runs are the starting and running ones, a batch counted once, and
 test("A11-80: a working note keeps a running run running; only a newer one replaces it, and the outcome the run ends on drops it", () => {
   const running = runningA();
   const noted = noteWorking(running, "A", "the roll is still running", 50, 60);
-  const a = (q: Queue) => q.entries[0];
-  assert.deepEqual([a(noted).phase, a(noted).working], ["running", { reason: "the roll is still running", at: 50, idleSince: 60 }]);
-  assert.deepEqual(a(noteWorking(noted, "A", "again", 50, 99)).working, a(noted).working, "the same file read again changes nothing");
-  assert.deepEqual(a(noteWorking(noted, "A", "the second play is running", 70, 80)).working, { reason: "the second play is running", at: 70, idleSince: 80 });
+  const firstEntry = (q: Queue) => q.entries[0];
+  assert.deepEqual([firstEntry(noted).phase, firstEntry(noted).working], ["running", { reason: "the roll is still running", at: 50, idleSince: 60 }]);
+  assert.deepEqual(firstEntry(noteWorking(noted, "A", "again", 50, 99)).working, firstEntry(noted).working, "the same file read again changes nothing");
+  assert.deepEqual(firstEntry(noteWorking(noted, "A", "the second play is running", 70, 80)).working, { reason: "the second play is running", at: 70, idleSince: 80 });
   const ended = finish(noted, "A", { kind: "draft-pr", prs: [] }, 90);
-  assert.deepEqual([a(ended).phase, a(ended).working], ["finished", undefined], "the outcome it ended on replaces the note");
-  assert.equal(a(noteWorking(ended, "A", "late", 95, 96)).working, undefined, "a working outcome never touches a run that is not running");
+  assert.deepEqual([firstEntry(ended).phase, firstEntry(ended).working], ["finished", undefined], "the outcome it ended on replaces the note");
+  assert.equal(firstEntry(noteWorking(ended, "A", "late", 95, 96)).working, undefined, "a working outcome never touches a run that is not running");
 });
 
 test("A11-80: a working run idle with no newer outcome for the stall time is marked stalled, and working again clears the clock", () => {
@@ -863,8 +863,8 @@ test("A11-125: a run whose plan could not be downloaded takes no slot, and the r
 test("A11-125: Start anyway passes a run's overlap and the record survives a start, a finish, a retry and a review round", () => {
   const queued = recordPaths(resumeQueue(enqueue(emptyQueue(3), [ticket("A"), ticket("B")], choice, 1)), new Map([["A", ["app:src/pool.ts"]], ["B", ["app:src/"]]]));
   const running = markRunning(markStarting(queued, "A", 2), "A", "w1", "w1:p1");
-  const b = () => running.entries.find((e) => e.ticket.key === "B")!;
-  assert.deepEqual(runActions(b(), undefined, running.entries), ["start-anyway", "remove"], "Blocked on the overlap, it is offered Start anyway beside Remove");
+  const entryB = () => running.entries.find((e) => e.ticket.key === "B")!;
+  assert.deepEqual(runActions(entryB(), undefined, running.entries), ["start-anyway", "remove"], "Blocked on the overlap, it is offered Start anyway beside Remove");
   assert.throws(() => startAnyway(running, "A", 5), /A is not queued/, "a run that is not queued has no overlap to start past");
   const passed = startAnyway(running, "B", 5);
   assert.deepEqual(passed.entries.find((e) => e.ticket.key === "B")?.overlapOverride, { holder: "A", pull: null, path: "src/", at: 5 }, "the overlap it passed is recorded");
@@ -919,14 +919,14 @@ test("A11-82: a queued review round holds its pull requests' paths, so a run tha
 
 test("A11-82: a run whose plan is not read yet, or is planning, starts by its own rules: it is not held by a path, and a review round keeps its run's footprint", () => {
   const queue = feedbackRound(readyToMerge({ paths: ["app:src/a.ts"], plannedRepo: "app", pullFiles: { [pr.url]: ["src/b.ts"] } }), "A", "f", 9);
-  assert.deepEqual([a(queue).paths, a(queue).plannedRepo, a(queue).pullFiles], [["app:src/a.ts"], "app", { [pr.url]: ["src/b.ts"] }], "the round carries the footprint");
+  assert.deepEqual([entryOfA(queue).paths, entryOfA(queue).plannedRepo, entryOfA(queue).pullFiles], [["app:src/a.ts"], "app", { [pr.url]: ["src/b.ts"] }], "the round carries the footprint");
   const retried = retry(endedWith({ kind: "needs-human", reason: "x" }, { review: [pr], paths: ["app:src/a.ts"] }), "A", 9);
-  assert.deepEqual(a(retried).paths, ["app:src/a.ts"], "a retried review round keeps its paths");
+  assert.deepEqual(entryOfA(retried).paths, ["app:src/a.ts"], "a retried review round keeps its paths");
   const plain = retry(endedWith({ kind: "needs-human", reason: "x" }, { paths: ["app:src/a.ts"] }), "A", 9);
-  assert.equal(a(plain).paths, undefined, "a retried run reads its plan again");
-  assert.equal(pathsUnread(a(plain)), true);
-  assert.equal(pathsUnread({ ...a(plain), plan: { model: "opus", effort: "max" } }), false, "a planning run has no paths to read");
-  assert.equal(pathsUnread({ ...a(plain), review: [pr] }), false, "a review round keeps its run's paths");
+  assert.equal(entryOfA(plain).paths, undefined, "a retried run reads its plan again");
+  assert.equal(pathsUnread(entryOfA(plain)), true);
+  assert.equal(pathsUnread({ ...entryOfA(plain), plan: { model: "opus", effort: "max" } }), false, "a planning run has no paths to read");
+  assert.equal(pathsUnread({ ...entryOfA(plain), review: [pr] }), false, "a review round keeps its run's paths");
 });
 
 test("A11-82: paths are recorded on queued runs only, and the files of a pull request on finished runs only", () => {
@@ -934,9 +934,9 @@ test("A11-82: paths are recorded on queued runs only, and the files of a pull re
   assert.deepEqual(queued.entries.map((e) => e.paths), [["app:a.ts"], []], "an empty list is a plan read with no paths");
   assert.deepEqual(unreadPaths(queued), [], "both are read");
   const started = recordPaths(markStarting(queued, "A", 2), new Map([["A", ["app:other.ts"]]]));
-  assert.deepEqual(a(started).paths, ["app:a.ts"], "a started run keeps what it started with");
+  assert.deepEqual(entryOfA(started).paths, ["app:a.ts"], "a started run keeps what it started with");
   const finished = recordPullFiles(endedWith({ kind: "draft-pr", prs: [pr] }), "A", { [pr.url]: ["src/c.ts"] });
-  assert.deepEqual(a(finished).pullFiles, { [pr.url]: ["src/c.ts"] });
+  assert.deepEqual(entryOfA(finished).pullFiles, { [pr.url]: ["src/c.ts"] });
   assert.equal(recordPullFiles(queuedA(), "A", { [pr.url]: ["x"] }).entries[0].pullFiles, undefined, "a queued run has no pull request to read");
 });
 
@@ -944,10 +944,10 @@ test("a verdict that is not on a finished run's pull request is recorded on the 
   const pr = { repo: "nbl-ui-netbox", url: "https://github.com/x/nbl-ui-netbox/pull/1" };
   const finished = endedWith({ kind: "draft-pr", prs: [pr] });
   const said = recordVerdictNotPosted(finished, "A", "verdict not posted: the reviewer ended without writing a verdict file");
-  assert.equal(a(said).verdictNotPosted, "verdict not posted: the reviewer ended without writing a verdict file");
+  assert.equal(entryOfA(said).verdictNotPosted, "verdict not posted: the reviewer ended without writing a verdict file");
   const cleared = recordVerdictNotPosted(said, "A", undefined);
-  assert.equal("verdictNotPosted" in a(cleared), false, "cleared: the key is gone, not left undefined");
-  assert.deepEqual(a(cleared), a(finished), "and the run is otherwise as it was");
+  assert.equal("verdictNotPosted" in entryOfA(cleared), false, "cleared: the key is gone, not left undefined");
+  assert.deepEqual(entryOfA(cleared), entryOfA(finished), "and the run is otherwise as it was");
   const queued = queuedA();
   assert.equal("verdictNotPosted" in recordVerdictNotPosted(queued, "A", "x").entries[0], false, "a queued run has no pull request to say of");
 });
@@ -957,10 +957,10 @@ test("A11-106: what a finished run's stacked pull requests need said of their ba
   const finished = endedWith({ kind: "draft-pr", prs: [pr] });
   const note = { [pr.url]: "Needs retarget: x still targets nbf-1-fit, whose branch is gone: retarget it by hand" };
   const said = recordRetargets(finished, "A", note);
-  assert.deepEqual(a(said).retargets, note);
+  assert.deepEqual(entryOfA(said).retargets, note);
   const cleared = recordRetargets(said, "A", undefined);
-  assert.equal("retargets" in a(cleared), false, "cleared: the key is gone, not left undefined");
-  assert.deepEqual(a(cleared), a(finished), "and the run is otherwise as it was");
+  assert.equal("retargets" in entryOfA(cleared), false, "cleared: the key is gone, not left undefined");
+  assert.deepEqual(entryOfA(cleared), entryOfA(finished), "and the run is otherwise as it was");
   assert.equal("retargets" in recordRetargets(queuedA(), "A", note).entries[0], false, "a queued run has no pull request to say of");
 });
 
@@ -1162,24 +1162,24 @@ const ANSWERED = { [pr.url]: { head: "h1", step: "round" as const } };
 
 test("A11-154: a round started on red checks records the head it answers, and the round, its end and a retried round all carry it", () => {
   const queue = feedbackRound(readyToMerge(), "A", "test failed on the head commit", 9, ANSWERED);
-  assert.deepEqual([a(queue).phase, a(queue).rounds, a(queue).checkHeads], ["queued", 1, ANSWERED]);
+  assert.deepEqual([entryOfA(queue).phase, entryOfA(queue).rounds, entryOfA(queue).checkHeads], ["queued", 1, ANSWERED]);
   const running = markRunning(markStarting(queue, "A", 10), "A", "w2", "w2:p1");
   const ended = finish(running, "A", { kind: "reviewed", prs: [pr] }, 11);
-  assert.deepEqual(a(ended).checkHeads, ANSWERED, "a head that stays red after its round is not answered twice");
+  assert.deepEqual(entryOfA(ended).checkHeads, ANSWERED, "a head that stays red after its round is not answered twice");
   const crashed = finish(running, "A", { kind: "crashed", reason: "x" }, 11);
-  assert.deepEqual(a(retry(crashed, "A", 12)).checkHeads, ANSWERED, "a retried round still knows the head");
-  assert.deepEqual(a(respond(ended, "A", 12)).checkHeads, ANSWERED, "so does the round a person asks for");
-  assert.equal(a(feedbackRound(readyToMerge(), "A", "review feedback", 9)).checkHeads, undefined, "a round that answers no check records none");
+  assert.deepEqual(entryOfA(retry(crashed, "A", 12)).checkHeads, ANSWERED, "a retried round still knows the head");
+  assert.deepEqual(entryOfA(respond(ended, "A", 12)).checkHeads, ANSWERED, "so does the round a person asks for");
+  assert.equal(entryOfA(feedbackRound(readyToMerge(), "A", "review feedback", 9)).checkHeads, undefined, "a round that answers no check records none");
 });
 
 test("A11-154: red checks wake a run that ended needs-human, crashed or with no outcome, as they wake a run Ready to merge, and no other", () => {
   const open = { review: [pr], pullStates: { [pr.url]: "open" } };
   for (const outcome of [{ kind: "needs-human", reason: "which colour?" }, { kind: "crashed", reason: "x" }, { kind: "no-outcome" }, { kind: "wrong-repo", where: "a11ign/control" }] as const) {
     const queue = checkRound(endedWith(outcome, open), "A", "test failed on the head commit", 9, ANSWERED);
-    assert.deepEqual([a(queue).phase, a(queue).rounds, a(queue).feedback, a(queue).checkHeads, a(queue).session], ["queued", 1, "test failed on the head commit", ANSWERED, "s1"], outcome.kind);
+    assert.deepEqual([entryOfA(queue).phase, entryOfA(queue).rounds, entryOfA(queue).feedback, entryOfA(queue).checkHeads, entryOfA(queue).session], ["queued", 1, "test failed on the head commit", ANSWERED, "s1"], outcome.kind);
   }
   const parked = checkRound(parkedOn({ kind: "needs-human", reason: "which colour?" }), "A", "test failed on the head commit", 9, ANSWERED);
-  assert.deepEqual([a(parked).phase, a(parked).workspace], ["queued", undefined], "a parked run's round holds no workspace (the pool closed it)");
+  assert.deepEqual([entryOfA(parked).phase, entryOfA(parked).workspace], ["queued", undefined], "a parked run's round holds no workspace (the pool closed it)");
   for (const [why, queue] of [
     ["stopped", endedWith({ kind: "stopped" }, open)], ["checked", endedWith({ kind: "checked", reason: "nothing to do" }, open)], ["a draft", endedWith({ kind: "draft-pr", prs: [pr] }, open)],
     ["merged", endedWith({ kind: "needs-human", reason: "x" }, { review: [pr], pullStates: { [pr.url]: "merged" } })],
@@ -1189,22 +1189,22 @@ test("A11-154: red checks wake a run that ended needs-human, crashed or with no 
 
 test("A11-154: at the cap on the board's own rounds, red checks hand a run the board does not watch to a person, who answers with Respond to review; a watched one goes to the cap round's deciding agent (A11-495)", () => {
   const open = { review: [pr], pullStates: { [pr.url]: "open" }, rounds: MAX_FEEDBACK_ROUNDS };
-  const routed = a(checkRound(endedWith({ kind: "ready-pr", prs: [pr] }, open), "A", "test failed on the head commit", 9, ANSWERED));
+  const routed = entryOfA(checkRound(endedWith({ kind: "ready-pr", prs: [pr] }, open), "A", "test failed on the head commit", 9, ANSWERED));
   assert.deepEqual([routed.phase, routed.rounds, routed.handedBack, routed.capRound], ["queued", MAX_FEEDBACK_ROUNDS, undefined, { latest: "test failed on the head commit" }], "ready-pr: the deciding agent's round");
   for (const outcome of [{ kind: "needs-human", reason: "x" }, { kind: "crashed", reason: "x" }] as const) {
     const handed = checkRound(endedWith(outcome, open), "A", "test failed on the head commit", 9, ANSWERED);
-    assert.deepEqual([a(handed).phase, a(handed).rounds, a(handed).checkHeads], ["finished", MAX_FEEDBACK_ROUNDS, ANSWERED], `${outcome.kind}: no round, and the head is answered`);
-    assert.match(a(handed).handedBack ?? "", /board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: test failed on the head commit/, outcome.kind);
-    assert.equal(runStatus(a(handed)), "needs-you", `${outcome.kind}: reads Needs you`);
-    const asked = a(respond(handed, "A", 10));
+    assert.deepEqual([entryOfA(handed).phase, entryOfA(handed).rounds, entryOfA(handed).checkHeads], ["finished", MAX_FEEDBACK_ROUNDS, ANSWERED], `${outcome.kind}: no round, and the head is answered`);
+    assert.match(entryOfA(handed).handedBack ?? "", /board answered 3 rounds on its own and stopped\. Respond to review starts another\. The latest: test failed on the head commit/, outcome.kind);
+    assert.equal(runStatus(entryOfA(handed)), "needs-you", `${outcome.kind}: reads Needs you`);
+    const asked = entryOfA(respond(handed, "A", 10));
     assert.deepEqual([asked.phase, asked.rounds, asked.handedBack, asked.asked], ["queued", undefined, undefined, true], `${outcome.kind}: Respond starts the count again`);
   }
-  assert.equal(a(conflictRound(endedWith({ kind: "needs-human", reason: "x" }, open), "A", "a conflict line", 9, ON_PR)).handedBack, undefined, "a conflict alone still hands nothing back");
+  assert.equal(entryOfA(conflictRound(endedWith({ kind: "needs-human", reason: "x" }, open), "A", "a conflict line", 9, ON_PR)).handedBack, undefined, "a conflict alone still hands nothing back");
 });
 
 test("A11-154: what a rerun or a name for a person records is kept for the finished run only", () => {
   const heads = { [pr.url]: { head: "h1", step: "rerun" as const, note: "Reran test on h1: a runner was lost" } };
-  assert.deepEqual(a(recordCheckHeads(readyToMerge(), "A", heads)).checkHeads, heads);
+  assert.deepEqual(entryOfA(recordCheckHeads(readyToMerge(), "A", heads)).checkHeads, heads);
   const running = markRunning(markStarting(enqueue(emptyQueue(3), [ticket("A")], choice, 1), "A", 2), "A", "w1", "w1:p1");
   assert.deepEqual(recordCheckHeads(running, "A", heads), running, "a run that is not finished records none");
 });
@@ -1214,55 +1214,55 @@ test("A11-154: a queued round a working Talk session holds back is not started a
   const resumed = resumeQueue(round);
   assert.ok(nextStarts(resumed, 1, 8).some((e) => e.ticket.key === "A"), "POSITIVE CONTROL: with no hold it starts");
   const held = holdForSession(resumed, "A", "Waits for the Talk session in w3 to end");
-  assert.equal(a(held).sessionWait, "Waits for the Talk session in w3 to end");
+  assert.equal(entryOfA(held).sessionWait, "Waits for the Talk session in w3 to end");
   assert.ok(!nextStarts(held, 1, 8).some((e) => e.ticket.key === "A"), "it waits");
-  const ahead = (queue: Queue): Queue => ({ ...queue, max: 1, entries: [a(queue), ...queue.entries.filter((e) => e.ticket.key !== "A")] });
+  const ahead = (queue: Queue): Queue => ({ ...queue, max: 1, entries: [entryOfA(queue), ...queue.entries.filter((e) => e.ticket.key !== "A")] });
   assert.deepEqual(nextStarts(ahead(resumed), 1, 8).map((e) => e.ticket.key), ["A"], "POSITIVE CONTROL: first in the queue and free, it takes the one slot");
   assert.deepEqual(nextStarts(ahead(held), 1, 8).map((e) => e.ticket.key), ["B"], "held, it takes no slot another run could use");
   const released = holdForSession(held, "A", undefined);
-  assert.equal(a(released).sessionWait, undefined);
+  assert.equal(entryOfA(released).sessionWait, undefined);
   assert.ok(nextStarts(released, 1, 8).some((e) => e.ticket.key === "A"), "and starts once the hold is lifted");
   const closed = holdForSession(released, "A", undefined, "Closed the Talk session in w3 before this round");
-  assert.equal(a(closed).sessionNote, "Closed the Talk session in w3 before this round");
-  assert.equal(a(holdForSession(closed, "A", undefined)).sessionNote, "Closed the Talk session in w3 before this round", "a pass that closes nothing keeps what an earlier one said");
+  assert.equal(entryOfA(closed).sessionNote, "Closed the Talk session in w3 before this round");
+  assert.equal(entryOfA(holdForSession(closed, "A", undefined)).sessionNote, "Closed the Talk session in w3 before this round", "a pass that closes nothing keeps what an earlier one said");
   const started = markStarting(holdForSession(resumed, "A", "Waits for the Talk session in w3 to end"), "A", 30);
-  assert.deepEqual([a(started).sessionWait, a(started).phase], [undefined, "starting"], "a run that starts holds no wait");
+  assert.deepEqual([entryOfA(started).sessionWait, entryOfA(started).phase], [undefined, "starting"], "a run that starts holds no wait");
   const ended = finish(markRunning(markStarting(closed, "A", 30), "A", "w4", "w4:p1"), "A", { kind: "reviewed", prs: [pr] }, 31);
-  assert.equal(a(ended).sessionNote, undefined, "the note is the round's, and goes when it ends");
+  assert.equal(entryOfA(ended).sessionNote, undefined, "the note is the round's, and goes when it ends");
   const finished = readyToMerge();
   assert.deepEqual(holdForSession(finished, "A", "x"), finished, "a run that is not queued is left alone");
 });
 
 test("A11-154: a hand-back goes when the run is answered in its terminal and ends again, and Respond is refused on a run that concluded or was stopped", () => {
   const handed = checkRound(parkedOn({ kind: "needs-human", reason: "which colour?" }, { rounds: MAX_FEEDBACK_ROUNDS }), "A", "test failed", 9, ANSWERED);
-  assert.match(a(handed).handedBack ?? "", /keep getting feedback/);
+  assert.match(entryOfA(handed).handedBack ?? "", /keep getting feedback/);
   const resumed = markResumed(handed, "A");
-  assert.deepEqual([a(resumed).phase, a(resumed).handedBack], ["running", undefined], "the person answered the agent: the hand-back is spent");
+  assert.deepEqual([entryOfA(resumed).phase, entryOfA(resumed).handedBack], ["running", undefined], "the person answered the agent: the hand-back is spent");
   const ended = finish(resumed, "A", { kind: "ready-pr", prs: [pr] }, 20);
-  assert.deepEqual([a(ended).handedBack, runStatus(a(ended))], [undefined, "awaiting-review"], "so the run reads what it ended on");
+  assert.deepEqual([entryOfA(ended).handedBack, runStatus(entryOfA(ended))], [undefined, "awaiting-review"], "so the run reads what it ended on");
   const open = { review: [pr], pullStates: { [pr.url]: "open" } };
   assert.throws(() => respond(endedWith({ kind: "checked", reason: "nothing to do" }, open), "A", 9), /A concluded \(checked\): there is nothing for a worker to answer/);
   assert.throws(() => respond(endedWith({ kind: "stopped" }, open), "A", 9), /A was stopped/);
 });
 
-const PR_1 = "https://github.com/a11ign/agent-org/pull/1811";
-const PR_2 = "https://github.com/a11ign/agent-org/pull/1812";
+const FIRST_STEP_PR = "https://github.com/a11ign/agent-org/pull/1811";
+const SECOND_STEP_PR = "https://github.com/a11ign/agent-org/pull/1812";
 /** Ticket A, planned and run: a worker on a session ended on a partial pull request that merged, with its plan paths, a state move and an earlier step. */
 const mergedPartial = (partial: string, over: Partial<Queue["entries"][number]> = {}) => {
-  let queue = finish(markRunning(markStarting(enqueue(emptyQueue(1), [ticket("A")], choice, 0), "A", 1), "A", "w1", "w1:p1"), "A", { kind: "ready-pr", prs: [{ repo: "agent-org", url: PR_1 }], partial }, 9);
-  queue = recordPullStates(recordMove(queue, "A", { from: "Todo", to: "In Progress" }), new Map([["A", { [PR_1]: "merged" as const }]]));
+  let queue = finish(markRunning(markStarting(enqueue(emptyQueue(1), [ticket("A")], choice, 0), "A", 1), "A", "w1", "w1:p1"), "A", { kind: "ready-pr", prs: [{ repo: "agent-org", url: FIRST_STEP_PR }], partial }, 9);
+  queue = recordPullStates(recordMove(queue, "A", { from: "Todo", to: "In Progress" }), new Map([["A", { [FIRST_STEP_PR]: "merged" as const }]]));
   // The merged pull request's body was read and declared nothing that overrules the outcome (A11-181): the run's partial is acted on as the worker wrote it.
-  return { ...queue, entries: queue.entries.map((e) => ({ ...e, session: "session-1", planned: true, paths: ["agent-org:src/a.ts"], plannedRepo: "agent-org", projectRepo: "agent-org", declared: { kind: "none" as const, urls: [PR_1] }, ...over })) };
+  return { ...queue, entries: queue.entries.map((e) => ({ ...e, session: "session-1", planned: true, paths: ["agent-org:src/a.ts"], plannedRepo: "agent-org", projectRepo: "agent-org", declared: { kind: "none" as const, urls: [FIRST_STEP_PR] }, ...over })) };
 };
 
 test("A11-168: queueNextStep appends the merged step and its pull requests, and drops partial, session, outcome, pull states and movedFrom", () => {
   const finished = mergedPartial("step 1 of 2: the rest");
-  const [next] = queueNextStep(finished, "A", { step: 1, of: 2, prs: [PR_1] }, 50).entries;
-  assert.deepEqual(next.steps, [{ step: 1, of: 2, prs: [PR_1] }]);
+  const [next] = queueNextStep(finished, "A", { step: 1, of: 2, prs: [FIRST_STEP_PR] }, 50).entries;
+  assert.deepEqual(next.steps, [{ step: 1, of: 2, prs: [FIRST_STEP_PR] }]);
   assert.deepEqual([next.phase, next.queuedAt, next.ticket.key, next.model, next.effort, next.planned, next.paths, next.plannedRepo, next.projectRepo],
     ["queued", 50, "A", "opus", "high", true, ["agent-org:src/a.ts"], "agent-org", "agent-org"], "the ticket, model, effort, plan paths and repositories are kept");
   for (const dropped of ["session", "outcome", "partial", "pullStates", "movedFrom", "plan", "review", "trackerState", "finishedAt", "startedAt", "workspace"] as const) assert.equal(next[dropped], undefined, dropped);
-  const [second] = queueNextStep(mergedPartial("step 2 of 3", { steps: next.steps }), "A", { step: 2, of: 3, prs: [PR_2] }, 60).entries;
+  const [second] = queueNextStep(mergedPartial("step 2 of 3", { steps: next.steps }), "A", { step: 2, of: 3, prs: [SECOND_STEP_PR] }, 60).entries;
   assert.deepEqual(second.steps?.map(({ step }) => step), [1, 2], "a later step is appended after the earlier one");
 });
 
@@ -1289,10 +1289,10 @@ test("A11-175: a queued run whose plan is written again drops the paths of its s
 
 test("A11-175: the next step's run carries the step sections' paths with the plan's, and so does a review round, a talk session and a retried review", () => {
   const finished = mergedPartial("step 1 of 2: the rest", { stepPaths: STEP_PATHS });
-  const [next] = queueNextStep(finished, "A", { step: 1, of: 2, prs: [PR_1] }, 50).entries;
+  const [next] = queueNextStep(finished, "A", { step: 1, of: 2, prs: [FIRST_STEP_PR] }, 50).entries;
   assert.deepEqual(next.stepPaths, STEP_PATHS, "the next step is queued with every step's paths, and reads its own from them");
-  assert.deepEqual(queueNextStep(mergedPartial("step 1 of 2"), "A", { step: 1, of: 2, prs: [PR_1] }, 50).entries[0].stepPaths, undefined, "a plan with none carries none");
-  const asked = finish(markRunning(markStarting({ ...emptyQueue(1), entries: [next] }, "A", 51), "A", "w1", "w1:p1"), "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: PR_2 }], partial: "step 2 of 2" }, 70);
+  assert.deepEqual(queueNextStep(mergedPartial("step 1 of 2"), "A", { step: 1, of: 2, prs: [FIRST_STEP_PR] }, 50).entries[0].stepPaths, undefined, "a plan with none carries none");
+  const asked = finish(markRunning(markStarting({ ...emptyQueue(1), entries: [next] }, "A", 51), "A", "w1", "w1:p1"), "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: SECOND_STEP_PR }], partial: "step 2 of 2" }, 70);
   const withSession = { ...asked, entries: [{ ...asked.entries[0], session: "s-2" }] };
   assert.deepEqual(approve(withSession, "A", 80).entries[0].stepPaths, STEP_PATHS, "a review round carries them");
   assert.deepEqual(talk(withSession, "A", 90).entries[0].stepPaths, STEP_PATHS, "a talk session carries them");
@@ -1301,16 +1301,16 @@ test("A11-175: the next step's run carries the step sections' paths with the pla
 });
 
 test("A11-168: a queued next step keeps its steps through a review round, a talk session and a retry, so each knows which step it is", () => {
-  const [next] = queueNextStep(mergedPartial("step 1 of 3"), "A", { step: 1, of: 3, prs: [PR_1] }, 50).entries;
+  const [next] = queueNextStep(mergedPartial("step 1 of 3"), "A", { step: 1, of: 3, prs: [FIRST_STEP_PR] }, 50).entries;
   const crashed = finish(markRunning(markStarting({ ...emptyQueue(1), entries: [next] }, "A", 51), "A", "w1", "w1:p1"), "A", { kind: "crashed", reason: "boom" }, 52);
   assert.deepEqual(retry(crashed, "A", 60).entries[0].steps, next.steps, "a retried step is still that step");
-  const asked = finish({ ...crashed, entries: [{ ...crashed.entries[0], session: "s-2" }] }, "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: PR_2 }], partial: "step 2 of 3" }, 70);
+  const asked = finish({ ...crashed, entries: [{ ...crashed.entries[0], session: "s-2" }] }, "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: SECOND_STEP_PR }], partial: "step 2 of 3" }, 70);
   assert.deepEqual(approve(asked, "A", 80).entries[0].steps, next.steps, "a review round carries them");
 });
 
 test("A11-168: a finished run whose partial pull request merged is due its next step, paired with the step it finished and the pull requests that merged", () => {
   const due = nextStepRuns(mergedPartial("step 1 of 9 of the plan"));
-  assert.deepEqual(due.map(({ entry, step }) => [entry.ticket.key, step]), [["A", { step: 1, of: 9, prs: [PR_1] }]]);
+  assert.deepEqual(due.map(({ entry, step }) => [entry.ticket.key, step]), [["A", { step: 1, of: 9, prs: [FIRST_STEP_PR] }]]);
   const queue = queueNextStep(mergedPartial("step 1 of 9 of the plan"), "A", due[0].step, 70);
   assert.deepEqual(queue.entries.map((e) => [e.phase, e.steps?.length]), [["queued", 1]]);
   assert.deepEqual(nextStepRuns(queue), [], "a queued run is not due again");
@@ -1318,12 +1318,12 @@ test("A11-168: a finished run whose partial pull request merged is due its next 
 
 test("A11-168: no next step is due for a run with no declaration, an unmerged or closed pull request, a settled ticket, a parked workspace, or a declaration that moves nowhere", () => {
   assert.deepEqual(nextStepRuns(mergedPartial("step 1 of 9", { partial: undefined })), [], "no declaration: the pull request completes the ticket");
-  assert.deepEqual(nextStepRuns(recordPullStates(mergedPartial("step 1 of 9"), new Map([["A", { [PR_1]: "open" as const }]]))), [], "still open");
-  assert.deepEqual(nextStepRuns(recordPullStates(mergedPartial("step 1 of 9"), new Map([["A", { [PR_1]: "closed" as const }]]))), [], "closed unmerged");
+  assert.deepEqual(nextStepRuns(recordPullStates(mergedPartial("step 1 of 9"), new Map([["A", { [FIRST_STEP_PR]: "open" as const }]]))), [], "still open");
+  assert.deepEqual(nextStepRuns(recordPullStates(mergedPartial("step 1 of 9"), new Map([["A", { [FIRST_STEP_PR]: "closed" as const }]]))), [], "closed unmerged");
   assert.deepEqual(nextStepRuns(mergedPartial("step 1 of 9", { trackerState: "completed" })), [], "the tracker finished the ticket");
   assert.deepEqual(nextStepRuns(mergedPartial("step 1 of 9", { workspace: "w1", pane: "w1:p1" })), [], "its workspace is still open");
   for (const partial of ["the settings page", "step 9 of 9", "step 1 of 9"]) {
-    const steps = partial === "step 1 of 9" ? [{ step: 1, of: 9, prs: [PR_2] }] : undefined;
+    const steps = partial === "step 1 of 9" ? [{ step: 1, of: 9, prs: [SECOND_STEP_PR] }] : undefined;
     assert.deepEqual(nextStepRuns(mergedPartial(partial, { steps })), [], partial);
   }
 });
@@ -1338,7 +1338,7 @@ test("A11-168: a merged partial run is not Completed: it needs a person while no
   const [entry] = mergedPartial("the settings page").entries;
   assert.equal(runStatus(entry), "needs-you");
   assert.equal(runStatus({ ...entry, partial: undefined }), "completed", "a pull request with no declaration still completes the run");
-  const queued = queueNextStep(queuedA(), "A", { step: 1, of: 2, prs: [PR_1] }, 5);
+  const queued = queueNextStep(queuedA(), "A", { step: 1, of: 2, prs: [FIRST_STEP_PR] }, 5);
   assert.deepEqual(queued.entries.map((e) => e.steps), [undefined]);
 });
 
@@ -1366,7 +1366,7 @@ test("A11-173: a done outcome clears the run's partial; checked and reviewed kee
   const declared = (outcome: Outcome) => finish(mergedPartial("a live check the chairman runs after merge"), "A", outcome, 20).entries[0].partial;
   assert.equal(declared({ kind: "done", reason: "PR merged", evidence: ["e"] }), undefined, "done says nothing remains to build");
   assert.equal(declared({ kind: "checked", reason: "nothing to change" }), "a live check the chairman runs after merge", "checked keeps it");
-  assert.equal(declared({ kind: "reviewed", prs: [{ repo: "agent-org", url: PR_1 }] }), "a live check the chairman runs after merge", "reviewed keeps it");
+  assert.equal(declared({ kind: "reviewed", prs: [{ repo: "agent-org", url: FIRST_STEP_PR }] }), "a live check the chairman runs after merge", "reviewed keeps it");
   assert.equal(declared({ kind: "crashed", reason: "boom" }), "a live check the chairman runs after merge", "a crash keeps it");
   assert.equal(clearPartial(mergedPartial("the docs"), "A").entries[0].partial, undefined, "clearPartial drops it on the run it names");
   assert.equal(clearPartial(mergedPartial("the docs"), "B").entries[0].partial, "the docs", "and leaves another run's");
@@ -1374,13 +1374,13 @@ test("A11-173: a done outcome clears the run's partial; checked and reviewed kee
 
 test("A11-173: a merged partial run that names no step is due the step after the last recorded one once the plan's size is known, and never before", () => {
   assert.deepEqual(nextStepRuns(mergedPartial("step 2 of the plan (identity)")), [], "a plan not counted yet queues nothing");
-  assert.deepEqual(nextStepRuns(mergedPartial("step 2 of the plan (identity)", { planSteps: 9 })).map(({ step }) => step), [{ step: 2, of: 9, prs: [PR_1], counted: true }], "the step it names, marked as counted by the board");
-  assert.deepEqual(nextStepRuns(mergedPartial("the identity work", { planSteps: 9, steps: [{ step: 1, of: 9, prs: [PR_2] }] })).map(({ step }) => step), [{ step: 2, of: 9, prs: [PR_1], counted: true }], "no step named: the one after the last recorded");
+  assert.deepEqual(nextStepRuns(mergedPartial("step 2 of the plan (identity)", { planSteps: 9 })).map(({ step }) => step), [{ step: 2, of: 9, prs: [FIRST_STEP_PR], counted: true }], "the step it names, marked as counted by the board");
+  assert.deepEqual(nextStepRuns(mergedPartial("the identity work", { planSteps: 9, steps: [{ step: 1, of: 9, prs: [SECOND_STEP_PR] }] })).map(({ step }) => step), [{ step: 2, of: 9, prs: [FIRST_STEP_PR], counted: true }], "no step named: the one after the last recorded");
   assert.deepEqual(nextStepRuns(mergedPartial("the identity work", { planSteps: 0 })), [], "a plan with no numbered steps stops");
   assert.deepEqual(nextStepRuns(mergedPartial("the identity work", { planSteps: 1 })), [], "a one-step plan has no step after its first");
-  const [queued] = queueNextStep(mergedPartial("step 2 of the plan", { planSteps: 9 }), "A", { step: 2, of: 9, prs: [PR_1], counted: true }, 50).entries;
-  assert.deepEqual([queued.steps, queued.planSteps], [[{ step: 2, of: 9, prs: [PR_1], counted: true }], 9], "the next step's run keeps the count and records the step as counted");
-  const asked = finish(markRunning(markStarting({ ...emptyQueue(1), entries: [{ ...queued, session: "s-2" }] }, "A", 51), "A", "w1", "w1:p1"), "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: PR_2 }], partial: "step 3 of 9" }, 52);
+  const [queued] = queueNextStep(mergedPartial("step 2 of the plan", { planSteps: 9 }), "A", { step: 2, of: 9, prs: [FIRST_STEP_PR], counted: true }, 50).entries;
+  assert.deepEqual([queued.steps, queued.planSteps], [[{ step: 2, of: 9, prs: [FIRST_STEP_PR], counted: true }], 9], "the next step's run keeps the count and records the step as counted");
+  const asked = finish(markRunning(markStarting({ ...emptyQueue(1), entries: [{ ...queued, session: "s-2" }] }, "A", 51), "A", "w1", "w1:p1"), "A", { kind: "draft-pr", prs: [{ repo: "agent-org", url: SECOND_STEP_PR }], partial: "step 3 of 9" }, 52);
   assert.equal(approve(asked, "A", 60).entries[0].planSteps, 9, "a review round carries it");
 });
 
@@ -1391,7 +1391,7 @@ test("A11-173: the plan's step count is wanted by a merged partial run that give
   assert.deepEqual(planStepsUnread(mergedPartial("the work", { steps: [{ step: 1, of: 9, prs: [] }] })), [], "the record gives it");
   assert.deepEqual(planStepsUnread(mergedPartial("the work", { planSteps: 0 })), [], "already counted, even as 0");
   assert.deepEqual(planStepsUnread(mergedPartial("the work", { partial: undefined })), [], "no declaration");
-  assert.deepEqual(planStepsUnread(recordPullStates(mergedPartial("the work"), new Map([["A", { [PR_1]: "open" as const }]]))), [], "a pull request still open");
+  assert.deepEqual(planStepsUnread(recordPullStates(mergedPartial("the work"), new Map([["A", { [FIRST_STEP_PR]: "open" as const }]]))), [], "a pull request still open");
   assert.deepEqual(planStepsUnread(mergedPartial("the work", { trackerState: "completed" })), [], "a settled ticket");
   assert.equal(recordPlanSteps(mergedPartial("the work"), "A", 0).entries[0].planSteps, 0);
   assert.equal(recordPlanSteps(queuedA(), "A", 9).entries[0].planSteps, undefined, "recorded on a finished run only");
@@ -1400,8 +1400,8 @@ test("A11-173: the plan's step count is wanted by a merged partial run that give
 const AFTER_MERGE_TICKET = { ...ticket("A"), description: "## Done-when\n\n### Before merge\n\n- a test\n\n### After merge (who runs it)\n\n- the laptop run. The chairman, after merge." };
 /** Ticket A, whose description has an After-merge line, ended on a ready pull request that merged. */
 const mergedWithChecks = (over: Partial<Queue["entries"][number]> = {}): Queue => {
-  const queue = finish(markRunning(markStarting(enqueue(emptyQueue(1), [AFTER_MERGE_TICKET], choice, 0), "A", 1), "A", "w1", "w1:p1"), "A", { kind: "ready-pr", prs: [{ repo: "agent-org", url: PR_1 }] }, 9);
-  return { ...recordPullStates(queue, new Map([["A", { [PR_1]: "merged" as const }]])), entries: recordPullStates(queue, new Map([["A", { [PR_1]: "merged" as const }]])).entries.map((e) => ({ ...e, ...over })) };
+  const queue = finish(markRunning(markStarting(enqueue(emptyQueue(1), [AFTER_MERGE_TICKET], choice, 0), "A", 1), "A", "w1", "w1:p1"), "A", { kind: "ready-pr", prs: [{ repo: "agent-org", url: FIRST_STEP_PR }] }, 9);
+  return { ...recordPullStates(queue, new Map([["A", { [FIRST_STEP_PR]: "merged" as const }]])), entries: recordPullStates(queue, new Map([["A", { [FIRST_STEP_PR]: "merged" as const }]])).entries.map((e) => ({ ...e, ...over })) };
 };
 
 test("A11-173: a Completed run whose pull requests merged is due its After-merge lines once, and a declared, unmerged, listed or line-less one is not", () => {
@@ -1411,7 +1411,7 @@ test("A11-173: a Completed run whose pull requests merged is due its After-merge
   assert.deepEqual(recorded.entries[0].afterMerge, lines);
   assert.deepEqual(afterMergeDue(recorded), [], "recorded once, never again");
   assert.deepEqual(afterMergeDue(mergedWithChecks({ partial: "step 1 of 3" })), [], "a partial run is not Completed");
-  assert.deepEqual(afterMergeDue(recordPullStates(mergedWithChecks(), new Map([["A", { [PR_1]: "open" as const }]]))), [], "the pull request is still open");
+  assert.deepEqual(afterMergeDue(recordPullStates(mergedWithChecks(), new Map([["A", { [FIRST_STEP_PR]: "open" as const }]]))), [], "the pull request is still open");
   assert.deepEqual(afterMergeDue(mergedWithChecks({ ticket: ticket("A") })), [], "a ticket with no After-merge line");
   assert.deepEqual(afterMergeDue(mergedWithChecks({ trackerState: "completed" })).map(({ entry }) => entry.ticket.key), ["A"], "a ticket the tracker closed on Closes is listed too");
   assert.deepEqual(afterMergeUnposted(recorded).map((e) => e.ticket.key), ["A"], "listed and not yet posted");

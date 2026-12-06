@@ -26,13 +26,13 @@ import { flakesPath, recordFlakes } from "./flakes.ts";
 const ticket = (key: string, title = key) => ({ key, title, description: "", url: "", branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
 const KEY = "a".repeat(48);
 
-/** Queues NBF-1 on board `b`, then sets its run finished with `outcome`. */
-async function queueFinished(b: ReturnType<typeof board>, outcome: Outcome): Promise<void> {
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
+/** Queues NBF-1 on board `served`, then sets its run finished with `outcome`. */
+async function queueFinished(served: ReturnType<typeof board>, outcome: Outcome): Promise<void> {
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
   // The pull requests read as ready to merge at their head: a reviewed outcome alone does not make a run Ready to merge (A11-179).
   const pullHeads = Object.fromEntries(("prs" in outcome ? outcome.prs : []).map(({ url }) => [url, { head: "h1", approved: true, review: "approved" as const, red: [], pending: [] }]));
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, phase: "finished" as const, outcome, pullHeads })) });
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, phase: "finished" as const, outcome, pullHeads })) });
 }
 
 function board(port = 4747, ticketSettings: Record<string, unknown> = {}, extra: Partial<BoardDeps> = {}, tracker?: TicketSource) {
@@ -67,16 +67,16 @@ function board(port = 4747, ticketSettings: Record<string, unknown> = {}, extra:
 }
 
 test("A11-219: /api/queue sends a run's worker, and its own read sends its planned steps, current step and event log, which the server's own queueing began", async () => {
-  const b = board();
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
+  const served = board();
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
   const plannedSteps = [{ n: 1, title: "Read the queue" }, { n: 2, title: "Record it" }];
   const worker = { instance: "agents", host: "agents-host" };
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((entry) => ({ ...entry, plannedSteps, currentStep: 2, worker })) });
-  const [status, queue] = await b.api("GET", "/api/queue", {}) as [number, any];
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((entry) => ({ ...entry, plannedSteps, currentStep: 2, worker })) });
+  const [status, queue] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual([queue.entries[0].plannedSteps, queue.entries[0].currentStep, queue.entries[0].worker, queue.runLog], [undefined, undefined, worker, undefined], "the list sends the worker and leaves the rest to the run's own read (A11-270)");
-  const [ownStatus, own] = await b.api("GET", "/api/queue/NBF-1", {}) as [number, any];
+  const [ownStatus, own] = await served.api("GET", "/api/queue/NBF-1", {}) as [number, any];
   assert.equal(ownStatus, 200);
   assert.deepEqual([own.entry.plannedSteps, own.entry.currentStep, own.entry.worker], [plannedSteps, 2, worker]);
   assert.deepEqual(own.runLog, [{ at: 7, kind: "queued", model: "sonnet", effort: "high", planFirst: false }]);
@@ -159,49 +159,49 @@ test("a request to another host is refused, and so is a write from another origi
 });
 
 test("queueing takes the tickets you selected with the model and effort sent, no repository until the worker chooses one, and wakes the pool", async () => {
-  const b = board();
-  await b.api("GET", "/api/tickets", {});
-  const [status, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-2", "VE-9"], model: "opus", effort: "max" }) as [number, any];
+  const served = board();
+  await served.api("GET", "/api/tickets", {});
+  const [status, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-2", "VE-9"], model: "opus", effort: "max" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(queue.entries.map((e: any) => [e.ticket.key, e.repos, e.model, e.effort]), [
     ["NBF-2", [], "opus", "max"],
     ["VE-9", [], "opus", "max"],
   ], "VE-9 was not in the assigned list, so it was read by key");
-  assert.ok(existsSync(join(b.dir, "queue.json")));
-  assert.deepEqual(b.ticks, ["tick"]);
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  assert.ok(existsSync(join(served.dir, "queue.json")));
+  assert.deepEqual(served.ticks, ["tick"]);
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual(config.choice, { model: "opus", effort: "high", planModel: "opus", planEffort: "high" }, "the settings decide new runs; queueing does not change them");
 });
 
 test("the settings save the part of the choice they name, keep the other part, refuse an unknown or empty change, and wake nothing", async () => {
-  const b = board();
-  const [, model] = await b.api("POST", "/api/choice", { model: "sonnet" }) as [number, any];
+  const served = board();
+  const [, model] = await served.api("POST", "/api/choice", { model: "sonnet" }) as [number, any];
   assert.deepEqual(model, { choice: { model: "sonnet", effort: "high", planModel: "opus", planEffort: "high" } });
-  const [, effort] = await b.api("POST", "/api/choice", { effort: "max" }) as [number, any];
+  const [, effort] = await served.api("POST", "/api/choice", { effort: "max" }) as [number, any];
   assert.deepEqual(effort, { choice: { model: "sonnet", effort: "max", planModel: "opus", planEffort: "high" } }, "a change to the effort keeps the model saved before it");
-  await assert.rejects(b.api("POST", "/api/choice", { model: "gpt" }), /model must be one of/);
-  await assert.rejects(b.api("POST", "/api/choice", { effort: "huge" }), /effort must be one of/);
-  await assert.rejects(b.api("POST", "/api/choice", {}), /name a model or an effort/);
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  await assert.rejects(served.api("POST", "/api/choice", { model: "gpt" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/choice", { effort: "huge" }), /effort must be one of/);
+  await assert.rejects(served.api("POST", "/api/choice", {}), /name a model or an effort/);
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual(config.choice, { model: "sonnet", effort: "max", planModel: "opus", planEffort: "high" });
-  assert.deepEqual(b.ticks, [], "a setting for new runs wakes nothing");
+  assert.deepEqual(served.ticks, [], "a setting for new runs wakes nothing");
 });
 
 test("a saved model or effort the board no longer offers falls back, so queueing with the settings is never refused", async () => {
-  const b = board();
-  writeFileSync(join(b.dir, "choice.json"), JSON.stringify({ model: "gpt-9", effort: "max", planModel: "sonnet", planEffort: "huge" }));
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  const served = board();
+  writeFileSync(join(served.dir, "choice.json"), JSON.stringify({ model: "gpt-9", effort: "max", planModel: "sonnet", planEffort: "huge" }));
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual(config.choice, { model: "opus", effort: "max", planModel: "sonnet", planEffort: "high" });
 });
 
 test("planning has its own model and effort in the settings, opus at high until changed, and changing it leaves the run's alone", async () => {
-  const b = board();
-  const [, before] = await b.api("GET", "/api/config", {}) as [number, any];
+  const served = board();
+  const [, before] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual([before.choice.planModel, before.choice.planEffort], ["opus", "high"]);
-  await b.api("POST", "/api/choice", { model: "sonnet" });
-  const [, saved] = await b.api("POST", "/api/choice", { planEffort: "max" }) as [number, any];
+  await served.api("POST", "/api/choice", { model: "sonnet" });
+  const [, saved] = await served.api("POST", "/api/choice", { planEffort: "max" }) as [number, any];
   assert.deepEqual(saved.choice, { model: "sonnet", effort: "high", planModel: "opus", planEffort: "max" });
-  await assert.rejects(b.api("POST", "/api/choice", { planModel: "gpt" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/choice", { planModel: "gpt" }), /model must be one of/);
 });
 
 /** A board whose machine plans, over a tracker that takes plans: NBF-1 has a plan of its own and NBF-2 has none. */
@@ -216,20 +216,20 @@ function planningBoard(attachPlan: TicketSource["attachPlan"] | null = async () 
 }
 
 test("queueing with plan first plans each ticket without a plan of its own, on the planning model and effort, and leaves the others to be worked", async () => {
-  const b = planningBoard();
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/choice", { planModel: "opus", planEffort: "max" });
-  const [, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high", plan: true }) as [number, any];
+  const served = planningBoard();
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/choice", { planModel: "opus", planEffort: "max" });
+  const [, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high", plan: true }) as [number, any];
   assert.deepEqual(queue.entries.map((e: any) => [e.ticket.key, e.model, e.plan ?? null]), [["NBF-1", "sonnet", null], ["NBF-2", "sonnet", { model: "opus", effort: "max" }]]);
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.equal(config.planner, true, "the page is told this board plans");
 });
 
 test("the tickets one press of Queue plans first are one batch when the planner names {keys}, and each is planned alone when it names only {key}", async () => {
   for (const [run, batches] of [["plan {keys} into {dir}", ["b7-0", "b7-0"]], ["plan {key} into {dir}", [null, null]]] as const) {
-    const b = planningBoard(async () => null, run);
-    await b.api("GET", "/api/tickets", {});
-    const [, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2", "NBF-3"], model: "sonnet", effort: "high", plan: true }) as [number, any];
+    const served = planningBoard(async () => null, run);
+    await served.api("GET", "/api/tickets", {});
+    const [, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2", "NBF-3"], model: "sonnet", effort: "high", plan: true }) as [number, any];
     assert.deepEqual(queue.entries.slice(1).map((e: any) => e.batch ?? null), batches, run);
     assert.equal(queue.entries[0].batch, undefined, "a ticket with a plan of its own is in no batch");
   }
@@ -242,15 +242,15 @@ function trackerClaimedBy(claimed: readonly string[], tickets: readonly Ticket[]
   return tracker;
 }
 
-/** Queues NBF-1 on board `b`: the answer's status, and its refusal's sentence, when it has one. */
-async function queueNbf1(b: ReturnType<typeof board>): Promise<[number, string | undefined]> {
-  const [status, answer] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+/** Queues NBF-1 on board `served`: the answer's status, and its refusal's sentence, when it has one. */
+async function queueNbf1(served: ReturnType<typeof board>): Promise<[number, string | undefined]> {
+  const [status, answer] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   return [status, answer.error];
 }
 
-/** The tickets the page lists on board `b`, each with `taken` where another instance holds it. */
-async function listedTickets(b: ReturnType<typeof board>): Promise<any[]> {
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any[]];
+/** The tickets the page lists on board `served`, each with `taken` where another instance holds it. */
+async function listedTickets(served: ReturnType<typeof board>): Promise<any[]> {
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any[]];
   return listed;
 }
 
@@ -258,22 +258,22 @@ const inProgress = (key: string) => ({ ...ticket(key), status: "In Progress", st
 
 test("A11-144: a ticket another instance holds is marked taken in the list, and queueing it is refused with 409 naming its state and the claimant", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1"), ticket("NBF-2")]);
-  const b = board(4747, {}, {}, tracker);
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed.find((t: any) => t.key === "NBF-1").taken, "In Progress");
   assert.equal(listed.find((t: any) => t.key === "NBF-2").taken, undefined, "a ticket no state marks is not taken");
-  const [status, refused] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const [status, refused] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 409);
   assert.equal(refused.error, "NBF-1 is In Progress in the tracker and desk.99999999 claimed it, so another instance holds it");
-  const [queuedStatus] = await b.api("POST", "/api/queue", { keys: ["NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
+  const [queuedStatus] = await served.api("POST", "/api/queue", { keys: ["NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(queuedStatus, 200, "a ticket that is not taken queues as before");
 });
 
 test("A11-144: a state the team's takenStates names marks its claimed tickets taken, even without the started type", async () => {
   const planned = { ...ticket("NBF-2"), status: "Planned" } as Ticket;
   const tracker = trackerClaimedBy(["NBF-2"], [planned]);
-  const b = board(4747, { providers: { tracker: { provider: "linear", takenStates: ["Planned"] } } }, {}, tracker);
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const served = board(4747, { providers: { tracker: { provider: "linear", takenStates: ["Planned"] } } }, {}, tracker);
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, "Planned");
   const other = board(4747, { providers: { tracker: { provider: "linear", takenStates: [] } } }, {}, tracker);
   const [, unlisted] = await other.api("GET", "/api/tickets", {}) as [number, any];
@@ -282,89 +282,89 @@ test("A11-144: a state the team's takenStates names marks its claimed tickets ta
 
 test("A11-144: a ticket this instance holds a run for is not marked taken, though the tracker now shows it In Progress under another instance's claim", async () => {
   const tracker = createFakeTracker([ticket("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  await b.api("GET", "/api/tickets", {});
-  const [queued] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  await served.api("GET", "/api/tickets", {});
+  const [queued] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(queued, 200);
   tracker.seed({ ...tracker.ticketOf("NBF-1")!, status: "In Progress", statusType: "started" });
   tracker.setClaimant("NBF-1", "desk.99999999");
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, undefined, "this instance's own run holds it");
 });
 
 test("A11-168: a ticket In Progress from this instance's own dismissed run, claimed by this instance, is listed free and is queued", async () => {
   const tracker = createFakeTracker([inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  tracker.setClaimant("NBF-1", claimantOf(b.settings));
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  tracker.setClaimant("NBF-1", claimantOf(served.settings));
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, undefined, "its latest claim names this instance");
-  const [status, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const [status, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(queue.entries.map((e: any) => e.ticket.key), ["NBF-1"]);
 });
 
 test("A11-173: a stopped partial run on a plan with no remaining step is dismissed and its In Progress ticket, claimed by this instance, is queued again with no state move", async () => {
   const tracker = createFakeTracker([inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  tracker.setClaimant("NBF-1", claimantOf(b.settings));
+  const served = board(4747, {}, {}, tracker);
+  tracker.setClaimant("NBF-1", claimantOf(served.settings));
   const url = "https://github.com/a11ign/agent-org/pull/1816";
-  await queueFinished(b, { kind: "ready-pr", prs: [{ repo: "agent-org", url }], partial: "the docs" });
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, pullStates: { [url]: "merged" as const }, partial: "the docs", planSteps: 0 })) });
-  assert.equal(runStatus(b.store.get().entries[0]), "needs-you", "the plan has no remaining step, so the run stops for a person");
-  b.store.set(dismissRun(b.store.get(), "NBF-1"));
-  assert.deepEqual(b.store.get().entries, [], "Dismiss takes it off the board");
+  await queueFinished(served, { kind: "ready-pr", prs: [{ repo: "agent-org", url }], partial: "the docs" });
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, pullStates: { [url]: "merged" as const }, partial: "the docs", planSteps: 0 })) });
+  assert.equal(runStatus(served.store.get().entries[0]), "needs-you", "the plan has no remaining step, so the run stops for a person");
+  served.store.set(dismissRun(served.store.get(), "NBF-1"));
+  assert.deepEqual(served.store.get().entries, [], "Dismiss takes it off the board");
   const before = tracker.ticketOf("NBF-1");
-  const [status, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const [status, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 200, "queued again with no one moving the ticket in the tracker");
   assert.deepEqual(queue.entries.map((e: any) => [e.ticket.key, e.phase]), [["NBF-1", "queued"]]);
   assert.deepEqual(tracker.ticketOf("NBF-1"), before, "and the ticket is in the state it was in");
 });
 
 test("A11-168: a ticket In Progress with no claim at all, moved there by hand, is not taken and is queued", async () => {
-  const b = board(4747, {}, {}, createFakeTracker([inProgress("NBF-1")]));
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const served = board(4747, {}, {}, createFakeTracker([inProgress("NBF-1")]));
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, undefined);
-  const [status] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const [status] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 200);
 });
 
 test("A11-168: a ticket the list read as In Progress under another's claim, moved to Todo since, is read again and queued", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  const [, listed] = await b.api("GET", "/api/tickets", {}) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  const [, listed] = await served.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, "In Progress");
   tracker.seed({ ...ticket("NBF-1") });
-  const [status, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const [status, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 200, "the tracker says Todo now, so the page's old copy does not refuse it");
   assert.deepEqual(queue.entries.map((e: any) => e.ticket.key), ["NBF-1"]);
-  const [, own] = await b.api("GET", "/api/queue/NBF-1", {}) as [number, any];
+  const [, own] = await served.api("GET", "/api/queue/NBF-1", {}) as [number, any];
   assert.equal(own.entry.ticket.status, "Backlog", "and the entry holds the fresh copy");
 });
 
 test("A11-168: a ticket the list read as claimed by another instance, claimed by this one since, is read again and queued", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  await b.api("GET", "/api/tickets", {});
-  tracker.setClaimant("NBF-1", claimantOf(b.settings));
-  const [status] = await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  await served.api("GET", "/api/tickets", {});
+  tracker.setClaimant("NBF-1", claimantOf(served.settings));
+  const [status] = await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(status, 200);
 });
 
 test("A11-168: a tracker that cannot be asked who holds a ticket answers 503 naming why, never taken, and a list whose claims cannot be read marks nothing taken", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  assert.equal((await listedTickets(b))[0].taken, "In Progress");
+  const served = board(4747, {}, {}, tracker);
+  assert.equal((await listedTickets(served))[0].taken, "In Progress");
   tracker.claims = async () => { throw new Error("Linear answered 502"); };
-  assert.deepEqual(await queueNbf1(b), [503, "could not ask the tracker who holds NBF-1: Linear answered 502"]);
-  assert.deepEqual(b.store.get().entries, [], "nothing was queued");
-  assert.equal((await listedTickets(b))[0].taken, undefined, "a claim that could not be read is not another instance's");
-  assert.deepEqual(await queueNbf1(b), [503, "could not ask the tracker who holds NBF-1: Linear answered 502"], "and the queue does not take the empty answer for a free ticket: it asks again, and says it could not");
+  assert.deepEqual(await queueNbf1(served), [503, "could not ask the tracker who holds NBF-1: Linear answered 502"]);
+  assert.deepEqual(served.store.get().entries, [], "nothing was queued");
+  assert.equal((await listedTickets(served))[0].taken, undefined, "a claim that could not be read is not another instance's");
+  assert.deepEqual(await queueNbf1(served), [503, "could not ask the tracker who holds NBF-1: Linear answered 502"], "and the queue does not take the empty answer for a free ticket: it asks again, and says it could not");
 });
 
 test("A11-168: a ticket in work the list never read a claim for is read again before it is queued, and one the tracker has none of is not a 503", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  assert.deepEqual(await queueNbf1(b), [409, "NBF-1 is In Progress in the tracker and desk.99999999 claimed it, so another instance holds it"], "no list was read, so the board's copy knew nothing");
+  const served = board(4747, {}, {}, tracker);
+  assert.deepEqual(await queueNbf1(served), [409, "NBF-1 is In Progress in the tracker and desk.99999999 claimed it, so another instance holds it"], "no list was read, so the board's copy knew nothing");
   const vanishing: TicketSource = { assigned: async () => [inProgress("NBF-1")], read: async () => null, download: async () => [] };
   const gone = board(4747, {}, {}, vanishing);
   await listedTickets(gone);
@@ -373,20 +373,20 @@ test("A11-168: a ticket in work the list never read a claim for is read again be
 
 test("A11-168: a tracker whose ticket read fails answers 503 too, and a tracker with no claims takes no ticket", async () => {
   const tracker = trackerClaimedBy(["NBF-1"], [inProgress("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  await b.api("GET", "/api/tickets", {});
+  const served = board(4747, {}, {}, tracker);
+  await served.api("GET", "/api/tickets", {});
   tracker.read = async () => { throw new Error("Linear is down"); };
-  assert.deepEqual(await queueNbf1(b), [503, "could not ask the tracker who holds NBF-1: Linear is down"]);
+  assert.deepEqual(await queueNbf1(served), [503, "could not ask the tracker who holds NBF-1: Linear is down"]);
   const bare: TicketSource = { assigned: async () => [inProgress("NBF-2")], read: async () => inProgress("NBF-2"), download: async () => [] };
-  const c = board(4747, {}, {}, bare);
-  const [, listed] = await c.api("GET", "/api/tickets", {}) as [number, any];
+  const bareServed = board(4747, {}, {}, bare);
+  const [, listed] = await bareServed.api("GET", "/api/tickets", {}) as [number, any];
   assert.equal(listed[0].taken, undefined, "a source that cannot name a claimant takes nothing");
 });
 
 test("queueing without plan first, or on a board that does not plan, plans nothing", async () => {
-  const b = planningBoard();
-  await b.api("GET", "/api/tickets", {});
-  const [, queue] = await b.api("POST", "/api/queue", { keys: ["NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
+  const served = planningBoard();
+  await served.api("GET", "/api/tickets", {});
+  const [, queue] = await served.api("POST", "/api/queue", { keys: ["NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
   assert.equal(queue.entries[0].plan, undefined);
   const plain = board();
   await plain.api("GET", "/api/tickets", {});
@@ -400,164 +400,164 @@ test("queueing without plan first, or on a board that does not plan, plans nothi
 });
 
 test("an unknown model or an unknown ticket is refused, and nothing is queued", async () => {
-  const b = board();
-  await assert.rejects(b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "gpt", effort: "high" }), /model must be one of/);
-  await assert.rejects(b.api("POST", "/api/queue", { keys: ["NOPE-1"], model: "opus", effort: "high" }), /no ticket NOPE-1/);
-  assert.deepEqual(b.store.get().entries, []);
+  const served = board();
+  await assert.rejects(served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "gpt", effort: "high" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/queue", { keys: ["NOPE-1"], model: "opus", effort: "high" }), /no ticket NOPE-1/);
+  assert.deepEqual(served.store.get().entries, []);
 });
 
 test("an amend is held to the rules queueing uses: an unknown model or effort is refused and the entry is unchanged", async () => {
-  const b = board();
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "high" });
-  const before = JSON.stringify(b.store.get());
-  await assert.rejects(b.api("POST", "/api/queue/NBF-1/amend", { model: "gpt" }), /model must be one of/);
-  await assert.rejects(b.api("POST", "/api/queue/NBF-1/amend", { effort: "extreme" }), /effort must be one of/);
-  assert.equal(JSON.stringify(b.store.get()), before);
-  await b.api("POST", "/api/queue/NBF-1/amend", { model: "sonnet" });
-  assert.deepEqual(b.store.get().entries.map((e) => [e.model, e.effort]), [["sonnet", "high"]]);
+  const served = board();
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "high" });
+  const before = JSON.stringify(served.store.get());
+  await assert.rejects(served.api("POST", "/api/queue/NBF-1/amend", { model: "gpt" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/queue/NBF-1/amend", { effort: "extreme" }), /effort must be one of/);
+  assert.equal(JSON.stringify(served.store.get()), before);
+  await served.api("POST", "/api/queue/NBF-1/amend", { model: "sonnet" });
+  assert.deepEqual(served.store.get().entries.map((e) => [e.model, e.effort]), [["sonnet", "high"]]);
 });
 
 test("the board's queue starts paused, and Start and Pause go through the API", async () => {
-  const b = board();
-  const [, queue] = await b.api("GET", "/api/queue", {}) as [number, any];
+  const served = board();
+  const [, queue] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.equal(queue.paused, true);
-  await b.api("POST", "/api/paused", { paused: false });
-  assert.equal(b.store.get().paused, false);
-  assert.deepEqual(b.ticks, ["tick"], "starting wakes the pool");
-  await assert.rejects(b.api("POST", "/api/paused", { paused: "no" }), /true or false/);
-  await b.api("POST", "/api/paused", { paused: true });
-  assert.equal(b.store.get().paused, true);
+  await served.api("POST", "/api/paused", { paused: false });
+  assert.equal(served.store.get().paused, false);
+  assert.deepEqual(served.ticks, ["tick"], "starting wakes the pool");
+  await assert.rejects(served.api("POST", "/api/paused", { paused: "no" }), /true or false/);
+  await served.api("POST", "/api/paused", { paused: true });
+  assert.equal(served.store.get().paused, true);
 });
 
 test("A11-257: /api/interventions answers the last 7 days and today's total, from the Needs-you cards and the fixes recorded", async () => {
   const noon = Date.UTC(2026, 9, 26, 12);
-  const b = board(4747, {}, { now: () => noon });
-  const [status, empty] = await b.api("GET", "/api/interventions", {}) as [number, any];
+  const served = board(4747, {}, { now: () => noon });
+  const [status, empty] = await served.api("GET", "/api/interventions", {}) as [number, any];
   assert.equal(status, 200);
   assert.equal(empty.today, 0);
   assert.deepEqual(empty.days.map((day: { date: string }) => day.date), ["2026-10-20", "2026-10-21", "2026-10-22", "2026-10-23", "2026-10-24", "2026-10-25", "2026-10-26"]);
   assert.deepEqual(empty.days.map((day: { total: number }) => day.total), [0, 0, 0, 0, 0, 0, 0]);
-  b.store.set(logEvent(b.store.get(), "NBF-1", noon - 86_400_000, { kind: "needs-you", reason: "outward-facing: post the note?" }));
-  const [fixed, after] = await b.api("POST", "/api/interventions", { what: "restarted the stuck pool by hand", key: "NBF-1" }) as [number, any];
+  served.store.set(logEvent(served.store.get(), "NBF-1", noon - 86_400_000, { kind: "needs-you", reason: "outward-facing: post the note?" }));
+  const [fixed, after] = await served.api("POST", "/api/interventions", { what: "restarted the stuck pool by hand", key: "NBF-1" }) as [number, any];
   assert.equal(fixed, 200);
   assert.equal(after.today, 1, "the answer to a record is the view after it");
-  const [, read] = await b.api("GET", "/api/interventions", {}) as [number, any];
+  const [, read] = await served.api("GET", "/api/interventions", {}) as [number, any];
   assert.deepEqual(read.days.slice(-2), [{ date: "2026-10-25", needsYou: 1, fixes: 0, total: 1, standoffs: 0, autoAnswers: 0, personAnswers: 0 }, { date: "2026-10-26", needsYou: 0, fixes: 1, total: 1, standoffs: 0, autoAnswers: 0, personAnswers: 0 }]);
-  assert.equal("interventions" in ((await b.api("GET", "/api/queue", {}))[1] as object), false, "the queue's own answer does not carry the tally");
+  assert.equal("interventions" in ((await served.api("GET", "/api/queue", {}))[1] as object), false, "the queue's own answer does not carry the tally");
 });
 
 test("A11-300: /api/flakes lists the tests that flaked three times in seven days, from flakes.json in the board's state, and no other", async () => {
   const noon = Date.UTC(2026, 9, 26, 12);
-  const b = board(4747, {}, { now: () => noon });
-  const [status, empty] = await b.api("GET", "/api/flakes", {}) as [number, any];
+  const served = board(4747, {}, { now: () => noon });
+  const [status, empty] = await served.api("GET", "/api/flakes", {}) as [number, any];
   assert.deepEqual([status, empty], [200, { limit: 3, days: 7, tests: [] }], "no log: nothing to fix");
   const flake = (test: string, days: number) => ({ test, check: "suite (2)", run: `https://github.com/a11ign/agent-org/actions/runs/${days}/job/1`, head: "fc707690".padEnd(40, "0"), pull: "https://github.com/a11ign/agent-org/pull/1946", at: noon - days * 86_400_000 });
-  recordFlakes(flakesPath(b.settings.stateDir), [flake("a.test.ts > three", 0), flake("a.test.ts > three", 2), flake("a.test.ts > three", 4), flake("b.test.ts > two", 0), flake("b.test.ts > two", 1)], noon);
-  const [, listed] = await b.api("GET", "/api/flakes", {}) as [number, any];
+  recordFlakes(flakesPath(served.settings.stateDir), [flake("a.test.ts > three", 0), flake("a.test.ts > three", 2), flake("a.test.ts > three", 4), flake("b.test.ts > two", 0), flake("b.test.ts > two", 1)], noon);
+  const [, listed] = await served.api("GET", "/api/flakes", {}) as [number, any];
   assert.deepEqual(listed.tests.map(({ test, count }: { test: string; count: number }) => [test, count]), [["a.test.ts > three", 3]]);
 });
 
 test("A11-300: /api/flakes says when flakes.json cannot be read, and does not read it as no flaky test", async () => {
-  const b = board(4747, {}, { now: () => Date.UTC(2026, 9, 26, 12) });
-  mkdirSync(join(b.settings.stateDir, "tickets"), { recursive: true });
-  writeFileSync(flakesPath(b.settings.stateDir), "{ not a list");
-  const [status, view] = await b.api("GET", "/api/flakes", {}) as [number, any];
+  const served = board(4747, {}, { now: () => Date.UTC(2026, 9, 26, 12) });
+  mkdirSync(join(served.settings.stateDir, "tickets"), { recursive: true });
+  writeFileSync(flakesPath(served.settings.stateDir), "{ not a list");
+  const [status, view] = await served.api("GET", "/api/flakes", {}) as [number, any];
   assert.deepEqual([status, view.tests, /is not JSON/.test(view.unreadable)], [200, [], true]);
 });
 
 test("A11-257: /api/interventions refuses a fix with no `what`, and counts nothing", async () => {
-  const b = board();
-  await assert.rejects(b.api("POST", "/api/interventions", {}), /say what was fixed by hand/);
-  await assert.rejects(b.api("POST", "/api/interventions", { what: "   " }), /say what was fixed by hand/);
-  await assert.rejects(b.api("POST", "/api/interventions", { what: "x", key: 7 }), /key must be a ticket key/);
-  assert.equal(b.store.get().interventions, undefined);
+  const served = board();
+  await assert.rejects(served.api("POST", "/api/interventions", {}), /say what was fixed by hand/);
+  await assert.rejects(served.api("POST", "/api/interventions", { what: "   " }), /say what was fixed by hand/);
+  await assert.rejects(served.api("POST", "/api/interventions", { what: "x", key: 7 }), /key must be a ticket key/);
+  assert.equal(served.store.get().interventions, undefined);
 });
 
 test("approve queues a finished run's draft pull requests again as a review run", async () => {
-  const b = board();
+  const served = board();
   const pr = { repo: "app", url: "https://github.com/x/app/pull/1" };
-  await queueFinished(b, { kind: "draft-pr", prs: [pr] });
-  await b.api("POST", "/api/queue/NBF-1/approve", {});
-  const [entry] = b.store.get().entries;
+  await queueFinished(served, { kind: "draft-pr", prs: [pr] });
+  await served.api("POST", "/api/queue/NBF-1/approve", {});
+  const [entry] = served.store.get().entries;
   assert.deepEqual([entry.phase, entry.review], ["queued", [pr]]);
-  assert.ok(b.ticks.includes("tick"), "approving wakes the pool");
+  assert.ok(served.ticks.includes("tick"), "approving wakes the pool");
 });
 
 const READY_PR = { repo: "app", url: "https://github.com/x/app/pull/1" };
 
 test("Respond to review queues a review round of a run whose pull requests are ready, through the board", async () => {
-  const b = board();
-  await queueFinished(b, { kind: "reviewed", prs: [READY_PR] });
-  await b.api("POST", "/api/queue/NBF-1/respond", {});
-  const [entry] = b.store.get().entries;
+  const served = board();
+  await queueFinished(served, { kind: "reviewed", prs: [READY_PR] });
+  await served.api("POST", "/api/queue/NBF-1/respond", {});
+  const [entry] = served.store.get().entries;
   assert.deepEqual([entry.phase, entry.review, entry.asked], ["queued", [READY_PR], true]);
-  assert.ok(b.ticks.includes("tick"), "responding wakes the pool");
+  assert.ok(served.ticks.includes("tick"), "responding wakes the pool");
 });
 
 test("A11-154: Respond to review goes through the pool: a run that ended needs-human with a pull request open gets its round, and a press that cannot act answers why", async () => {
-  const b = board();
-  await queueFinished(b, { kind: "needs-human", reason: "which colour?" });
-  const before = b.ticks.length;
-  const press = () => b.api("POST", "/api/queue/NBF-1/respond", {});
+  const served = board();
+  await queueFinished(served, { kind: "needs-human", reason: "which colour?" });
+  const before = served.ticks.length;
+  const press = () => served.api("POST", "/api/queue/NBF-1/respond", {});
   await assert.rejects(press(), /NBF-1 has no pull request open, so there is no feedback to answer/, "the refusal reaches the response");
-  assert.deepEqual(b.ticks.slice(before), ["respond NBF-1"], "the pool was asked, and nothing was woken for a refusal");
-  assert.equal(b.store.get().entries[0].phase, "finished");
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, review: [READY_PR], pullStates: { [READY_PR.url]: "open" } })) });
+  assert.deepEqual(served.ticks.slice(before), ["respond NBF-1"], "the pool was asked, and nothing was woken for a refusal");
+  assert.equal(served.store.get().entries[0].phase, "finished");
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, review: [READY_PR], pullStates: { [READY_PR.url]: "open" } })) });
   await press();
-  const [entry] = b.store.get().entries;
+  const [entry] = served.store.get().entries;
   assert.deepEqual([entry.phase, entry.review, entry.asked], ["queued", [READY_PR], true]);
-  assert.ok(b.ticks.includes("tick"), "responding wakes the pool");
+  assert.ok(served.ticks.includes("tick"), "responding wakes the pool");
   await assert.rejects(press(), /a round is already queued for NBF-1/, "a second press says a round is queued");
 });
 
 // A11-125: Start anyway, through the board, passes a queued run's overlap, records it, logs it and wakes the pool; a refusal is named.
 test("A11-125: Start anyway, through the board, records the overlap it passes and wakes the pool, and refuses a run that overlaps nothing", async () => {
-  const b = board();
+  const served = board();
   const holder = { ticket: { key: "NBF-1", title: "t", url: "" }, repos: [], model: "opus", effort: "high", queuedAt: 1, phase: "running", paths: ["nbl-ui-netbox:src/pool.ts"] };
   const waiting = { ...holder, ticket: { key: "NBF-2", title: "t", url: "" }, phase: "queued", paths: ["nbl-ui-netbox:src/"] };
   const free = { ...holder, ticket: { key: "NBF-3", title: "t", url: "" }, phase: "queued", paths: ["nbl-ui-netbox:docs/"] };
-  b.store.set({ ...b.store.get(), entries: [holder, waiting, free] as never });
-  await assert.rejects(b.api("POST", "/api/queue/NBF-3/start-anyway", {}), /nothing overlaps NBF-3 now, so there is no overlap to start past/);
-  assert.equal(b.ticks.length, 0, "a refusal wakes nothing");
-  await b.api("POST", "/api/queue/NBF-2/start-anyway", {});
-  const [, passed] = b.store.get().entries;
+  served.store.set({ ...served.store.get(), entries: [holder, waiting, free] as never });
+  await assert.rejects(served.api("POST", "/api/queue/NBF-3/start-anyway", {}), /nothing overlaps NBF-3 now, so there is no overlap to start past/);
+  assert.equal(served.ticks.length, 0, "a refusal wakes nothing");
+  await served.api("POST", "/api/queue/NBF-2/start-anyway", {});
+  const [, passed] = served.store.get().entries;
   assert.deepEqual([passed.overlapOverride?.holder, passed.overlapOverride?.path], ["NBF-1", "src/"], "the overlap it passed is recorded on the run");
-  assert.ok(b.ticks.includes("tick"), "starting anyway wakes the pool");
+  assert.ok(served.ticks.includes("tick"), "starting anyway wakes the pool");
 });
 
 test("Publish queues one publish run for the ticked runs Ready to merge on a machine that publishes, and is refused on one that does not", async () => {
   const run = "Post {prs}, then write {dir}/published.json";
   for (const [publish, expected] of [[{ run }, true], [undefined, false]] as const) {
-    const b = board(4747, publish ? { publish } : {});
-    const [, config] = await b.api("GET", "/api/config", {}) as [number, { publish: boolean }];
+    const served = board(4747, publish ? { publish } : {});
+    const [, config] = await served.api("GET", "/api/config", {}) as [number, { publish: boolean }];
     assert.equal(config.publish, expected);
     const pr = { repo: "app", url: "https://github.com/x/app/pull/1" };
-    await queueFinished(b, { kind: "reviewed", prs: [pr] });
+    await queueFinished(served, { kind: "reviewed", prs: [pr] });
     if (!expected) {
-      await assert.rejects(b.api("POST", "/api/publish", { keys: ["NBF-1"] }), /names no tickets.publish/);
+      await assert.rejects(served.api("POST", "/api/publish", { keys: ["NBF-1"] }), /names no tickets.publish/);
       continue;
     }
-    await b.api("POST", "/api/publish", { keys: ["NBF-1"] });
-    assert.deepEqual([b.store.get().publish?.keys, b.store.get().publish?.prs], [["NBF-1"], [pr]]);
-    assert.ok(b.ticks.includes("tick"), "publishing wakes the pool");
-    await assert.rejects(b.api("POST", "/api/publish", { keys: ["NBF-1"] }), /a publish run is under way/);
+    await served.api("POST", "/api/publish", { keys: ["NBF-1"] });
+    assert.deepEqual([served.store.get().publish?.keys, served.store.get().publish?.prs], [["NBF-1"], [pr]]);
+    assert.ok(served.ticks.includes("tick"), "publishing wakes the pool");
+    await assert.rejects(served.api("POST", "/api/publish", { keys: ["NBF-1"] }), /a publish run is under way/);
   }
 });
 
 test("A11-161: /api/config says whether the publisher is on, off (installed and switched off) or none, and the reviewer is on, off-required or none; with no publisher Publish is refused", async () => {
   const publishing = { run: "Post {prs}, then write {dir}/published.json", connectors: ["^mcp__chat__send"] };
   const states = async (tickets: Record<string, unknown>) => {
-    const b = board(4747, tickets);
-    const [, config] = await b.api("GET", "/api/config", {}) as [number, { publish: boolean; publisher: string; reviewer: string }];
-    return { b, said: [config.publish, config.publisher, config.reviewer] };
+    const served = board(4747, tickets);
+    const [, config] = await served.api("GET", "/api/config", {}) as [number, { publish: boolean; publisher: string; reviewer: string }];
+    return { served, said: [config.publish, config.publisher, config.reviewer] };
   };
   assert.deepEqual((await states({})).said, [false, "none", "none"], "no publisher and no reviewer: nothing extra is said");
   assert.deepEqual((await states({ providers: { publish: { provider: "slack", ...publishing } } })).said, [true, "on", "none"]);
   const off = await states({ providers: { publish: { provider: "slack", enabled: false, ...publishing } } });
   assert.deepEqual(off.said, [false, "off", "none"], "installed and switched off: the Publish buttons are hidden, and the page says publishing is off");
-  await queueFinished(off.b, { kind: "reviewed", prs: [{ repo: "app", url: "https://github.com/x/app/pull/1" }] });
-  await assert.rejects(off.b.api("POST", "/api/publish", { keys: ["NBF-1"] }), /names no tickets.publish/, "and nothing can be queued to publish");
+  await queueFinished(off.served, { kind: "reviewed", prs: [{ repo: "app", url: "https://github.com/x/app/pull/1" }] });
+  await assert.rejects(off.served.api("POST", "/api/publish", { keys: ["NBF-1"] }), /names no tickets.publish/, "and nothing can be queued to publish");
   assert.deepEqual((await states({ providers: { reviewer: { provider: "atomic" } } })).said, [false, "none", "on"]);
   assert.deepEqual((await states({ providers: { reviewer: { provider: "atomic", enabled: false } } })).said, [false, "none", "off-required"], "required, since the block names a reviewer plugin: the banner is the page's");
   assert.deepEqual((await states({ providers: { reviewer: { provider: "atomic", enabled: false, required: false } } })).said, [false, "none", "none"], "not required: people review here, and nothing extra is said");
@@ -568,71 +568,71 @@ test("Publish follows the machine's tickets.providers.publish.when: a run awaiti
   const publishing = { provider: "slack", run: "Post {prs}, then write {dir}/published.json" };
   const pr = { repo: "app", url: "https://github.com/x/app/pull/1" };
   for (const [when, queued] of [[undefined, false], ["awaiting-review", true]] as const) {
-    const b = board(4747, { providers: { publish: { ...publishing, ...(when === undefined ? {} : { when }) } } });
-    await queueFinished(b, { kind: "reviewed", prs: [pr] });
-    b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, pullHeads: { [pr.url]: { head: "h1", approved: false, review: "none" as const, red: [], pending: [] } } })) });
-    const [, view] = await b.api("GET", "/api/queue", {}) as [number, { publishWhen: string }];
+    const served = board(4747, { providers: { publish: { ...publishing, ...(when === undefined ? {} : { when }) } } });
+    await queueFinished(served, { kind: "reviewed", prs: [pr] });
+    served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, pullHeads: { [pr.url]: { head: "h1", approved: false, review: "none" as const, red: [], pending: [] } } })) });
+    const [, view] = await served.api("GET", "/api/queue", {}) as [number, { publishWhen: string }];
     assert.equal(view.publishWhen, when ?? "ready-to-merge");
     if (queued) {
-      await b.api("POST", "/api/publish", { keys: ["NBF-1"] });
-      assert.deepEqual(b.store.get().publish?.keys, ["NBF-1"]);
+      await served.api("POST", "/api/publish", { keys: ["NBF-1"] });
+      assert.deepEqual(served.store.get().publish?.keys, ["NBF-1"]);
     } else {
-      await assert.rejects(b.api("POST", "/api/publish", { keys: ["NBF-1"] }), /NBF-1 is not Ready to merge, so it cannot be published/);
+      await assert.rejects(served.api("POST", "/api/publish", { keys: ["NBF-1"] }), /NBF-1 is not Ready to merge, so it cannot be published/);
     }
   }
 });
 
 test("the queue the page reads carries the running publish run's workspace and pane, so each run it posts can link its terminal", async () => {
-  const b = board(4747, { publish: { run: "Post {prs}, then write {dir}/published.json" } });
+  const served = board(4747, { publish: { run: "Post {prs}, then write {dir}/published.json" } });
   const pr = { repo: "app", url: "https://github.com/x/app/pull/1" };
-  await queueFinished(b, { kind: "reviewed", prs: [pr] });
-  await b.api("POST", "/api/publish", { keys: ["NBF-1"] });
-  const read = async () => (await b.api("GET", "/api/queue", {}) as [number, { publish: { phase: string; workspace?: string; pane?: string } }])[1].publish;
+  await queueFinished(served, { kind: "reviewed", prs: [pr] });
+  await served.api("POST", "/api/publish", { keys: ["NBF-1"] });
+  const read = async () => (await served.api("GET", "/api/queue", {}) as [number, { publish: { phase: string; workspace?: string; pane?: string } }])[1].publish;
   const queued = await read();
   assert.deepEqual([queued.phase, queued.workspace, queued.pane], ["queued", undefined, undefined], "queued, it has no pane yet");
-  b.store.set(markPublishRunning(markPublishStarting(b.store.get(), 8), "w9", "w9:p1"));
+  served.store.set(markPublishRunning(markPublishStarting(served.store.get(), 8), "w9", "w9:p1"));
   const running = await read();
   assert.deepEqual([running.phase, running.workspace, running.pane], ["running", "w9", "w9:p1"]);
 });
 
 test("A11-355: Retry is the pool's: a run it retries answers 200 with the run queued, and one it cannot retry answers 409 saying why, not a 200 over an unchanged run", async () => {
-  const b = board();
+  const served = board();
   // A run parked on a question: its agent may still be answered, so the pool refuses to retry it until Close has ended it.
-  await queueFinished(b, { kind: "needs-human", reason: "which colour?" });
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, workspace: "w1", pane: "w1:p1" })) });
-  const [refused, refusal] = await b.api("POST", "/api/queue/NBF-1/retry", {}) as [number, { error: string }];
+  await queueFinished(served, { kind: "needs-human", reason: "which colour?" });
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, workspace: "w1", pane: "w1:p1" })) });
+  const [refused, refusal] = await served.api("POST", "/api/queue/NBF-1/retry", {}) as [number, { error: string }];
   assert.equal(refused, 409);
   assert.equal(refusal.error, "NBF-1 still holds its workspace: close it first, so it was not retried");
-  assert.equal(b.store.get().entries[0].phase, "finished", "and the run is as it was");
-  const [absent, nobody] = await b.api("POST", "/api/queue/NBF-9/retry", {}) as [number, { error: string }];
+  assert.equal(served.store.get().entries[0].phase, "finished", "and the run is as it was");
+  const [absent, nobody] = await served.api("POST", "/api/queue/NBF-9/retry", {}) as [number, { error: string }];
   assert.deepEqual([absent, nobody.error], [409, "NBF-9 is not on the board, so it was not retried"]);
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, workspace: undefined, pane: undefined })) });
-  const [ok, view] = await b.api("POST", "/api/queue/NBF-1/retry", {}) as [number, { entries: { phase: string }[] }];
-  assert.deepEqual([ok, view.entries[0].phase, b.ticks.filter((tick) => tick.startsWith("retry"))], [200, "queued", ["retry NBF-1", "retry NBF-9", "retry NBF-1"]]);
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, workspace: undefined, pane: undefined })) });
+  const [ok, view] = await served.api("POST", "/api/queue/NBF-1/retry", {}) as [number, { entries: { phase: string }[] }];
+  assert.deepEqual([ok, view.entries[0].phase, served.ticks.filter((tick) => tick.startsWith("retry"))], [200, "queued", ["retry NBF-1", "retry NBF-9", "retry NBF-1"]]);
 });
 
 test("remove, stop, close, dismiss and max go through the board", async () => {
-  const b = board();
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high" });
-  await b.api("POST", "/api/queue/NBF-1/remove", {});
-  await b.api("POST", "/api/queue/NBF-2/stop", {});
-  await b.api("POST", "/api/queue/NBF-2/close", {});
-  await b.api("POST", "/api/queue/NBF-2/dismiss", {});
-  await b.api("POST", "/api/max", { max: 5 });
-  assert.deepEqual(b.store.get().entries.map((e) => e.ticket.key), ["NBF-2"]);
-  assert.ok(b.ticks.includes("remove NBF-1"), "Remove is the pool's, which puts a queued run's ticket back before the run leaves the queue");
-  assert.ok(b.ticks.includes("stop NBF-2"));
-  assert.ok(b.ticks.includes("close NBF-2"), "a parked run's workspace is the pool's to close");
-  assert.ok(b.ticks.includes("dismiss NBF-2"), "Dismiss is the pool's, which closes a parked run's workspace before the run leaves the board");
-  assert.equal(b.store.get().max, 5);
+  const served = board();
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high" });
+  await served.api("POST", "/api/queue/NBF-1/remove", {});
+  await served.api("POST", "/api/queue/NBF-2/stop", {});
+  await served.api("POST", "/api/queue/NBF-2/close", {});
+  await served.api("POST", "/api/queue/NBF-2/dismiss", {});
+  await served.api("POST", "/api/max", { max: 5 });
+  assert.deepEqual(served.store.get().entries.map((e) => e.ticket.key), ["NBF-2"]);
+  assert.ok(served.ticks.includes("remove NBF-1"), "Remove is the pool's, which puts a queued run's ticket back before the run leaves the queue");
+  assert.ok(served.ticks.includes("stop NBF-2"));
+  assert.ok(served.ticks.includes("close NBF-2"), "a parked run's workspace is the pool's to close");
+  assert.ok(served.ticks.includes("dismiss NBF-2"), "Dismiss is the pool's, which closes a parked run's workspace before the run leaves the board");
+  assert.equal(served.store.get().max, 5);
 });
 
 test("A11-91: Apply and Discard edit go through the pool, and only as a person's POST", async () => {
-  const b = board();
-  await b.api("POST", "/api/queue/NBF-1/apply-edit", {});
-  await b.api("POST", "/api/queue/NBF-1/discard-edit", {});
-  assert.deepEqual(b.ticks.filter((tick) => tick !== "tick"), ["apply-edit NBF-1", "discard-edit NBF-1"], "the pool applies and discards, in the order asked");
+  const served = board();
+  await served.api("POST", "/api/queue/NBF-1/apply-edit", {});
+  await served.api("POST", "/api/queue/NBF-1/discard-edit", {});
+  assert.deepEqual(served.ticks.filter((tick) => tick !== "tick"), ["apply-edit NBF-1", "discard-edit NBF-1"], "the pool applies and discards, in the order asked");
 });
 
 test("the page is given the machine's terminal address, or null when it serves none", async () => {
@@ -650,8 +650,8 @@ test("the page is given the pattern a ticket's plan is named by, or null when th
 /** A board listening on a free port on 127.0.0.1, for `run`, then closed. */
 async function overHttp(run: (base: string) => Promise<void>, extra: Partial<BoardDeps> = {}) {
   const port = await freePort();
-  const b = board(port, {}, extra);
-  const server = createServer((req, res) => { void b.handle(req, res); });
+  const served = board(port, {}, extra);
+  const server = createServer((req, res) => { void served.handle(req, res); });
   await new Promise<void>((done) => server.listen(port, "127.0.0.1", done));
   try {
     await run(`http://127.0.0.1:${port}`);
@@ -751,16 +751,16 @@ test("A11-108: the config names the Assignee filter's default and the key's pers
     assigned: async () => [{ ...ticket("NBF-1"), assignee: { id: "dan", name: "Dan Beck" } }, { ...ticket("NBF-2"), assignee: null }], read: async () => null, download: async () => [],
     me: async () => { asked += 1; if (down) throw new Error("Linear answered 500"); return { id: "dan", name: "Dan Beck" }; },
   };
-  const b = board(4747, {}, {}, tracker);
-  const [, failed] = await b.api("GET", "/api/config", {}) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  const [, failed] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.equal(failed.viewer, null, "a tracker that cannot say whose key it is gives null, and the page lists every ticket");
   assert.deepEqual([failed.pickDefault, failed.pickOpen], ["you", "open"]);
   down = false;
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual(config.viewer, { id: "dan", name: "Dan Beck" });
-  await b.api("GET", "/api/config", {});
+  await served.api("GET", "/api/config", {});
   assert.equal(asked, 2, "the failed read is asked again, and the one that worked is kept");
-  const [, list] = await b.api("GET", "/api/tickets", {}) as [number, any[]];
+  const [, list] = await served.api("GET", "/api/tickets", {}) as [number, any[]];
   assert.deepEqual(list.map((t) => t.assignee), [{ id: "dan", name: "Dan Beck" }, null], "each ticket carries its assignee, unassigned as null");
 });
 
@@ -790,9 +790,9 @@ function epicBoard(blockers: TicketSource["blockers"] | null) {
 }
 
 test("A11-429: a parent sent to /api/queue is queued as its open sub-issues, never itself, beside the ordinary tickets with it, and an epic of epics down to its leaves", async () => {
-  const b = epicBoard(null);
-  await b.api("GET", "/api/tickets", {});
-  const [, queue] = await b.api("POST", "/api/queue", { keys: ["A11-30", "A11-24", "A11-25"], model: "opus", effort: "high" }) as [number, any];
+  const served = epicBoard(null);
+  await served.api("GET", "/api/tickets", {});
+  const [, queue] = await served.api("POST", "/api/queue", { keys: ["A11-30", "A11-24", "A11-25"], model: "opus", effort: "high" }) as [number, any];
   assert.deepEqual(queue.entries.map((e: any) => e.ticket.key), ["A11-30", "A11-25", "A11-26", "A11-27"],
     "the ordinary ticket, then A11-24's sub-issues in identifier order; A11-25, named twice, is queued once, and A11-24 is not queued");
   const nested = epicBoard(null);
@@ -808,32 +808,32 @@ test("A11-429: a parent sent to /api/queue is queued as its open sub-issues, nev
 
 test("A11-76: Queue its children queues a parent's open sub-issues in their blocking order, read afresh, and wakes the pool", async () => {
   const asked: string[][] = [];
-  const b = epicBoard(async (keys) => {
+  const served = epicBoard(async (keys) => {
     asked.push([...keys]);
     return new Map([["A11-25", [{ key: "A11-27", state: "started", status: "In Progress", pulls: {} }]], ["A11-26", []], ["A11-27", [{ key: "A11-26", state: "unstarted", status: "Todo", pulls: {} }]]]);
   });
-  await b.api("GET", "/api/tickets", {});
-  const [status, answer] = await b.api("POST", "/api/queue-children", { key: "A11-24", model: "sonnet", effort: "max" }) as [number, any];
+  await served.api("GET", "/api/tickets", {});
+  const [status, answer] = await served.api("POST", "/api/queue-children", { key: "A11-24", model: "sonnet", effort: "max" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(answer.keys, ["A11-26", "A11-27", "A11-25"]);
   assert.equal(answer.note, null, "the order is the tracker's, so nothing needs saying");
   assert.deepEqual(answer.queue.entries.map((e: any) => [e.ticket.key, e.model, e.effort]), [["A11-26", "sonnet", "max"], ["A11-27", "sonnet", "max"], ["A11-25", "sonnet", "max"]]);
   assert.deepEqual(asked, [["A11-27", "A11-25", "A11-26"]], "the blockers of every child, in one read");
-  assert.deepEqual(b.reads, ["A11-24", "A11-26", "A11-27"], "the parent is read afresh, and a child the list holds (A11-25) is not read again");
-  assert.deepEqual(b.ticks, ["tick"]);
+  assert.deepEqual(served.reads, ["A11-24", "A11-26", "A11-27"], "the parent is read afresh, and a child the list holds (A11-25) is not read again");
+  assert.deepEqual(served.ticks, ["tick"]);
 });
 
 test("A11-76: Queue its children goes by identifier where the tracker gives no order, says so, leaves out a child that is itself a parent, and refuses a ticket with none open", async () => {
-  const b = epicBoard(null);
-  const [, plain] = await b.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
+  const served = epicBoard(null);
+  const [, plain] = await served.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
   assert.deepEqual(plain.keys, ["A11-25", "A11-26", "A11-27"]);
   assert.equal(plain.note, "the tracker gives no blocking order, so they are queued in identifier order");
-  const [, nested] = await b.api("POST", "/api/queue-children", { key: "A11-40", model: "opus", effort: "high" }) as [number, any];
+  const [, nested] = await served.api("POST", "/api/queue-children", { key: "A11-40", model: "opus", effort: "high" }) as [number, any];
   assert.deepEqual(nested.keys, ["A11-41"]);
   assert.match(nested.note, /A11-24 is itself a parent, so not queued: queue its children from its own row/);
-  await assert.rejects(b.api("POST", "/api/queue-children", { key: "A11-30", model: "opus", effort: "high" }), /^Error: A11-30 has no open sub-issues: queue it as it is$/);
-  await assert.rejects(b.api("POST", "/api/queue-children", { key: "A11-404", model: "opus", effort: "high" }), /no ticket A11-404/);
-  await assert.rejects(b.api("POST", "/api/queue-children", { key: "A11-24", model: "gpt", effort: "high" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/queue-children", { key: "A11-30", model: "opus", effort: "high" }), /^Error: A11-30 has no open sub-issues: queue it as it is$/);
+  await assert.rejects(served.api("POST", "/api/queue-children", { key: "A11-404", model: "opus", effort: "high" }), /no ticket A11-404/);
+  await assert.rejects(served.api("POST", "/api/queue-children", { key: "A11-24", model: "gpt", effort: "high" }), /model must be one of/);
 });
 
 const LOOPBACK_TERMINAL = "http://127.0.0.1:7318/?ws={workspace}&pane={pane}&view=terminal";
@@ -868,9 +868,9 @@ test("an exposure that serves nothing is never asked for a name, and the name th
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((line: string) => { said.push(String(line)); return true; }) as typeof process.stderr.write;
   try {
-    const b = board(4747, { terminal: LOOPBACK_TERMINAL }, { exposure: Object.assign(createFakeExposure("agents.tail1234.ts.net"), { machineName: async () => null }) });
-    await terminalOf(b);
-    await terminalOf(b);
+    const served = board(4747, { terminal: LOOPBACK_TERMINAL }, { exposure: Object.assign(createFakeExposure("agents.tail1234.ts.net"), { machineName: async () => null }) });
+    await terminalOf(served);
+    await terminalOf(served);
   } finally {
     process.stderr.write = write;
   }
@@ -940,15 +940,15 @@ test("the instance mints a worker terminal's code for its key only, and says why
 });
 
 test("A11-129: /api/terminal-run says whether a worker link's terminal is a run's now, a run that has ended, or none the board holds", async () => {
-  const b = board(4747, WRITER);
-  b.store.set(queueWriter(b.store.get(), { id: "w1", request: "Show the requests", mode: "grill", placement: "auto", form: {} }, 1));
-  b.store.set(markWriterRunning(markWriterStarting(b.store.get(), "w1", 2), "w1", "w1", "w1:p1"));
+  const served = board(4747, WRITER);
+  served.store.set(queueWriter(served.store.get(), { id: "w1", request: "Show the requests", mode: "grill", placement: "auto", form: {} }, 1));
+  served.store.set(markWriterRunning(markWriterStarting(served.store.get(), "w1", 2), "w1", "w1", "w1:p1"));
   const link = "http://127.0.0.1:7318/?ws=w1&pane=w1%3Ap1&view=terminal";
-  assert.deepEqual(await b.api("POST", "/api/terminal-run", { link }), [200, { state: "live" }], "a waiting or working run's terminal is live");
-  b.store.set(writerFailed(b.store.get(), "w1", "its agent exited: its herdr workspace is gone", 3));
-  assert.deepEqual(await b.api("POST", "/api/terminal-run", { link }), [200, { state: "ended", outcome: "failed", run: "w1", kind: "writer", reason: "its agent exited: its herdr workspace is gone" }]);
-  assert.deepEqual(await b.api("POST", "/api/terminal-run", { link: "http://127.0.0.1:7318/?ws=w9&pane=w9%3Ap1&view=terminal" }), [200, { state: "unknown" }], "a terminal no run holds");
-  assert.deepEqual(await b.api("POST", "/api/terminal-run", {}), [200, { state: "unknown" }], "a request that names no link holds none");
+  assert.deepEqual(await served.api("POST", "/api/terminal-run", { link }), [200, { state: "live" }], "a waiting or working run's terminal is live");
+  served.store.set(writerFailed(served.store.get(), "w1", "its agent exited: its herdr workspace is gone", 3));
+  assert.deepEqual(await served.api("POST", "/api/terminal-run", { link }), [200, { state: "ended", outcome: "failed", run: "w1", kind: "writer", reason: "its agent exited: its herdr workspace is gone" }]);
+  assert.deepEqual(await served.api("POST", "/api/terminal-run", { link: "http://127.0.0.1:7318/?ws=w9&pane=w9%3Ap1&view=terminal" }), [200, { state: "unknown" }], "a terminal no run holds");
+  assert.deepEqual(await served.api("POST", "/api/terminal-run", {}), [200, { state: "unknown" }], "a request that names no link holds none");
   const unset = board();
   assert.deepEqual(await unset.api("POST", "/api/terminal-run", { link }), [200, { state: "unknown" }], "a board with no terminal names none");
 });
@@ -981,24 +981,24 @@ function filedBy(b: ReturnType<typeof board>, tickets: readonly { key: string; u
 
 test("a new-ticket request is queued as a run of the writer and shown with its status, and is refused by name when it cannot be", async () => {
   const tracker = creating();
-  const b = board(4747, WRITER, {}, tracker);
-  const [status, writers] = await b.api("POST", "/api/writer", { request: "Show requests a person made", repo: "nbl-ui-netbox", priority: "high" }) as [number, any];
+  const served = board(4747, WRITER, {}, tracker);
+  const [status, writers] = await served.api("POST", "/api/writer", { request: "Show requests a person made", repo: "nbl-ui-netbox", priority: "high" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(writers.runs.map((r: any) => [r.request, r.mode, r.status, r.form]), [["Show requests a person made", "quick", "queued", { repo: "nbl-ui-netbox", priority: "high" }]]);
-  assert.deepEqual(b.ticks, ["tick"], "the pool is woken to start it");
-  await assert.rejects(b.api("POST", "/api/writer", { request: "" }), /a request is 1 to 8000 characters/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "x".repeat(8001) }), /a request is 1 to 8000 characters/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", repo: "elsewhere" }), /repo must be one of nbl-ui-netbox, platform-monorepo, not elsewhere/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", priority: "hi" }), /priority must be one of urgent, high, medium, low, none, not hi/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", parent: "NBF-404" }), /no ticket NBF-404/);
-  const [graceful] = await b.api("POST", "/api/writer", { request: "a", mode: "grill" }) as [number, unknown];
+  assert.deepEqual(served.ticks, ["tick"], "the pool is woken to start it");
+  await assert.rejects(served.api("POST", "/api/writer", { request: "" }), /a request is 1 to 8000 characters/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "x".repeat(8001) }), /a request is 1 to 8000 characters/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", repo: "elsewhere" }), /repo must be one of nbl-ui-netbox, platform-monorepo, not elsewhere/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", priority: "hi" }), /priority must be one of urgent, high, medium, low, none, not hi/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", parent: "NBF-404" }), /no ticket NBF-404/);
+  const [graceful] = await served.api("POST", "/api/writer", { request: "a", mode: "grill" }) as [number, unknown];
   assert.equal(graceful, 200, "grill is allowed with a terminal to open in");
 });
 
 /** The placement and form of the one run a body queued, as `/api/writer` shows them. */
 async function placedBy(body: Record<string, unknown>): Promise<{ placement: string; form: unknown; mode: string }> {
-  const b = board(4747, WRITER, {}, creating());
-  const [status, writers] = await b.api("POST", "/api/writer", { request: "Show requests", ...body }) as [number, any];
+  const served = board(4747, WRITER, {}, creating());
+  const [status, writers] = await served.api("POST", "/api/writer", { request: "Show requests", ...body }) as [number, any];
   assert.equal(status, 200);
   const [run] = writers.runs;
   return { placement: run.placement, form: run.form, mode: run.mode };
@@ -1026,18 +1026,18 @@ test("A11-199: a choice that is only spaces is not set, so an auto request namin
 });
 
 test("A11-199: a placement that is not auto or manual is refused, and so is an auto request that names a choice", async () => {
-  const b = board(4747, WRITER, {}, creating());
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: "random" }), /placement must be "auto" or "manual"/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: "Auto" }), /placement must be "auto" or "manual"/);
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: null }), /placement must be "auto" or "manual"/);
+  const served = board(4747, WRITER, {}, creating());
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: "random" }), /placement must be "auto" or "manual"/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: "Auto" }), /placement must be "auto" or "manual"/);
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: null }), /placement must be "auto" or "manual"/);
   for (const choice of [{ project: "Board" }, { repo: "nbl-ui-netbox" }, { goal: "Speed" }, { priority: "none" }, { parent: "NBF-1" }]) {
-    await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: "auto", ...choice }),
+    await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: "auto", ...choice }),
       /auto placement names no project, repository, goal, priority or parent: send placement manual to name them/, JSON.stringify(choice));
   }
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: "manual", repo: "elsewhere" }), /repo must be one of nbl-ui-netbox, platform-monorepo, not elsewhere/, "manual checks each choice");
-  await assert.rejects(b.api("POST", "/api/writer", { request: "a", placement: "manual", parent: "NBF-404" }), /no ticket NBF-404/);
-  assert.deepEqual(b.store.get().writers ?? [], [], "a refused request queues nothing");
-  assert.deepEqual(b.ticks, [], "and wakes nothing");
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: "manual", repo: "elsewhere" }), /repo must be one of nbl-ui-netbox, platform-monorepo, not elsewhere/, "manual checks each choice");
+  await assert.rejects(served.api("POST", "/api/writer", { request: "a", placement: "manual", parent: "NBF-404" }), /no ticket NBF-404/);
+  assert.deepEqual(served.store.get().writers ?? [], [], "a refused request queues nothing");
+  assert.deepEqual(served.ticks, [], "and wakes nothing");
 });
 
 test("A11-443: POST /api/readiness scores the page's listed tickets through the board, once per description, and /api/config says whether the page asks; off, the model is never asked", async () => {
@@ -1073,17 +1073,17 @@ test("grill is refused without a terminal, and a machine with no writer writes n
 });
 
 test("the settings save the ticket writer's model and effort apart from the others, and an empty value clears each", async () => {
-  const b = board(4747, WRITER);
-  const [, saved] = await b.api("POST", "/api/choice", { writerModel: "sonnet", writerEffort: "max" }) as [number, any];
+  const served = board(4747, WRITER);
+  const [, saved] = await served.api("POST", "/api/choice", { writerModel: "sonnet", writerEffort: "max" }) as [number, any];
   assert.deepEqual(saved.choice, { model: "opus", effort: "high", planModel: "opus", planEffort: "high", writerModel: "sonnet", writerEffort: "max" });
-  const [, cleared] = await b.api("POST", "/api/choice", { writerEffort: "" }) as [number, any];
+  const [, cleared] = await served.api("POST", "/api/choice", { writerEffort: "" }) as [number, any];
   assert.deepEqual(cleared.choice, { model: "opus", effort: "high", planModel: "opus", planEffort: "high", writerModel: "sonnet" }, "an empty effort clears the writer's effort alone");
-  assert.equal("writerEffort" in JSON.parse(readFileSync(join(b.dir, "choice.json"), "utf8")), false, "and the file names no value for it");
-  await assert.rejects(b.api("POST", "/api/choice", { writerModel: "gpt" }), /model must be one of/);
-  await assert.rejects(b.api("POST", "/api/choice", { writerEffort: "huge" }), /effort must be one of/);
-  assert.deepEqual(b.ticks, [], "a setting for new runs wakes nothing");
-  writeFileSync(join(b.dir, "choice.json"), JSON.stringify({ writerModel: "gpt-9", writerEffort: "max" }));
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  assert.equal("writerEffort" in JSON.parse(readFileSync(join(served.dir, "choice.json"), "utf8")), false, "and the file names no value for it");
+  await assert.rejects(served.api("POST", "/api/choice", { writerModel: "gpt" }), /model must be one of/);
+  await assert.rejects(served.api("POST", "/api/choice", { writerEffort: "huge" }), /effort must be one of/);
+  assert.deepEqual(served.ticks, [], "a setting for new runs wakes nothing");
+  writeFileSync(join(served.dir, "choice.json"), JSON.stringify({ writerModel: "gpt-9", writerEffort: "max" }));
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual(config.choice, { model: "opus", effort: "high", planModel: "opus", planEffort: "high", writerEffort: "max" }, "a saved writer model the board no longer offers reads as not chosen");
 });
 
@@ -1091,19 +1091,19 @@ test("a new-ticket request is stamped with the writer's model and effort in forc
   const tracker = creating();
   let tick = 0;
   // The board is built once, and the choice changes between the requests: the next request takes the change, with no restart.
-  const b = board(4747, { ...WRITER, writer: { run: WRITER.writer.run, model: "sonnet", effort: "medium" } }, { now: () => (tick += 1) }, tracker);
+  const served = board(4747, { ...WRITER, writer: { run: WRITER.writer.run, model: "sonnet", effort: "medium" } }, { now: () => (tick += 1) }, tracker);
   const requestRun = async (request: string) => {
-    const [, writers] = await b.api("POST", "/api/writer", { request }) as [number, any];
+    const [, writers] = await served.api("POST", "/api/writer", { request }) as [number, any];
     return writers.runs.at(-1);
   };
   const host = await requestRun("Show requests");
   assert.deepEqual([host.model, host.effort], ["sonnet", "medium"], "with no choice, the host file's");
-  await b.api("POST", "/api/choice", { writerModel: "opus", writerEffort: "max" });
+  await served.api("POST", "/api/choice", { writerModel: "opus", writerEffort: "max" });
   const chosen = await requestRun("Show more requests");
   assert.deepEqual([chosen.model, chosen.effort], ["opus", "max"], "the choice in force for the next request");
-  await b.api("POST", "/api/choice", { writerModel: "", writerEffort: "" });
+  await served.api("POST", "/api/choice", { writerModel: "", writerEffort: "" });
   await requestRun("Show the last requests");
-  assert.deepEqual(b.store.get().writers?.map((run) => [run.model, run.effort]), [["sonnet", "medium"], ["opus", "max"], ["sonnet", "medium"]], "each request keeps the choice it was queued with");
+  assert.deepEqual(served.store.get().writers?.map((run) => [run.model, run.effort]), [["sonnet", "medium"], ["opus", "max"], ["sonnet", "medium"]], "each request keeps the choice it was queued with");
 });
 
 /*
@@ -1112,36 +1112,36 @@ test("a new-ticket request is stamped with the writer's model and effort in forc
 
 test("A11-420: a request is stamped with the saved queue defaults only when it asks to queue its tickets, and a Settings change reaches the next request alone", async () => {
   let tick = 0;
-  const b = board(4747, WRITER, { now: () => (tick += 1) }, creating());
-  await b.api("POST", "/api/choice", { model: "sonnet", effort: "high", planModel: "opus", planEffort: "max", writerModel: "haiku", writerEffort: "low" });
-  await b.api("POST", "/api/writer", { request: "Queue these", after: "queue" });
-  await b.api("POST", "/api/choice", { model: "opus", effort: "max" });
-  await b.api("POST", "/api/writer", { request: "Queue these too", after: "queue" });
-  await b.api("POST", "/api/writer", { request: "Keep these", after: "backlog" });
+  const served = board(4747, WRITER, { now: () => (tick += 1) }, creating());
+  await served.api("POST", "/api/choice", { model: "sonnet", effort: "high", planModel: "opus", planEffort: "max", writerModel: "haiku", writerEffort: "low" });
+  await served.api("POST", "/api/writer", { request: "Queue these", after: "queue" });
+  await served.api("POST", "/api/choice", { model: "opus", effort: "max" });
+  await served.api("POST", "/api/writer", { request: "Queue these too", after: "queue" });
+  await served.api("POST", "/api/writer", { request: "Keep these", after: "backlog" });
   // Three requests are the most under way at once: the first ends, as a run does, so a fourth may be made, and keeps its stamp.
-  b.store.set({ ...b.store.get(), writers: b.store.get().writers!.map((run, at) => (at === 0 ? { ...run, phase: "finished" as const, finishedAt: 4 } : run)) });
-  const [, view] = await b.api("POST", "/api/writer", { request: "Keep these too" }) as [number, any];
-  assert.deepEqual(b.store.get().writers?.map((run) => run.queueAfter ?? null), [{ model: "sonnet", effort: "high", plan: true }, { model: "opus", effort: "max", plan: true }, null, null],
+  served.store.set({ ...served.store.get(), writers: served.store.get().writers!.map((run, at) => (at === 0 ? { ...run, phase: "finished" as const, finishedAt: 4 } : run)) });
+  const [, view] = await served.api("POST", "/api/writer", { request: "Keep these too" }) as [number, any];
+  assert.deepEqual(served.store.get().writers?.map((run) => run.queueAfter ?? null), [{ model: "sonnet", effort: "high", plan: true }, { model: "opus", effort: "max", plan: true }, null, null],
     "the queue's model and effort, not the planner's or the writer's, read when each request was made; backlog, or no choice, stamps nothing");
   assert.deepEqual(view.runs[0].queueAfter, { model: "sonnet", effort: "high", plan: true }, "the page is shown what each run will queue on");
 });
 
 test("A11-420: an after that is not backlog or queue is refused with a sentence naming both, and no run is queued", async () => {
-  const b = writerBoard();
+  const served = writerBoard();
   for (const after of ["later", "Queue", null, true]) {
-    await assert.rejects(b.api("POST", "/api/writer", { request: "a", after }), new RegExp(`after must be "backlog" or "queue", not ${JSON.stringify(after)}$`), String(after));
+    await assert.rejects(served.api("POST", "/api/writer", { request: "a", after }), new RegExp(`after must be "backlog" or "queue", not ${JSON.stringify(after)}$`), String(after));
   }
-  assert.deepEqual(b.store.get().writers ?? [], [], "a refused request queues nothing");
-  assert.deepEqual(b.ticks, [], "and wakes nothing");
+  assert.deepEqual(served.store.get().writers ?? [], [], "a refused request queues nothing");
+  assert.deepEqual(served.ticks, [], "and wakes nothing");
 });
 
 test("A11-420: a run's tickets are queued in the order given, on the choice it was stamped with and planned first, through the checks POST /api/queue makes", async () => {
-  const b = planningBoard();
-  await b.api("POST", "/api/choice", { planModel: "opus", planEffort: "max" });
+  const served = planningBoard();
+  await served.api("POST", "/api/choice", { planModel: "opus", planEffort: "max" });
   const known = [{ ...ticket("NBF-1"), uploads: ["NBF-1-0001-plan-x.md"] }, ticket("NBF-2")];
-  for (const listed of known) b.known.tickets.set(listed.key, listed);
-  assert.deepEqual(await b.queueWritten(["NBF-2", "NBF-1"], { model: "sonnet", effort: "high", plan: true }, () => true), { queued: 2 });
-  assert.deepEqual(b.store.get().entries.map((e) => [e.ticket.key, e.model, e.effort, e.plan ?? null]),
+  for (const listed of known) served.known.tickets.set(listed.key, listed);
+  assert.deepEqual(await served.queueWritten(["NBF-2", "NBF-1"], { model: "sonnet", effort: "high", plan: true }, () => true), { queued: 2 });
+  assert.deepEqual(served.store.get().entries.map((e) => [e.ticket.key, e.model, e.effort, e.plan ?? null]),
     [["NBF-2", "sonnet", "high", { model: "opus", effort: "max" }], ["NBF-1", "sonnet", "high", null]], "the order the run made them, each without a plan planned first");
 });
 
@@ -1149,12 +1149,12 @@ test("A11-420: a request stopped while its tickets are read queues none: the sto
   const asked: string[] = [];
   const tracker = createFakeTracker([ticket("NBF-1"), ticket("NBF-2")]);
   const reading = { ...tracker, read: async (key: string) => { asked.push(`read ${key}`); return tracker.read(key); } };
-  const b = board(4747, {}, {}, reading);
-  const stopped = await b.queueWritten(["NBF-1", "NBF-2"], { model: "sonnet", effort: "high", plan: false }, () => { asked.push("still wanted?"); return false; });
+  const served = board(4747, {}, {}, reading);
+  const stopped = await served.queueWritten(["NBF-1", "NBF-2"], { model: "sonnet", effort: "high", plan: false }, () => { asked.push("still wanted?"); return false; });
   assert.deepEqual(stopped, { refused: STOPPED_BEFORE_QUEUEING });
   assert.deepEqual(asked, ["read NBF-1", "read NBF-2", "still wanted?"], "asked once both tickets are read, before anything is added");
-  assert.deepEqual(b.store.get().entries, [], "nothing is queued");
-  assert.deepEqual(await b.queueWritten(["NBF-1", "NBF-2"], { model: "sonnet", effort: "high", plan: false }, () => true), { queued: 2 }, "POSITIVE CONTROL: a run still running queues them");
+  assert.deepEqual(served.store.get().entries, [], "nothing is queued");
+  assert.deepEqual(await served.queueWritten(["NBF-1", "NBF-2"], { model: "sonnet", effort: "high", plan: false }, () => true), { queued: 2 }, "POSITIVE CONTROL: a run still running queues them");
 });
 
 test("A11-420: a run's queueing is refused with the queue's own sentence when another instance holds a ticket, and nothing is queued; a parent it filed is queued as its sub-issues", async () => {
@@ -1181,58 +1181,58 @@ test("/api/config gives the ticket writer's host default, which is null on a mac
 
 
 test("the run files its own tickets, so there is no approve or discard route: a ticket's path is not a route, and a request's stop and dismiss are as before", async () => {
-  const b = writerBoard();
-  await b.api("POST", "/api/writer", { request: "Show requests" });
-  const [approve] = await b.api("POST", "/api/writer/w7/drafts/d1/approve", { draft: {} }) as [number, any];
-  const [discard] = await b.api("POST", "/api/writer/w7/drafts/d1/discard", {}) as [number, any];
+  const served = writerBoard();
+  await served.api("POST", "/api/writer", { request: "Show requests" });
+  const [approve] = await served.api("POST", "/api/writer/w7/drafts/d1/approve", { draft: {} }) as [number, any];
+  const [discard] = await served.api("POST", "/api/writer/w7/drafts/d1/discard", {}) as [number, any];
   assert.deepEqual([approve, discard], [404, 404], "POSITIVE CONTROL: the review's routes are gone");
-  await b.api("POST", "/api/writer/w7/stop", {});
-  await assert.rejects(b.api("POST", "/api/writer/w7/dismiss", {}), /stop the new-ticket request before you dismiss it/, "a run still under way is not dismissed");
+  await served.api("POST", "/api/writer/w7/stop", {});
+  await assert.rejects(served.api("POST", "/api/writer/w7/dismiss", {}), /stop the new-ticket request before you dismiss it/, "a run still under way is not dismissed");
 });
 
 test("POST /api/writer/dismiss-finished clears every finished request in one write, answers with the requests left, and leaves one still under way", async () => {
-  const b = writerBoard();
-  await b.api("POST", "/api/writer", { request: "First" });
-  await b.api("POST", "/api/writer", { request: "Second", ...{} });
-  b.store.set({ ...b.store.get(), writers: b.store.get().writers!.map((run, at) => (at === 0 ? { ...run, id: "wdone", phase: "finished" as const, finishedAt: 4, tickets: [] } : run)) });
-  const [status, left] = await b.api("POST", "/api/writer/dismiss-finished", {}) as [number, any];
+  const served = writerBoard();
+  await served.api("POST", "/api/writer", { request: "First" });
+  await served.api("POST", "/api/writer", { request: "Second", ...{} });
+  served.store.set({ ...served.store.get(), writers: served.store.get().writers!.map((run, at) => (at === 0 ? { ...run, id: "wdone", phase: "finished" as const, finishedAt: 4, tickets: [] } : run)) });
+  const [status, left] = await served.api("POST", "/api/writer/dismiss-finished", {}) as [number, any];
   assert.equal(status, 200);
   assert.equal(left.runs.length, 1, "the answer is the writers view after the clear");
-  assert.deepEqual(b.store.get().writers?.map((run) => run.phase), ["queued"], "the finished one is gone from the persisted queue, the queued one stays");
-  const [, again] = await b.api("POST", "/api/writer/dismiss-finished", {}) as [number, any];
-  await b.api("POST", "/api/writer", { request: "Third" });
-  b.store.set({ ...b.store.get(), writers: b.store.get().writers!.map((run, at) => ({ ...run, id: `wf${at}`, phase: "finished" as const, finishedAt: 5, tickets: [] })) });
-  const [, named] = await b.api("POST", "/api/writer/dismiss-finished", { ids: ["wf0"] }) as [number, any];
+  assert.deepEqual(served.store.get().writers?.map((run) => run.phase), ["queued"], "the finished one is gone from the persisted queue, the queued one stays");
+  const [, again] = await served.api("POST", "/api/writer/dismiss-finished", {}) as [number, any];
+  await served.api("POST", "/api/writer", { request: "Third" });
+  served.store.set({ ...served.store.get(), writers: served.store.get().writers!.map((run, at) => ({ ...run, id: `wf${at}`, phase: "finished" as const, finishedAt: 5, tickets: [] })) });
+  const [, named] = await served.api("POST", "/api/writer/dismiss-finished", { ids: ["wf0"] }) as [number, any];
   assert.deepEqual(named.runs.map((run: any) => run.id), ["wf1"], "a body naming ids clears those finished runs only, so one the page was not shown stays");
   assert.equal(again.runs.length, 1, "clearing with nothing finished is no error and changes nothing");
-  const before = b.store.get().writers?.length;
+  const before = served.store.get().writers?.length;
   for (const ids of [7, "wf1", { 0: "wf1" }, [1], ["wf1", 2], null]) {
-    await assert.rejects(b.api("POST", "/api/writer/dismiss-finished", { ids }), /ids must be a list of new-ticket request ids/, `ids ${JSON.stringify(ids)} is refused, not read as none named`);
+    await assert.rejects(served.api("POST", "/api/writer/dismiss-finished", { ids }), /ids must be a list of new-ticket request ids/, `ids ${JSON.stringify(ids)} is refused, not read as none named`);
   }
-  assert.equal(b.store.get().writers?.length, before, "a refused body clears nothing");
+  assert.equal(served.store.get().writers?.length, before, "a refused body clears nothing");
 });
 
 test("a run's filed tickets show on the run as links, with their key and address, and the page's view holds no draft to review", async () => {
-  const b = writerBoard();
-  await b.api("POST", "/api/writer", { request: "Show requests" });
-  const [, filing] = await b.api("GET", "/api/writer", {}) as [number, any];
+  const served = writerBoard();
+  await served.api("POST", "/api/writer", { request: "Show requests" });
+  const [, filing] = await served.api("GET", "/api/writer", {}) as [number, any];
   assert.deepEqual(filing.runs[0].tickets, [], "no ticket while the run is filing");
   assert.equal("drafts" in filing.runs[0], false, "the page is not sent drafts to review");
-  filedBy(b, [{ key: "NBF-101", url: "https://linear.app/x/NBF-101", inPick: true }]);
-  const [, after] = await b.api("GET", "/api/writer", {}) as [number, any];
+  filedBy(served, [{ key: "NBF-101", url: "https://linear.app/x/NBF-101", inPick: true }]);
+  const [, after] = await served.api("GET", "/api/writer", {}) as [number, any];
   assert.deepEqual([after.runs[0].status, after.runs[0].tickets], ["done", [{ key: "NBF-101", url: "https://linear.app/x/NBF-101", inPick: true }]]);
-  filedBy(b, [{ key: "NBF-102", url: null, inPick: false }]);
-  const [, unaddressed] = await b.api("GET", "/api/writer", {}) as [number, any];
+  filedBy(served, [{ key: "NBF-102", url: null, inPick: false }]);
+  const [, unaddressed] = await served.api("GET", "/api/writer", {}) as [number, any];
   assert.deepEqual(unaddressed.runs[0].tickets, [{ key: "NBF-102", url: null, inPick: false }], "a ticket the tracker has no address for is shown by its key");
 });
 
 test("stopping a run keeps what it wrote, and a request whose run is not known is refused by name", async () => {
-  const b = board(4747, WRITER, {}, creating());
-  await b.api("POST", "/api/writer", { request: "Show requests" });
-  const [, stopped] = await b.api("POST", "/api/writer/w7/stop", {}) as [number, any];
-  assert.deepEqual(b.ticks.filter((t) => t.startsWith("stop-writer")), ["stop-writer w7"], "the pool stops the run");
+  const served = board(4747, WRITER, {}, creating());
+  await served.api("POST", "/api/writer", { request: "Show requests" });
+  const [, stopped] = await served.api("POST", "/api/writer/w7/stop", {}) as [number, any];
+  assert.deepEqual(served.ticks.filter((t) => t.startsWith("stop-writer")), ["stop-writer w7"], "the pool stops the run");
   assert.equal(stopped.runs.length, 1);
-  await assert.rejects(b.api("POST", "/api/writer/nope/stop", {}), /no new-ticket request nope/);
+  await assert.rejects(served.api("POST", "/api/writer/nope/stop", {}), /no new-ticket request nope/);
 });
 
 test("A11-106: the feedback sweeps are each scheduled on the feedback cadence, and a sweep that throws does not stop the others", () => {
@@ -1304,17 +1304,17 @@ test("on demand: the config says the scopes are read one at a time, only where t
 
 test("on demand: /api/people answers who holds the tickets, read once and kept for the next asks, and never twice at once", async () => {
   let asked = 0;
-  const b = board(4747, {}, {}, onDemand({ people: async () => { asked += 1; await new Promise((resolve) => setImmediate(resolve)); return HOLDS; } }));
-  const [first, second] = await Promise.all([b.api("GET", "/api/people", {}), b.api("GET", "/api/people", {})]);
+  const served = board(4747, {}, {}, onDemand({ people: async () => { asked += 1; await new Promise((resolve) => setImmediate(resolve)); return HOLDS; } }));
+  const [first, second] = await Promise.all([served.api("GET", "/api/people", {}), served.api("GET", "/api/people", {})]);
   assert.deepEqual([first, second], [[200, HOLDS], [200, HOLDS]]);
-  await b.api("GET", "/api/people", {});
+  await served.api("GET", "/api/people", {});
   assert.equal(asked, 1, "one read serves the asks that come while it runs and after it");
 });
 
 /** The status, keys and next cursor of the first page of `/api/tickets?<list>`, and the keys and next cursor of the page after `c1`. */
-async function twoPages(b: ReturnType<typeof board>, list: string): Promise<unknown[]> {
-  const [status, page] = await b.api("GET", "/api/tickets", {}, new URLSearchParams(list)) as [number, any];
-  const [, after] = await b.api("GET", "/api/tickets", {}, new URLSearchParams(`${list}&after=c1`)) as [number, any];
+async function twoPages(served: ReturnType<typeof board>, list: string): Promise<unknown[]> {
+  const [status, page] = await served.api("GET", "/api/tickets", {}, new URLSearchParams(list)) as [number, any];
+  const [, after] = await served.api("GET", "/api/tickets", {}, new URLSearchParams(`${list}&after=c1`)) as [number, any];
   return [status, page.tickets.map((t: any) => t.key), page.next, after.tickets.map((t: any) => t.key), after.next];
 }
 
@@ -1323,18 +1323,18 @@ test("on demand: /api/tickets?assignee= answers a page of that scope with the ne
 });
 
 test("on demand: an instance that lists everything at once answers neither /api/people nor a scope, and /api/tickets without a scope is the list as before", async () => {
-  const b = board(4747, { pick: { team: "A11" } }, {}, onDemand());
-  assert.equal((await b.api("GET", "/api/people", {}))[0], 404);
-  assert.equal((await b.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=ana")))[0], 404);
-  const [, list] = await b.api("GET", "/api/tickets", {}) as [number, any[]];
+  const served = board(4747, { pick: { team: "A11" } }, {}, onDemand());
+  assert.equal((await served.api("GET", "/api/people", {}))[0], 404);
+  assert.equal((await served.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=ana")))[0], 404);
+  const [, list] = await served.api("GET", "/api/tickets", {}) as [number, any[]];
   assert.deepEqual(list.map((t) => t.key), ["NBF-1"]);
 });
 
 test("on demand: the parents of a scope's tickets are read, as those of the first list are, so the Pick view can nest them", async () => {
   const read: string[] = [];
-  const b = board(4747, {}, {}, onDemand({ scoped: async () => ({ tickets: [{ ...ticket("NBF-9"), parent: "NBF-8" }], next: null }), read: async (key) => { read.push(key); return ticket(key); } }));
-  await b.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=ana"));
-  const [, parents] = await b.api("GET", "/api/parents", {}) as [number, any[]];
+  const served = board(4747, {}, {}, onDemand({ scoped: async () => ({ tickets: [{ ...ticket("NBF-9"), parent: "NBF-8" }], next: null }), read: async (key) => { read.push(key); return ticket(key); } }));
+  await served.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=ana"));
+  const [, parents] = await served.api("GET", "/api/parents", {}) as [number, any[]];
   assert.deepEqual([read, parents.map((t) => t.key)], [["NBF-8"], ["NBF-8"]]);
 });
 
@@ -1347,77 +1347,77 @@ const byProject = (over: Partial<TicketSource> = {}): TicketSource => onDemand({
 });
 
 test("A11-378: a source that reads a project at a time is offered no whole-workspace scope: the config says projects and search, and neither /api/people nor a scope is answered", async () => {
-  const b = board(4747, {}, {}, byProject());
-  const [, config] = await b.api("GET", "/api/config", {}) as [number, any];
+  const served = board(4747, {}, {}, byProject());
+  const [, config] = await served.api("GET", "/api/config", {}) as [number, any];
   assert.deepEqual([config.projects, config.search, config.scopes], [true, true, false]);
-  assert.equal((await b.api("GET", "/api/people", {}))[0], 404);
-  assert.equal((await b.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=anyone")))[0], 404);
+  assert.equal((await served.api("GET", "/api/people", {}))[0], 404);
+  assert.equal((await served.api("GET", "/api/tickets", {}, new URLSearchParams("assignee=anyone")))[0], 404);
   const [, team] = await board(4747, { pick: { team: "A11" } }, {}, byProject()).api("GET", "/api/config", {}) as [number, any];
   assert.equal(team.projects, false, "a team's list holds every ticket of it already");
 });
 
 test("A11-378: /api/projects lists the tracker's projects, and /api/tickets?project= answers a page of one with the next cursor", async () => {
-  const b = board(4747, {}, {}, byProject());
-  assert.deepEqual(await b.api("GET", "/api/projects", {}), [200, [{ id: "p-web", name: "web" }]]);
-  assert.deepEqual(await twoPages(b, "project=web"), [200, ["web-first"], "c1", ["web-c1"], null]);
+  const served = board(4747, {}, {}, byProject());
+  assert.deepEqual(await served.api("GET", "/api/projects", {}), [200, [{ id: "p-web", name: "web" }]]);
+  assert.deepEqual(await twoPages(served, "project=web"), [200, ["web-first"], "c1", ["web-c1"], null]);
   const older = board(4747, {}, {}, onDemand());
   assert.equal((await older.api("GET", "/api/projects", {}))[0], 404);
   assert.equal((await older.api("GET", "/api/tickets", {}, new URLSearchParams("project=web")))[0], 404);
 });
 
 test("A11-378: /api/search answers the tracker's matches, and a match can be queued as a listed ticket can", async () => {
-  const b = board(4747, {}, {}, byProject());
-  const [status, found] = await b.api("GET", "/api/search", {}, new URLSearchParams("q=VE-9")) as [number, any[]];
+  const served = board(4747, {}, {}, byProject());
+  const [status, found] = await served.api("GET", "/api/search", {}, new URLSearchParams("q=VE-9")) as [number, any[]];
   assert.deepEqual([status, found.map((t) => t.key)], [200, ["found-VE-9"]]);
-  const [queued] = await b.api("POST", "/api/queue", { keys: ["found-VE-9"], model: "opus", effort: "high" }) as [number, any];
+  const [queued] = await served.api("POST", "/api/queue", { keys: ["found-VE-9"], model: "opus", effort: "high" }) as [number, any];
   assert.equal(queued, 200);
   assert.equal((await board(4747, {}, {}, onDemand()).api("GET", "/api/search", {}, new URLSearchParams("q=x")))[0], 404, "a tracker that cannot search is not asked");
 });
 
 test("A11-476: /api/search with closed=1 asks the tracker for closed tickets too, and without it for open ones only", async () => {
   const asked: unknown[] = [];
-  const b = board(4747, {}, {}, byProject({ search: async (text, options) => { asked.push(options); return [ticket(`found-${text}`)]; } }));
-  assert.equal((await b.api("GET", "/api/search", {}, new URLSearchParams("q=x&closed=1")))[0], 200);
-  assert.equal((await b.api("GET", "/api/search", {}, new URLSearchParams("q=x")))[0], 200);
+  const served = board(4747, {}, {}, byProject({ search: async (text, options) => { asked.push(options); return [ticket(`found-${text}`)]; } }));
+  assert.equal((await served.api("GET", "/api/search", {}, new URLSearchParams("q=x&closed=1")))[0], 200);
+  assert.equal((await served.api("GET", "/api/search", {}, new URLSearchParams("q=x")))[0], 200);
   assert.deepEqual(asked, [{ closed: true }, {}]);
 });
 
 test("A11-476: the board serves the tracker write routes through its tracker source, and refuses one without confirm", async () => {
   const tracker = createFakeTracker([ticket("NBF-1")]);
-  const b = board(4747, {}, {}, tracker);
-  assert.deepEqual(await b.api("POST", "/api/tracker/NBF-1/comment", { body: "Checked.", confirm: true }), [200, { key: "NBF-1" }]);
+  const served = board(4747, {}, {}, tracker);
+  assert.deepEqual(await served.api("POST", "/api/tracker/NBF-1/comment", { body: "Checked.", confirm: true }), [200, { key: "NBF-1" }]);
   assert.deepEqual(tracker.comments, [{ key: "NBF-1", text: "Checked." }]);
-  assert.equal((await b.api("POST", "/api/tracker/NBF-1/comment", { body: "Again." }))[0], 400);
+  assert.equal((await served.api("POST", "/api/tracker/NBF-1/comment", { body: "Again." }))[0], 400);
   assert.equal(tracker.comments.length, 1);
 });
 
 test("preflight: the queue the page reads says why runs are held, in every answer that carries the queue, and null while none is", async () => {
-  const b = board();
-  const [, calm] = await b.api("GET", "/api/queue", {}) as [number, any];
+  const served = board();
+  const [, calm] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.equal(calm.held, null);
-  b.hold({ name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
-  const [, held] = await b.api("GET", "/api/queue", {}) as [number, any];
+  served.hold({ name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
+  const [, held] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.deepEqual(held.held, { name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
   assert.ok(Array.isArray(held.entries), "the queue itself is still there");
-  const [, queued] = await b.api("POST", "/api/queue", { keys: ["VE-9"], model: "opus", effort: "high" }) as [number, any];
+  const [, queued] = await served.api("POST", "/api/queue", { keys: ["VE-9"], model: "opus", effort: "high" }) as [number, any];
   assert.equal(queued.held?.name, "fontawesome login", "an answer to a queue change carries it too, so the banner does not flicker");
 });
 
 test("preflight: the answer to Queue its children carries why runs are held, as every other answer with the queue does", async () => {
-  const b = epicBoard(async () => new Map());
-  await b.api("GET", "/api/tickets", {});
-  const [, calm] = await b.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
+  const served = epicBoard(async () => new Map());
+  await served.api("GET", "/api/tickets", {});
+  const [, calm] = await served.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
   assert.equal(calm.queue.held, null);
-  b.hold({ name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
-  const [, held] = await b.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
+  served.hold({ name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
+  const [, held] = await served.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
   assert.deepEqual(held.queue.held, { name: "fontawesome login", reason: "EXPIRED: run assume repo-resources", since: 5 });
   assert.ok(Array.isArray(held.queue.entries), "the queue itself is still there");
 });
 
 test("preflight: every answer that carries the queue carries the held state, so the notice cannot flicker off after an action", async () => {
-  const b = epicBoard(async () => new Map());
-  b.hold({ name: "disk", reason: "only 2 GB free", since: 5 });
-  await b.api("GET", "/api/tickets", {});
+  const served = epicBoard(async () => new Map());
+  served.hold({ name: "disk", reason: "only 2 GB free", since: 5 });
+  await served.api("GET", "/api/tickets", {});
   const answers: [string, string, Record<string, unknown>][] = [
     ["GET", "/api/queue", {}],
     ["POST", "/api/paused", { paused: false }],
@@ -1425,7 +1425,7 @@ test("preflight: every answer that carries the queue carries the held state, so 
     ["POST", "/api/queue", { keys: ["A11-25"], model: "opus", effort: "high" }],
   ];
   for (const [method, path, body] of answers) {
-    const [, answer] = await b.api(method, path, body) as [number, any];
+    const [, answer] = await served.api(method, path, body) as [number, any];
     assert.equal(answer.held?.name, "disk", `${method} ${path}`);
   }
 });
@@ -1435,15 +1435,15 @@ test("/api/settings reads the host file fresh on each request: a refused key sho
   const hostPath = join(dir, "host.json");
   const host = (tickets: Record<string, unknown>) => JSON.stringify({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir, tickets });
   writeFileSync(hostPath, host({ drafts: "yes", max: 2 }));
-  const b = board(4747, {}, { hostPath });
-  const [status, view] = await b.api("GET", "/api/settings", {}) as [number, View];
+  const served = board(4747, {}, { hostPath });
+  const [status, view] = await served.api("GET", "/api/settings", {}) as [number, View];
   assert.equal(status, 200);
   assert.equal(view.refusals.length, 1, "one refusal: the tickets block");
   assert.match(view.refusals[0].message, /`tickets\.drafts`/, "the refusal names the field");
   assert.equal(view.groups.flatMap((group) => group.rows).some((candidate) => candidate.key === "tickets.max"), false, "the refused block draws none of its keys");
   assert.ok(view.notes.some((note) => /declares no project/.test(note)), "a board-only machine says it declares no project");
   writeFileSync(hostPath, host({ drafts: false, max: 2 }));
-  const [, again] = await b.api("GET", "/api/settings", {}) as [number, View];
+  const [, again] = await served.api("GET", "/api/settings", {}) as [number, View];
   assert.deepEqual(again.refusals, [], "the edit is read at once, with no restart");
   const drafts = again.groups.flatMap((group) => group.rows).find((candidate) => candidate.key === "tickets.drafts");
   assert.deepEqual([drafts?.state, drafts?.value], ["disabled", "false"]);
@@ -1452,11 +1452,11 @@ test("/api/settings reads the host file fresh on each request: a refused key sho
 test("/api/settings says a host file that cannot be read by its path, and is refused for a POST", async () => {
   const dir = tmpDir("ticket-server-settings-missing-");
   const hostPath = join(dir, "absent.json");
-  const b = board(4747, {}, { hostPath });
-  const [status, view] = await b.api("GET", "/api/settings", {}) as [number, View];
+  const served = board(4747, {}, { hostPath });
+  const [status, view] = await served.api("GET", "/api/settings", {}) as [number, View];
   assert.equal(status, 200);
   assert.deepEqual(view.refusals.map((r) => r.message), [`ticket mode: \`AGENT_ORG_HOST\` names ${hostPath}, which cannot be read`]);
-  const [posted] = await b.api("POST", "/api/settings", { drafts: false });
+  const [posted] = await served.api("POST", "/api/settings", { drafts: false });
   assert.equal(posted, 404, "the settings page is read-only: no route takes a POST");
 });
 
@@ -1465,26 +1465,26 @@ test("A11-132: the Settings edit routes preview, save and restore one file throu
   const hostPath = join(dir, "host.json");
   writeFileSync(hostPath, JSON.stringify({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir, tickets: { drafts: true, max: 2 } }, null, 2));
   const before = readFileSync(hostPath, "utf8");
-  const b = board(4747, {}, { hostPath });
-  await assert.rejects(b.api("POST", "/api/settings/preview", { file: "host.json", changes: [{ key: "tickets.port", value: "x" }] }), /tickets\.port/);
-  await assert.rejects(b.api("POST", "/api/settings/preview", { file: join(dir, "elsewhere.json"), changes: [] }), /file must be host\.json or project\.json/);
+  const served = board(4747, {}, { hostPath });
+  await assert.rejects(served.api("POST", "/api/settings/preview", { file: "host.json", changes: [{ key: "tickets.port", value: "x" }] }), /tickets\.port/);
+  await assert.rejects(served.api("POST", "/api/settings/preview", { file: join(dir, "elsewhere.json"), changes: [] }), /file must be host\.json or project\.json/);
   assert.equal(readFileSync(hostPath, "utf8"), before, "a refused preview writes nothing");
-  const [, preview] = await b.api("POST", "/api/settings/preview", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }] }) as [number, { base: string; changes: { old: string; new: string }[] }];
+  const [, preview] = await served.api("POST", "/api/settings/preview", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }] }) as [number, { base: string; changes: { old: string; new: string }[] }];
   assert.deepEqual(preview.changes.map(({ old, new: now }) => [old, now]), [["true", "false"]]);
-  await assert.rejects(b.api("POST", "/api/settings/save", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }], base: preview.base }), /second confirmation/);
-  const [saved] = await b.api("POST", "/api/settings/save", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }], base: preview.base, confirmed: ["tickets.drafts"] }) as [number, unknown];
+  await assert.rejects(served.api("POST", "/api/settings/save", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }], base: preview.base }), /second confirmation/);
+  const [saved] = await served.api("POST", "/api/settings/save", { file: "host.json", changes: [{ key: "tickets.drafts", value: false }], base: preview.base, confirmed: ["tickets.drafts"] }) as [number, unknown];
   assert.equal(saved, 200);
   assert.match(readFileSync(hostPath, "utf8"), /"drafts": false/);
-  const [restored] = await b.api("POST", "/api/settings/restore", { file: "host.json" }) as [number, unknown];
+  const [restored] = await served.api("POST", "/api/settings/restore", { file: "host.json" }) as [number, unknown];
   assert.equal(restored, 200);
   assert.equal(readFileSync(hostPath, "utf8"), before, "the restore puts the file back");
-  const [posted] = await b.api("POST", "/api/settings", { drafts: false });
+  const [posted] = await served.api("POST", "/api/settings", { drafts: false });
   assert.equal(posted, 404, "the read-only route takes no POST, and the edits have their own paths");
 });
 
 test("/api/settings reads the project of the host file the suite runs against, through the real project reader, and draws its keys", { skip: process.env.AGENT_ORG_HOST ? false : "needs AGENT_ORG_HOST, as the suite sets it" }, async () => {
-  const b = board(4747, {}, { hostPath: process.env.AGENT_ORG_HOST! });
-  const [status, view] = await b.api("GET", "/api/settings", {}) as [number, View];
+  const served = board(4747, {}, { hostPath: process.env.AGENT_ORG_HOST! });
+  const [status, view] = await served.api("GET", "/api/settings", {}) as [number, View];
   assert.equal(status, 200);
   assert.equal(view.notes.some((note) => /declares no project/.test(note)), false, "a machine with a project declared is not a board-only one");
   assert.ok(view.groups.flatMap((group) => group.rows).some((candidate) => candidate.file === "project.json"), "the project's keys are drawn from its file");
@@ -1495,10 +1495,10 @@ const DECIDING = { ...ticket("A11-50"), description: "## Acceptance\n\n- Decide 
 
 test("A11-257: the page is sent no needsDecision for a ticket with an open decision, and the queue takes the ticket", async () => {
   const tracker: TicketSource = createFakeTracker([DECIDING, ticket("NBF-2")]);
-  const b = board(4747, {}, {}, tracker);
-  const [, tickets] = await b.api("GET", "/api/tickets", {}) as [number, any[]];
+  const served = board(4747, {}, {}, tracker);
+  const [, tickets] = await served.api("GET", "/api/tickets", {}) as [number, any[]];
   assert.equal(tickets[0].needsDecision, undefined);
-  const [status, queue] = await b.api("POST", "/api/queue", { keys: ["A11-50"], model: "opus", effort: "high" }) as [number, any];
+  const [status, queue] = await served.api("POST", "/api/queue", { keys: ["A11-50"], model: "opus", effort: "high" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(queue.entries.map((e: any) => e.ticket.key), ["A11-50"], "a ticket with an open decision is queued, not refused");
 });
@@ -1510,26 +1510,26 @@ test("A11-257: Queue its children takes a sub-issue with an open decision with t
     read: async (key) => (key === "A11-24" ? { ...ticket(key), children: ["A11-50", "A11-51"] } : key === "A11-50" ? DECIDING : key === "A11-51" ? sub : null),
     download: async () => [],
   };
-  const b = board(4747, {}, {}, tracker);
-  await b.api("GET", "/api/tickets", {});
-  const [, answer] = await b.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
+  const served = board(4747, {}, {}, tracker);
+  await served.api("GET", "/api/tickets", {});
+  const [, answer] = await served.api("POST", "/api/queue-children", { key: "A11-24", model: "opus", effort: "high" }) as [number, any];
   assert.deepEqual([...answer.keys].sort(), ["A11-50", "A11-51"]);
   assert.doesNotMatch(String(answer.note), /open decision/);
 });
 
 test("A11-257: Grill, a person's own choice, still takes a ticket with an open decision: it queues a grill run on it that files nothing and keeps the text it started from, and is refused without a terminal or a settled ticket", async () => {
   const tracker: TicketSource = createFakeTracker([DECIDING, ticket("NBF-1")]);
-  const b = board(4747, WRITER, {}, tracker);
-  const [status, writers] = await b.api("POST", "/api/grill-ticket", { key: "A11-50" }) as [number, any];
+  const served = board(4747, WRITER, {}, tracker);
+  const [status, writers] = await served.api("POST", "/api/grill-ticket", { key: "A11-50" }) as [number, any];
   assert.equal(status, 200);
   assert.deepEqual(writers.runs.map((r: any) => [r.request, r.mode, r.status, r.ticket]), [["Grill A11-50", "grill", "queued", "A11-50"]]);
   assert.equal(writers.runs[0].startedFrom, undefined, "the text it started from is kept on the board, not sent to the page");
   assert.deepEqual([writers.runs[0].placement, writers.runs[0].form], ["auto", {}], "A11-199: a Grill on a ticket places nothing");
-  const [, view] = await b.api("GET", "/api/queue", {}) as [number, any];
+  const [, view] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.equal(view.writers[0].startedFrom, undefined, "the queue the page reads holds no Grill run's ticket text either");
-  assert.deepEqual(b.ticks, ["tick"], "the pool is woken to start it");
-  await assert.rejects(b.api("POST", "/api/grill-ticket", { key: "NBF-1" }), /NBF-1 has no open decision and no screen behaviour to grill/);
-  await assert.rejects(b.api("POST", "/api/grill-ticket", { key: "A11-404" }), /no ticket A11-404/);
+  assert.deepEqual(served.ticks, ["tick"], "the pool is woken to start it");
+  await assert.rejects(served.api("POST", "/api/grill-ticket", { key: "NBF-1" }), /NBF-1 has no open decision and no screen behaviour to grill/);
+  await assert.rejects(served.api("POST", "/api/grill-ticket", { key: "A11-404" }), /no ticket A11-404/);
   const plain = board(4747, { writer: WRITER.writer }, {}, tracker);
   await assert.rejects(plain.api("POST", "/api/grill-ticket", { key: "A11-50" }), /Grill needs a terminal: name tickets.terminal in the host file/);
 });
@@ -1559,28 +1559,28 @@ function pluginsBoard(providers: Record<string, unknown>) {
 }
 const actOn = async <T = Acted>(b: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>) => await b.api("POST", "/api/plugins/action", body) as [number, T];
 /** What an action the instance refuses answers: a 400, and the sentence. */
-async function refusalOf(b: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>): Promise<string> {
-  const [status, answer] = await actOn<{ error: string }>(b, body);
+async function refusalOf(served: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>): Promise<string> {
+  const [status, answer] = await actOn<{ error: string }>(served, body);
   assert.equal(status, 400);
   return answer.error;
 }
 /** What an action the instance carries out says it did: a 200, and the sentence. */
-async function saidBy(b: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>): Promise<string> {
-  const [status, done] = await actOn(b, body);
+async function saidBy(served: ReturnType<typeof pluginsBoard>, body: Record<string, unknown>): Promise<string> {
+  const [status, done] = await actOn(served, body);
   assert.equal(status, 200);
   return done.said;
 }
 /** A board over the fresh blocks, with the plugins read once and the base of the host file the page would send back. */
 async function opened() {
-  const b = pluginsBoard(FRESH_BLOCKS);
-  const view = await readPlugins(b);
-  return { b, view, base: view.bases["host.json"] };
+  const served = pluginsBoard(FRESH_BLOCKS);
+  const view = await readPlugins(served);
+  return { served, view, base: view.bases["host.json"] };
 }
 const entryOf = (view: PluginsView, name: string) => view.concerns.flatMap((concern) => concern.plugins).find((plugin) => plugin.name === name)!;
 
 test("A11-163: GET /api/plugins answers every concern in order with each plugin's name, version, contract and state, from the block that names it", async () => {
-  const b = pluginsBoard(FRESH_BLOCKS);
-  const [status, view] = await b.api("GET", "/api/plugins", {}) as [number, PluginsView];
+  const served = pluginsBoard(FRESH_BLOCKS);
+  const [status, view] = await served.api("GET", "/api/plugins", {}) as [number, PluginsView];
   assert.equal(status, 200);
   assert.deepEqual(view.concerns.map(({ concern }) => concern), ["tracker", "codeHost", "publisher", "reviewer", "exposure", "messaging"]);
   assert.deepEqual(["linear", "github", "tailscale", "local", "slack"].map((name) => { const e = entryOf(view, name); return [name, e.version, e.contract, e.state]; }),
@@ -1592,101 +1592,101 @@ test("A11-163: GET /api/plugins answers every concern in order with each plugin'
 });
 
 test("A11-163: the Plugins call does not wait on the rest of the page: /api/settings answers while the plugins are still loading, and fails alone", async () => {
-  const b = pluginsBoard(FRESH_BLOCKS);
+  const served = pluginsBoard(FRESH_BLOCKS);
   let release: () => void = () => undefined;
   const gate = new Promise<void>((done) => { release = done; });
-  const stuck = board(4747, {}, { hostPath: b.hostPath, plugins: { ...b.plugins, load: async () => { await gate; return { loaded: [], unbuilt: [], refusals: [] }; } } });
+  const stuck = board(4747, {}, { hostPath: served.hostPath, plugins: { ...served.plugins, load: async () => { await gate; return { loaded: [], unbuilt: [], refusals: [] }; } } });
   const pending = stuck.api("GET", "/api/plugins", {});
   const [status] = await stuck.api("GET", "/api/settings", {}) as [number, unknown];
   assert.equal(status, 200, "the settings are read while the plugins are not");
   release();
   assert.equal((await pending)[0], 200);
-  const broken = board(4747, {}, { hostPath: b.hostPath, plugins: { ...b.plugins, load: async () => { throw new Error("loader down"); } } });
+  const broken = board(4747, {}, { hostPath: served.hostPath, plugins: { ...served.plugins, load: async () => { throw new Error("loader down"); } } });
   await assert.rejects(broken.api("GET", "/api/plugins", {}), /loader down/);
   assert.equal((await broken.api("GET", "/api/settings", {}))[0], 200, "a failed Plugins call leaves the settings readable");
 });
 
 test("A11-163: Disable and Enable round trip through the host file, keep the person's notes, and say the change is in force when the board restarts", async () => {
-  const b = pluginsBoard(FRESH_BLOCKS);
-  const view = await readPlugins(b);
-  const [status, off] = await actOn(b, { action: "disable", name: "tailscale", base: view.bases["host.json"] });
+  const served = pluginsBoard(FRESH_BLOCKS);
+  const view = await readPlugins(served);
+  const [status, off] = await actOn(served, { action: "disable", name: "tailscale", base: view.bases["host.json"] });
   assert.equal(status, 200);
   assert.match(off.said, /^disabled tailscale: the board is served on loopback only, and its settings are kept for `enable`$/);
   assert.match(off.inForce.join(" "), /^in force after the instance, the page and the terminal restart/, "the exposure says what must restart");
-  assert.equal(JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers.exposure.enabled, false);
-  assert.equal(JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers.exposure.port, 5000, "its settings are kept");
-  assert.ok(existsSync(`${b.hostPath}.bak`), "the file before the change is kept beside it");
-  assert.deepEqual(b.released, ["tailscale"], "the plugin was released while it was still the enabled one");
-  const after = await readPlugins(b);
+  assert.equal(JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers.exposure.enabled, false);
+  assert.equal(JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers.exposure.port, 5000, "its settings are kept");
+  assert.ok(existsSync(`${served.hostPath}.bak`), "the file before the change is kept beside it");
+  assert.deepEqual(served.released, ["tailscale"], "the plugin was released while it was still the enabled one");
+  const after = await readPlugins(served);
   assert.equal(entryOf(after, "tailscale").state, "disabled");
-  const [, on] = await actOn(b, { action: "enable", name: "tailscale", base: after.bases["host.json"] });
+  const [, on] = await actOn(served, { action: "enable", name: "tailscale", base: after.bases["host.json"] });
   assert.match(on.said, /^enabled tailscale/);
-  assert.equal(JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers.exposure.enabled, true);
+  assert.equal(JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers.exposure.enabled, true);
 });
 
 test("A11-161: the Settings page lists slack and atomic with their folders and states, and Disable and Enable of each round trip through the host file, with the settings kept: no core change", async () => {
   const publish = { provider: "slack", run: "post {prs} into {dir}", connectors: ["^mcp__chat__send"] };
-  const b = pluginsBoard({ ...FRESH_BLOCKS, publish, reviewer: { provider: "atomic" } });
-  const view = await readPlugins(b);
+  const served = pluginsBoard({ ...FRESH_BLOCKS, publish, reviewer: { provider: "atomic" } });
+  const view = await readPlugins(served);
   assert.deepEqual(["slack", "atomic"].map((name) => { const e = entryOf(view, name); return [name, e.where, e.contract, e.state]; }),
     [["slack", "plugins/slack", "1.1", "enabled"], ["atomic", "plugins/atomic-reviewer", "2.2", "enabled"]]);
-  const hostBlock = (block: string) => JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers[block];
-  const off = await saidBy(b, { action: "disable", name: "slack", base: view.bases["host.json"] });
+  const hostBlock = (block: string) => JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers[block];
+  const off = await saidBy(served, { action: "disable", name: "slack", base: view.bases["host.json"] });
   assert.match(off, /^disabled slack: the board publishes nothing, and its settings are kept for `enable`$/);
   assert.deepEqual(hostBlock("publish"), { ...publish, enabled: false }, "disabled, with its run and connectors kept");
-  const after = await readPlugins(b);
+  const after = await readPlugins(served);
   assert.equal(entryOf(after, "slack").state, "disabled");
-  assert.match(await saidBy(b, { action: "enable", name: "slack", base: after.bases["host.json"] }), /^enabled slack: it is the publisher again, with the settings it kept$/);
+  assert.match(await saidBy(served, { action: "enable", name: "slack", base: after.bases["host.json"] }), /^enabled slack: it is the publisher again, with the settings it kept$/);
   assert.deepEqual(hostBlock("publish"), { ...publish, enabled: true });
-  const reviewer = await readPlugins(b);
-  assert.match(await saidBy(b, { action: "disable", name: "atomic", base: reviewer.bases["host.json"] }), /^disabled atomic: the board starts no reviewer, and its settings are kept for `enable`$/);
+  const reviewer = await readPlugins(served);
+  assert.match(await saidBy(served, { action: "disable", name: "atomic", base: reviewer.bases["host.json"] }), /^disabled atomic: the board starts no reviewer, and its settings are kept for `enable`$/);
   assert.deepEqual(hostBlock("reviewer"), { provider: "atomic", enabled: false });
-  assert.equal(entryOf(await readPlugins(b), "atomic").state, "disabled");
+  assert.equal(entryOf(await readPlugins(served), "atomic").state, "disabled");
 });
 
 test("A11-163: disabling the only tracker is refused with the CLI's sentence naming it, and nothing is written", async () => {
-  const b = pluginsBoard(FRESH_BLOCKS);
-  const before = readFileSync(b.hostPath, "utf8");
-  const view = await readPlugins(b);
-  const refused = await refusalOf(b, { action: "disable", name: "linear", base: view.bases["host.json"] });
+  const served = pluginsBoard(FRESH_BLOCKS);
+  const before = readFileSync(served.hostPath, "utf8");
+  const view = await readPlugins(served);
+  const refused = await refusalOf(served, { action: "disable", name: "linear", base: view.bases["host.json"] });
   assert.equal(refused, "linear is the only tracker, and exactly one tracker must be enabled: it cannot be disabled");
-  assert.equal(readFileSync(b.hostPath, "utf8"), before);
-  assert.equal(existsSync(`${b.hostPath}.bak`), false, "no backup either: nothing was written");
+  assert.equal(readFileSync(served.hostPath, "utf8"), before);
+  assert.equal(existsSync(`${served.hostPath}.bak`), false, "no backup either: nothing was written");
   assert.equal(entryOf(view, "linear").controls.refused.disable, refused, "and the page was told the same sentence beforehand");
 });
 
 test("A11-163: Install of a plugin that takes a block another holds is the switch, asks to be confirmed, keeps the settings both declare and releases the plugin it leaves", async () => {
-  const { b, view, base } = await opened();
-  assert.match(await refusalOf(b, { action: "install", name: "local", base }), /^install local needs the person's confirmation first/);
-  assert.equal(JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers.exposure.provider, "tailscale", "nothing changed");
+  const { served, view, base } = await opened();
+  assert.match(await refusalOf(served, { action: "install", name: "local", base }), /^install local needs the person's confirmation first/);
+  assert.equal(JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers.exposure.provider, "tailscale", "nothing changed");
   assert.match(entryOf(view, "local").controls.confirm.install ?? "", /^Install local\? It replaces tailscale as the exposure: no setting is lost\.$/);
-  assert.match(await saidBy(b, { action: "install", name: "local", base, confirmed: true }), /^switched the exposure from tailscale to local, keeping port/);
-  const block = JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers.exposure;
+  assert.match(await saidBy(served, { action: "install", name: "local", base, confirmed: true }), /^switched the exposure from tailscale to local, keeping port/);
+  const block = JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers.exposure;
   assert.deepEqual([block.provider, block.enabled, block.port], ["local", true, 5000]);
-  assert.deepEqual(b.released, ["tailscale"]);
+  assert.deepEqual(served.released, ["tailscale"]);
 });
 
 test("A11-163: Uninstall is confirmed first, then removes the block so the concern takes its default", async () => {
-  const { b, view, base } = await opened();
-  assert.match(await refusalOf(b, { action: "uninstall", name: "tailscale", base }), /needs the person's confirmation first/);
+  const { served, view, base } = await opened();
+  assert.match(await refusalOf(served, { action: "uninstall", name: "tailscale", base }), /needs the person's confirmation first/);
   assert.match(entryOf(view, "tailscale").controls.confirm.uninstall ?? "", /^Uninstall tailscale\? Its block is removed, with its settings/);
-  assert.match(await saidBy(b, { action: "uninstall", name: "tailscale", base, confirmed: true }), /^uninstalled tailscale: the exposure falls back to its default, local/);
-  assert.equal("exposure" in JSON.parse(readFileSync(b.hostPath, "utf8")).tickets.providers, false);
-  assert.equal(entryOf(await readPlugins(b), "tailscale").state, "not installed");
+  assert.match(await saidBy(served, { action: "uninstall", name: "tailscale", base, confirmed: true }), /^uninstalled tailscale: the exposure falls back to its default, local/);
+  assert.equal("exposure" in JSON.parse(readFileSync(served.hostPath, "utf8")).tickets.providers, false);
+  assert.equal(entryOf(await readPlugins(served), "tailscale").state, "not installed");
 });
 
 test("A11-163: an action sent for a file that changed since the page read it is refused, and nothing is written or released", async () => {
-  const { b, base } = await opened();
-  writeFileSync(b.hostPath, b.text({ ...FRESH_BLOCKS, exposure: { provider: "tailscale", port: 5001 } }));
-  const changed = readFileSync(b.hostPath, "utf8");
-  assert.equal(await refusalOf(b, { action: "disable", name: "tailscale", base }), "the file changed since you looked: read it again");
-  assert.equal(readFileSync(b.hostPath, "utf8"), changed);
-  assert.deepEqual(b.released, [], "the plugin was not released for a change that was refused");
+  const { served, base } = await opened();
+  writeFileSync(served.hostPath, served.text({ ...FRESH_BLOCKS, exposure: { provider: "tailscale", port: 5001 } }));
+  const changed = readFileSync(served.hostPath, "utf8");
+  assert.equal(await refusalOf(served, { action: "disable", name: "tailscale", base }), "the file changed since you looked: read it again");
+  assert.equal(readFileSync(served.hostPath, "utf8"), changed);
+  assert.deepEqual(served.released, [], "the plugin was not released for a change that was refused");
 });
 
 test("A11-163: an action is refused by name when its words are wrong: an unknown action, a plugin that does not exist, a missing base", async () => {
-  const { b, base } = await opened();
-  const answer = (body: Record<string, unknown>) => actOn<{ error: string }>(b, body);
+  const { served, base } = await opened();
+  const answer = (body: Record<string, unknown>) => actOn<{ error: string }>(served, body);
   assert.match((await answer({ action: "delete", name: "linear", base }))[1].error, /^action must be one of install, enable, disable, uninstall/);
   assert.match((await answer({ action: "enable", name: "nope", base }))[1].error, /^no plugin is named nope/);
   assert.match((await answer({ action: "enable", name: "tailscale" }))[1].error, /^base must be the hash of the file as you read it/);
@@ -1694,47 +1694,47 @@ test("A11-163: an action is refused by name when its words are wrong: an unknown
 });
 
 test("A11-163: a host file the reader refuses is said in the plugins' answer, which then shows the defaults and carries no settings of the messaging key", async () => {
-  const b = pluginsBoard(FRESH_BLOCKS);
-  writeFileSync(b.hostPath, JSON.stringify({ clones: {}, tickets: { providers: { tracker: { provider: "jira" } } } }));
-  const refusing = await readPlugins(b);
+  const served = pluginsBoard(FRESH_BLOCKS);
+  writeFileSync(served.hostPath, JSON.stringify({ clones: {}, tickets: { providers: { tracker: { provider: "jira" } } } }));
+  const refusing = await readPlugins(served);
   assert.match(refusing.note ?? "", /^the host file is refused, so the plugins are shown as their defaults: /);
-  const pasted = board(4747, {}, { hostPath: b.hostPath, plugins: { ...b.plugins, messaging: { state: async () => ({ provider: "telegram", enabled: true, settings: { pasted: "123:SECRET-TOKEN" } }), checks: async () => [] } } });
+  const pasted = board(4747, {}, { hostPath: served.hostPath, plugins: { ...served.plugins, messaging: { state: async () => ({ provider: "telegram", enabled: true, settings: { pasted: "123:SECRET-TOKEN" } }), checks: async () => [] } } });
   const [, answer] = await pasted.api("GET", "/api/plugins", {}) as [number, PluginsView];
   assert.doesNotMatch(JSON.stringify(answer), /SECRET-TOKEN/, "a key pasted into the messaging key is never sent to the page");
 });
 
 test("A11-167: the queue is sent to the page without the copies of the ticket's text the board keeps to tell a change by, and with the change it shows", async () => {
-  const b = board();
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
+  const served = board();
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
   const read = { updatedAt: "2026-10-21T09:00:00.000Z", hash: "0".repeat(64), description: "The ticket as it was.", readAt: 1 };
   const change = { at: 5, from: "The ticket as it was.", to: "The ticket now." };
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, briefedAgainst: read, plannedAgainst: { ...read, files: [], named: [] }, ticketChange: change })) });
-  const [, queue] = await b.api("GET", "/api/queue", {}) as [number, { entries: Record<string, unknown>[] }];
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, briefedAgainst: read, plannedAgainst: { ...read, files: [], named: [] }, ticketChange: change })) });
+  const [, queue] = await served.api("GET", "/api/queue", {}) as [number, { entries: Record<string, unknown>[] }];
   assert.deepEqual([queue.entries[0].briefedAgainst, queue.entries[0].plannedAgainst], [undefined, undefined]);
   assert.deepEqual(queue.entries[0].ticketChange, change, "the page draws What changed from the change");
-  assert.ok(b.store.get().entries[0].briefedAgainst !== undefined, "the board's own copy is kept");
+  assert.ok(served.store.get().entries[0].briefedAgainst !== undefined, "the board's own copy is kept");
   const more = [change, { ...change, at: 6, to: "The ticket later." }];
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, ticketChanges: more, talkFrom: { ...e, briefedAgainst: read } })) });
-  const [, again] = await b.api("GET", "/api/queue", {}) as [number, { entries: { ticketChanges: unknown[]; talkFrom: Record<string, unknown> }[] }];
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, ticketChanges: more, talkFrom: { ...e, briefedAgainst: read } })) });
+  const [, again] = await served.api("GET", "/api/queue", {}) as [number, { entries: { ticketChanges: unknown[]; talkFrom: Record<string, unknown> }[] }];
   assert.deepEqual(again.entries[0].ticketChanges, [more[1]], "only the latest change is drawn");
   assert.equal(again.entries[0].talkFrom.briefedAgainst, undefined, "and a talk session's copy of the run it replaced is sent as that run is");
 });
 
 test("A11-261: /api/queue sends each run's CI as figures and where the ticket stands against its budget, and not the workflow runs the board keeps them from", async () => {
-  const b = board(4747, { ciBudgetMinutes: 100 });
-  await b.api("GET", "/api/tickets", {});
-  await b.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
+  const served = board(4747, { ciBudgetMinutes: 100 });
+  await served.api("GET", "/api/tickets", {});
+  await served.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" });
   const job = (labels: string[], minutes: number) => ({ labels, startedAt: "2026-10-25T10:00:00Z", completedAt: new Date(Date.parse("2026-10-25T10:00:00Z") + minutes * 60_000).toISOString() });
   const run = (id: number, jobs: ReturnType<typeof job>[]) => ({ id, headSha: `head-${id}`, createdAt: "2026-10-25T10:00:00Z", status: "completed" as const, jobs });
   const ciSpend = { "NBF-1": { readAt: 1, runs: { 1: run(1, [job(["macos-14"], 6)]), 2: run(2, [job(["ubuntu-latest"], 5), job(["windows-latest"], 10)]) } } };
-  b.store.set({ ...b.store.get(), ciSpend, entries: b.store.get().entries.map((entry) => ({ ...entry, ciSince: 0 })) });
-  const [, queue] = await b.api("GET", "/api/queue", {}) as [number, { ciSpend?: unknown; entries: { ci?: unknown }[] }];
+  served.store.set({ ...served.store.get(), ciSpend, entries: served.store.get().entries.map((entry) => ({ ...entry, ciSince: 0 })) });
+  const [, queue] = await served.api("GET", "/api/queue", {}) as [number, { ciSpend?: unknown; entries: { ci?: unknown }[] }];
   assert.deepEqual(queue.entries[0]!.ci, { run: { pushes: 2, jobs: 3, weighted: 85 }, ticket: { pushes: 2, jobs: 3, weighted: 85 }, budget: 100, state: "ok" }, "60 for six macOS minutes, 20 for ten Windows ones, and 5 for the Linux ones");
   assert.equal(queue.ciSpend, undefined, "the workflow runs stay on the board");
-  assert.ok(b.store.get().ciSpend !== undefined, "and the board keeps them");
-  b.store.set({ ...b.store.get(), ciSpend: { "NBF-1": { ...ciSpend["NBF-1"], runs: { ...ciSpend["NBF-1"].runs, 3: run(3, [job(["macos-14"], 12)]) } } } });
-  const [, over] = await b.api("GET", "/api/queue", {}) as [number, { entries: { ci?: { state: string } }[] }];
+  assert.ok(served.store.get().ciSpend !== undefined, "and the board keeps them");
+  served.store.set({ ...served.store.get(), ciSpend: { "NBF-1": { ...ciSpend["NBF-1"], runs: { ...ciSpend["NBF-1"].runs, 3: run(3, [job(["macos-14"], 12)]) } } } });
+  const [, over] = await served.api("GET", "/api/queue", {}) as [number, { entries: { ci?: { state: string } }[] }];
   assert.equal(over.entries[0]!.ci?.state, "held", "205 weighted minutes of a budget of 100");
 });
 
@@ -1774,21 +1774,21 @@ test("A11-255: the board's dependency sweep asks the writer for a major, records
   const host = createFakeCodeHost();
   host.seedPull("o/r", 9, { body: "https://github.com/x/y/releases/tag/v2.0.0", dependency: { title: "deps: bump @x/y from 1.4.0 to 2.0.0", headRefName: "dependabot/npm_and_yarn/x/y-2.0.0", author: DEPENDENCY_PULL_AUTHOR } });
   const deps = { codeHost: host, repositories: () => ["o/r"] };
-  const b = board(4747, WRITER, deps, creating());
-  b.store.set({ ...b.store.get(), paused: false });
+  const served = board(4747, WRITER, deps, creating());
+  served.store.set({ ...served.store.get(), paused: false });
   const tracker = creating();
   const epicInA11: TicketSource = { ...tracker, read: async (key) => (key === "A11-251" ? { ...ticket(key), team: "A11" } as Ticket : tracker.read(key)) };
-  const sweep = dependencyUpdatesOf(b, { settings: b.settings, source: epicInA11, key: KEY, queuePath: join(b.dir, "queue.json"), choicePath: join(b.dir, "choice.json"), now: () => 7, ...deps });
+  const sweep = dependencyUpdatesOf(served, { settings: served.settings, source: epicInA11, key: KEY, queuePath: join(served.dir, "queue.json"), choicePath: join(served.dir, "choice.json"), now: () => 7, ...deps });
   await sweep();
   await sweep();
-  const [, writing] = await b.api("GET", "/api/writer", {}) as [number, any];
+  const [, writing] = await served.api("GET", "/api/writer", {}) as [number, any];
   assert.equal(writing.runs.length, 1, "one request, however often it is swept");
   assert.equal(writing.runs[0].team, "A11", "the request carries the epic's team (A11-267)");
-  assert.equal(JSON.parse(readFileSync(join(b.dir, "dependency-tickets.json"), "utf8")).tickets["o/r:@x/y@2"].state, "requested");
-  b.store.set({ ...b.store.get(), writers: b.store.get().writers!.map((run) => ({ ...run, phase: "finished" as const, finishedAt: 4, tickets: [{ key: "NBF-101", url: null, inPick: true }] })) });
-  await b.api("POST", "/api/choice", { model: "sonnet", effort: "low" });
+  assert.equal(JSON.parse(readFileSync(join(served.dir, "dependency-tickets.json"), "utf8")).tickets["o/r:@x/y@2"].state, "requested");
+  served.store.set({ ...served.store.get(), writers: served.store.get().writers!.map((run) => ({ ...run, phase: "finished" as const, finishedAt: 4, tickets: [{ key: "NBF-101", url: null, inPick: true }] })) });
+  await served.api("POST", "/api/choice", { model: "sonnet", effort: "low" });
   await sweep();
-  const [, queue] = await b.api("GET", "/api/queue", {}) as [number, any];
+  const [, queue] = await served.api("GET", "/api/queue", {}) as [number, any];
   assert.deepEqual(queue.entries.map((entry: any) => [entry.ticket.key, entry.model, entry.effort]), [["NBF-101", "sonnet", "low"]], "queued like one a person adds, on the saved choice");
 });
 
@@ -1817,30 +1817,30 @@ test("A11-555: the operator run is scheduled on the feedback cadence after the r
 });
 
 test("A11-432: the board's retro sweep does nothing while tickets.lessons is off: no model is asked and no lessons are written", async () => {
-  const b = board(4747, { lessons: false });
-  await retroOf(b, { settings: b.settings, now: () => 7 } as BoardDeps)();
-  assert.equal(existsSync(join(b.settings.stateDir, "tickets", "lessons")), false);
-  assert.equal(existsSync(join(b.settings.stateDir, "tickets", "lessons-retro.json")), false);
+  const served = board(4747, { lessons: false });
+  await retroOf(served, { settings: served.settings, now: () => 7 } as BoardDeps)();
+  assert.equal(existsSync(join(served.settings.stateDir, "tickets", "lessons")), false);
+  assert.equal(existsSync(join(served.settings.stateDir, "tickets", "lessons-retro.json")), false);
 });
 
 test("A11-347: the board's idle-blocker sweep queues a ticket this instance claimed, on the saved choice, and wakes the pool; the same ticket claimed by nobody is left", async () => {
   const tracker = createFakeTracker([inProgress("NBF-9"), ticket("NBF-2")]);
-  const b = board(4747, {}, {}, tracker);
-  tracker.setClaimant("NBF-9", claimantOf(b.settings));
-  b.queueTickets([ticket("NBF-2")], { model: "sonnet", effort: "high" }, { plan: false });
-  b.store.set({ ...b.store.get(), entries: b.store.get().entries.map((e) => ({ ...e, blockers: [{ key: "NBF-9", state: "started", status: "In Progress", pulls: {} }] })) });
-  await b.api("POST", "/api/choice", { model: "sonnet", effort: "low" });
-  const sweep = idleBlockersOf(b, { settings: b.settings, source: tracker, key: KEY, queuePath: join(b.dir, "queue.json"), choicePath: join(b.dir, "choice.json"), codeHost: createFakeCodeHost(), now: () => 7 } as BoardDeps);
-  b.ticks.length = 0;
+  const served = board(4747, {}, {}, tracker);
+  tracker.setClaimant("NBF-9", claimantOf(served.settings));
+  served.queueTickets([ticket("NBF-2")], { model: "sonnet", effort: "high" }, { plan: false });
+  served.store.set({ ...served.store.get(), entries: served.store.get().entries.map((e) => ({ ...e, blockers: [{ key: "NBF-9", state: "started", status: "In Progress", pulls: {} }] })) });
+  await served.api("POST", "/api/choice", { model: "sonnet", effort: "low" });
+  const sweep = idleBlockersOf(served, { settings: served.settings, source: tracker, key: KEY, queuePath: join(served.dir, "queue.json"), choicePath: join(served.dir, "choice.json"), codeHost: createFakeCodeHost(), now: () => 7 } as BoardDeps);
+  served.ticks.length = 0;
   tracker.setClaimant("NBF-9", undefined);
   await sweep();
-  assert.equal(b.store.get().entries.some((e) => e.ticket.key === "NBF-9"), false, "nobody claimed it: a person is on it");
-  tracker.setClaimant("NBF-9", claimantOf(b.settings));
+  assert.equal(served.store.get().entries.some((e) => e.ticket.key === "NBF-9"), false, "nobody claimed it: a person is on it");
+  tracker.setClaimant("NBF-9", claimantOf(served.settings));
   await sweep();
   await sweep();
-  const queued = b.store.get().entries.filter((e) => e.ticket.key === "NBF-9");
+  const queued = served.store.get().entries.filter((e) => e.ticket.key === "NBF-9");
   assert.deepEqual(queued.map((e) => [e.phase, e.model, e.effort]), [["queued", "sonnet", "low"]], "queued once, on the saved choice");
-  assert.ok(b.ticks.includes("tick"), "and the pool is woken");
+  assert.ok(served.ticks.includes("tick"), "and the pool is woken");
 });
 
 test("A11-306: the first review of a green head is its own sweep, on a minute, beside the others on the feedback cadence", () => {

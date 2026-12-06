@@ -26,7 +26,7 @@ const SEEDS_PER_START = SEQUENCES / 4;
 const urlOf = (n: number): string => `https://github.com/a11ign/agent-org/pull/${n}`;
 
 /** A finished review round with `count` pull requests it answers, and one it opened while it ran when `opened` says so (A11-358), all open. */
-function start(count: number, opened: boolean, states: Record<string, PullState> = {}): World {
+function start(count: number, { opened = false, states = {} }: { opened?: boolean; states?: Record<string, PullState> } = {}): World {
   const review = Array.from({ length: count }, (_, n) => ({ repo: "a11ign/agent-org", url: urlOf(n + 1) }));
   const entry = { ticket: { key: "A11-1" }, phase: "finished", review, ...(opened ? { opened: [{ repo: "a11ign/agent-org", url: urlOf(OPENED) }] } : {}) } as unknown as ViewEntry;
   const all = [...review, ...(opened ? [{ url: urlOf(OPENED) }] : [])];
@@ -40,10 +40,10 @@ function assertSequenceSettles(seed: number, from: World): World["ends"] {
   const random = generator(seed);
   const world: World = { ...from, states: { ...from.states }, ends: new Set() };
   const pulls = pullsOfWorld(world);
-  for (let n = 0; n < EVENTS_PER_SEQUENCE; n += 1) {
+  for (let step = 0; step < EVENTS_PER_SEQUENCE; step += 1) {
     const event = EVENTS[Math.floor(random() * EVENTS.length)];
     world.states = happened(world.states, event, pulls[Math.floor(random() * pulls.length)]);
-    assertSettlesOnce(world, `seed ${seed}, event ${n} (${event})`);
+    assertSettlesOnce(world, `seed ${seed}, event ${step} (${event})`);
   }
   return world.ends;
 }
@@ -89,12 +89,12 @@ function generator(seed: number): () => number {
 
 /** The start states of a run's settle the property enumerates: how many pull requests it has, whether one is only in what it opened, and any already merged, closed or unread. */
 const START_STATES: Readonly<Record<string, () => World>> = {
-  "one pull request, open": () => start(1, false),
-  "two pull requests, open": () => start(2, false),
-  "three pull requests, one merged": () => start(3, false, { [urlOf(1)]: "merged" }),
-  "two pull requests, one closed": () => start(2, false, { [urlOf(2)]: "closed" }),
-  "one answered and one it opened (A11-358)": () => start(1, true),
-  "two pull requests, one unread": () => { const world = start(2, false); delete world.states[urlOf(1)]; return world; },
+  "one pull request, open": () => start(1),
+  "two pull requests, open": () => start(2),
+  "three pull requests, one merged": () => start(3, { states: { [urlOf(1)]: "merged" } }),
+  "two pull requests, one closed": () => start(2, { states: { [urlOf(2)]: "closed" } }),
+  "one answered and one it opened (A11-358)": () => start(1, { opened: true }),
+  "two pull requests, one unread": () => { const world = start(2); delete world.states[urlOf(1)]; return world; },
 };
 
 test("A11-437: in any random sequence of red, cancelled, rerun, ejected, push, approval, merge and close events, the run settles as its pull requests say, and every wait names what it waits on", () => {
@@ -122,12 +122,12 @@ const SETTLES: readonly (readonly [string, Record<string, PullState>, SettleStep
 
 for (const [name, states, step] of SETTLES) {
   test(`A11-437: a review round's done with ${name} settles as ${step.do}`, () => {
-    assert.deepEqual(settleStep(start(2, false).entry, states), step);
+    assert.deepEqual(settleStep(start(2).entry, states), step);
   });
 }
 
 test("A11-437: a run with no pull request waits, and says why", () => {
-  assert.deepEqual(settleStep(start(0, false).entry, {}), { do: "wait", reason: "it has no pull request to settle it" });
+  assert.deepEqual(settleStep(start(0).entry, {}), { do: "wait", reason: "it has no pull request to settle it" });
 });
 
 /** A head's verdict and GitHub's review decision, and the readiness `reviewAtHead` reads from them, as before its move. */

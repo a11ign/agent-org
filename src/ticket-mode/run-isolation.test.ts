@@ -155,11 +155,11 @@ test("A11-279: the sweep leaves a directory modified inside the grace, a name th
   mkdirSync(join(base, "run-20261025T150000Z-1-abc"));
   mkdirSync(join(base, "other"));
   symlinkSync(elsewhere, join(base, "run-t-OLD", "link"));
-  const t = Date.now();
-  utimesSync(join(base, "run-t-OLD"), new Date(t - SWEEP_GRACE_MS - 1000), new Date(t - SWEEP_GRACE_MS - 1000));
-  await sweepRunTmp(sweepCtx(undefined, [], t));
+  const now = Date.now();
+  utimesSync(join(base, "run-t-OLD"), new Date(now - SWEEP_GRACE_MS - 1000), new Date(now - SWEEP_GRACE_MS - 1000));
+  await sweepRunTmp(sweepCtx(undefined, [], now));
   assert.deepEqual(readdirSync(base).toSorted(), ["other", "run-20261025T150000Z-1-abc", "run-t-NEW", "run-t-OLD"], "no base: nothing is swept");
-  await sweepRunTmp(sweepCtx(base, [], t));
+  await sweepRunTmp(sweepCtx(base, [], now));
   assert.deepEqual(readdirSync(base).toSorted(), ["other", "run-20261025T150000Z-1-abc", "run-t-NEW"], "the old run's directory goes; the new one, a test run's root and another name stay");
   assert.deepEqual(readdirSync(elsewhere), ["keep.txt"], "the symlink is removed as itself, never followed");
 });
@@ -171,15 +171,15 @@ test("A11-279: the sweep removes one entry per call and at most MAX_REMOVALS_PER
   const files = MAX_REMOVALS_PER_PASS + 100;
   for (let at = 0; at < files; at++) writeFileSync(join(dir, at % 2 === 0 ? `f${at}` : join("nested", `f${at}`)), "");
   const old = new Date(Date.now() - SWEEP_GRACE_MS - 1000);
-  const t = Date.now();
+  const now = Date.now();
   utimesSync(dir, old, old);
   const count = (path: string): number => readdirSync(path, { withFileTypes: true }).reduce((sum, entry) => sum + (entry.isDirectory() ? 1 + count(join(path, entry.name)) : 1), 0);
   assert.equal(count(dir), files + 1);
-  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], t));
+  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], now));
   assert.equal(count(dir), files + 1 - MAX_REMOVALS_PER_PASS, "a pass removes its budget and no more");
   assert.ok(existsSync(dir));
   utimesSync(dir, old, old);
-  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], t));
+  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], now));
   assert.equal(existsSync(dir), false, "the next pass finishes it");
 });
 
@@ -203,16 +203,16 @@ test("A11-279: a base that does not exist is nothing to sweep", async () => {
 
 test("A11-279: the sweep touches the directory of a held run on every pass and makes it again if it is gone, so the tmpfiles rule and another instance's sweep never find it old", async () => {
   const base = tmpDir("run-isolation-");
-  const t = Date.now();
-  const old = new Date(t - 3 * SWEEP_GRACE_MS);
+  const now = Date.now();
+  const old = new Date(now - 3 * SWEEP_GRACE_MS);
   mkdirSync(runTmpDir(base, "A11-1"));
   utimesSync(runTmpDir(base, "A11-1"), old, old);
   const entries: Partial<Entry>[] = [{ ticket: { key: "A11-1" } as Entry["ticket"], phase: "running" }, { ticket: { key: "A11-2" } as Entry["ticket"], phase: "finished", workspace: "w2" }];
-  await sweepRunTmp(sweepCtx(base, entries, t));
-  assert.equal(statSync(runTmpDir(base, "A11-1")).mtimeMs, t, "touched to the pool's clock");
+  await sweepRunTmp(sweepCtx(base, entries, now));
+  assert.equal(statSync(runTmpDir(base, "A11-1")).mtimeMs, now, "touched to the pool's clock");
   assert.ok(existsSync(runTmpDir(base, "A11-2")), "a parked run's directory that the tmpfiles rule removed is made again");
   // Another instance's sweep, a pass later and with no entry for either, leaves both: they are inside its grace.
-  await sweepRunTmp(sweepCtx(base, [], t + SWEEP_GRACE_MS - 1));
+  await sweepRunTmp(sweepCtx(base, [], now + SWEEP_GRACE_MS - 1));
   assert.deepEqual(readdirSync(base).toSorted(), ["run-t-A11-1", "run-t-A11-2"]);
 });
 
@@ -225,33 +225,33 @@ test("A11-279: a run's directory that is a symlink is removed as itself and its 
   assert.deepEqual([readdirSync(base), readdirSync(elsewhere)], [[], ["keep.txt"]]);
 });
 
-/** A base holding a directory for each of `labels`, each last modified three graces before `t`. */
-function baseWithOld(labels: readonly string[], t: number): string {
+/** A base holding a directory for each of `labels`, each last modified three graces before `now`. */
+function baseWithOld(labels: readonly string[], now: number): string {
   const base = tmpDir("run-isolation-");
-  const old = new Date(t - 3 * SWEEP_GRACE_MS);
+  const old = new Date(now - 3 * SWEEP_GRACE_MS);
   for (const label of labels) { mkdirSync(runTmpDir(base, label)); utimesSync(runTmpDir(base, label), old, old); }
   return base;
 }
 
 test("A11-303: the sweep keeps the directory of a session herdr lists though no queue entry owns it (a reviewer, a new-ticket run), touches it, and takes it once herdr no longer lists it", async () => {
-  const t = Date.now();
-  const base = baseWithOld(["reviewer-nbl-ui-7", "reviewer-nbl-ui-8"], t);
+  const now = Date.now();
+  const base = baseWithOld(["reviewer-nbl-ui-7", "reviewer-nbl-ui-8"], now);
   writeFileSync(join(runTmpDir(base, "reviewer-nbl-ui-8"), "ae-pw-leftover"), "from an acceptance run");
-  utimesSync(runTmpDir(base, "reviewer-nbl-ui-8"), new Date(t - 3 * SWEEP_GRACE_MS), new Date(t - 3 * SWEEP_GRACE_MS));
-  await sweepRunTmp(sweepCtx(base, [], t, ["reviewer-nbl-ui-7"]));
+  utimesSync(runTmpDir(base, "reviewer-nbl-ui-8"), new Date(now - 3 * SWEEP_GRACE_MS), new Date(now - 3 * SWEEP_GRACE_MS));
+  await sweepRunTmp(sweepCtx(base, [], now, ["reviewer-nbl-ui-7"]));
   assert.deepEqual(readdirSync(base), ["run-t-reviewer-nbl-ui-7"], "the listed reviewer's directory stays, the unlisted one's is gone");
-  assert.equal(statSync(runTmpDir(base, "reviewer-nbl-ui-7")).mtimeMs, t, "and is touched, so the tmpfiles rule and another instance's sweep find it young");
-  await sweepRunTmp(sweepCtx(base, [], t + SWEEP_GRACE_MS - 1, []));
+  assert.equal(statSync(runTmpDir(base, "reviewer-nbl-ui-7")).mtimeMs, now, "and is touched, so the tmpfiles rule and another instance's sweep find it young");
+  await sweepRunTmp(sweepCtx(base, [], now + SWEEP_GRACE_MS - 1, []));
   assert.deepEqual(readdirSync(base), ["run-t-reviewer-nbl-ui-7"], "the pass that no longer lists it is inside the grace of the last touch");
-  await sweepRunTmp(sweepCtx(base, [], t + SWEEP_GRACE_MS, []));
+  await sweepRunTmp(sweepCtx(base, [], now + SWEEP_GRACE_MS, []));
   assert.deepEqual(readdirSync(base), [], "and once the grace has passed with the workspace gone, so is it");
 });
 
 test("A11-303: herdr that cannot be listed takes no directory a queue entry does not own, and a directory of an ended queue run is taken without asking herdr", async () => {
-  const t = Date.now();
-  const base = baseWithOld(["reviewer-nbl-ui-7", "A11-1"], t);
-  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], t, null));
+  const now = Date.now();
+  const base = baseWithOld(["reviewer-nbl-ui-7", "A11-1"], now);
+  await sweepRunTmp(sweepCtx(base, [ended("A11-1")], now, null));
   assert.deepEqual(readdirSync(base), ["run-t-reviewer-nbl-ui-7"], "no listing says nothing of the reviewer, so its directory is left; the ended run's is its queue entry's to say");
-  await sweepRunTmp(sweepCtx(base, [], t, []));
+  await sweepRunTmp(sweepCtx(base, [], now, []));
   assert.deepEqual(readdirSync(base), [], "listed, and not there, it goes");
 });

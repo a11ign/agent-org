@@ -12,18 +12,18 @@ const DEPS = { repo: "agent-org", labels: ["dependency-update"] };
 const APPROVED = ["convinced"];
 const SENT_BACK = ["not-convinced", "convinced"];
 
-type RunOf = Readonly<{ n: number; model: string; effort: string; verdicts: readonly string[]; repos?: readonly string[]; labels?: readonly string[] }>;
+type RunOf = Readonly<{ pullNumber: number; model: string; effort: string; verdicts: readonly string[]; repos?: readonly string[]; labels?: readonly string[] }>;
 
 /** `passed` runs approved at their first review and `failed` runs sent back by it, on `model`/`effort`, numbered from `from`. */
 function runs(model: string, effort: string, passed: number, failed: number, from = 0, extra: Partial<RunOf> = {}): OutcomeRecord[] {
-  return Array.from({ length: passed + failed }, (_, at) => runOf({ n: from + at, model, effort, verdicts: at < passed ? APPROVED : SENT_BACK, ...extra }));
+  return Array.from({ length: passed + failed }, (_, at) => runOf({ pullNumber: from + at, model, effort, verdicts: at < passed ? APPROVED : SENT_BACK, ...extra }));
 }
 
 /** One run's record: one round that opened a pull request, and the reviewer's `verdicts` on it, in order. No verdict is a run the reviewer has not reviewed. */
-function runOf({ n, model, effort, verdicts, repos = ["agent-org"], labels = ["dependency-update"] }: RunOf): OutcomeRecord {
-  const pr = `https://github.com/a11ign/agent-org/pull/${n}`;
+function runOf({ pullNumber, model, effort, verdicts, repos = ["agent-org"], labels = ["dependency-update"] }: RunOf): OutcomeRecord {
+  const pr = `https://github.com/a11ign/agent-org/pull/${pullNumber}`;
   const reviews = verdicts.map((verdict, at) => ({ pr, head: `h${at}`, verdict, posted: AT + at, at: AT + at }));
-  return outcomeRecordOf({ ticket: `A11-${n}`, model, effort, repos, labels, prs: [pr] }, { since: AT - 10_000, rounds: [{ startedAt: AT - 5_000, endedAt: AT, outcome: "ready-pr", tokens: {} }], reviews });
+  return outcomeRecordOf({ ticket: `A11-${pullNumber}`, model, effort, repos, labels, prs: [pr] }, { since: AT - 10_000, rounds: [{ startedAt: AT - 5_000, endedAt: AT, outcome: "ready-pr", tokens: {} }], reviews });
 }
 
 test("31 past dependency-update runs in agent-org on sonnet/medium, 94% first pass, suggest sonnet/medium with its rate and n", () => {
@@ -61,16 +61,16 @@ test("a batch is suggested for only when its tickets share a repository and a la
 });
 
 test("a run is counted once, by its latest record", () => {
-  const first = runOf({ n: 1, model: "sonnet", effort: "medium", verdicts: ["not-convinced"] });
-  const later = runOf({ n: 1, model: "sonnet", effort: "medium", verdicts: SENT_BACK });
+  const first = runOf({ pullNumber: 1, model: "sonnet", effort: "medium", verdicts: ["not-convinced"] });
+  const later = runOf({ pullNumber: 1, model: "sonnet", effort: "medium", verdicts: SENT_BACK });
   assert.deepEqual(suggestionOf([first, later], [DEPS], { minSample: 1 })?.reason, "0% first-pass, n=1, on dependency-update tickets in agent-org");
 });
 
 test("first pass is the Outcomes view's: approved at the first review; a run the reviewer has not reviewed is not counted", () => {
-  const records = [...runs("sonnet", "medium", 3, 1), ...runs("sonnet", "medium", 0, 0), runOf({ n: 50, model: "sonnet", effort: "medium", verdicts: [] })];
+  const records = [...runs("sonnet", "medium", 3, 1), ...runs("sonnet", "medium", 0, 0), runOf({ pullNumber: 50, model: "sonnet", effort: "medium", verdicts: [] })];
   const suggestion = suggestionOf(records, [DEPS], { minSample: 1 });
   assert.deepEqual([suggestion?.firstPass, suggestion?.n], [75, 4], "the unreviewed run is in neither the rate nor n");
-  assert.equal(suggestionOf([runOf({ n: 50, model: "sonnet", effort: "medium", verdicts: [] })], [DEPS], { minSample: 1 }), null);
+  assert.equal(suggestionOf([runOf({ pullNumber: 50, model: "sonnet", effort: "medium", verdicts: [] })], [DEPS], { minSample: 1 }), null);
 });
 
 const ticket = (over: Partial<Ticket>): Pick<Ticket, "projectSummary" | "description" | "labels"> => ({ description: "", labels: [], ...over });
