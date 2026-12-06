@@ -59,9 +59,9 @@ testEach("a non-empty set names every row number, not just the count", [
   { name: "row #71", pattern: /#71/ },
   { name: "row #44", pattern: /#44/ },
   { name: "the fleet-gated command", pattern: /`fleet-gated`/ },
-], (c) => {
+], (expectation) => {
   const comment = examinedComment([{ number: 1768 }, { number: 71 }, { number: 44 }], FIRED_AT);
-  assert.match(comment, c.pattern);
+  assert.match(comment, expectation.pattern);
 });
 
 test("the comment states the fired-at timestamp it was measured at", () => {
@@ -74,9 +74,9 @@ testEach("wakeText hands the woken session the row list, so it does not wake to 
   { name: "row #44", pattern: /#44/ },
   { name: "the by-row batch wording", pattern: /by-row batch/ },
   { name: "row #914", pattern: /#914/ },
-], (c) => {
+], (expectation) => {
   const text = wakeText([{ number: 1768 }, { number: 44 }]);
-  assert.match(text, c.pattern);
+  assert.match(text, expectation.pattern);
 });
 
 test("wakeText on an empty list still reads as a sentence, not a template artefact", () => {

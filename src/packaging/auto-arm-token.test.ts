@@ -232,7 +232,7 @@ function driveRefusal(message: string, pool: Pool | null = null) {
   substituteCodeHost(host);
   const code = runArmPr({
     argv: ["--pr=1958", "--repo=a11ign/a11ign"], env: {},
-    sleep: () => "ok" as const, log: (l: string) => lines.push(l), error: (l: string) => lines.push(l),
+    sleep: () => "ok" as const, log: (line: string) => lines.push(line), error: (line: string) => lines.push(line),
   });
   return { code, said: lines.join("\n"), calls: world.calls, armed: pull.armed };
 }

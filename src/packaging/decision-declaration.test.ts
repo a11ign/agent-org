@@ -171,24 +171,24 @@ test("END TO END: the real command records --decision on the queue and strips it
 // report also asked for a decision. So the fact is DECLARED by the sender and only READ here; every test
 // below builds its orders with the text a classifier on the opening line would have got wrong.
 
-/** `n` orders whose text always opens like a routine report, with `decisions` (1-based) declared asks. */
-function declared(n: number, decisions: readonly number[], now: number) {
-  return backlogOf("product-manager", n, now).map((h, i) => ({
-    ...h,
-    prompt: `Completion report from worker-judge on row #${2000 + i}. Your call: 64 KiB, or nearer the ceiling?`,
-    decision: decisions.includes(i + 1),
+/** `count` orders whose text always opens like a routine report, with `decisions` (1-based) declared asks. */
+function declared(count: number, decisions: readonly number[], now: number) {
+  return backlogOf("product-manager", count, now).map((handoff, index) => ({
+    ...handoff,
+    prompt: `Completion report from worker-judge on row #${2000 + index}. Your call: 64 KiB, or nearer the ceiling?`,
+    decision: decisions.includes(index + 1),
   }));
 }
 
-/** `n` queued orders for one session, oldest first. */
-function backlogOf(session: string, n: number, now: number, gap = 10): {
+/** `count` queued orders for one session, oldest first. */
+function backlogOf(session: string, count: number, now: number, gap = 10): {
   id: string; session: string; prompt: string; queuedAt: number;
 }[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: `handoff/${session}/${String(i).padStart(4, "0")}`,
+  return Array.from({ length: count }, (_, index) => ({
+    id: `handoff/${session}/${String(index).padStart(4, "0")}`,
     session,
-    prompt: `report ${i}`,
-    queuedAt: now - (n - i) * gap * 60_000,
+    prompt: `report ${index}`,
+    queuedAt: now - (count - index) * gap * 60_000,
   }));
 }
 
@@ -217,7 +217,7 @@ test("A DUPLICATE CANNOT DEMOTE A DECLARED DECISION, in either order, and the wa
   const fyi = { ...HANDOFF, decision: false, queuedAt: 1_000 };
   const asks = { ...HANDOFF, decision: true, queuedAt: 9_000 };
   const read = (...lines: object[]) =>
-    readHandoffs("q", (() => lines.map((l) => JSON.stringify(l)).join("\n")) as never);
+    readHandoffs("q", (() => lines.map((line) => JSON.stringify(line)).join("\n")) as never);
   for (const got of [read(fyi, asks), read(asks, fyi)]) {
     assert.equal(got.length, 1, "one order");
     assert.equal((got[0] as { decision?: boolean }).decision, true, "the declared ask survives");

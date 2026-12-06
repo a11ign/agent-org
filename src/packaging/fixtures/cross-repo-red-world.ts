@@ -63,8 +63,8 @@ export type LabOptions = {
 };
 
 /** The fake code host (substituted as the process's) holding lab#81 and what the cross-repo-red verdict reads about it. */
-export function labWorld(w: LabOptions = {}) {
-  const { prLeg = "failure", prLog = logOf(...FILES), trunkLeg = "success", trunkLog = "", comments = [], body = BODY, seat = { armed: false, queued: false, merged: false } } = w;
+export function labWorld(options: LabOptions = {}) {
+  const { prLeg = "failure", prLog = logOf(...FILES), trunkLeg = "success", trunkLog = "", comments = [], body = BODY, seat = { armed: false, queued: false, merged: false } } = options;
   const host = createFakeCodeHost();
   const { rowsWorld: world } = host;
   world.repo = LAB;
@@ -74,14 +74,14 @@ export function labWorld(w: LabOptions = {}) {
   if (seat.queued) world.queue.entries = [{ state: "QUEUED", enqueuedAt: "2026-10-13T10:00:00Z", position: 1, headSha: PR_HEAD, pull: 81, pullId: "PR_fake_81" }];
   const checks = [{ name: "gate", conclusion: "success", details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/1` },
     ...(prLeg === null ? [] : [{ name: LEG, conclusion: prLeg, details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/114504845032` }])];
-  world.ci.checks.set(PR_HEAD, { checks, total: w.totalCount ?? checks.length });
+  world.ci.checks.set(PR_HEAD, { checks, total: options.totalCount ?? checks.length });
   const common = { head_sha: "77283f6e", status: "completed", html_url: `https://github.com/${LAB}/actions/runs/${TRUNK_RUN}` };
   world.ci.runs.set("ci.yml|event=push", [{ ...common, id: TRUNK_RUN, conclusion: "success", created_at: "2026-10-11T15:35:54Z", event: "push" }]);
   world.ci.runs.set("ci.yml|event=schedule", [{ ...common, id: 38133429541, conclusion: "success", created_at: "2026-10-11T10:51:00Z", event: "schedule" }]);
   world.ci.jobs.set(String(TRUNK_RUN), [{ name: "gate", conclusion: "success" }, ...(trunkLeg === null ? [] : [{ name: LEG, conclusion: trunkLeg }])]);
   world.ci.logs.set(PR_RUN, prLog);
   world.ci.logs.set(String(TRUNK_RUN), trunkLog);
-  for (const operation of w.refuse ?? []) world.failures.set(operation, new Error("HTTP 502"));
+  for (const operation of options.refuse ?? []) world.failures.set(operation, new Error("HTTP 502"));
   substituteCodeHost(host);
   return { host, world, pull };
 }

@@ -80,16 +80,16 @@ test("#1574: only a SCHEDULED run with the flag on is a second actor", () => {
 test("#1574: the report is posted when a comment of today's title is on the issue, and a failed read is not 'posted'", () => {
   const now = new Date("2026-10-16T07:10:00Z");
   const title = `# ${editionTitle(DAY)}`;
-  const t = tracker([{ body: `# ${editionTitle("2026-10-15")}\nyesterday's edition`, createdAt: "2026-10-15T07:10:00Z" }, { body: "a comment of someone's", createdAt: "2026-10-16T06:00:00Z" }]);
+  const seededTracker = tracker([{ body: `# ${editionTitle("2026-10-15")}\nyesterday's edition`, createdAt: "2026-10-15T07:10:00Z" }, { body: "a comment of someone's", createdAt: "2026-10-16T06:00:00Z" }]);
   assert.equal(editionPosted({ day: DAY, issue: "20", now }), false, "no comment of today's title on the issue");
-  t.world.rows.get(20)!.comments.push({ id: 90, body: `${title}\nthe edition`, createdAt: "2026-10-12T07:10:00Z" });
+  seededTracker.world.rows.get(20)!.comments.push({ id: 90, body: `${title}\nthe edition`, createdAt: "2026-10-12T07:10:00Z" });
   assert.equal(editionPosted({ day: DAY, issue: "20", now }), false, "a comment of today's title from before the window is not today's");
-  t.world.rows.get(20)!.comments.push({ id: 91, body: `${title}\nthe edition`, createdAt: "2026-10-16T07:05:00Z" });
+  seededTracker.world.rows.get(20)!.comments.push({ id: 91, body: `${title}\nthe edition`, createdAt: "2026-10-16T07:05:00Z" });
   assert.equal(editionPosted({ day: DAY, issue: "20", now }), true, "one inside it");
-  const asked = t.calls.filter((call) => call.op === "editionCommentCountOf").map((call) => call.request);
+  const asked = seededTracker.calls.filter((call) => call.op === "editionCommentCountOf").map((call) => call.request);
   assert.ok(asked.every((request) => request.since === "2026-10-14T07:10:00.000Z"), "only the last 48 hours are read: one comment per day for months is not paged through");
   assert.ok(asked.every((request) => request.title === title && request.issue === "20"), "the title is the one `render` writes");
-  t.world.failures.set("editionCommentCountOf", new Error("HTTP 502"));
+  seededTracker.world.failures.set("editionCommentCountOf", new Error("HTTP 502"));
   assert.equal(editionPosted({ day: DAY, issue: "20", now }), false, "a skip on a failed read would post nothing and call it done");
 });
 
@@ -113,14 +113,14 @@ test("#1574: the edition is published when a Discussion of today's title exists;
 });
 
 test("#1574: the summary check posts once however many actors run it, in either order", () => {
-  const t = tracker();
+  const freshTracker = tracker();
   assert.equal(postAbsence({ day: DAY, issue: "20", reminder: true }), true, "the first actor writes");
   assert.equal(postAbsence({ day: DAY, issue: "20", reminder: false }), false, "the second, in the other mode, finds the marker");
   assert.equal(postAbsence({ day: "2026-10-17", issue: "20", reminder: true }), true, "positive control: another day is not 'done'");
-  assert.equal(t.bodies().length, 2);
-  assert.match(t.bodies()[0], /no summary for 2026-10-16/);
-  assert.match(t.bodies()[0], /Posted automatically at 07:15 London/);
-  assert.match(t.bodies()[1], /no summary for 2026-10-17/);
+  assert.equal(freshTracker.bodies().length, 2);
+  assert.match(freshTracker.bodies()[0], /no summary for 2026-10-16/);
+  assert.match(freshTracker.bodies()[0], /Posted automatically at 07:15 London/);
+  assert.match(freshTracker.bodies()[1], /no summary for 2026-10-17/);
 });
 
 // the commands, run for real against a fake gh
@@ -229,10 +229,10 @@ test("#1574: the workflow mints only after the flag is read on, never falls back
   assert.ok(index(flag) < index(mint), "the flag is read before the mint");
   const writers = steps.filter((s) => s.env?.GH_TOKEN !== undefined);
   assert.ok(writers.length >= 4, "the republish check, the edition and the two summary checks");
-  for (const s of writers) {
-    assert.equal(s.env?.GH_TOKEN, "${{ steps.octo-sts.outputs.token }}", `${s.name}: the minted token`);
-    assert.ok(index(mint) < index(s), `${s.name}: after the mint`);
-    assert.match(String(s.if), /steps\.flag\.outputs\.on == 'true'/, `${s.name}: only with the flag on`);
+  for (const writer of writers) {
+    assert.equal(writer.env?.GH_TOKEN, "${{ steps.octo-sts.outputs.token }}", `${writer.name}: the minted token`);
+    assert.ok(index(mint) < index(writer), `${writer.name}: after the mint`);
+    assert.match(String(writer.if), /steps\.flag\.outputs\.on == 'true'/, `${writer.name}: only with the flag on`);
   }
   assert.doesNotMatch(withoutComments(workflowText), /github\.token|secrets\.GITHUB_TOKEN/, "no fallback to the token that cannot write the project");
   assert.deepEqual(workflow.jobs.act.permissions, { contents: "read", "id-token": "write" });

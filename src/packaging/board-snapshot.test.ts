@@ -177,10 +177,10 @@ test("PROJECT_OWNER and PROJECT_NUMBER match the real board (a11y-witness -- wha
 });
 
 test("snapshotStamp is filesystem-safe -- no colons, and two calls a second apart differ", () => {
-  const a = snapshotStamp(new Date("2026-09-08T00:01:02.345Z"));
-  assert.doesNotMatch(a, /:/);
-  const b = snapshotStamp(new Date("2026-09-08T00:01:03.345Z"));
-  assert.notEqual(a, b);
+  const earlierStamp = snapshotStamp(new Date("2026-09-08T00:01:02.345Z"));
+  assert.doesNotMatch(earlierStamp, /:/);
+  const laterStamp = snapshotStamp(new Date("2026-09-08T00:01:03.345Z"));
+  assert.notEqual(earlierStamp, laterStamp);
 });
 
 test("writeBoardSnapshot fetches, then writes JSON to runs/board-snapshots/<stamp>.json, and returns the path", () => {
@@ -534,14 +534,14 @@ testEach("#2157: a refused discriminating read is CANNOT TELL, loudly -- the flo
   { name: "the read's own refusal is carried", expect: "match", pattern: /FORBIDDEN/ },
   { name: "no off-the-board arm", expect: "doesNotMatch", pattern: /OFF THE BOARD/ },
   { name: "no short-read arm", expect: "doesNotMatch", pattern: /NOT YET IN THIS QUERY'S PAGES/ },
-] as const, (c) => {
+] as const, (expectation) => {
   const { world } = board();
   onBoard(world, 1, { title: "unrelated", status: "Ready" });
   readyOffBoard(world, 2093);
   world.failures.set("touchedItemTextOf", failedProcess("Command failed: gh api graphql",
     JSON.stringify({ errors: [{ type: "FORBIDDEN", path: ["organization", "projectV2"], message: "Resource not accessible by personal access token" }] })));
   assert.throws(() => fetchBoardItems(), (error: Error) => {
-    assert[c.expect](error.message, c.pattern);
+    assert[expectation.expect](error.message, expectation.pattern);
     return true;
   });
 });
@@ -644,13 +644,13 @@ test("#852: N board mutations in one process cost ONE sweep, not N", () => {
   forgetProcessSnapshot();
   const fake = boardOf(3);
   let mutations = 0;
-  const N = 20;
-  for (let i = 0; i < N; i += 1) {
+  const MUTATION_COUNT = 20;
+  for (let i = 0; i < MUTATION_COUNT; i += 1) {
     withBoardSnapshot(() => { mutations += 1; }, { ...quiet });
   }
-  assert.equal(mutations, N, "every mutation must still run -- this is a cost fix, not a skip");
+  assert.equal(mutations, MUTATION_COUNT, "every mutation must still run -- this is a cost fix, not a skip");
   assert.equal(fake.boardPages(), 3,
-    `${N} mutations must cost one 3-page sweep. Before #852 this was ${N * 3} pages, and the page count `
+    `${MUTATION_COUNT} mutations must cost one 3-page sweep. Before #852 this was ${MUTATION_COUNT * 3} pages, and the page count `
     + "grows with the board, so the old cost rose every time a row was filed");
 });
 
@@ -804,7 +804,7 @@ test("#1425: 7 full-route mutations against an unreadable Project make ONE reque
   const fake = refusingBoard("Command failed: gh api graphql", PROJECT_2_NOT_FOUND);
   let mutations = 0;
   const messages: string[] = [];
-  for (let i = 0; i < 7; i += 1) {
+  for (let attempt = 0; attempt < 7; attempt += 1) {
     try {
       withBoardSnapshot(() => { mutations += 1; }, { ...quiet });
     } catch (error) {

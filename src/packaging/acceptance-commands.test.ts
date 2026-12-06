@@ -1129,20 +1129,20 @@ test("#497 acceptanceReport: MUTATION TARGET -- `History: full` declared with NO
   const body = `Closes #1\nAcceptance: npx tsx --test ${REAL_FILE}\nHistory: full\n`;
   const report = acceptanceReport(body, () => 0);
   assert.equal(report.ok, true);
-  assert.ok(report.lines.some((l) => l.startsWith("WARNING:") && l.includes("History: full")),
+  assert.ok(report.lines.some((line) => line.startsWith("WARNING:") && line.includes("History: full")),
     "expected a WARNING line naming the unused declaration");
 });
 
 test("#497 acceptanceReport: no warning when `History: full` is declared and actually used", () => {
   const body = `Closes #1\nAcceptance: npx tsx --test ${HISTORY_FIXTURE}\nHistory: full\n`;
   const report = acceptanceReport(body, () => 0);
-  assert.ok(!report.lines.some((l) => l.startsWith("WARNING:")), "no unused-declaration warning expected");
+  assert.ok(!report.lines.some((line) => line.startsWith("WARNING:")), "no unused-declaration warning expected");
 });
 
 test("#497 acceptanceReport: no warning when `History: full` is simply absent", () => {
   const body = `Closes #1\nAcceptance: npx tsx --test ${REAL_FILE}\n`;
   const report = acceptanceReport(body, () => 0);
-  assert.ok(!report.lines.some((l) => l.startsWith("WARNING:")));
+  assert.ok(!report.lines.some((line) => line.startsWith("WARNING:")));
 });
 
 // --- #540: a second Acceptance:/Refutation: header is DUPLICATE, never silently the first ---
@@ -1461,7 +1461,7 @@ test("#621 anyCommandUsesHistory (via acceptanceReport): a closure-derived histo
     const entry = join(dir, "asks-history.test.mjs");
     writeFileSync(entry, `export const q = ["rev-parse", "${spell("--is-shallow-repo", "sitory")}"];\n`);
     const report = acceptanceReport(`Closes #1\nAcceptance: npx tsx --test ${entry}\nHistory: full\n`, () => 0);
-    assert.ok(!report.lines.some((l) => /WARNING/.test(l)),
+    assert.ok(!report.lines.some((line) => /WARNING/.test(line)),
       `expected no unused-History warning; got: ${report.lines.join(" | ")}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1644,14 +1644,14 @@ testEach("#731/#827: a declaration that does not hold is named as WRONG, never s
       return writeNoTokenConsumer(dir, "import { checkRelease } from \"./mixed-module.mjs\";", "checkRelease();");
     },
   },
-], (c) => {
-  const dir = mkdtempSync(join(tmpdir(), c.prefix));
+], (scenario) => {
+  const dir = mkdtempSync(join(tmpdir(), scenario.prefix));
   try {
-    const hits = deriveClosureRequirements(c.arrange(dir));
+    const hits = deriveClosureRequirements(scenario.arrange(dir));
     assert.equal(hits.length, 1);
-    assert.equal(hits[0].requirement, c.requirement);
+    assert.equal(hits[0].requirement, scenario.requirement);
     assert.equal(hits[0].wrongDeclaration, true);
-    assert.match(closureRequirementMessage(hits[0]), c.message);
+    assert.match(closureRequirementMessage(hits[0]), scenario.message);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -2077,7 +2077,7 @@ test("EXECUTED NOTHING FAILS: every command refused and none run is the absence 
   try {
   const report = acceptanceReport(`Acceptance: npx tsx --test ${fixture.path}`, () => 0, { capabilities: caps });
   assert.equal(report.ok, false);
-  assert.ok(report.lines.some((l) => l.startsWith("ACCEPTANCE: EXECUTED NOTHING")),
+  assert.ok(report.lines.some((line) => line.startsWith("ACCEPTANCE: EXECUTED NOTHING")),
     "the verdict must be its own line, not a modifier on the refusal -- a reader scanning for a failure "
     + "reads line starts");
   assert.match(report.lines.join("\n"), /no token, no fleet and no corpus/,
@@ -2095,9 +2095,9 @@ test("A REFUSED LINE PASSES ONLY BESIDE A RAN LINE -- refusing one named file wh
     const mixed = acceptanceReport(
       `Acceptance:\nnpx tsx --test ${fixture.path}\n`
       + 'node -e "process.exit(0)"\n', () => 0, { capabilities: caps });
-    assert.ok(mixed.lines.some((l) => /REFUSED/.test(l)), "the positive control: one line really was refused");
+    assert.ok(mixed.lines.some((line) => /REFUSED/.test(line)), "the positive control: one line really was refused");
     assert.equal(mixed.ok, true, "one command ran, so the section examined something");
-    assert.ok(!mixed.lines.some((l) => l.startsWith("ACCEPTANCE: EXECUTED NOTHING")));
+    assert.ok(!mixed.lines.some((line) => line.startsWith("ACCEPTANCE: EXECUTED NOTHING")));
   } finally {
     fixture.cleanup();
   }
@@ -2108,7 +2108,7 @@ test("CONTROL: a section with commands that all RUN is untouched, and an empty s
   const caps = { history: false, token: false, fleet: false, corpus: false };
   const ran = acceptanceReport('Acceptance: node -e "process.exit(0)"', () => 0, { capabilities: caps });
   assert.equal(ran.ok, true);
-  assert.ok(!ran.lines.some((l) => /EXECUTED NOTHING/.test(l)));
+  assert.ok(!ran.lines.some((line) => /EXECUTED NOTHING/.test(line)));
 
   assert.deepEqual(acceptanceReport("no sections here", () => 0, { capabilities: caps }).lines,
     ["ACCEPTANCE: MISSING"], "MISSING is not EXECUTED NOTHING: one is a body with no declaration, the "
@@ -2136,9 +2136,9 @@ test("THE BOUNDARY: a REFUTATION section that executed nothing does NOT fail -- 
       'Acceptance:\nnode -e "process.exit(0)"\n'
       + `Refutation:\nnpx tsx --test ${fixture.path}\n`, () => 0,
       { capabilities: caps });
-    assert.ok(report.lines.some((l) => /REFUSED/.test(l)), "the positive control: the Refutation line really was refused");
+    assert.ok(report.lines.some((line) => /REFUSED/.test(line)), "the positive control: the Refutation line really was refused");
     assert.equal(report.ok, true);
-    assert.ok(!report.lines.some((l) => /EXECUTED NOTHING/.test(l)));
+    assert.ok(!report.lines.some((line) => /EXECUTED NOTHING/.test(line)));
   } finally {
     fixture.cleanup();
   }
@@ -2481,8 +2481,8 @@ test("#728: the constructs are NAMED, because a message has to be followable", (
   // "it contains a pipe" sends the reader to the right character; "cannot parse" sends them to re-read
   // the whole line. Each construct relocates the arguments in a different way and each says which.
   const named = (command: string) => {
-    const r = testFileArgumentsResolve(command);
-    return "unparseable" in r ? r.unparseable : null;
+    const resolution = testFileArgumentsResolve(command);
+    return "unparseable" in resolution ? resolution.unparseable : null;
   };
   assert.equal(named("a | xargs npx tsx --test"), "a pipe");
   assert.equal(named("a && npx tsx --test x.test.ts"), "an `&&`");
@@ -2719,9 +2719,9 @@ test("#1465: EVERY header line is verified -- a wrong SECOND declaration is name
 });
 
 test("#1465: the one real header with a reason, row-claim-stale-rule.test.ts:1, derives no requirement and is not refused", () => {
-  const f = join(TOOL_SRC, "packaging", "row-claim-stale-rule.test.ts");
-  assert.match(readFileSync(f, "utf8").split("\n")[0], /^\/\/ no-token: gh -- /, "the fixture's premise: its header carries a reason");
-  assert.deepEqual(deriveClosureRequirements(f), []);
+  const file = join(TOOL_SRC, "packaging", "row-claim-stale-rule.test.ts");
+  assert.match(readFileSync(file, "utf8").split("\n")[0], /^\/\/ no-token: gh -- /, "the fixture's premise: its header carries a reason");
+  assert.deepEqual(deriveClosureRequirements(file), []);
 });
 
 // --- #1636: the closure charge follows what the importer's code REACHES, not every name a module imports ---

@@ -31,15 +31,16 @@ const pr = (over: Partial<OpenPr> = {}, minutes = 16): OpenPr => ({
 const measured: MergedPr = { number: 1, mergedAt: ago(196), reviews: approvedAgo(200), queuedAt: [ago(197)] };
 
 /** A day's comment as the reading writes it: the key line, then the day's text, which carries the refusal in a cell when `refused` (as `readRepositoryP90` names it). */
-const dayReading = (day: string, count: number, refused = false) => `<!-- approved-unqueued: ${day} count=${count} -->\n### Approved pull requests left unqueued, ${day} (UTC)\n\n`
+const dayReading = (day: string, count: number, { refused = false }: { refused?: boolean } = {}) => `<!-- approved-unqueued: ${day} count=${count} -->\n### Approved pull requests left unqueued, ${day} (UTC)\n\n`
   + `| o/home | unknown | 0 of 0 | not read${refused ? ` (${BUDGET_MESSAGE})` : ""} |`;
 
 afterEach(() => forgetActivation());
 /** The fake code host's world: the comments on #928 are the row's, every write lands in them, and a refused merged read is the world's `mergedWindowOf` failing for budget as the gate's cap does. */
 const seeded = (world: Seed = {}) => {
   const gh = seededIn({ repo: REPO, now: NOW, readingRow: READING_ROW }, world);
-  const refuseMerged = (refused: boolean) => { if (refused) gh.held.failures.set("mergedWindowOf", new Error(BUDGET_MESSAGE)); else gh.held.failures.delete("mergedWindowOf"); };
-  return { ...gh, refuseMerged };
+  const refuseMerged = () => { gh.held.failures.set("mergedWindowOf", new Error(BUDGET_MESSAGE)); };
+  const allowMerged = () => { gh.held.failures.delete("mergedWindowOf"); };
+  return { ...gh, refuseMerged, allowMerged };
 };
 
 /** A private directory for the failure ledger, removed after the file's tests. */
@@ -62,13 +63,13 @@ test("a day whose p90 read was refused is asked again by the next tick with budg
   const dir = scratch();
   const logPath = join(dir, FAILURE_LEDGER_FILE);
   const gh = seeded({ prs: [pr()], merged: [measured] });
-  gh.refuseMerged(true);
+  gh.refuseMerged();
   const first = postApprovedUnqueued({ prs: [pr()], repos: [REPO], repo: REPO, now: NOW, run: gh.run, logPath });
   assert.deepEqual([first.posted, (first as any).how, (first as any).count], [true, "created", 1]);
   assert.match(gh.comments()[0].body, /count=1 -->/);
   assert.match(gh.comments()[0].body, /\| o\/home \| unknown \| 0 of 0 \| not read \(gate-budget: refused /);
 
-  gh.refuseMerged(false);
+  gh.allowMerged();
   const again = postApprovedUnqueued({ prs: [pr()], repos: [REPO], repo: REPO, now: NOW + 2 * MIN, run: gh.run, logPath });
   assert.deepEqual([again.posted, (again as any).how, (again as any).count], [true, "edited", 1], "asked again, not `already-posted`");
   assert.equal(gh.comments().length, 1, "still one comment for the day");
@@ -93,8 +94,8 @@ test("a day still refused when the NEXT day's tick runs is stamped `unread` in i
   const dir = scratch();
   const logPath = join(dir, FAILURE_LEDGER_FILE);
   // 10-10 had 2 unarmed and its p90 was refused; 10-11 has 1 unarmed, so without the stamp the streak is two days and an incident files.
-  const gh = seeded({ prs: [pr()], comments: [{ id: 5, body: dayReading("2026-10-10", 2, true) }] });
-  gh.refuseMerged(true);
+  const gh = seeded({ prs: [pr()], comments: [{ id: 5, body: dayReading("2026-10-10", 2, { refused: true }) }] });
+  gh.refuseMerged();
   const result = postApprovedUnqueued({ prs: [pr()], repos: [REPO], repo: REPO, now: NOW, run: gh.run, logPath });
   assert.equal(result.incidents, 0);
   assert.deepEqual(ledgerIn(dir), []);
@@ -111,7 +112,7 @@ test("twin: the same day with NO refusal in it is not stamped, and its streak of
   const dir = scratch();
   const logPath = join(dir, FAILURE_LEDGER_FILE);
   const gh = seeded({ prs: [pr()], comments: [{ id: 5, body: dayReading("2026-10-10", 2) }] });
-  gh.refuseMerged(true);
+  gh.refuseMerged();
   const result = postApprovedUnqueued({ prs: [pr()], repos: [REPO], repo: REPO, now: NOW, run: gh.run, logPath });
   assert.equal(result.incidents, 1);
   assert.equal(ledgerIn(dir)[0]?.classKey, APPROVED_UNQUEUED_KIND);

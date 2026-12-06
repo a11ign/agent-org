@@ -165,7 +165,7 @@ test("holdersOf reads `hold:` and NOT `session:` -- an ownership label is not a 
 test("the label pr-hold WRITES is the label pr-hold READS BACK, and it yields the session name again", () => {
   const written = `${HOLD_PREFIX}worker-capture`;
   assert.deepEqual(holdersOf([written, "ready"]), [written]);
-  assert.deepEqual(holdersOf([written]).map((l) => l.slice(HOLD_PREFIX.length)), ["worker-capture"]);
+  assert.deepEqual(holdersOf([written]).map((label) => label.slice(HOLD_PREFIX.length)), ["worker-capture"]);
 });
 
 test("MUTATION: the row vocabulary and the hold vocabulary do not overlap -- one prefix must not be a "
@@ -189,11 +189,11 @@ test("MUTATION: the row vocabulary and the hold vocabulary do not overlap -- one
  * arming -- which is what everybody already believed it did.
  */
 test("THE REQUIRED GATE REFUSES A HELD PR, and the refusal names the holder and the way out", () => {
-  const v = mergeSafetyVerdict({
+  const verdict = mergeSafetyVerdict({
     pr: { number: 819, headRefOid: HEAD }, branchTip: HEAD, prLabels: ["hold:ceo", "ready"] });
-  assert.equal(v.code, 1, `expected REFUSED, got ${v.code}: ${v.reasons.join(" | ")}`);
-  assert.match(v.reasons[0], /IS HELD by ceo/);
-  assert.match(v.reasons[0], /pr:release/, "a refusal a reader cannot act on is one they route around");
+  assert.equal(verdict.code, 1, `expected REFUSED, got ${verdict.code}: ${verdict.reasons.join(" | ")}`);
+  assert.match(verdict.reasons[0], /IS HELD by ceo/);
+  assert.match(verdict.reasons[0], /pr:release/, "a refusal a reader cannot act on is one they route around");
 });
 
 test("CONTROL: an OWNERSHIP label is not a hold, and the normal case is a PR with no label at all -- a "
@@ -208,12 +208,12 @@ test("CONTROL: an OWNERSHIP label is not a hold, and the normal case is a PR wit
 
 test("MUTATION: UNREADABLE LABELS ARE CANNOT_ASK, NOT UNHELD -- and the message must not say `held`, "
   + "because `nobody looked` and `somebody holds it` send a reader to different places", () => {
-  const v = mergeSafetyVerdict({
+  const verdict = mergeSafetyVerdict({
     pr: { number: 819, headRefOid: HEAD }, branchTip: HEAD, prLabels: null });
-  assert.equal(v.code, 2, `expected CANNOT_ASK, got ${v.code}`);
-  assert.match(v.reasons[0], /labels could not be read/);
-  assert.match(v.reasons[0], /INCONCLUSIVE, not unheld/);
-  assert.doesNotMatch(v.reasons[0], /IS HELD by/);
+  assert.equal(verdict.code, 2, `expected CANNOT_ASK, got ${verdict.code}`);
+  assert.match(verdict.reasons[0], /labels could not be read/);
+  assert.match(verdict.reasons[0], /INCONCLUSIVE, not unheld/);
+  assert.doesNotMatch(verdict.reasons[0], /IS HELD by/);
 });
 
 /**

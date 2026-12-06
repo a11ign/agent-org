@@ -78,7 +78,7 @@ test("#1636: a row carrying a live label and an ended one still comes back, and 
   const rows = readClosedAnswerRows(run, ended) as { number: number; labels: { name: string; }[]; }[];
   assert.deepEqual(rows.map((r) => r.number), [7]);
   const kept = withoutEndedAnswerSessions(rows, { agents: () => ["ceo"], ended: () => new Map([["worker-8", 1]]), say: () => {} });
-  assert.deepEqual(kept[0].labels.map((l: { name?: string; } | string) => (typeof l === "string" ? l : l.name)), ["answer:ceo"]);
+  assert.deepEqual(kept[0].labels.map((label: { name?: string; } | string) => (typeof label === "string" ? label : label.name)), ["answer:ceo"]);
 });
 
 /** The conditional a live gate has, over a scratch directory and a clock the test moves. */
@@ -115,10 +115,10 @@ test("#1636: a refused closed answer read is not kept, and no conditional (a tes
   const before = all.length;
   assert.deepEqual(readClosedAnswerRows(run, ended, keptOn(dir, 6)), []);
   assert.ok(all.length > before + 1, "the refusal was not kept: the graphql reads were asked again");
-  const n = all.length;
+  const askedSoFar = all.length;
   readClosedAnswerRows(run, ended, null);
   readClosedAnswerRows(run, ended, null);
-  assert.ok(all.length >= n + 2 * 3, "with no conditional every call asks");
+  assert.ok(all.length >= askedSoFar + 2 * 3, "with no conditional every call asks");
 });
 
 test("#1636: the follow-ups ask for the closed answers by the herdr listing they already hold, never a second read of herdr", () => {

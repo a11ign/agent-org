@@ -92,32 +92,38 @@ test("hotspotFiles: no PRs at all is an empty table", () => {
  * does NOT wrap the call in a try/catch -- the function never throws here, and the first version of this
  * guard caught nothing, exactly because it was built to catch an exception that this function's own
  * design deliberately never lets escape. It checks the RETURN VALUE instead: `null` is read as "this
- * environment could not tell", the honest skip; anything else is asserted against `expected`.
+ * environment could not tell", the honest skip; anything else is asserted to be what the test names: `true` for `assertReconciledOrSkip`, `false` for `assertCleanOrSkip`.
  *
  * FOUND BY WATCHING IT FAIL TO SKIP, not by reasoning about it -- the first version of this test read
  * `assert.equal(result, true)` inside `skipIfShallow(() => {...})` and failed for real in the `acceptance`
  * job with `null !== true`, never reaching the catch block at all. A guard must be shown to fire before it
  * is trusted, this repository's own rule, and the wrong shape here would have shipped believing it did.
  */
-function assertOrSkipIfUnresolvable(actual: boolean | null, expected: boolean, testName: string): void {
-  if (actual === null) {
-    console.log(`SKIPPED: ${testName} -- this checkout could not inspect the commit history `
-      + "mergedPRNeededReconciliation needs (a shallow clone) -- an honest skip, not a pass.");
-    return;
-  }
-  assert.equal(actual, expected);
+function assertReconciledOrSkip(actual: boolean | null, testName: string): void {
+  if (resolvedOrSkipped(actual, testName)) assert.equal(actual, true);
+}
+
+function assertCleanOrSkip(actual: boolean | null, testName: string): void {
+  if (resolvedOrSkipped(actual, testName)) assert.equal(actual, false);
+}
+
+function resolvedOrSkipped(actual: boolean | null, testName: string): actual is boolean {
+  if (actual !== null) return true;
+  console.log(`SKIPPED: ${testName} -- this checkout could not inspect the commit history `
+    + "mergedPRNeededReconciliation needs (a shallow clone) -- an honest skip, not a pass.");
+  return false;
 }
 
 test("mergedPRNeededReconciliation: THE REAL RECONCILED CASE -- PR #503's merge commit synced main twice", () => {
   const result = mergedPRNeededReconciliation({ number: 503,
     mergeCommit: { oid: "5fd57e051db0784fe23d24bf91700d8ce681f69f" } });
-  assertOrSkipIfUnresolvable(result, true, "PR #503's reconciled case");
+  assertReconciledOrSkip(result, "PR #503's reconciled case");
 });
 
 test("mergedPRNeededReconciliation: THE REAL CLEAN CASE -- PR #502's merge commit needed no sync at all", () => {
   const result = mergedPRNeededReconciliation({ number: 502,
     mergeCommit: { oid: "67e4022226c35629a319d3eade62a0d6460fd784" } });
-  assertOrSkipIfUnresolvable(result, false, "PR #502's clean case");
+  assertCleanOrSkip(result, "PR #502's clean case");
 });
 
 test("mergedPRNeededReconciliation: no mergeCommit.oid at all is unresolvable (null), never a false clean", () => {

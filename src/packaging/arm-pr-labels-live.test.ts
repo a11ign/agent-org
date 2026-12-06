@@ -18,7 +18,7 @@ import { LIVE_SESSIONS, RETIRED_SESSIONS, isLiveSession } from "../arm-pr.ts";
 // "every classified label exists" cannot hold of an unbounded set.
 const classifiedLabels = () => new Set([...LIVE_SESSIONS, ...RETIRED_SESSIONS].map((s) => `session:${s}`));
 const unclassifiedLabels = (labels: string[]) => labels
-  .filter((l) => !classifiedLabels().has(l) && !isLiveSession(l.slice("session:".length))).sort();
+  .filter((label) => !classifiedLabels().has(label) && !isLiveSession(label.slice("session:".length))).sort();
 
 test("#2403: a generated family label is classified, a non-canonical spelling and a stranger are not", () => {
   // The opt-in test below cannot show this while no family label exists on GitHub, so the rule is pinned here on
@@ -46,7 +46,7 @@ test("#1000: every `session:*` label that EXISTS is classified -- asked of GitHu
     labels = JSON.parse(execFileSync("gh",
       ["label", "list", "--repo", "a11ign/a11ign", "--limit", "200", "--json", "name"],
       { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }))
-      .map((l: { name: string }) => l.name).filter((n: string) => n.startsWith("session:"));
+      .map((label: { name: string }) => label.name).filter((n: string) => n.startsWith("session:"));
   } catch {
     console.log("  SKIPPED: `gh label list` could not be asked (no token here). NOT a pass -- the "
       + "disjointness test in arm-pr.test.ts still ran, but nothing checked that the two lists COVER the labels that "
@@ -58,7 +58,7 @@ test("#1000: every `session:*` label that EXISTS is classified -- asked of GitHu
   assert.deepEqual(unclassified, [],
     `these \`session:*\` labels exist and are neither live nor retired: ${unclassified.join(", ")}. A new `
     + "session must be added to LIVE_SESSIONS in arm-pr.ts, or arm-pr will refuse every row it claims.");
-  const missing = [...classified].filter((l) => !labels.includes(l)).sort();
+  const missing = [...classified].filter((label) => !labels.includes(label)).sort();
   assert.deepEqual(missing, [],
     `these are classified in arm-pr.ts and no longer exist as labels: ${missing.join(", ")}`);
 });

@@ -31,14 +31,14 @@ function probeThisMachine(): { found: string } | { missing: string } {
   }
 }
 
-test("resolveChromeBinary finds the real Chrome on THIS machine, with no overrides", (t) => {
+test("resolveChromeBinary finds the real Chrome on THIS machine, with no overrides", (context) => {
   // Not mocked, deliberately: this is the one assertion that exercises the actual default candidate list against actual
   // disk state. A host with none SKIPS, naming what is missing; on CI (`CI=true`, GitHub's documented default on its
   // runners) absence is a FAILURE, so a runner image that loses Chrome fails here rather than skipping. An override
   // that points at nothing is a misconfiguration, never a missing browser, so it is never skipped either.
   const probe = probeThisMachine();
   if ("missing" in probe && process.env.CI !== "true" && !process.env.BOARD_DOCUMENT_CHROME) {
-    t.skip(`no Chrome on this machine -- ${probe.missing} Not run, and not a pass; with CI=true this absence fails.`);
+    context.skip(`no Chrome on this machine -- ${probe.missing} Not run, and not a pass; with CI=true this absence fails.`);
     return;
   }
   const found = resolveChromeBinary();

@@ -96,19 +96,19 @@ test("ACCEPTANCE (#394, criterion 2): the sweep is idempotent -- a second closur
 testEach("close-rows-sweep.ts refuses what it cannot run", [
   { name: "an unknown flag rather than silently ignoring it", argv: ["--bogus"], unset: [], stderr: /unknown flag --bogus/, message: "an unknown flag must exit non-zero, not silently run the default window" },
   { name: "without GITHUB_REPOSITORY -- CANNOT ASK, never a guessed repo", argv: [], unset: ["GITHUB_REPOSITORY"], stderr: /GITHUB_REPOSITORY is unset/, message: "with no repo to sweep, the script must refuse rather than guess one" },
-] as const, (c) => {
+] as const, (invocation) => {
   let threw = false;
   try {
     const env = { ...process.env };
-    for (const name of c.unset) delete env[name];
-    execFileSync("node", [SCRIPT, ...c.argv], { encoding: "utf8", stdio: "pipe", env });
+    for (const name of invocation.unset) delete env[name];
+    execFileSync("node", [SCRIPT, ...invocation.argv], { encoding: "utf8", stdio: "pipe", env });
   } catch (cause) {
     threw = true;
     const err = cause as { status?: number, stderr?: string };
     assert.equal(err.status, 2);
-    assert.match(String(err.stderr), c.stderr);
+    assert.match(String(err.stderr), invocation.stderr);
   }
-  assert.ok(threw, c.message);
+  assert.ok(threw, invocation.message);
 });
 
 // --- #1299: a closed row whose Status did not move is a failed repair -- named, and never EXIT.DONE ---

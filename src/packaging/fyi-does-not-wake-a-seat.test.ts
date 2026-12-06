@@ -77,9 +77,9 @@ const send = (label: string, stance: string, queue: string, run: (args: string[]
 
 test("#3562 (b) an UNDECLARED order to an IDLE lead seat is queued and nothing is typed: no wake, no /clear", () => {
   inDir((dir, queue) => {
-    const r = recorder();
-    assert.equal(send("ceo", STANCE.UNDECLARED, queue, r.run), EXIT.QUEUED);
-    assert.deepEqual(r.prompts(), [], "not a single `agent prompt`: the seat was neither woken nor cleared");
+    const recording = recorder();
+    assert.equal(send("ceo", STANCE.UNDECLARED, queue, recording.run), EXIT.QUEUED);
+    assert.deepEqual(recording.prompts(), [], "not a single `agent prompt`: the seat was neither woken nor cleared");
     const held = readHandoffs(queue);
     assert.equal(held.length, 1, "the order is HELD, not lost");
     assert.equal(held[0].decision, false);
@@ -90,31 +90,31 @@ test("#3562 (b) an UNDECLARED order to an IDLE lead seat is queued and nothing i
 
 test("#3562 (b) a DECLARED --fyi to an idle lead seat is held the same way", () => {
   inDir((_dir, queue) => {
-    const r = recorder();
-    assert.equal(send("product-manager", STANCE.FYI, queue, r.run), EXIT.QUEUED);
-    assert.deepEqual(r.prompts(), []);
+    const recording = recorder();
+    assert.equal(send("product-manager", STANCE.FYI, queue, recording.run), EXIT.QUEUED);
+    assert.deepEqual(recording.prompts(), []);
     assert.equal(readHandoffs(queue).length, 1);
   });
 });
 
 test("#3562 (d) the positive control: a --decision order to the same idle seat WAKES it at once, behind a /clear", () => {
   inDir((_dir, queue) => {
-    const r = recorder();
-    assert.equal(send("ceo", STANCE.DECISION, queue, r.run), EXIT.OK);
-    assert.deepEqual(r.cleared(), ["ceo"], "a real order clears a seat that is not recent: this is what an FYI no longer pays for");
-    assert.equal(r.ordered("ceo").length, 1);
+    const recording = recorder();
+    assert.equal(send("ceo", STANCE.DECISION, queue, recording.run), EXIT.OK);
+    assert.deepEqual(recording.cleared(), ["ceo"], "a real order clears a seat that is not recent: this is what an FYI no longer pays for");
+    assert.equal(recording.ordered("ceo").length, 1);
     assert.deepEqual(readHandoffs(queue), [], "a delivered order leaves no queue entry");
-    const [line] = readFileSync(directRecordPath(queue), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const [line] = readFileSync(directRecordPath(queue), "utf8").trim().split("\n").map((record) => JSON.parse(record));
     assert.equal(line.decision, true, "the direct record carries the declaration, so a later reading can tell a wake an FYI caused from one a decision did");
   });
 });
 
 test("#3562 the chairman's path: STANCE.ORDER wakes an idle lead seat at once, and for a BUSY one queues a real order the tick delivers, never holds", () => {
   inDir((_dir, queue) => {
-    const r = recorder();
-    assert.equal(send("liaison", STANCE.ORDER, queue, r.run), EXIT.OK);
-    assert.equal(r.ordered("liaison").length, 1, "the chairman's message is not an FYI");
-    const busy = quietly(() => promptOrQueue({ run: r.run, label: "liaison", text: FYI_TEXT, agents: [{ label: "liaison", status: "working" }], path: queue,
+    const recording = recorder();
+    assert.equal(send("liaison", STANCE.ORDER, queue, recording.run), EXIT.OK);
+    assert.equal(recording.ordered("liaison").length, 1, "the chairman's message is not an FYI");
+    const busy = quietly(() => promptOrQueue({ run: recording.run, label: "liaison", text: FYI_TEXT, agents: [{ label: "liaison", status: "working" }], path: queue,
       stance: STANCE.ORDER as never, sender: "chairman via Telegram", sleep: noSettle, contextRoot: NO_TRANSCRIPTS }));
     assert.equal(busy, EXIT.QUEUED);
     const [queued] = readHandoffs(queue);
@@ -125,9 +125,9 @@ test("#3562 the chairman's path: STANCE.ORDER wakes an idle lead seat at once, a
 
 test("#3562 a reviewer instance still gets an UNDECLARED order at once: it is the re-review request, not an FYI", () => {
   inDir((_dir, queue) => {
-    const r = recorder();
-    assert.equal(send("reviewer-4321", STANCE.UNDECLARED, queue, r.run), EXIT.OK);
-    assert.equal(r.ordered("reviewer-4321").length, 1, "holding this would stall the one order that seat exists to receive");
+    const recording = recorder();
+    assert.equal(send("reviewer-4321", STANCE.UNDECLARED, queue, recording.run), EXIT.OK);
+    assert.equal(recording.ordered("reviewer-4321").length, 1, "holding this would stall the one order that seat exists to receive");
     assert.deepEqual(readHandoffs(queue), []);
     assert.equal(JSON.parse(readFileSync(directRecordPath(queue), "utf8").trim()).decision, false, "and the record says it was NOT declared a decision");
   });
@@ -135,9 +135,9 @@ test("#3562 a reviewer instance still gets an UNDECLARED order at once: it is th
 
 test("#3562 an unknown seat name is still refused, not held: a typo is not a seat that will have a next order", () => {
   inDir((_dir, queue) => {
-    const r = recorder();
+    const recording = recorder();
     // `ceo` is a lead seat the roster knows, but herdr lists no session by that name, so there is nothing for an FYI to ride to.
-    assert.equal(send("ceo", STANCE.UNDECLARED, queue, r.run, ["liaison"]), EXIT.REFUSED);
+    assert.equal(send("ceo", STANCE.UNDECLARED, queue, recording.run, ["liaison"]), EXIT.REFUSED);
     assert.deepEqual(readHandoffs(queue), []);
   });
 });
@@ -198,7 +198,7 @@ const HERDR = "#!/bin/sh\n{ printf '%s\\037' \"$@\"; printf '\\036'; } >> \"$0.l
   + "  *) : ;;\nesac\n";
 
 type Queued = { id: string; session: string; prompt: string; queuedAt: number; decision: boolean; fyi: boolean };
-const entry = (id: string, decision: boolean, ageMs: number, prompt = FYI_TEXT): Queued =>
+const entry = (id: string, ageMs: number, { decision, prompt = FYI_TEXT }: { decision: boolean; prompt?: string }): Queued =>
   ({ id: `handoff/ceo/${id}`, session: "ceo", prompt, queuedAt: Date.now() - ageMs, decision, fyi: !decision });
 
 function tick({ queued, stdin = "" }: { queued: Queued[]; stdin?: string }) {
@@ -223,14 +223,14 @@ function tick({ queued, stdin = "" }: { queued: Queued[]; stdin?: string }) {
 const gateOrder = JSON.stringify({ session: "ceo", cause: "pr-ready", causeKey: "ceo/pr-ready/1", prompt: GATE_TEXT });
 
 test("#3562 (b) a tick over a held FYI and NOTHING ELSE delivers nothing and leaves the queue holding it", () => {
-  const { ran, typed, left } = tick({ queued: [entry("0001", false, HOUR)] });
+  const { ran, typed, left } = tick({ queued: [entry("0001", HOUR, { decision: false })] });
   assert.equal(ran.status, 0, ran.stderr);
   assert.deepEqual(typed, [], "no herdr prompt of any kind: not the order and not a /clear");
   assert.deepEqual(left, ["handoff/ceo/0001"], "the FYI is still in the queue after the tick");
 });
 
 test("#3562 (c) the SAME FYI rides the seat's next real order -- a gate cause -- and is retired by it", () => {
-  const { ran, typed, left } = tick({ queued: [entry("0001", false, HOUR)], stdin: `${gateOrder}\n` });
+  const { ran, typed, left } = tick({ queued: [entry("0001", HOUR, { decision: false })], stdin: `${gateOrder}\n` });
   assert.equal(ran.status, 0, ran.stderr);
   const ordered = typed.filter((text) => text !== "/clear");
   assert.equal(ordered.length, 1, `one order was typed (got ${JSON.stringify(typed)})`);
@@ -239,7 +239,7 @@ test("#3562 (c) the SAME FYI rides the seat's next real order -- a gate cause --
 });
 
 test("#3562 (c) the SAME FYI rides a declared decision handoff, in its batch, and both are retired", () => {
-  const { ran, typed, left } = tick({ queued: [entry("0001", false, 2 * HOUR), entry("0002", true, HOUR, "a ruling is needed on the freeze")] });
+  const { ran, typed, left } = tick({ queued: [entry("0001", 2 * HOUR, { decision: false }), entry("0002", HOUR, { decision: true, prompt: "a ruling is needed on the freeze" })] });
   assert.equal(ran.status, 0, ran.stderr);
   const ordered = typed.filter((text) => text !== "/clear");
   assert.equal(ordered.length, 1);
@@ -248,19 +248,19 @@ test("#3562 (c) the SAME FYI rides a declared decision handoff, in its batch, an
 });
 
 test("#3562 (d) the positive control at the tick: a queued DECISION alone wakes an idle seat", () => {
-  const { typed, left } = tick({ queued: [entry("0002", true, HOUR, "a ruling is needed on the freeze")] });
+  const { typed, left } = tick({ queued: [entry("0002", HOUR, { decision: true, prompt: "a ruling is needed on the freeze" })] });
   assert.equal(typed.filter((text) => text !== "/clear").length, 1, "so the held-FYI tests above are not a tick that never delivers anything");
   assert.deepEqual(left, []);
 });
 
 test("#3562 (c) an FYI older than the bound is DROPPED with a line, never delivered -- on a quiet tick and when a real order goes", () => {
-  const old = entry("0003", false, FYI_STALE_MS + HOUR);
+  const old = entry("0003", FYI_STALE_MS + HOUR, { decision: false });
   const quiet = tick({ queued: [old] });
   assert.deepEqual(quiet.typed, []);
   assert.deepEqual(quiet.left, [], "expired and retired");
   assert.match(quiet.ran.stderr, /DROPPED FYI handoff\/ceo\/0003 to ceo: queued 5\.0h ago/);
 
-  const busy = tick({ queued: [old, entry("0004", false, HOUR, "a fresh notice")], stdin: `${gateOrder}\n` });
+  const busy = tick({ queued: [old, entry("0004", HOUR, { decision: false, prompt: "a fresh notice" })], stdin: `${gateOrder}\n` });
   const ordered = busy.typed.filter((text) => text !== "/clear");
   assert.equal(ordered.length, 1);
   assert.ok(ordered[0].includes("a fresh notice") && !ordered[0].includes(FYI_TEXT), "the fresh one rides; the stale one does not");

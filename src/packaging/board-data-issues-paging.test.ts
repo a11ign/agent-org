@@ -73,11 +73,11 @@ test("#2435 POSITIVE CONTROL: the same fixture with its FINAL page failing REFUS
     if (after !== null && Number(after) >= TRACKER - 1) throw new Error("HTTP 502 from GraphQL");
     return honestPage;
   });
-  assert.throws(() => read(), (e: Error) => {
-    assert.match(e.message, /could not be proved complete/);
-    assert.match(e.message, new RegExp(`after ${TRACKER - 1} rows`), "must say how much it had read, not return it");
-    assert.match(e.message, /HTTP 502/, "the underlying failure travels with the refusal");
-    assert.equal((e.cause as Error | undefined)?.message, "HTTP 502 from GraphQL");
+  assert.throws(() => read(), (error: Error) => {
+    assert.match(error.message, /could not be proved complete/);
+    assert.match(error.message, new RegExp(`after ${TRACKER - 1} rows`), "must say how much it had read, not return it");
+    assert.match(error.message, /HTTP 502/, "the underlying failure travels with the refusal");
+    assert.equal((error.cause as Error | undefined)?.message, "HTTP 502 from GraphQL");
     return true;
   });
 });

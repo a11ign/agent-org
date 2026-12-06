@@ -56,15 +56,15 @@ const CONTROLS: Record<string, Case> = {
 
 test("#3487 (2)(3) CONTROLS: a push since, no queue history, another reason and a live queue entry are all CLEAR", () => {
   assert.ok(Object.keys(CONTROLS).length >= 2, "the controls exist, so the loop below cannot pass by being empty");
-  for (const [name, c] of Object.entries(CONTROLS)) {
-    world3460(c);
+  for (const [name, scenario] of Object.entries(CONTROLS)) {
+    world3460(scenario);
     assert.deepEqual(ejectionVerdict({ number: 3460, repo: REPO }), { kind: "clear" }, name);
   }
 });
 
 test("#3487 (4): a refused read is `cannot-ask` -- not clear, and not ejected -- for a throw and for an answer with no history", () => {
-  for (const c of [{ ...EJECTED_3460, refuse: new Error("HTTP 502") }, { ...EJECTED_3460, unread: true }]) {
-    world3460(c);
+  for (const scenario of [{ ...EJECTED_3460, refuse: new Error("HTTP 502") }, { ...EJECTED_3460, unread: true }]) {
+    world3460(scenario);
     const verdict = ejectionVerdict({ number: 3460, repo: REPO });
     assert.equal(verdict.kind, "cannot-ask");
     assert.match("why" in verdict ? verdict.why : "", /#3460/);
@@ -73,23 +73,23 @@ test("#3487 (4): a refused read is `cannot-ask` -- not clear, and not ejected --
 
 // --- door one: the per-PR `arm` job ---
 
-function driveArm(c: Case) {
-  const { pull } = world3460(c);
+function driveArm(scenario: Case) {
+  const { pull } = world3460(scenario);
   const said: string[] = [];
   const code = runArmPr({ argv: ["--pr=3460", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const,
-    log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes: { lanes: [] } });
+    log: (line: string) => said.push(line), error: (line: string) => said.push(line), lanes: { lanes: [] } });
   return { code, said: said.join("\n"), merged: pull.armed };
 }
 
-/** The fake code host with pull request #3460 (an org-less author, the row it closes unblocked) in the state `c` says. */
-function world3460(c: Case) {
+/** The fake code host with pull request #3460 (an org-less author, the row it closes unblocked) in the state `scenario` says. */
+function world3460(scenario: Case) {
   const host = createFakeCodeHost();
   const { rowsWorld: world } = host;
   world.repo = REPO;
   world.rows.set(1, fakeRow(world, 1));
-  const pull = fakePull(world, 3460, { body: "Closes #1", author: "worker-1", ejectedAt: c.ejectedAt ?? null, ejectionUnread: c.unread });
-  if (c.queued === true) world.queue.entries = [{ state: "QUEUED", enqueuedAt: LAST_REMOVAL, position: 1, headSha: null, pull: 3460, pullId: "PR_3460" }];
-  if (c.refuse !== undefined) world.failures.set("readQueueEjection", c.refuse);
+  const pull = fakePull(world, 3460, { body: "Closes #1", author: "worker-1", ejectedAt: scenario.ejectedAt ?? null, ejectionUnread: scenario.unread });
+  if (scenario.queued === true) world.queue.entries = [{ state: "QUEUED", enqueuedAt: LAST_REMOVAL, position: 1, headSha: null, pull: 3460, pullId: "PR_3460" }];
+  if (scenario.refuse !== undefined) world.failures.set("readQueueEjection", scenario.refuse);
   substituteCodeHost(host);
   return { world, pull };
 }
@@ -109,8 +109,8 @@ test("#3487 (2)(3) arm-pr CONTROLS: every changed fixture ARMS, so the refusal a
 });
 
 test("#3487 (4) arm-pr: a refused read does not arm and exits CANNOT_ASK, the code an unreadable label list already gets", () => {
-  for (const c of [{ ...EJECTED_3460, refuse: new Error("HTTP 502") }, { ...EJECTED_3460, unread: true }]) {
-    const out = driveArm(c);
+  for (const scenario of [{ ...EJECTED_3460, refuse: new Error("HTTP 502") }, { ...EJECTED_3460, unread: true }]) {
+    const out = driveArm(scenario);
     assert.equal(out.merged, false, out.said);
     assert.equal(out.code, EXIT.CANNOT_ASK);
   }
@@ -119,8 +119,8 @@ test("#3487 (4) arm-pr: a refused read does not arm and exits CANNOT_ASK, the co
 // --- door two: the sweep's decider (the sweep as a real process is the plugin's end-to-end test) ---
 
 test("#3487 sweep: `refusalBeforeArming` -- ejected is refused, a push since is clear, a refused read is `cannot-ask`", () => {
-  const ask = (c: Case) => {
-    const { world } = world3460(c);
+  const ask = (scenario: Case) => {
+    const { world } = world3460(scenario);
     const verdict = refusalBeforeArming({ number: "3460", repo: REPO, author: "worker-1", prBody: "Closes: none — a fixture" });
     assert.ok(world.calls.every((call) => call === `readQueueEjection ${REPO}#3460`), `the only read for a non-lane author is the queue history: ${world.calls.join(" | ")}`);
     return verdict;

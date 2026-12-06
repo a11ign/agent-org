@@ -90,14 +90,14 @@ const oldPage = (rows: Record<number, object[]>) => Object.entries(rows).map(([n
 
 // --- the fixture: 112 comments, an old claim at the 10th, the live one at the 108th
 
-const ROW_112 = { [ROW]: commentsOf(112, [10, 108]) };
+const ROWS_OVER_THE_CAP = { [ROW]: commentsOf(112, [10, 108]) };
 
 test("#3821 RED: the first 100 comments of the 112-comment row release a claim made at the 108th (the page the old reader returned)", () => {
-  assert.equal(verdictOn(oldPage(ROW_112)).verdict, "released", "the control for the fix: this page DOES release, so 'held' below is the fix and not the fixture");
+  assert.equal(verdictOn(oldPage(ROWS_OVER_THE_CAP)).verdict, "released", "the control for the fix: this page DOES release, so 'held' below is the fix and not the fixture");
 });
 
 test("#3821 the 112-comment row: the claim made at the 108th is HELD, because the gate now reads the newest 100", () => {
-  claimedHost(ROW_112);
+  claimedHost(ROWS_OVER_THE_CAP);
   const page = readClaimedRowComments(noGh)!;
   assert.equal(page[0].comments.length, ISSUE_LIST_COMMENT_CAP);
   assert.equal(page[0].comments.at(-1).body, "comment 112", "the NEWEST comment is in the page, oldest first as `issue list` gives them");
@@ -126,7 +126,7 @@ test("#3821 a live claim that PRECEDES the merge is released by BOTH readings (t
 
 test("#3821 a refused or erroring end-of-row read leaves the capped row OUT of the page, and the claim-stall pass SKIPS it, never releases it", () => {
   for (const end of ["throws", "null", "carries no row"] as const) {
-    claimedHost({ ...ROW_112, 77: commentsOf(3, [1]) }, { end });
+    claimedHost({ ...ROWS_OVER_THE_CAP, 77: commentsOf(3, [1]) }, { end });
     const page = readClaimedRowComments(noGh)!;
     assert.deepEqual(page.map((r) => r.number), [77], `${end}: the capped row is dropped and the short row is kept`);
     assert.equal(verdictOn(page).verdict, "skip", `${end}: a row the page does not carry is not evaluated`);
@@ -134,7 +134,7 @@ test("#3821 a refused or erroring end-of-row read leaves the capped row OUT of t
 });
 
 test("#3821 a refused list read (#5050: the by-label connection) is still `null`, never `[]` (#1286)", () => {
-  const { world } = claimedHost(ROW_112);
+  const { world } = claimedHost(ROWS_OVER_THE_CAP);
   world.failures.set("readRowsByLabel", new Error("HTTP 403"));
   assert.equal(readClaimedRowComments(noGh), null);
 });
@@ -142,7 +142,7 @@ test("#3821 a refused list read (#5050: the by-label connection) is still `null`
 // --- Done-when 1: the cost is one call for every capped row, never one per row
 
 test("#3821 two capped rows cost ONE end-of-row read, and it asks for those rows only", () => {
-  const { asked } = claimedHost({ ...ROW_112, 3600: commentsOf(150, [140]), 77: commentsOf(3, [1]) });
+  const { asked } = claimedHost({ ...ROWS_OVER_THE_CAP, 3600: commentsOf(150, [140]), 77: commentsOf(3, [1]) });
   const page = readClaimedRowComments(noGh)!;
   assert.equal(asked("newestCommentsOf").length, 1);
   assert.deepEqual(asked("newestCommentsOf")[0].numbers.toSorted((a: number, b: number) => a - b), [3566, 3600], "the 3-comment row is not asked about");

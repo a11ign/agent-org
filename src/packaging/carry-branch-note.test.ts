@@ -63,10 +63,10 @@ function carry(over: { run?: (cmd: string, args: string[]) => string } = {}) {
 
 test("#1477 exit 0: pushed AND noted -- the output names the pull request the note is on", () => {
   fakePull(world(), 42, { headRefName: BRANCH });
-  const r = carry();
-  assert.equal(r.code, EXIT.CARRIED);
-  assert.match(r.out, /CARRIED -- agent\/held-branch-test merged with origin\/main and pushed\./);
-  assert.match(r.out, /Noted on PR #42\./);
+  const carried = carry();
+  assert.equal(carried.code, EXIT.CARRIED);
+  assert.match(carried.out, /CARRIED -- agent\/held-branch-test merged with origin\/main and pushed\./);
+  assert.match(carried.out, /Noted on PR #42\./);
 });
 
 test("#1477 exit 3: the branch WAS pushed and no note was left -- never the 1 that means NOT CARRIED", () => {
@@ -82,8 +82,8 @@ test("#1477 exit 3: the branch WAS pushed and no note was left -- never the 1 th
 
 test("#1477 exit 1: a carry that pushed nothing leaves no note and asks the code host nothing", () => {
   fakePull(world(), 42, { headRefName: BRANCH });
-  const r = carry({ run: (_cmd, args) => { if (args[0] === "push") throw new Error("rejected: non-fast-forward"); return "stat\n"; } });
-  assert.equal(r.code, EXIT.NOT_CARRIED);
-  assert.match(r.err, /^NOT CARRIED: push refused/);
+  const refusedPush = carry({ run: (_cmd, args) => { if (args[0] === "push") throw new Error("rejected: non-fast-forward"); return "stat\n"; } });
+  assert.equal(refusedPush.code, EXIT.NOT_CARRIED);
+  assert.match(refusedPush.err, /^NOT CARRIED: push refused/);
   assert.deepEqual(world().pulls.get(42)?.comments, [], "a carry that did not land has nothing to note");
 });

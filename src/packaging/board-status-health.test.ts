@@ -141,8 +141,8 @@ test("#1228: an unboarded closed row is its own outcome, in neither existing lis
 
 test("#1228: the third list is EMPTY rather than absent when there is nothing to report", () => {
   // "none" and "not asked" must stay distinguishable -- the distinction this guard is itself about.
-  const r = statusContradictions([{ number: 4, state: "CLOSED", status: "Done" }]);
-  assert.deepEqual(r.closedUnboarded, [],
+  const contradictions = statusContradictions([{ number: 4, state: "CLOSED", status: "Done" }]);
+  assert.deepEqual(contradictions.closedUnboarded, [],
     "an empty array, not undefined: a caller destructuring a missing key gets the same silence as a "
     + "clean board, which is the failure mode this row exists to end");
 });
@@ -166,11 +166,11 @@ test("#1996: the resting status has exactly one copy, and the settle path spells
   const health = src("../board-status-health.ts");
   const settle = src("../settle-closed-status.ts");
   // DERIVED, not asserted from a list I typed: count the literal in the code rather than in the prose.
-  const codeLines = (s: string) => s.split("\n").filter((l) => !/^\s*(\*|\/\/)/.test(l));
-  assert.equal(codeLines(health).filter((l) => l.includes('"Done"')).length, 1,
+  const codeLines = (s: string) => s.split("\n").filter((line) => !/^\s*(\*|\/\/)/.test(line));
+  assert.equal(codeLines(health).filter((line) => line.includes('"Done"')).length, 1,
     'board-status-health.ts must spell "Done" exactly once -- the RESTING_STATUS declaration. A second '
     + "copy is how the settle path and the classifier came to agree about a name the board did not have");
-  assert.deepEqual(codeLines(settle).filter((l) => l.includes('"Done"')), [],
+  assert.deepEqual(codeLines(settle).filter((line) => line.includes('"Done"')), [],
     "and settle-closed-status.ts must spell it NONE: it imports the name instead");
   // The POSITIVE CONTROL for both counts above: the literal really is the one under test.
   assert.equal(RESTING_STATUS, "Done",
@@ -182,8 +182,8 @@ test("#1996: WRITTEN_STATUSES is the set the writers actually send, derived from
   // rather than be silently uncovered by the drift check (#1157's habit, made mechanical where it can be).
   const writers = ["row-claim.ts", "row-file.ts", "settle-closed-status.ts"];
   const sent = new Set<string>();
-  for (const w of writers) {
-    const src = readFileSync(new URL(`../${w}`, import.meta.url), "utf8");
+  for (const writer of writers) {
+    const src = readFileSync(new URL(`../${writer}`, import.meta.url), "utf8");
     for (const m of src.matchAll(/moveStatus\(\s*\w+\s*,\s*"([^"]+)"/g)) sent.add(m[1]);
   }
   // `row-file.ts` sends `boarding.status`, a variable, so its two names come from `boardingFor`'s own
