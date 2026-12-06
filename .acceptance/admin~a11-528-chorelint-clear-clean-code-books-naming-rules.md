@@ -1,6 +1,6 @@
 Step 2 of 21 of A11-528: the 32 reports of the four naming rules in 23 files of `plugins/github`, `plugins/linear`, `plugins/telegram`, `scripts` and `ui` are fixed in the code, not suppressed, and `eslint-suppressions.json` is pruned. `clean-code-book/name-length-matches-scope` 2,869 -> 2,854 (15), `id-denylist` 1,186 -> 1,180 (6), `clean-code-book/no-flag-argument` 144 -> 133 (11), `clean-code-book/no-number-series-names` 126 -> 126 (0). No rule is configured differently, and no `eslint-disable` or suppression entry is added. Only identifiers change, and the flag arguments of test helpers become two functions or an options object whose field names the choice, with every caller changed. The one parameter that no caller ever passed (`isProtected` of `BRANCH_ANSWER`) is removed.
 
-The block runs typecheck and lint (and the UI typecheck), loads every changed non-UI source file under Node's type stripping, runs the root test files that are changed or import a changed file directly (with a stand-in `tailscale` first on `PATH`), runs the UI unit and page tests of the changed UI files, and prints the four rules' totals on the merge base and on this branch. It fails unless each dropped by exactly the number above and none of this step's files has an entry for any of the four rules.
+The block runs typecheck and lint (and the UI typecheck), loads every changed non-UI source file under Node's type stripping, runs the root test files that are changed or import a changed file directly (with a stand-in `tailscale` first on `PATH`), runs the UI unit and page tests of the changed UI files (then restores `ui/captures`, which the page tests rewrite on this host), and prints the four rules' totals on the merge base and on this branch. It fails unless each dropped by exactly the number above and none of this step's files has an entry for any of the four rules.
 
 Acceptance:
 ```bash
@@ -13,6 +13,7 @@ PATH="$B:$PATH" AGENT_ORG_HOST="$P/.agent-org/host.json" npm exec -- rstest run 
 rm -rf "${P:?}" "${B:?}"
 pnpm --dir ui install --frozen-lockfile && pnpm ui:build
 (cd ui && npx rstest run --config rstest.config.ts src/api/use-poll.test.tsx src/lessons/lessons-page.test.tsx src/new-ticket/new-ticket-request.test.tsx src/settings/settings-model.test.ts src/tickets/tickets-model.test.ts src/run-detail/run-detail-checks.test.tsx src/run-detail/run-detail-model.test.ts test/new-ticket/new-ticket.page.test.ts test/settings/settings.page.test.ts test/responsive) || exit 1
+git checkout -- ui/captures
 BEFORE="$(mktemp)"
 git show "$(git merge-base HEAD origin/main)":eslint-suppressions.json > "$BEFORE"
 node -e '
