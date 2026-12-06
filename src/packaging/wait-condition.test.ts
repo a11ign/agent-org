@@ -93,20 +93,20 @@ test("a value outside the grammar is KEPT as unreadable, never dropped and never
 });
 
 test("conditionHolds: true is the reason gone, false is it standing, null is cannot-say -- and a missing reference is never closed", () => {
-  const w = (text: string) => parseWaits(`Waiting-for: ${text}`)[0];
+  const waitOf = (text: string) => parseWaits(`Waiting-for: ${text}`)[0];
   const facts: Facts = { items: { "#1": { state: "closed", labels: [], resolvedAt: 1, changedAt: 1 }, "#2": { state: "merged", labels: ["x"], resolvedAt: 1, changedAt: 1 },
     "#3": { state: "open", labels: ["hold:ceo"], resolvedAt: null, changedAt: 1 } } };
-  assert.equal(conditionHolds(w("closed #1"), facts), true);
-  assert.equal(conditionHolds(w("closed #2"), facts), true, "a merged PR is closed");
-  assert.equal(conditionHolds(w("closed #3"), facts), false);
-  assert.equal(conditionHolds(w("merged #2"), facts), true);
-  assert.equal(conditionHolds(w("merged #1"), facts), false, "closed UNMERGED is not merged: the condition cannot come true");
-  assert.equal(conditionHolds(w("labelled hold:ceo #3"), facts), true);
-  assert.equal(conditionHolds(w("unlabelled hold:ceo #3"), facts), false);
-  assert.equal(conditionHolds(w("unlabelled hold:ceo #2"), facts), true);
-  assert.equal(conditionHolds(w("closed #404"), facts), null, "an item nobody read");
-  assert.equal(conditionHolds(w("closed other/repo#3"), facts), null, "a cross-repository key is its own key");
-  assert.equal(conditionHolds(w("manual"), facts), null);
+  assert.equal(conditionHolds(waitOf("closed #1"), facts), true);
+  assert.equal(conditionHolds(waitOf("closed #2"), facts), true, "a merged PR is closed");
+  assert.equal(conditionHolds(waitOf("closed #3"), facts), false);
+  assert.equal(conditionHolds(waitOf("merged #2"), facts), true);
+  assert.equal(conditionHolds(waitOf("merged #1"), facts), false, "closed UNMERGED is not merged: the condition cannot come true");
+  assert.equal(conditionHolds(waitOf("labelled hold:ceo #3"), facts), true);
+  assert.equal(conditionHolds(waitOf("unlabelled hold:ceo #3"), facts), false);
+  assert.equal(conditionHolds(waitOf("unlabelled hold:ceo #2"), facts), true);
+  assert.equal(conditionHolds(waitOf("closed #404"), facts), null, "an item nobody read");
+  assert.equal(conditionHolds(waitOf("closed other/repo#3"), facts), null, "a cross-repository key is its own key");
+  assert.equal(conditionHolds(waitOf("manual"), facts), null);
   assert.equal(conditionHolds(parseWaits("Waiting-for: soon")[0], facts), null);
 });
 

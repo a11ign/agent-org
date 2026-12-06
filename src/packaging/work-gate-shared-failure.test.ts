@@ -26,7 +26,7 @@ const NOW = Date.parse("2026-10-11T17:00:00Z");
 const MINUTE = 60_000;
 const at = (msAgo: number): string => new Date(NOW - msAgo).toISOString();
 
-const CHECKS_53 = [
+const CHECKS_FLEET_WATCH = [
   "\ufeff2026-10-11T13:10:15.4768302Z Current runner version: '2.337.0'",
   "2026-10-11T13:10:15.4793734Z ##[group]Runner Image Provisioner",
   "2026-10-11T13:10:30.5992054Z \u2009WARN\u2009 Failed to create bin at /home/runner/work/control/control/core/node_modules/.pnpm/@a11ign+judge@0.5.1_@a11ign+scorer@packages+scorer_@anthropic-ai+sdk@0.131.0/node_modules/@a11ign/judge/node_modules/.bin/a11ign-scorer-fetch-encoder. ENOENT: no such file or directory, open '/home/runner/work/control/control/core/node_modules/.pnpm/@a11ign+judge@0.5.1_@a11ign+scorer@packages+scorer_@anthropic-ai+sdk@0.131.0/node_modules/@a11ign/scorer/dist/fetch-encoder.mjs'",
@@ -47,7 +47,7 @@ const CHECKS_53 = [
   "2026-10-11T13:13:30.9394105Z JSON report written to: /home/runner/work/control/control/core/node_modules/.cache/rstest-run-records/core-2026-10-11T13-10-57-964Z-2972.json",
   "2026-10-11T13:13:31.0013304Z ##[error]Process completed with exit code 1.",
 ] as string[];
-const CHECKS_58 = [
+const CHECKS_FLEET_CONVERGE = [
   "\ufeff2026-10-11T13:59:02.1396018Z Current runner version: '2.337.0'",
   "2026-10-11T13:59:02.1415783Z ##[group]Runner Image Provisioner",
   "2026-10-11T13:59:15.8842757Z \u2009WARN\u2009 Failed to create bin at /home/runner/work/control/control/core/node_modules/.pnpm/@a11ign+judge@0.5.1_@a11ign+scorer@packages+scorer_@anthropic-ai+sdk@0.131.0/node_modules/@a11ign/judge/node_modules/.bin/a11ign-scorer-fetch-encoder. ENOENT: no such file or directory, open '/home/runner/work/control/control/core/node_modules/.pnpm/@a11ign+judge@0.5.1_@a11ign+scorer@packages+scorer_@anthropic-ai+sdk@0.131.0/node_modules/@a11ign/scorer/dist/fetch-encoder.mjs'",
@@ -99,9 +99,9 @@ const pr = (repoKey: string, number: number, checks: ReturnType<typeof failing>[
 const order = (repoKey: string, number: number, session: string) =>
   ({ cause: "pr-checks-failing", subject: `pr-${repoKey}#${number}`, session, discriminator: "red", prompt: "A CHECK IS RED." });
 
-const tick = (orders: object[], prs: object[], g: ReturnType<typeof fakeGh>) => {
-  g.seedFiles(prs as { repo: string; number: number }[]);
-  return sharedFailuresNow(orders, prs, { run: g.run, nowMs: NOW }) as { subject: string; prompt: string; session: string }[];
+const tick = (orders: object[], prs: object[], gh: ReturnType<typeof fakeGh>) => {
+  gh.seedFiles(prs as { repo: string; number: number }[]);
+  return sharedFailuresNow(orders, prs, { run: gh.run, nowMs: NOW }) as { subject: string; prompt: string; session: string }[];
 };
 /**
  * The fake code host in place, its world holding: the jobs by id (the first failed step and the log), the files each pull request changes (`changed`, a `README.md` for one a test names nothing for), and the
@@ -131,7 +131,7 @@ const filed = (g: ReturnType<typeof fakeGh>) => g.writes().filter((w) => w.start
 
 /** control#53 and control#58 exactly as the gate saw them: a `checks` job with its own failing test, and the `gate` roll-up. */
 const control = () => ({
-  jobs: { 1: checksJob(RSTEST, ...CHECKS_53), 2: checksJob(RSTEST, ...CHECKS_58), 3: checksJob(ROLL_UP, ...GATE), 4: checksJob(ROLL_UP, ...GATE) },
+  jobs: { 1: checksJob(RSTEST, ...CHECKS_FLEET_WATCH), 2: checksJob(RSTEST, ...CHECKS_FLEET_CONVERGE), 3: checksJob(ROLL_UP, ...GATE), 4: checksJob(ROLL_UP, ...GATE) },
   prs: [pr("control", 53, [failing("a11ign/control", "checks", 1), failing("a11ign/control", "gate", 3)]),
     pr("control", 58, [failing("a11ign/control", "checks", 2), failing("a11ign/control", "gate", 4)])],
   orders: [order("control", 53, "worker-5016"), order("control", 58, "worker-5023")],
@@ -139,18 +139,18 @@ const control = () => ({
 
 test("#5098 THE REAL LOGS: control#53 and control#58 fail different tests of their own, so neither is held and no incident is filed", () => {
   const { jobs, prs, orders } = control();
-  const g = fakeGh({ jobs, changed: { 53: ["packages/control/src/fleet-watch.test.ts"], 58: ["packages/control/src/fleet-converge.ts"] } });
-  assert.deepEqual(subjects(tick(orders, prs, g)), ["pr-control#53", "pr-control#58"]);
-  assert.equal(filed(g), 0, "no incident row");
-  assert.deepEqual(g.writes(), [], "nothing is written");
+  const gh = fakeGh({ jobs, changed: { 53: ["packages/control/src/fleet-watch.test.ts"], 58: ["packages/control/src/fleet-converge.ts"] } });
+  assert.deepEqual(subjects(tick(orders, prs, gh)), ["pr-control#53", "pr-control#58"]);
+  assert.equal(filed(gh), 0, "no incident row");
+  assert.deepEqual(gh.writes(), [], "nothing is written");
 });
 
 test("#5098 THE ROLL-UP: PRs whose only common line is the `gate` job's are not grouped, even when its log is the only one read", () => {
   const { jobs, orders } = control();
   const prs = [pr("control", 53, [failing("a11ign/control", "gate", 3)]), pr("control", 58, [failing("a11ign/control", "gate", 4)])];
-  const g = fakeGh({ jobs });
-  assert.deepEqual(subjects(tick(orders, prs, g)), ["pr-control#53", "pr-control#58"]);
-  assert.equal(filed(g), 0);
+  const gh = fakeGh({ jobs });
+  assert.deepEqual(subjects(tick(orders, prs, gh)), ["pr-control#53", "pr-control#58"]);
+  assert.equal(filed(gh), 0);
   // the roll-up under another name is still no cause: it is recognised by the step it fails and the line its script prints
   const renamed = [pr("control", 53, [failing("a11ign/control", "ci-ok", 3)]), pr("control", 58, [failing("a11ign/control", "ci-ok", 4)])];
   assert.deepEqual(subjects(tick(orders, renamed, fakeGh({ jobs }))), ["pr-control#53", "pr-control#58"]);
@@ -161,9 +161,9 @@ test("#5098 A WARNING IS NOT THE FAILURE: two PRs whose logs share only a packag
   const exit = "2026-10-11T13:13:31.0013304Z ##[error]Process completed with exit code 1.";
   const jobs = { 1: checksJob(RSTEST, warn, exit), 2: checksJob(RSTEST, warn, exit) };
   const prs = [pr("control", 53, [failing("a11ign/control", "checks", 1)]), pr("control", 58, [failing("a11ign/control", "checks", 2)])];
-  const g = fakeGh({ jobs });
-  assert.deepEqual(subjects(tick(control().orders, prs, g)), ["pr-control#53", "pr-control#58"]);
-  assert.equal(filed(g), 0);
+  const gh = fakeGh({ jobs });
+  assert.deepEqual(subjects(tick(control().orders, prs, gh)), ["pr-control#53", "pr-control#58"]);
+  assert.equal(filed(gh), 0);
 });
 
 const SAME_TEST = "2026-10-11T13:13:30.8690463Z  FAIL  packages/control/src/shared.test.ts > the registry answers";
@@ -189,9 +189,9 @@ const INSTALL = "2026-10-11T09:42:11.123Z ##[error]npm ERR! 404 Not Found - GET 
 const SETUP = { jobs: { 1: checksJob("Install agent-org", INSTALL), 2: checksJob("Install agent-org", INSTALL) } };
 
 test("#5098 SETUP: two PRs failing the same install step ARE grouped, whatever they change", () => {
-  const g = fakeGh({ ...SETUP, changed: { 61: ["package.json"], 62: ["pnpm-lock.yaml"] } });
-  assert.deepEqual(tick(bothOrders, bothRed, g), []);
-  assert.equal(filed(g), 1);
+  const gh = fakeGh({ ...SETUP, changed: { 61: ["package.json"], 62: ["pnpm-lock.yaml"] } });
+  assert.deepEqual(tick(bothOrders, bothRed, gh), []);
+  assert.equal(filed(gh), 1);
 });
 
 const rowFor = (g: ReturnType<typeof fakeGh>) => g.world.rows.get(900 + g.seededRows)!;
@@ -233,9 +233,9 @@ test("#5098 A HOLD WAITS FOR ITS ROW (#1557): past 15 minutes, an open row still
 });
 
 test("#5098 A HOLD WITH NO ROW BEHIND IT IS NOT A HOLD: when the incident row cannot be filed the orders go out", () => {
-  const g = fakeGh(SETUP);
-  g.world.failures.set("fileSharedFailureRow", new Error("rate limited"));
-  g.seedFiles(bothRed);
-  const out = sharedFailuresNow(bothOrders, bothRed, { run: g.run, nowMs: NOW }) as { subject: string }[];
+  const gh = fakeGh(SETUP);
+  gh.world.failures.set("fileSharedFailureRow", new Error("rate limited"));
+  gh.seedFiles(bothRed);
+  const out = sharedFailuresNow(bothOrders, bothRed, { run: gh.run, nowMs: NOW }) as { subject: string }[];
   assert.deepEqual(subjects(out), ["pr-control#61", "pr-control#62"]);
 });

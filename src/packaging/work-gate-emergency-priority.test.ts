@@ -63,8 +63,8 @@ function withDir<T>(body: (dir: string) => T): T {
   try { return body(dir); } finally { process.stderr.write = write; rmSync(dir, { recursive: true, force: true }); }
 }
 
-function tick(rows: Row[], { dir, w, emergency = ON, minutes = 0 }: { dir: string; w: World; emergency?: EmergencyPriorityOption; minutes?: number }) {
-  holdWorld(w);
+function tick(rows: Row[], { dir, seeded, emergency = ON, minutes = 0 }: { dir: string; seeded: World; emergency?: EmergencyPriorityOption; minutes?: number }) {
+  holdWorld(seeded);
   const hierarchy = offerHierarchyNow(rows, rows, { run: noGh, stateDir: dir, now: T0 + minutes * 60_000, emergency });
   const orders = decide({ prs: [], readyRows: rows, engineerStarts: [], projectDeclaration: DECLARATION, shareLog: () => {}, offerHierarchy: hierarchy } as Parameters<typeof decide>[0]);
   return {
@@ -75,12 +75,12 @@ function tick(rows: Row[], { dir, w, emergency = ON, minutes = 0 }: { dir: strin
   };
 }
 
-/** The fake code host that holds `w` as it stands now, substituted for the tick: the label history, the incident items, and a record of the reads and writes the gate makes of it. */
-function holdWorld(w: World): void {
+/** The fake code host that holds `seeded` as it stands now, substituted for the tick: the label history, the incident items, and a record of the reads and writes the gate makes of it. */
+function holdWorld(seeded: World): void {
   const host = createFakeCodeHost();
   const fake = host.rowsWorld;
   let minute = 0;
-  for (const [label, byRow] of Object.entries(w.actors)) {
+  for (const [label, byRow] of Object.entries(seeded.actors)) {
     for (const [row, lines] of Object.entries(byRow)) {
       const events = fake.gate.events.get(Number(row));
       const kept = events instanceof Error || events === undefined ? [] : events;
@@ -91,7 +91,7 @@ function holdWorld(w: World): void {
       fake.gate.events.set(Number(row), kept);
     }
   }
-  for (const [ref, item] of Object.entries(w.items)) {
+  for (const [ref, item] of Object.entries(seeded.items)) {
     const [repo, number] = ref.split("#");
     const incident = fakeRow(fake, Number(number), { state: item.state === "open" ? "OPEN" : "CLOSED", labels: item.labels, body: item.body });
     if (repo === "") fake.rows.set(Number(number), incident);
@@ -100,10 +100,10 @@ function holdWorld(w: World): void {
   const rows = host.rows!;
   for (const name of ["newestLabellerOf", "incidentItemOf", "rowBodyOf"] as const) {
     const read = rows[name] as (request: never) => unknown;
-    rows[name] = ((request: never) => { w.reads.push([name, request]); if (w.unreadable) throw new Error("rate limited"); return read(request); }) as never;
+    rows[name] = ((request: never) => { seeded.reads.push([name, request]); if (seeded.unreadable) throw new Error("rate limited"); return read(request); }) as never;
   }
   const remove = rows.removeLabelFromRow;
-  rows.removeLabelFromRow = (request) => { w.writes.push(["removeLabelFromRow", request.number, request.label]); remove(request); };
+  rows.removeLabelFromRow = (request) => { seeded.writes.push(["removeLabelFromRow", request.number, request.label]); remove(request); };
   substituteCodeHost(host);
 }
 const entriesIn = (dir: string) => existsSync(join(dir, FAILURE_LEDGER_FILE)) ? parseFailureLedger(readFileSync(join(dir, FAILURE_LEDGER_FILE), "utf8")) : [];
@@ -111,22 +111,22 @@ const numbersOf = (orders: { subject: string }[]) => orders.map((order) => order
 
 test("ceo's priority:emergency on a row linked to an open org-blocking incident is ordered FIRST, ahead of the chairman's row and of a lower-numbered plain one", () => withDir((dir) => {
   const rows = [row(100, []), row(200, [CHAIRMAN_LABEL]), row(300, [EMERGENCY_LABEL], LINK("a11ign/agent-org#889"))];
-  const w = world({ [CHAIRMAN_LABEL]: { 200: `${CHAIRMAN}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "a11ign/agent-org#889": OPEN_BLOCKING });
-  const { offered, hierarchy } = tick(rows, { dir, w });
+  const seeded = world({ [CHAIRMAN_LABEL]: { 200: `${CHAIRMAN}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "a11ign/agent-org#889": OPEN_BLOCKING });
+  const { offered, hierarchy } = tick(rows, { dir, seeded });
   assert.deepEqual([...hierarchy.emergencyRows ?? []], [300]);
   assert.deepEqual(numbersOf(offered), ["row-300", "row-200", "row-100"], "emergency, then chairman, then plain: it outranks priority:chairman while it holds");
   assert.match(offered[0].prompt, /EMERGENCY PRIORITY/);
   assert.equal((offered[0] as { startFresh?: boolean }).startFresh, true, "a fresh instance, as for the chairman's row");
   assert.doesNotMatch(offered[1].prompt, /EMERGENCY PRIORITY/, "control: the chairman's own row keeps its own banner");
   assert.match(offered[1].prompt, /CHAIRMAN PRIORITY/);
-  assert.deepEqual(w.writes, [], "an honoured label is not touched");
+  assert.deepEqual(seeded.writes, [], "an honoured label is not touched");
 }));
 
 test("an honoured use is ONE `emergency-priority-used` line across ticks, with the reason's row and the incident in its ref, and `fresh` only the first time", () => withDir((dir) => {
   const rows = [row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
-  const first = tick(rows, { dir, w, minutes: 0 });
-  tick(rows, { dir, w, minutes: 5 });
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
+  const first = tick(rows, { dir, seeded, minutes: 0 });
+  tick(rows, { dir, seeded, minutes: 5 });
   assert.deepEqual(entriesIn(dir), [{ classKey: EMERGENCY_PRIORITY_USED_KIND, at: T0, ref: `${REPO}#300:${REPO}#889` }]);
   assert.equal(first.hierarchy.emergencyRows?.has(300), true);
   const again = recordEmergencyPriority({ ignored: [], honoured: [{ number: 300, incident: `${REPO}#889` }], repo: REPO, stateDir: dir, now: T0 });
@@ -145,46 +145,46 @@ test("the same label with NO open org-blocking incident is ignored, recorded onc
   ];
   for (const [what, labelled, items, why] of cases) {
     withDir((dir) => {
-      const w = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, items);
-      const first = tick([row(100, []), labelled], { dir, w, minutes: 0 });
-      tick([row(100, []), labelled], { dir, w, minutes: 5 });
+      const seeded = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, items);
+      const first = tick([row(100, []), labelled], { dir, seeded, minutes: 0 });
+      tick([row(100, []), labelled], { dir, seeded, minutes: 5 });
       assert.deepEqual([...first.hierarchy.emergencyRows ?? []], [], what);
       assert.deepEqual(numbersOf(first.offered), ["row-100", "row-300"], `${what}: ordered as its other labels say`);
       assert.deepEqual(entriesIn(dir).map((entry) => [entry.classKey, entry.ref]), [[EMERGENCY_PRIORITY_NOT_HONOURED_KIND, `${REPO}#300:${CEO}:${why}`]], `${what}: one line over two ticks`);
       assert.deepEqual(first.told.map((order) => [order.session, order.causeKey]), [["ceo", `ceo/emergency-priority-ignored/300-${CEO}-${why}`]], what);
       assert.match(first.told[0].prompt, /ALREADY RECORDED/);
-      assert.deepEqual(w.writes, [], `${what}: an open incident that does not qualify is misuse, not an expiry: the label is left for ceo`);
+      assert.deepEqual(seeded.writes, [], `${what}: an open incident that does not qualify is misuse, not an expiry: the label is left for ceo`);
     });
   }
 });
 
 test("a label put on by anybody but the managers App or the leads login is ignored and recorded, and the row is NOT honoured even with an open incident", () => withDir((dir) => {
   const rows = [row(100, []), row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [EMERGENCY_LABEL]: { 300: `${AGENT}\n` } }, { "#889": OPEN_BLOCKING });
-  const { offered, told, hierarchy } = tick(rows, { dir, w });
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: `${AGENT}\n` } }, { "#889": OPEN_BLOCKING });
+  const { offered, told, hierarchy } = tick(rows, { dir, seeded });
   assert.deepEqual([...hierarchy.emergencyRows ?? []], []);
   assert.deepEqual(numbersOf(offered), ["row-100", "row-300"]);
   assert.deepEqual(entriesIn(dir).map((entry) => entry.ref), [`${REPO}#300:${AGENT}:actor`]);
   assert.match(told[0].prompt, new RegExp(`${AGENT.replace(/[[\]]/g, "\\$&")} added it`));
-  assert.equal(w.reads.some(([name]) => name === "incidentItemOf"), false, "the actor is refused BEFORE the incident is read: a forger learns nothing and costs nothing");
+  assert.equal(seeded.reads.some(([name]) => name === "incidentItemOf"), false, "the actor is refused BEFORE the incident is read: a forger learns nothing and costs nothing");
 }));
 
 test("a label whose history names no actor is ignored under `unknown`", () => withDir((dir) => {
-  const w = world({ [EMERGENCY_LABEL]: { 300: "null\n" } }, { "#889": OPEN_BLOCKING });
-  const { hierarchy } = tick([row(300, [EMERGENCY_LABEL], LINK("#889"))], { dir, w });
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: "null\n" } }, { "#889": OPEN_BLOCKING });
+  const { hierarchy } = tick([row(300, [EMERGENCY_LABEL], LINK("#889"))], { dir, seeded });
   assert.deepEqual([...hierarchy.emergencyRows ?? []], []);
   assert.deepEqual(entriesIn(dir).map((entry) => entry.ref), [`${REPO}#300:unknown:actor`]);
 }));
 
 test("THE EXPIRY: the incident closing takes the label off the row, once the item reads closed -- and an open one does not", () => withDir((dir) => {
   const rows = [row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
-  const open = tick(rows, { dir, w, minutes: 0 });
-  assert.deepEqual(w.writes, [], "control: while the incident is open nothing is removed");
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
+  const open = tick(rows, { dir, seeded, minutes: 0 });
+  assert.deepEqual(seeded.writes, [], "control: while the incident is open nothing is removed");
   assert.deepEqual([...open.hierarchy.emergencyRows ?? []], [300]);
-  w.items["#889"] = { ...OPEN_BLOCKING, state: "closed" };
-  const closed = tick(rows, { dir, w, minutes: 10 });
-  assert.deepEqual(w.writes, [["removeLabelFromRow", 300, EMERGENCY_LABEL]], "the gate itself removes the label");
+  seeded.items["#889"] = { ...OPEN_BLOCKING, state: "closed" };
+  const closed = tick(rows, { dir, seeded, minutes: 10 });
+  assert.deepEqual(seeded.writes, [["removeLabelFromRow", 300, EMERGENCY_LABEL]], "the gate itself removes the label");
   assert.deepEqual([...closed.hierarchy.emergencyRows ?? []], [], "and the row is not honoured on the tick the incident closed");
   assert.deepEqual(closed.told, [], "an expiry is not misuse: ceo is not told, and no misuse line is written");
   assert.deepEqual(entriesIn(dir).map((entry) => entry.classKey), [EMERGENCY_PRIORITY_USED_KIND]);
@@ -192,25 +192,25 @@ test("THE EXPIRY: the incident closing takes the label off the row, once the ite
 
 test("an incident or history that cannot be READ fails closed: not honoured, and the label is NOT removed (an outage neither grants nor takes away)", () => withDir((dir) => {
   const rows = [row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
-  w.unreadable = true;
-  const down = tick(rows, { dir, w });
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
+  seeded.unreadable = true;
+  const down = tick(rows, { dir, seeded });
   assert.deepEqual([...down.hierarchy.emergencyRows ?? []], []);
-  assert.deepEqual(w.writes, []);
+  assert.deepEqual(seeded.writes, []);
   assert.deepEqual(entriesIn(dir), [], "and no incident is forged from an outage");
   assert.deepEqual(down.told, []);
-  w.unreadable = false;
-  assert.deepEqual([...tick(rows, { dir, w, minutes: 5 }).hierarchy.emergencyRows ?? []], [300], "control: the same world, readable, honours it");
-  delete w.items["#889"]; // the history reads, the incident item does not
-  const half = tick(rows, { dir, w, minutes: 10 });
+  seeded.unreadable = false;
+  assert.deepEqual([...tick(rows, { dir, seeded, minutes: 5 }).hierarchy.emergencyRows ?? []], [300], "control: the same world, readable, honours it");
+  delete seeded.items["#889"]; // the history reads, the incident item does not
+  const half = tick(rows, { dir, seeded, minutes: 10 });
   assert.deepEqual([...half.hierarchy.emergencyRows ?? []], []);
-  assert.deepEqual(w.writes, [], "an item that cannot be read is not a closed one");
+  assert.deepEqual(seeded.writes, [], "an item that cannot be read is not a closed one");
 }));
 
 test("an agent's priority:chairman is STILL ignored and recorded, beside an honoured emergency, and the emergency label changes nothing about it", () => withDir((dir) => {
   const rows = [row(200, [CHAIRMAN_LABEL]), row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [CHAIRMAN_LABEL]: { 200: `${CEO}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
-  const { hierarchy, chairmanTold, offered } = tick(rows, { dir, w });
+  const seeded = world({ [CHAIRMAN_LABEL]: { 200: `${CEO}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
+  const { hierarchy, chairmanTold, offered } = tick(rows, { dir, seeded });
   assert.deepEqual([...hierarchy.chairmanRows ?? []], [], "the chairman's label by an agent never makes a chairman row, whoever the agent is");
   assert.deepEqual([...hierarchy.emergencyRows ?? []], [300]);
   assert.deepEqual(chairmanTold.map((order) => order.causeKey), [`ceo/chairman-label-ignored/200-${CEO}`]);
@@ -220,24 +220,24 @@ test("an agent's priority:chairman is STILL ignored and recorded, beside an hono
 
 test("a row carrying BOTH labels is an emergency row, offered ahead of another chairman row", () => withDir((dir) => {
   const rows = [row(150, [CHAIRMAN_LABEL]), row(300, [CHAIRMAN_LABEL, EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [CHAIRMAN_LABEL]: { 150: `${CHAIRMAN}\n`, 300: `${CHAIRMAN}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
-  const { offered } = tick(rows, { dir, w });
+  const seeded = world({ [CHAIRMAN_LABEL]: { 150: `${CHAIRMAN}\n`, 300: `${CHAIRMAN}\n` }, [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": OPEN_BLOCKING });
+  const { offered } = tick(rows, { dir, seeded });
   assert.deepEqual(numbersOf(offered), ["row-300", "row-150"]);
   assert.match(offered[0].prompt, /EMERGENCY PRIORITY/);
 }));
 
 test("THE OPTION IS OFF BY DEFAULT: with it off the label is an ordinary label -- nothing read, nothing ordered first, nothing recorded or removed", () => withDir((dir) => {
   const rows = [row(100, []), row(300, [EMERGENCY_LABEL], LINK("#889"))];
-  const w = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": { ...OPEN_BLOCKING, state: "closed" } });
-  const off = tick(rows, { dir, w, emergency: EMERGENCY_PRIORITY_OFF });
+  const seeded = world({ [EMERGENCY_LABEL]: { 300: `${CEO}\n` } }, { "#889": { ...OPEN_BLOCKING, state: "closed" } });
+  const off = tick(rows, { dir, seeded, emergency: EMERGENCY_PRIORITY_OFF });
   assert.deepEqual(numbersOf(off.offered), ["row-100", "row-300"]);
-  assert.deepEqual(w.reads, [], "no read at all");
-  assert.deepEqual(w.writes, []);
+  assert.deepEqual(seeded.reads, [], "no read at all");
+  assert.deepEqual(seeded.writes, []);
   assert.deepEqual(entriesIn(dir), []);
   assert.equal(off.hierarchy.emergencyRows, undefined);
-  const on = tick(rows, { dir, w });
-  assert.notEqual(w.reads.length, 0, "control: the SAME world with the option on is read");
-  assert.deepEqual(w.writes.length, 1, "and, the incident being closed, its label is removed");
+  const on = tick(rows, { dir, seeded });
+  assert.notEqual(seeded.reads.length, 0, "control: the SAME world with the option on is read");
+  assert.deepEqual(seeded.writes.length, 1, "and, the incident being closed, its label is removed");
   assert.equal(on.hierarchy.emergencyRows?.size, 0);
 }));
 

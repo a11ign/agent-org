@@ -132,7 +132,7 @@ test("#2538 the brief line is the FIRST order's: a follow-up to a live instance 
 /** The `>`-quoted block that opens with the ban sentence: a brief's own words, not a list this file retypes. */
 function banBlock(text: string): string {
   const lines = text.split("\n");
-  const start = lines.findIndex((l) => l.startsWith("> Do not run anything that reaches the fleet or the lab"));
+  const start = lines.findIndex((line) => line.startsWith("> Do not run anything that reaches the fleet or the lab"));
   assert.ok(start >= 0, "the brief carries a ban block");
   const block: string[] = [];
   for (let i = start; i < lines.length && lines[i].startsWith(">"); i++) block.push(lines[i]);

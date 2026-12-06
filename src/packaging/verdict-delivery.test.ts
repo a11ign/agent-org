@@ -30,7 +30,7 @@ import { conflictingIdleNow, conflictingIdlePrs, parseVerdictLedger, pullReadOf,
 const MINUTE = 60_000;
 const T0 = Date.parse("2026-10-16T12:00:00Z");
 const HEAD = "5b1615ab".repeat(5);
-const HEAD8 = HEAD.slice(0, 8);
+const SHORT_HEAD = HEAD.slice(0, 8);
 const OTHER_HEAD = "c0ffee12".repeat(5);
 const OPTIONS = { ...DEFAULT_CANARY_OPTIONS };
 
@@ -61,7 +61,7 @@ test("#1649 (2) THE FLAG: OFF does not post a bulleted block; ON posts it once, 
   assert.deepEqual(postOutsideVerdicts({ outside, read, env: () => ({}), door: "door", run: door }), [], "the flag is OFF by default: the strict reader");
   assert.equal(calls.length, 0);
   const posted = postOutsideVerdicts({ outside, read, env: () => ({}), door: "door", run: door, delivery: true });
-  assert.deepEqual(posted, [`posted the not-convinced verdict for #1650 at ${HEAD8} from outside reviewer reviewer-1650`]);
+  assert.deepEqual(posted, [`posted the not-convinced verdict for #1650 at ${SHORT_HEAD} from outside reviewer reviewer-1650`]);
   assert.equal(calls.length, 1);
   assert.deepEqual(postOutsideVerdicts({ outside, read, env: () => ({}), door: "door", run: door, delivery: true }), [], "the same block in the scrollback is not posted again");
   assert.equal(calls.length, 1);
@@ -77,8 +77,8 @@ test("#1649 (3) THE RECORD: a written verdict keeps its first time, is undeliver
 
   const open = (comments: any[] = []): PullRead => ({ open: true, head: HEAD, comments, reviews: [] });
   assert.deepEqual(reconcileLedgerNow({ dir, pull: () => open() }), [T0], "no verdict at the head: undelivered, since its first time");
-  assert.deepEqual(reconcileLedgerNow({ dir, pull: () => open([verdictComment(1651, HEAD8, "not convinced")]) }), [T0], "a verdict of the other word is not delivery");
-  assert.deepEqual(reconcileLedgerNow({ dir, pull: () => open([verdictComment(1651, HEAD8, "convinced")]) }), [], "the verdict of the same word at the head is delivered");
+  assert.deepEqual(reconcileLedgerNow({ dir, pull: () => open([verdictComment(1651, SHORT_HEAD, "not convinced")]) }), [T0], "a verdict of the other word is not delivery");
+  assert.deepEqual(reconcileLedgerNow({ dir, pull: () => open([verdictComment(1651, SHORT_HEAD, "convinced")]) }), [], "the verdict of the same word at the head is delivered");
   assert.deepEqual(parseVerdictLedger(readFileSync(file, "utf8")), {}, "a delivered verdict leaves the record");
 
   recordWrittenVerdicts({ dir, written: [{ ...written[0], pr: 1652 }], now: T0 });
@@ -179,7 +179,7 @@ test("#1649 (6) THE WAKE SIDE: with the flag OFF a tick records nothing and post
   assert.throws(() => readFileSync(join(dir, VERDICT_LEDGER_FILE), "utf8"), "the flag is OFF: no record is written");
 
   switchDeliveryOn(dir);
-  assert.deepEqual(postOutsideVerdictsOf(registry, run, door, dir), [`posted the convinced verdict for #1654 at ${HEAD8} from outside reviewer reviewer-1654`]);
+  assert.deepEqual(postOutsideVerdictsOf(registry, run, door, dir), [`posted the convinced verdict for #1654 at ${SHORT_HEAD} from outside reviewer reviewer-1654`]);
   assert.equal(calls.length, 1, "ON: the bulleted block is posted through the door");
   const ledger = parseVerdictLedger(readFileSync(join(dir, VERDICT_LEDGER_FILE), "utf8"));
   assert.deepEqual(Object.keys(ledger), [`reviewer-1654@${HEAD}`], "ON: the bulleted block is recorded");

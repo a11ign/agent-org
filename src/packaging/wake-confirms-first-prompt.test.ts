@@ -36,12 +36,12 @@ type Pane = {
 };
 
 const noWait = () => {};
-const spawnInto = (p: ReturnType<typeof pane>, extra = {}) => {
-  const c = claimer();
+const spawnInto = (agentPane: ReturnType<typeof pane>, extra = {}) => {
+  const claims = claimer();
   const record: string[] = [];
   const got = deliver([ORDER], BUSY, ROSTER,
-    { run: p.run, sleep: noWait, claimer: c, record: (key: string) => { record.push(key); }, ...extra });
-  return { got, record, released: c.released };
+    { run: agentPane.run, sleep: noWait, claimer: claims, record: (key: string) => { record.push(key); }, ...extra });
+  return { got, record, released: claims.released };
 };
 
 /** A claimer that records what is released; `claim` answers as a row claimed for the role. */
@@ -76,42 +76,42 @@ function pane({ promptStartsTurn, enterStartsTurn = false, ready = true }: Pane)
 }
 
 test("(a) the prompt is typed and the agent stays idle: ONE Enter, then UNDELIVERED -- never STARTED, never recorded", () => {
-  const p = pane({ promptStartsTurn: false });
-  const { got, record, released } = spawnInto(p);
-  assert.equal(p.said("agent send-keys").length, 1, "exactly one Enter");
-  assert.match(p.said("agent send-keys")[0], /^agent send-keys worker-3546 enter$/);
+  const agentPane = pane({ promptStartsTurn: false });
+  const { got, record, released } = spawnInto(agentPane);
+  assert.equal(agentPane.said("agent send-keys").length, 1, "exactly one Enter");
+  assert.match(agentPane.said("agent send-keys")[0], /^agent send-keys worker-3546 enter$/);
   assert.deepEqual(got.sent, [], "a wake that did not start a turn is not a STARTED line");
   assert.equal(got.refused.length, 1, JSON.stringify(got));
   assert.match(got.refused[0], /never started a turn: still idle/);
   assert.deepEqual(record, [], "and the ledger does not count it delivered");
-  assert.equal(p.said("workspace close").length, 1, "the pane with the typed text is closed, so a retry is not a second copy on top of it");
+  assert.equal(agentPane.said("workspace close").length, 1, "the pane with the typed text is closed, so a retry is not a second copy on top of it");
   assert.deepEqual(released, ["worker-3546"], "and the claim is released, so the row reads unclaimed and the gate offers it again");
 });
 
 test("(b) CONTROL: the same pane where the prompt starts a turn gets NO Enter, and is DELIVERED", () => {
-  const p = pane({ promptStartsTurn: true });
-  const { got, record, released } = spawnInto(p);
-  assert.deepEqual(p.said("agent send-keys"), [], "the Enter is evidence-driven, not unconditional");
+  const agentPane = pane({ promptStartsTurn: true });
+  const { got, record, released } = spawnInto(agentPane);
+  assert.deepEqual(agentPane.said("agent send-keys"), [], "the Enter is evidence-driven, not unconditional");
   assert.deepEqual(got.sent, ["worker-3546 <- engineers/ready-row-unclaimed/3546 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
   assert.deepEqual(record, [ORDER.causeKey]);
-  assert.deepEqual(p.said("workspace close"), []);
+  assert.deepEqual(agentPane.said("workspace close"), []);
   assert.deepEqual(released, []);
 });
 
 test("(b2) an Enter that DOES submit rescues the wake: one Enter, then delivered", () => {
-  const p = pane({ promptStartsTurn: false, enterStartsTurn: true });
-  const { got, record } = spawnInto(p);
-  assert.equal(p.said("agent send-keys").length, 1);
+  const agentPane = pane({ promptStartsTurn: false, enterStartsTurn: true });
+  const { got, record } = spawnInto(agentPane);
+  assert.equal(agentPane.said("agent send-keys").length, 1);
   assert.equal(got.sent.length, 1, JSON.stringify(got));
   assert.deepEqual(got.refused, []);
   assert.deepEqual(record, [ORDER.causeKey]);
 });
 
 test("(d) an agent that never reports interactive-ready is typed NOTHING, and is UNDELIVERED with that reason", () => {
-  const p = pane({ promptStartsTurn: true, ready: false });
-  const { got, record, released } = spawnInto(p);
-  assert.deepEqual(p.said("agent prompt"), [], "nothing is typed into a pane that is not ready");
+  const agentPane = pane({ promptStartsTurn: true, ready: false });
+  const { got, record, released } = spawnInto(agentPane);
+  assert.deepEqual(agentPane.said("agent prompt"), [], "nothing is typed into a pane that is not ready");
   assert.deepEqual(got.sent, []);
   assert.match(got.refused[0], /never reported it interactive-ready within 30s/);
   assert.deepEqual(record, []);
@@ -123,8 +123,8 @@ test("the bounds are the ones the row names: 30 s to be ready, 30 s to start a t
   assert.equal(SUBMIT_BOUND_MS, 30_000);
   assert.ok(ENTER_BOUND_MS > 0 && ENTER_BOUND_MS <= SUBMIT_BOUND_MS);
   const slept: number[] = [];
-  const p = pane({ promptStartsTurn: false });
-  deliver([ORDER], BUSY, ROSTER, { run: p.run, sleep: (ms: number) => { slept.push(ms); }, claimer: claimer() });
+  const agentPane = pane({ promptStartsTurn: false });
+  deliver([ORDER], BUSY, ROSTER, { run: agentPane.run, sleep: (ms: number) => { slept.push(ms); }, claimer: claimer() });
   const total = slept.reduce((a, b) => a + b, 0);
   assert.ok(total >= SUBMIT_BOUND_MS + ENTER_BOUND_MS && total < SUBMIT_BOUND_MS + ENTER_BOUND_MS + 2_000,
     `the gate waited ${total} ms in all, not unbounded and not short`);
@@ -150,18 +150,18 @@ function refusingClear(code: string) {
 }
 
 test("(c) a context command answered `agent_not_found` is UNDELIVERED with herdr's words, and the order is not typed", () => {
-  const h = refusingClear("agent_not_found");
-  const got = deliver([TO_PM], STANDING, ROSTER, { run: h.run, sleep: noWait, record: () => {} });
+  const herdr = refusingClear("agent_not_found");
+  const got = deliver([TO_PM], STANDING, ROSTER, { run: herdr.run, sleep: noWait, record: () => {} });
   assert.deepEqual(got.sent, []);
   assert.equal(got.refused.length, 1);
   assert.match(got.refused[0], /agent_not_found/);
-  assert.equal(h.typedOrder(), false, "an agent that is gone is not typed at");
+  assert.equal(herdr.typedOrder(), false, "an agent that is gone is not typed at");
 });
 
 test("(c) CONTROL: a refusal that leaves the session reachable still delivers, on the DELIVERED line, and says so without 'delivered anyway'", () => {
-  const h = refusingClear("agent_blocked");
-  const got = deliver([TO_PM], STANDING, ROSTER, { run: h.run, sleep: noWait, record: () => {} });
-  assert.equal(h.typedOrder(), true);
+  const herdr = refusingClear("agent_blocked");
+  const got = deliver([TO_PM], STANDING, ROSTER, { run: herdr.run, sleep: noWait, record: () => {} });
+  assert.equal(herdr.typedOrder(), true);
   assert.deepEqual(got.refused, [], "one order, one status: delivered, so not also UNDELIVERED");
   assert.equal(got.sent.length, 1);
   assert.match(got.sent[0], /\/clear refused \(.*agent_blocked/, "the refusal rides on the delivered line");

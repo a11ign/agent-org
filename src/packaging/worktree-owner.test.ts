@@ -28,39 +28,39 @@ const git = (...args: string[]) =>
 
 test("#1128: two worktrees stamped differently, and the answer names the right one", () => {
   const base = mkdtempSync(join(tmpdir(), "owner-"));
-  const a = join(base, "tree-a");
-  const b = join(base, "tree-b");
+  const treeA = join(base, "tree-a");
+  const treeB = join(base, "tree-b");
   try {
-    git("worktree", "add", "--detach", a, "HEAD");
-    git("worktree", "add", "--detach", b, "HEAD");
-    stampWorktree(a, "worker-capture");
-    stampWorktree(b, "worker-judge");
+    git("worktree", "add", "--detach", treeA, "HEAD");
+    git("worktree", "add", "--detach", treeB, "HEAD");
+    stampWorktree(treeA, "worker-capture");
+    stampWorktree(treeB, "worker-judge");
 
-    assert.equal(worktreeOwner(a), "worker-capture");
-    assert.equal(worktreeOwner(b), "worker-judge");
-    assert.match(whoseWorktree(a, "worker-capture"), /yours \(worker-capture\)/);
-    assert.match(whoseWorktree(b, "worker-capture"), /worker-judge's -- NOT yours/,
+    assert.equal(worktreeOwner(treeA), "worker-capture");
+    assert.equal(worktreeOwner(treeB), "worker-judge");
+    assert.match(whoseWorktree(treeA, "worker-capture"), /yours \(worker-capture\)/);
+    assert.match(whoseWorktree(treeB, "worker-capture"), /worker-judge's -- NOT yours/,
       "the answer must name the OTHER session, not merely say 'not yours' -- the incident's reviewer "
       + "needed to know whom they were about to disturb");
   } finally {
-    for (const w of [a, b]) { try { git("worktree", "remove", "--force", w); } catch { /* already gone */ } }
+    for (const w of [treeA, treeB]) { try { git("worktree", "remove", "--force", w); } catch { /* already gone */ } }
     rmSync(base, { recursive: true, force: true });
   }
 });
 
 test("#1128 MUTATION TARGET: stamped with the WRONG session, the answer changes", () => {
   const base = mkdtempSync(join(tmpdir(), "owner-"));
-  const w = join(base, "tree");
+  const worktree = join(base, "tree");
   try {
-    git("worktree", "add", "--detach", w, "HEAD");
-    stampWorktree(w, "worker-capture");
-    assert.match(whoseWorktree(w, "worker-capture"), /yours/);
-    stampWorktree(w, "orchestrator");
-    assert.match(whoseWorktree(w, "worker-capture"), /orchestrator's -- NOT yours/,
+    git("worktree", "add", "--detach", worktree, "HEAD");
+    stampWorktree(worktree, "worker-capture");
+    assert.match(whoseWorktree(worktree, "worker-capture"), /yours/);
+    stampWorktree(worktree, "orchestrator");
+    assert.match(whoseWorktree(worktree, "worker-capture"), /orchestrator's -- NOT yours/,
       "the stamp is what is read, not the asker -- if these do not move together the command answers "
       + "the same whatever the file says");
   } finally {
-    try { git("worktree", "remove", "--force", w); } catch { /* already gone */ }
+    try { git("worktree", "remove", "--force", worktree); } catch { /* already gone */ }
     rmSync(base, { recursive: true, force: true });
   }
 });
@@ -98,19 +98,19 @@ test("#1128 THE CALLER: `--stamp` writes the stamp, and the read then names the 
     // UNSTAMPED forever and the feature was indistinguishable from its own absence. This drives the
     // round trip through the COMMAND, because "a caller exists" is the claim under review.
     const base = mkdtempSync(join(tmpdir(), "owner-cli-"));
-    const w = join(base, "tree");
+    const worktree = join(base, "tree");
     try {
-      git("worktree", "add", "--detach", w, "HEAD");
-      const stamped = cli(["--stamp", w], { A11Y_SESSION: "worker-capture" });
+      git("worktree", "add", "--detach", worktree, "HEAD");
+      const stamped = cli(["--stamp", worktree], { A11Y_SESSION: "worker-capture" });
       assert.equal(stamped.status, 0, stamped.err);
       assert.match(stamped.out, /stamped worker-capture/);
 
-      const asked = cli([w], { A11Y_SESSION: "worker-judge" });
+      const asked = cli([worktree], { A11Y_SESSION: "worker-judge" });
       assert.match(asked.out, /worker-capture's -- NOT yours/,
         "the reader must see what the writer wrote, through the filesystem rather than through a shared "
         + "variable -- two processes are the whole point");
     } finally {
-      try { git("worktree", "remove", "--force", w); } catch { /* already gone */ }
+      try { git("worktree", "remove", "--force", worktree); } catch { /* already gone */ }
       rmSync(base, { recursive: true, force: true });
     }
   });
@@ -139,19 +139,19 @@ const PROJECT_HAS_GITIGNORE = existsSync(join(REPO, ".gitignore"));
   // would ever be reported safe to delete again. The remedy is the `.gitignore` entry, and this drives it
   // rather than trusting that the entry is spelled right.
   const base = mkdtempSync(join(tmpdir(), "owner-clean-"));
-  const w = join(base, "tree");
+  const worktree = join(base, "tree");
   try {
-    git("worktree", "add", "--detach", w, "HEAD");
+    git("worktree", "add", "--detach", worktree, "HEAD");
     assert.equal(execFileSync("git", ["status", "--porcelain"],
-      { cwd: w, env: sandboxGitEnv(), encoding: "utf8" }).trim(), "",
+      { cwd: worktree, env: sandboxGitEnv(), encoding: "utf8" }).trim(), "",
       "control: a fresh worktree is clean, so a dirty reading below is the stamp and not the checkout");
-    stampWorktree(w, "worker-capture");
+    stampWorktree(worktree, "worker-capture");
     assert.equal(execFileSync("git", ["status", "--porcelain"],
-      { cwd: w, env: sandboxGitEnv(), encoding: "utf8" }).trim(), "",
+      { cwd: worktree, env: sandboxGitEnv(), encoding: "utf8" }).trim(), "",
       "the stamp must be invisible to the clean check -- if this fails, `.a11y-owner` is missing from "
       + ".gitignore and every worktree prune now reports work that does not exist");
   } finally {
-    try { git("worktree", "remove", "--force", w); } catch { /* already gone */ }
+    try { git("worktree", "remove", "--force", worktree); } catch { /* already gone */ }
     rmSync(base, { recursive: true, force: true });
   }
 });

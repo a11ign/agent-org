@@ -72,9 +72,9 @@ const verdictAt = (n: number, head: string, word: string) =>
   ({ body: `**Review of #${n} at \`${head.slice(0, 8)}\`, by reviewer-${n}: ${word}.**`, createdAt: "2026-10-02T17:50:00Z" });
 
 type Order = { cause: string, session: string, causeKey: string, prompt: string };
-const ordersOf = (p: Pr, seed: Seed, extra: Record<string, unknown> = {}) => {
-  const world = install(seed, Number(p.number));
-  const orders = decide({ prs: withPatchIds([p]), readyRows: [], identities: TEST_IDENTITIES, ...extra }) as Order[];
+const ordersOf = (pull: Pr, seed: Seed, extra: Record<string, unknown> = {}) => {
+  const world = install(seed, Number(pull.number));
+  const orders = decide({ prs: withPatchIds([pull]), readyRows: [], identities: TEST_IDENTITIES, ...extra }) as Order[];
   // the check-runs reads the code host was asked for, as the paths they were (`seed.calls`, for the cost test)
   seed.calls.push(...world.calls.filter((call) => call.startsWith("failingCheckNamesAt ")).map((call) => `/commits/${call.slice("failingCheckNamesAt ".length)}/check-runs`));
   return orders;
@@ -143,16 +143,16 @@ function runTicks(steps: { pr: Pr, seed: Seed }[]): Delivery {
     const ledger = join(dir, "ledger");
     const emitted = join(dir, "emitted");
     const start = Date.parse("2026-10-02T17:46:00Z");
-    steps.forEach(({ pr: p, seed }, i) => {
-      const at = start + i * 2 * 60 * 1000;
-      const orders = awaiting(ordersOf(p, seed));
+    steps.forEach(({ pr: pull, seed }, stepIndex) => {
+      const at = start + stepIndex * 2 * 60 * 1000;
+      const orders = awaiting(ordersOf(pull, seed));
       const todo = undelivered(orders, readLedger(ledger, readFileSync, at));
       for (const key of endedRuns(orders.map((o) => o.causeKey), emitted)) appendFileSync(ledger, `${at}\t${RESET}\t${key}\n`);
       for (const o of todo) appendFileSync(ledger, ledgerLine(at, o.causeKey, o.session));
     });
-    const lines = readFileSync(ledger, "utf8").split("\n").filter((l) => l !== "");
-    return { delivered: lines.filter((l) => !l.includes(`\t${RESET}\t`)).length, resets: lines.filter((l) => l.includes(`\t${RESET}\t`)).length,
-      keys: [...new Set(lines.filter((l) => !l.includes(`\t${RESET}\t`)).map((l) => l.split("\t")[1]))] };
+    const lines = readFileSync(ledger, "utf8").split("\n").filter((line) => line !== "");
+    return { delivered: lines.filter((line) => !line.includes(`\t${RESET}\t`)).length, resets: lines.filter((line) => line.includes(`\t${RESET}\t`)).length,
+      keys: [...new Set(lines.filter((line) => !line.includes(`\t${RESET}\t`)).map((line) => line.split("\t")[1]))] };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -161,8 +161,8 @@ function runTicks(steps: { pr: Pr, seed: Seed }[]): Delivery {
 /** #3033's shape: ONE authored commit, then four merges from main, each pushed (checks pending) and then settled. Nine ticks, 16 minutes. */
 function sequenceOf(gh: (commits: string[]) => Seed) {
   const steps = [{ pr: pr(3033, AUTHORED, { isDraft: true }), seed: gh([AUTHORED]) }];
-  MERGES.forEach((head, i) => {
-    const chain = [AUTHORED, ...MERGES.slice(0, i + 1)];
+  MERGES.forEach((head, mergeIndex) => {
+    const chain = [AUTHORED, ...MERGES.slice(0, mergeIndex + 1)];
     steps.push({ pr: pr(3033, head, { isDraft: true, statusCheckRollup: PENDING }), seed: gh(chain) });
     steps.push({ pr: pr(3033, head, { isDraft: true }), seed: gh(chain) });
   });
@@ -245,8 +245,8 @@ const refused = (head: string) => ({ ...pr(2049, head), reviewDecision: "CHANGES
   statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
   labels: [{ name: "session:worker-4" }], comments: [verdictAt(2049, AUTHORED, "not convinced")],
   reviews: [{ state: "CHANGES_REQUESTED", commit: { oid: AUTHORED } }] });
-const blockedPrompt = (p: Pr, seed: Seed) => {
-  const [order] = ordersOf(p, seed, { required: ["gate"] }).filter((o) => o.cause === "pr-review-blocked");
+const blockedPrompt = (pull: Pr, seed: Seed) => {
+  const [order] = ordersOf(pull, seed, { required: ["gate"] }).filter((o) => o.cause === "pr-review-blocked");
   assert.ok(order, "the refusal reaches its author");
   assert.equal(order.session, "worker-4");
   return order.prompt;
@@ -274,7 +274,7 @@ test("#3045 (4) CONTROL: a refusal at an older head with a CHANGED patch still c
 // `refusalLifted`, which reads check-run CONCLUSIONS at the two commits. Each negative differs from the positive by exactly one fact.
 
 /** `fakeGh` that also answers the check-runs read: the failing names by commit. `calls` logs every read. */
-function fakeGhWithChecks(failing: Record<string, string[]>, calls: string[] = [], unreadable = false): Seed {
+function fakeGhWithChecks(failing: Record<string, string[]>, calls: string[] = [], { unreadable = false }: { unreadable?: boolean } = {}): Seed {
   return seedOf({ [AUTHORED]: PATCH_A(), [MERGES[0]]: PATCH_A("-40,3 +41,3", "main moved") }, [], { failing, calls, unreadable });
 }
 const RED_AT_AUTHORED = { [AUTHORED]: ["ts / run", "gate"] };
@@ -316,7 +316,7 @@ test("#3199 (5d) NEGATIVE: the earlier verdict was an APPROVAL, however red the 
 
 test("#3199 (5e) NEGATIVE: a check-runs read that fails is not a green check: the refusal STANDS", () => {
   const calls: string[] = [];
-  const orders = ordersOf(dependabot(MERGES[0]), fakeGhWithChecks(RED_AT_AUTHORED, calls, true));
+  const orders = ordersOf(dependabot(MERGES[0]), fakeGhWithChecks(RED_AT_AUTHORED, calls, { unreadable: true }));
   assert.deepEqual(awaiting(orders), []);
   assert.ok(causes(orders).includes("verdict-not-convinced"));
   assert.ok(calls.length > 0, "the read WAS attempted: the standing refusal is the failure's doing and not an unread branch");
@@ -334,9 +334,9 @@ test("#3199 (3) the fresh verdict at the head is what stands afterwards, so the 
 });
 
 test("#3199 (4) cost: only an equal-patch refusal reads check runs, one per commit compared, and the head only after a failure was found", () => {
-  const read = (p: Pr, failing: Record<string, string[]>) => {
+  const read = (pull: Pr, failing: Record<string, string[]>) => {
     const calls: string[] = [];
-    ordersOf(p, fakeGhWithChecks(failing, calls));
+    ordersOf(pull, fakeGhWithChecks(failing, calls));
     return calls;
   };
   assert.deepEqual(read(pr(3033, MERGES[0], { comments: [verdictAt(3033, AUTHORED, "convinced")] }), RED_AT_AUTHORED), [], "a verdict that is not a refusal");

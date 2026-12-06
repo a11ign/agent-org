@@ -82,7 +82,7 @@ const HOUR = 3_600_000;
 function finishedSpare(over: Record<string, unknown> = {}) {
   const status = String(over.status ?? "idle");
   const herdr = teardownHerdr([{ label: "worker-4", workspace_id: "wD", agent_status: status },
-    { label: "worker-tooling", workspace_id: "w9", agent_status: "idle" }], over.refuseClose === true);
+    { label: "worker-tooling", workspace_id: "w9", agent_status: "idle" }], { refuseClose: over.refuseClose === true });
   const cycles: unknown[] = [];
   const warned: string[] = [];
   const listed = agents({ "worker-4": status, "worker-tooling": "idle" });
@@ -90,14 +90,14 @@ function finishedSpare(over: Record<string, unknown> = {}) {
     spares: spareInstances(listed), registry: { "worker-4": { spawnedAt: T0 - 5 * HOUR, rows: [2323] } },
     now: T0, run: herdr.run, heldRows: () => [] as number[] | null, rowState: () => "CLOSED" as string | null,
     worktrees: () => [] as { path: string; clean: boolean | "unknown"; merge: "merged" | "not-merged" | "unknown" }[],
-    record: (c: unknown) => cycles.push(c), warn: (l: string) => warned.push(l), ...over,
+    record: (c: unknown) => cycles.push(c), warn: (line: string) => warned.push(line), ...over,
   };
   return { got: endFinishedSpares(listed, deps as never), herdr, cycles, warned };
 }
 
 /** herdr for the teardown: lists one workspace per entry of `workspaces` and records every call. */
 function teardownHerdr(workspaces: { label: string; workspace_id: string; agent_status: string }[],
-  refuseClose = false) {
+  { refuseClose = false }: { refuseClose?: boolean } = {}) {
   const calls: string[] = [];
   const run = (args: string[]) => {
     const said = args.join(" ");
@@ -292,9 +292,9 @@ test("#2323 (4): the spawn's workspace carries GH_CONFIG_DIR=/home/agent/workers
   assert.deepEqual(spawnEnvironment(), { GH_CONFIG_DIR: "/home/agent/workers/gh", AGENT_ORG_HOST: hostConfigPath() });
   assert.deepEqual(spawnEnvironment({ GH_CONFIG_DIR: "/home/agent/leads/gh" }), { GH_CONFIG_DIR: "/home/agent/leads/gh", AGENT_ORG_HOST: hostConfigPath() });
 
-  const h = recordingHerdr();
-  deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run });
-  assert.deepEqual(h.said("workspace create"),
+  const herdr = recordingHerdr();
+  deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run });
+  assert.deepEqual(herdr.said("workspace create"),
     [`--session org workspace create --label worker-capture --no-focus --env GH_CONFIG_DIR=/home/agent/workers/gh --env AGENT_ORG_HOST=${hostConfigPath()}`],
     "through the production entry: the env is on the call that creates the shell the agent starts in");
   const over = recordingHerdr();

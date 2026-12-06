@@ -14666,9 +14666,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/packaging/tool-version-agreement.test.ts": {
@@ -14680,9 +14677,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
     }
   },
   "src/packaging/trace-compaction-spend.test.ts": {
@@ -14690,9 +14684,6 @@
       "count": 14
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 1
-    },
-    "clean-code-book/no-flag-argument": {
       "count": 1
     },
     "max-params": {
@@ -14707,9 +14698,6 @@
       "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 3
-    },
-    "clean-code-book/name-length-matches-scope": {
       "count": 3
     }
   },
@@ -14733,9 +14721,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 3
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 4
     },
     "max-params": {
       "count": 2
@@ -14802,9 +14787,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 15
     }
   },
   "src/packaging/trunk-sweep.test.ts": {
@@ -14826,9 +14808,6 @@
       "count": 9
     },
     "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
       "count": 1
     },
     "complexity": {
@@ -14867,9 +14846,6 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 8
     },
-    "clean-code-book/no-number-series-names": {
-      "count": 1
-    },
     "max-params": {
       "count": 1
     }
@@ -14884,15 +14860,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 6
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 10
-    },
     "max-params": {
       "count": 1
     }
@@ -14906,17 +14873,11 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/packaging/wait-release-states.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
     }
   },
   "src/packaging/waiting-condition.test.ts": {
@@ -14941,12 +14902,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 2
     }
   },
   "src/packaging/wake-capacity-deferral.test.ts": {
@@ -14966,9 +14921,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 7
     }
   },
   "src/packaging/wake-confirms-first-prompt.test.ts": {
@@ -14977,9 +14929,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
     }
   },
   "src/packaging/wake-drain.test.ts": {
@@ -14994,15 +14943,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 8
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 10
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 2
-    },
-    "id-denylist": {
-      "count": 2
     },
     "max-depth": {
       "count": 2
@@ -15023,9 +14963,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 2
     }
   },
   "src/packaging/wake-escalation-answered.test.ts": {
@@ -15034,12 +14971,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 5
-    },
-    "clean-code-book/no-number-series-names": {
-      "count": 2
-    },
-    "id-denylist": {
-      "count": 3
     }
   },
   "src/packaging/wake-followup-header.test.ts": {
@@ -15048,9 +14979,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
     },
     "max-params": {
       "count": 2
@@ -15068,9 +14996,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 21
     }
   },
   "src/packaging/wake-keyed-first-review.test.ts": {
@@ -15108,12 +15033,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 7
-    },
     "max-params": {
       "count": 4
     }
@@ -15128,9 +15047,6 @@
     "clean-code-book/max-block-statements": {
       "count": 10
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 10
-    },
     "max-params": {
       "count": 3
     }
@@ -15143,9 +15059,6 @@
       "count": 1
     },
     "clean-code-book/max-block-statements": {
-      "count": 2
-    },
-    "clean-code-book/no-number-series-names": {
       "count": 2
     }
   },
@@ -15177,9 +15090,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
     }
   },
   "src/packaging/wake-seat-start-budget.test.ts": {
@@ -15206,9 +15116,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
-    },
     "max-params": {
       "count": 1
     }
@@ -15225,15 +15132,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 5
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 1
     },
     "max-params": {
       "count": 1
@@ -15263,9 +15161,6 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 9
     },
-    "id-denylist": {
-      "count": 3
-    },
     "max-params": {
       "count": 2
     }
@@ -15288,15 +15183,6 @@
     "clean-code-book/max-block-statements": {
       "count": 11
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 23
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 10
-    },
     "max-lines": {
       "count": 1
     },
@@ -15314,9 +15200,6 @@
     "clean-code-book/max-block-statements": {
       "count": 3
     },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
     "max-lines": {
       "count": 1
     }
@@ -15327,9 +15210,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 9
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
     }
   },
   "src/packaging/work-gate-chain-wait.test.ts": {
@@ -15361,9 +15241,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 12
-    },
     "max-depth": {
       "count": 1
     }
@@ -15388,12 +15265,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 5
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 6
-    },
-    "clean-code-book/no-number-series-names": {
-      "count": 2
     }
   },
   "src/packaging/work-gate-size.test.ts": {
@@ -15444,12 +15315,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 15
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 29
-    },
-    "clean-code-book/no-number-series-names": {
-      "count": 6
     },
     "max-lines": {
       "count": 1
@@ -15516,9 +15381,6 @@
   "src/packaging/workflow-run-liveness.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 10
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
     }
   },
   "src/packaging/worktree-owner.test.ts": {
@@ -15529,9 +15391,6 @@
       "count": 2
     },
     "clean-code-book/max-block-statements": {
-      "count": 5
-    },
-    "clean-code-book/name-length-matches-scope": {
       "count": 5
     },
     "max-depth": {

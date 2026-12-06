@@ -89,11 +89,11 @@ test("#2403 ACCEPTANCE (1): with all eight addresses busy the spare is named for
   assert.deepEqual(spawnableRole(ROW_ORDER, busy, ROSTER_OF_EIGHT, STANDING), { role: "worker-2403" });
   // And through `deliver`, against the REAL roster: only the standing three are listed there, and the five spares
   // that hold a process are found among the agents -- so the answer is the same.
-  const h = recordingHerdr();
-  const got = deliver([ROW_ORDER], busy, REAL_ROSTER, { run: h.run });
+  const herdr = recordingHerdr();
+  const got = deliver([ROW_ORDER], busy, REAL_ROSTER, { run: herdr.run });
   assert.deepEqual(got.sent, ["worker-2403 <- engineers/ready-row-unclaimed/2403 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
-  assert.ok(h.said("workspace create")[0].includes("--label worker-2403 "));
+  assert.ok(herdr.said("workspace create")[0].includes("--label worker-2403 "));
 });
 
 test("#2403: a free counter number no longer decides the name -- worker-5 free, and the row is still worker-2403", () => {
@@ -123,9 +123,9 @@ test("#2403: no count appears -- twenty busy spares still spawn, and the `ceilin
 
 test("#2403 (3): an order for a row that is NOT claimable still yields no instance", () => {
   const busy = agents(Object.fromEntries(ROSTER_OF_EIGHT.map((r) => [r, "working"])));
-  const h = recordingHerdr();
-  const got = deliver([ROW_ORDER], busy, REAL_ROSTER, { run: h.run, claimable: () => "held (#2324)" });
-  assert.deepEqual(h.said("workspace create"), [], "a held, blocked, lane-locked or fleet-gated row starts nothing");
+  const herdr = recordingHerdr();
+  const got = deliver([ROW_ORDER], busy, REAL_ROSTER, { run: herdr.run, claimable: () => "held (#2324)" });
+  assert.deepEqual(herdr.said("workspace create"), [], "a held, blocked, lane-locked or fleet-gated row starts nothing");
   assert.deepEqual(got.sent, []);
   assert.match(got.refused[0], /held \(#2324\)/, "and the refusal says why");
   // CONTROL: the same call with the row claimable does start one, so the refusal above is the precheck's.
@@ -135,10 +135,10 @@ test("#2403 (3): an order for a row that is NOT claimable still yields no instan
 
 test("#2403: ONE spawn per tick still holds, and an instance that exists is OFFERED the order before another starts", () => {
   const busy = agents(Object.fromEntries(STANDING.map((r) => [r, "working"])));
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const second = { ...ROW_ORDER, causeKey: "engineers/ready-row-unclaimed/2404" };
-  const got = deliver([ROW_ORDER, second], busy, REAL_ROSTER, { run: h.run });
-  assert.equal(h.said("agent start").length, 1, "MAX_SPAWNS_PER_TICK is untouched");
+  const got = deliver([ROW_ORDER, second], busy, REAL_ROSTER, { run: herdr.run });
+  assert.equal(herdr.said("agent start").length, 1, "MAX_SPAWNS_PER_TICK is untouched");
   assert.deepEqual(got.sent, ["worker-2403 <- engineers/ready-row-unclaimed/2403 (STARTED sonnet/high)"]);
 
   // An idle worker-12 is a roster member for `route`, so `route` itself offers it the order rather than starting worker-4.
@@ -307,11 +307,11 @@ test("#2403 ACCEPTANCE (3): `endFinishedSpares` ends worker-11 as it ends worker
   try {
     const four = join(dir, "four");
     const eleven = join(dir, "eleven");
-    const a = endedCycle("worker-4", four);
-    const b = endedCycle("worker-11", eleven);
-    assert.equal(a.closed.length, 1);
-    assert.equal(b.closed.length, 1, "the family member's workspace is closed");
-    assert.deepEqual(b.got.ended.map((c) => c.role), ["worker-11"]);
+    const fourCycle = endedCycle("worker-4", four);
+    const elevenCycle = endedCycle("worker-11", eleven);
+    assert.equal(fourCycle.closed.length, 1);
+    assert.equal(elevenCycle.closed.length, 1, "the family member's workspace is closed");
+    assert.deepEqual(elevenCycle.got.ended.map((c) => c.role), ["worker-11"]);
 
     const [lineFour] = readSpareCycles(four);
     const [lineEleven] = readSpareCycles(eleven);

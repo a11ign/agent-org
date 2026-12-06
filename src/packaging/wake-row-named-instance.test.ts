@@ -69,11 +69,11 @@ function recordingHerdr() {
 
 test("#2469 ACCEPTANCE (1): spawning for two different rows names two instances worker-<row>, and the names differ", () => {
   const names = [2469, 2470].map((row) => {
-    const h = recordingHerdr();
-    const got = deliver([orderFor(row)], STANDING_BUSY, REAL_ROSTER, { run: h.run });
+    const herdr = recordingHerdr();
+    const got = deliver([orderFor(row)], STANDING_BUSY, REAL_ROSTER, { run: herdr.run });
     assert.deepEqual(got.refused, [], `row #${row} was not refused`);
-    assert.equal(h.said("workspace create").length, 1, `row #${row} started one workspace`);
-    const label = /--label (\S+) /.exec(h.said("workspace create")[0])?.[1];
+    assert.equal(herdr.said("workspace create").length, 1, `row #${row} started one workspace`);
+    const label = /--label (\S+) /.exec(herdr.said("workspace create")[0])?.[1];
     assert.equal(got.sent[0].split(" ")[0], label, "and the order is delivered to the instance that was started");
     return label;
   });
@@ -105,9 +105,9 @@ test("#2469 (1): an order that names no row gets a refusal that says so, and sta
   assert.equal(rowOfOrder(unrowed), null, "the fixture really is unparseable");
   const got = spawnableRole(unrowed, STANDING_BUSY, REAL_ROSTER);
   assert.match((got as { refusal: string }).refusal, /names no row a spare could be named for/);
-  const h = recordingHerdr();
-  deliver([unrowed], STANDING_BUSY, REAL_ROSTER, { run: h.run });
-  assert.deepEqual(h.said("workspace create"), []);
+  const herdr = recordingHerdr();
+  deliver([unrowed], STANDING_BUSY, REAL_ROSTER, { run: herdr.run });
+  assert.deepEqual(herdr.said("workspace create"), []);
 });
 
 // --- Done-when 5(b): no reader of a `session:` name assumes a small family
@@ -141,12 +141,12 @@ test("#2469 ACCEPTANCE (2): an instance running as worker-4 is not renamed, and 
   assert.deepEqual(withSpareInstances(REAL_ROSTER, running), [...REAL_ROSTER, "worker-4"]);
   // An order NAMING it reaches it: no workspace is created, nothing is relabelled.
   const named = { ...orderFor(2469), session: "worker-4", causeKey: "worker-4/review-answer/2469" };
-  const h = recordingHerdr();
-  const got = deliver([named], running, REAL_ROSTER, { run: h.run });
+  const herdr = recordingHerdr();
+  const got = deliver([named], running, REAL_ROSTER, { run: herdr.run });
   assert.deepEqual(got.sent, ["worker-4 <- worker-4/review-answer/2469 (no clear)"]);
   assert.deepEqual(got.refused, []);
-  assert.deepEqual(h.said("workspace create"), [], "delivered to the running instance, not to a new one");
-  assert.deepEqual(h.said("rename"), []);
+  assert.deepEqual(herdr.said("workspace create"), [], "delivered to the running instance, not to a new one");
+  assert.deepEqual(herdr.said("rename"), []);
   // The instance is still a spare for the teardown's reader, by its counter name.
   assert.deepEqual(spareInstances(running), ["worker-4"]);
   // CONTROL: the same tick with the counter-named instance BUSY and an engineer order starts a row-named one, so the
@@ -213,9 +213,9 @@ test("#2469 ACCEPTANCE (4): a taken address is refused with the reason, for ever
     assert.match(String(got.refusal), /"worker-2469" is the address row #2469 would be named/);
     assert.ok(String(got.refusal).includes(`already holds a process (${status})`), "and it says which status holds it");
     assert.ok(String(got.refusal).includes("B2"), "and why one address is one process");
-    const h = recordingHerdr();
-    const sent = deliver([orderFor(2469)], taken, REAL_ROSTER, { run: h.run });
-    assert.deepEqual(h.said("workspace create"), [], `no second workspace under one label (${status})`);
+    const herdr = recordingHerdr();
+    const sent = deliver([orderFor(2469)], taken, REAL_ROSTER, { run: herdr.run });
+    assert.deepEqual(herdr.said("workspace create"), [], `no second workspace under one label (${status})`);
     assert.deepEqual(sent.sent, []);
     assert.match(sent.refused[0], /already holds a process/);
   }
@@ -231,10 +231,10 @@ test("#2469 (4b): a drained address is not spawned into either, and an IDLE hold
   assert.match(String(got.refusal), /is drained/);
   // An idle worker-2469 is the instance the row is named for: `route` offers it the order, and nothing starts.
   const idle = agents({ ...Object.fromEntries(STANDING.map((r) => [r, "working"])), "worker-2469": "idle" });
-  const h = recordingHerdr();
-  const sent = deliver([orderFor(2469)], idle, REAL_ROSTER, { run: h.run });
+  const herdr = recordingHerdr();
+  const sent = deliver([orderFor(2469)], idle, REAL_ROSTER, { run: herdr.run });
   assert.deepEqual(sent.sent, ["worker-2469 <- engineers/ready-row-unclaimed/2469 (no clear)"]);
-  assert.deepEqual(h.said("workspace create"), []);
+  assert.deepEqual(herdr.said("workspace create"), []);
 });
 
 // --- Done-when 7: a reopened row gets the same name

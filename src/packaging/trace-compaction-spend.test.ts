@@ -169,7 +169,7 @@ const compactionEvent = (id: string, at: number, session: string, extra: Partial
 
 const AGGREGATE_AT = Date.parse("2026-10-08T12:00:00Z");
 /** The week's one measured compaction and one unmeasured, each followed by the session's own turn, which re-reads the window. */
-const AGGREGATE_EVENTS = (measured: boolean) => {
+const AGGREGATE_EVENTS = ({ measured }: { measured: boolean }) => {
   const tokens = { input: 1998, output: 646, cacheRead: 22415, cacheWrite5m: 0, cacheWrite1h: 70 };
   return [
     turnEvent("t-a", AGGREGATE_AT + 60_000, "worker-1", { input: 1000, output: 100, cacheRead: 50_000, cacheWrite5m: 0, cacheWrite1h: 0 }),
@@ -183,28 +183,28 @@ const compactionClass = (events: TraceEvent[]) => aggregated(events).weeks.flatM
 
 test("the aggregate's compaction line SUMS the summary call with the re-read, counts the unmeasured apart, and counts no turn twice", () => {
   // t-a re-reads (1000 x $2 + 50000 x $0.1) / 1e6 = 0.007; t-b (500 x $2 + 10000 x $0.1) / 1e6 = 0.002; the summary call of c-a is REQUEST_COST. c-b has none.
-  const line = compactionClass(AGGREGATE_EVENTS(true));
+  const line = compactionClass(AGGREGATE_EVENTS({ measured: true }));
   assert.equal(line.count, 2);
   assert.equal(line.unmeasured, 1);
   near(line.dollars, 0.007 + 0.002 + REQUEST_COST);
   assert.equal(line.floor, true, "a compaction nothing measured makes the dollars a floor");
   assert.equal(line.tokens, 51_000 + 10_500 + (1998 + 646 + 22415 + 70), "the two re-reads' input side, and the summary call's five fields");
   // POSITIVE CONTROL for "no double count": the same week with c-a unmeasured is the re-reads alone, so the summary call is exactly the difference and the turns did not move.
-  const without = compactionClass(AGGREGATE_EVENTS(false));
+  const without = compactionClass(AGGREGATE_EVENTS({ measured: false }));
   near(without.dollars, 0.009);
   assert.equal(without.unmeasured, 2);
   near((line.dollars as number) - (without.dollars as number), REQUEST_COST);
 });
 
 test("the aggregate prints an unmeasured compaction as ESTIMATED beside the line and DEFINITIONS says how much a day, never a number as a measurement", () => {
-  const text = renderAggregate(aggregated(AGGREGATE_EVENTS(true)));
+  const text = renderAggregate(aggregated(AGGREGATE_EVENTS({ measured: true })));
   const line = text.split("\n").find((one) => one.includes("compactions (re-read")) as string;
   assert.match(line, /1 summary calls UNMEASURED/);
   assert.match(line, /ESTIMATED ~\$0\.1000 at \$0\.1 each, not a reading/);
   assert.match(line, />= \$/, "the dollars are a floor");
-  const all = renderAggregate(aggregated(AGGREGATE_EVENTS(false)));
+  const all = renderAggregate(aggregated(AGGREGATE_EVENTS({ measured: false })));
   assert.match(all, /2 summary calls UNMEASURED/);
-  const fully = renderAggregate(aggregated(AGGREGATE_EVENTS(true).filter((event) => event.id !== "c-b" && event.id !== "t-b")));
+  const fully = renderAggregate(aggregated(AGGREGATE_EVENTS({ measured: true }).filter((event) => event.id !== "c-b" && event.id !== "t-b")));
   const fullyLine = fully.split("\n").find((one) => one.includes("compactions (re-read")) as string;
   assert.doesNotMatch(fullyLine, /UNMEASURED|ESTIMATED/, "nothing unmeasured on the line, nothing said there (DEFINITIONS says what the word means, always)");
   assert.match(fully, /ESTIMATED, not measured: about \$0\.10 per call and about \$16 a day/, "and DEFINITIONS carries the estimate a day and says it is not measured");
