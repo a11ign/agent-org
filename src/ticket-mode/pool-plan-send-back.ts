@@ -101,10 +101,10 @@ function oneLine(text: string, chars: number): string {
 }
 
 /**
- * What one refusal round is about: the run, where its files are, the round's number among all of the run's (`n`) and the number it is shown with (`shown`: among the After-merge checks rounds, for one that
+ * What one refusal round is about: the run, where its files are, the round's number among all of the run's (`roundNumber`) and the number it is shown with (`shown`: among the After-merge checks rounds, for one that
  * refuses that section), the file written for it, the count file as it was, and whether it is that section's last round, which asks for the conversion to `agent` checks (`convert`).
  */
-type Round = Readonly<{ entry: Entry; place: RunPlace; n: number; shown: number; file: string; refusals: readonly FormatRefusal[]; before: SentBack; convert: boolean }>;
+type Round = Readonly<{ entry: Entry; place: RunPlace; roundNumber: number; shown: number; file: string; refusals: readonly FormatRefusal[]; before: SentBack; convert: boolean }>;
 
 /** The run's name for the board's log. */
 const whoOf = ({ entry }: Round): string => entry.batch ?? entry.ticket.key;
@@ -149,10 +149,10 @@ export const pastSendBacks = (refusal: string): string => `${refusal} (the plan 
 export async function sendBack(ctx: PoolContext, entry: Entry, refusals: readonly FormatRefusal[]): Promise<string | null> {
   const place = runPlace(ctx, entry);
   const before = sentBefore(place.dir);
-  const n = before.count + 1;
+  const roundNumber = before.count + 1;
   const afterMerge = ofAfterMerge(refusals);
-  const shown = afterMerge ? before.afterMerge + 1 : n;
-  return sendToPlanner(ctx, { entry, place, n, shown, file: join(place.dir, `plan-refused-${n}.md`), refusals, before, convert: afterMerge && shown === MAX_SEND_BACKS });
+  const shown = afterMerge ? before.afterMerge + 1 : roundNumber;
+  return sendToPlanner(ctx, { entry, place, roundNumber, shown, file: join(place.dir, `plan-refused-${roundNumber}.md`), refusals, before, convert: afterMerge && shown === MAX_SEND_BACKS });
 }
 
 /**
@@ -181,8 +181,8 @@ async function sendToPlanner(ctx: PoolContext, round: Round): Promise<string | n
  * prompt herdr refused is offered again by the next pass, which settles the same `planned`. The planner is not yet seen working on the refusal, so its idle pane with no new outcome is not read as a run that stopped (A11-489).
  */
 function closeRound(ctx: PoolContext, round: Round): void {
-  const { place, n, refusals, before } = round;
-  const held: SentBack = { count: n, afterMerge: before.afterMerge + (ofAfterMerge(refusals) ? 1 : 0), refusals: [...before.refusals, ...refusals.map(({ key, refusal }) => `${key}: ${refusal}`)] };
+  const { place, roundNumber, refusals, before } = round;
+  const held: SentBack = { count: roundNumber, afterMerge: before.afterMerge + (ofAfterMerge(refusals) ? 1 : 0), refusals: [...before.refusals, ...refusals.map(({ key, refusal }) => `${key}: ${refusal}`)] };
   writeFileSync(join(place.dir, SENT_BACK_FILE), `${JSON.stringify(held)}\n`);
   const written = join(place.dir, OUTCOME_FILE);
   markOutcomeStale(place.dir, existsSync(written) ? statSync(written).mtimeMs : ctx.now());

@@ -218,9 +218,9 @@ function heldPlanPaths(entry: ViewEntry): readonly string[] {
  * Whether two repository-prefixed paths touch the same files: they are in one repository, and are equal, or one is a directory (its path ends in
  * `/`) that holds the other. Sibling directories, and a file and a directory it is not in, do not overlap. PURE.
  */
-export function pathsOverlap(a: string, b: string): boolean {
-  const [repoA, pathA] = repoPath(a);
-  const [repoB, pathB] = repoPath(b);
+export function pathsOverlap(first: string, second: string): boolean {
+  const [repoA, pathA] = repoPath(first);
+  const [repoB, pathB] = repoPath(second);
   if (repoA !== repoB) return false;
   return pathA === pathB || (pathA.endsWith("/") && pathB.startsWith(pathA)) || (pathB.endsWith("/") && pathA.startsWith(pathB));
 }

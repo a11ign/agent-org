@@ -111,10 +111,10 @@ export function totalOf(figures: CallFigures): CallFigure {
 }
 
 /** Two threads' figures added together, the failures per 100 worked out again from the sums. PURE. */
-export function addCallFigures(a: CallFigures, b: CallFigures): CallFigures {
+export function addCallFigures(first: CallFigures, second: CallFigures): CallFigures {
   return Object.fromEntries(CALL_SERVICES.map((service) => {
-    const calls = a[service].calls + b[service].calls;
-    const failures = a[service].failures + b[service].failures;
+    const calls = first[service].calls + second[service].calls;
+    const failures = first[service].failures + second[service].failures;
     return [service, { calls, failures, failuresPer100: per100(failures, calls) }];
   })) as CallFigures;
 }

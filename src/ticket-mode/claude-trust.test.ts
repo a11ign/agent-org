@@ -138,8 +138,8 @@ test("A11-468: a change another writer makes between the read and the rename is 
 
 test("A11-468: a file that changes under every try is left as the other writer left it, and the write throws naming the path", () => {
   const { dir, path } = configDir({ n: 0 });
-  let n = 0;
-  const beforeSwap = () => { writeFileSync(path, JSON.stringify({ n: ++n })); };
+  let writes = 0;
+  const beforeSwap = () => { writeFileSync(path, JSON.stringify({ n: ++writes })); };
   assert.throws(() => trustDirs([TICKET], { path, beforeSwap }), (err: Error) => err.message.includes(path) && err.message.includes("changed under each of 5 tries"));
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { n: 5 });
   assert.deepEqual(readdirSync(dir), [".claude.json"], "no temp file is left");

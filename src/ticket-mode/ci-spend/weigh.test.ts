@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 import type { BranchCiRun } from "../../plugins/contracts/code-host.ts";
 import { minutesOf, osOf, runsSince, spendByHead, totalsOf, weightOf } from "./weigh.ts";
 
-const T = "2026-10-25T10:00:00Z";
+const STARTED_AT = "2026-10-25T10:00:00Z";
 /** A job that started at 10:00:00 and ran for `seconds` on a runner with `labels`; null for one still going. */
-const job = (labels: string[], seconds: number | null) => ({ labels, startedAt: T, completedAt: seconds === null ? null : new Date(Date.parse(T) + seconds * 1000).toISOString() });
-const run = (id: number, headSha: string, jobs: BranchCiRun["jobs"], over: Partial<BranchCiRun> = {}): BranchCiRun => ({ id, headSha, createdAt: T, status: "completed", jobs, ...over });
+const job = (labels: string[], seconds: number | null) => ({ labels, startedAt: STARTED_AT, completedAt: seconds === null ? null : new Date(Date.parse(STARTED_AT) + seconds * 1000).toISOString() });
+const run = (id: number, headSha: string, jobs: BranchCiRun["jobs"], over: Partial<BranchCiRun> = {}): BranchCiRun => ({ id, headSha, createdAt: STARTED_AT, status: "completed", jobs, ...over });
 
 test("A11-261: a job's weight comes from its runner's labels: macOS ten, Windows two, other hosted one, self-hosted none", () => {
   assert.deepEqual([["macos-14"], ["macos-latest"], ["macOS-13-xlarge"]].map(weightOf), [10, 10, 10]);
@@ -26,8 +26,8 @@ test("A11-261: a job that has not completed, never ran, or cannot be read costs 
   assert.equal(minutesOf(job(["ubuntu-latest"], null)), 0, "still going");
   assert.equal(minutesOf(job(["ubuntu-latest"], 0)), 0, "a skipped job starts and completes at the same moment");
   assert.equal(minutesOf({ labels: [], startedAt: null, completedAt: null }), 0, "queued");
-  assert.equal(minutesOf({ labels: [], startedAt: T, completedAt: "2026-10-25T09:00:00Z" }), 0, "times that run backwards");
-  assert.equal(minutesOf({ labels: [], startedAt: "never", completedAt: T }), 0, "a time that is no time");
+  assert.equal(minutesOf({ labels: [], startedAt: STARTED_AT, completedAt: "2026-10-25T09:00:00Z" }), 0, "times that run backwards");
+  assert.equal(minutesOf({ labels: [], startedAt: "never", completedAt: STARTED_AT }), 0, "a time that is no time");
 });
 
 test("A11-261: the minutes of a head are summed per runner OS and weighted by it", () => {

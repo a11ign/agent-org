@@ -7,46 +7,46 @@ import { createPairing } from "./pairing.ts";
 function pairing(start = 0) {
   let at = 1_000;
   let next = start;
-  const p = createPairing(() => at, (n) => next++ % n);
-  return { ...p, wait: (ms: number) => { at += ms; } };
+  const created = createPairing(() => at, (n) => next++ % n);
+  return { ...created, wait: (ms: number) => { at += ms; } };
 }
 
 test("a code reads as two groups of four from letters a person cannot confuse, and works once, however it is typed", () => {
-  const p = pairing();
-  const code = p.mint();
+  const pairs = pairing();
+  const code = pairs.mint();
   assert.equal(code, "2345-6789");
   assert.match(pairing(8).mint(), /^[2-9A-HJKMNP-TV-Z]{4}-[2-9A-HJKMNP-TV-Z]{4}$/);
-  assert.equal(p.redeem(" 2345 6789 "), true);
-  assert.equal(p.redeem("2345-6789"), false, "a used code is spent");
+  assert.equal(pairs.redeem(" 2345 6789 "), true);
+  assert.equal(pairs.redeem("2345-6789"), false, "a used code is spent");
   const lower = pairing(8);
   assert.equal(lower.redeem(lower.mint().toLowerCase()), true);
 });
 
 test("a code is out of date after ten minutes", () => {
-  const p = pairing();
-  const code = p.mint();
-  p.wait(10 * 60_000 + 1);
-  assert.equal(p.redeem(code), false);
+  const pairs = pairing();
+  const code = pairs.mint();
+  pairs.wait(10 * 60_000 + 1);
+  assert.equal(pairs.redeem(code), false);
 });
 
 test("five wrong codes burn the live one, so it cannot be guessed", () => {
-  const p = pairing();
-  const code = p.mint();
-  for (let i = 0; i < 4; i++) assert.equal(p.redeem("WRONG-CODE"), false);
-  assert.equal(p.redeem(code), true, "four wrong tries leave it live");
-  const q = pairing();
-  const burned = q.mint();
-  for (let i = 0; i < 5; i++) q.redeem("WRONG-CODE");
-  assert.equal(q.redeem(burned), false);
+  const pairs = pairing();
+  const code = pairs.mint();
+  for (let i = 0; i < 4; i++) assert.equal(pairs.redeem("WRONG-CODE"), false);
+  assert.equal(pairs.redeem(code), true, "four wrong tries leave it live");
+  const guessed = pairing();
+  const burned = guessed.mint();
+  for (let i = 0; i < 5; i++) guessed.redeem("WRONG-CODE");
+  assert.equal(guessed.redeem(burned), false);
 });
 
 test("a new code replaces the one before it, and nothing pairs before a code is made", () => {
-  const p = pairing();
-  assert.equal(p.redeem(""), false);
-  assert.equal(p.redeem(undefined), false);
-  const old = p.mint();
-  const fresh = p.mint();
+  const pairs = pairing();
+  assert.equal(pairs.redeem(""), false);
+  assert.equal(pairs.redeem(undefined), false);
+  const old = pairs.mint();
+  const fresh = pairs.mint();
   assert.notEqual(old, fresh);
-  assert.equal(p.redeem(old), false);
-  assert.equal(p.redeem(fresh), true);
+  assert.equal(pairs.redeem(old), false);
+  assert.equal(pairs.redeem(fresh), true);
 });

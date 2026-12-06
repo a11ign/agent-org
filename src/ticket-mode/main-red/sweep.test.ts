@@ -28,7 +28,7 @@ const held = (): Entry => ({
 }) as unknown as Entry;
 
 /** The board's sweep over a queue holding the held run, with `tickets.fixRedMain` as given. */
-function board(fixRedMain: boolean) {
+function board({ fixRedMain }: { fixRedMain: boolean }) {
   const stateDir = tmpDir("main-red-sweep-");
   mkdirSync(join(stateDir, "tickets"), { recursive: true });
   const queuePath = join(stateDir, "tickets", "queue.json");
@@ -43,42 +43,42 @@ function board(fixRedMain: boolean) {
     choice: () => ({ model: "sonnet", effort: "medium" }), queueTickets: (tickets, choice, options) => void queued.push({ keys: tickets.map(({ key }) => key), choice, plan: options.plan }),
     wake: () => {}, now: () => clock.at,
   });
-  const finish = (n: number, keys: readonly string[]) => {
-    const id = store.get().writers![n]!.id;
+  const finish = (index: number, keys: readonly string[]) => {
+    const id = store.get().writers![index]!.id;
     store.set(writerEnded(store.get(), id, { tickets: keys.map((key) => ({ key, url: `https://linear.app/x/${key}`, inPick: true })) }, clock.at));
   };
   return { sweep, store, queued, clock, finish, record: () => loadState(join(stateDir, "tickets", DEPENDENCY_TICKETS_FILE)).tickets };
 }
 
 test("A11-428: the sweep asks the writer once for the held check's fix, quoting its error lines, and queues the one ticket it made on the saved choice", async () => {
-  const b = board(true);
-  await b.sweep();
-  await b.sweep();
-  const writers = b.store.get().writers ?? [];
+  const rig = board({ fixRedMain: true });
+  await rig.sweep();
+  await rig.sweep();
+  const writers = rig.store.get().writers ?? [];
   assert.equal(writers.length, 1, "one request, however many sweeps");
   assert.match(writers[0]!.request, /^unattended: file one ticket to fix a check that is red on the default branch\./);
   assert.ok(writers[0]!.request.includes("not ok 3 - migrate-host collects no tests"), "the request quotes the check's error lines");
-  assert.equal(b.record()[fixKey(REPO, CHECK)]?.state, "requested");
-  b.finish(0, ["A11-600"]);
-  await b.sweep();
-  assert.deepEqual(b.queued, [{ keys: ["A11-600"], choice: { model: "sonnet", effort: "medium" }, plan: false }], "the ticket is queued on the saved choice, with no person");
-  assert.deepEqual(b.record()[fixKey(REPO, CHECK)], { state: "filed", ticket: "A11-600", queue: true, queued: true });
+  assert.equal(rig.record()[fixKey(REPO, CHECK)]?.state, "requested");
+  rig.finish(0, ["A11-600"]);
+  await rig.sweep();
+  assert.deepEqual(rig.queued, [{ keys: ["A11-600"], choice: { model: "sonnet", effort: "medium" }, plan: false }], "the ticket is queued on the saved choice, with no person");
+  assert.deepEqual(rig.record()[fixKey(REPO, CHECK)], { state: "filed", ticket: "A11-600", queue: true, queued: true });
 });
 
 test("A11-428: a writer run that made no ticket is asked again by a later sweep, once the sweep's wait has passed", async () => {
-  const b = board(true);
-  await b.sweep();
-  b.finish(0, []);
-  await b.sweep();
-  assert.equal(b.record()[fixKey(REPO, CHECK)]?.state, "failed");
-  assert.equal((b.store.get().writers ?? []).length, 1, "not asked again at once");
-  b.clock.at += RETRY_MS;
-  await b.sweep();
-  assert.equal((b.store.get().writers ?? []).length, 2, "asked again later, as the Dependabot sweep asks a failed request again");
+  const rig = board({ fixRedMain: true });
+  await rig.sweep();
+  rig.finish(0, []);
+  await rig.sweep();
+  assert.equal(rig.record()[fixKey(REPO, CHECK)]?.state, "failed");
+  assert.equal((rig.store.get().writers ?? []).length, 1, "not asked again at once");
+  rig.clock.at += RETRY_MS;
+  await rig.sweep();
+  assert.equal((rig.store.get().writers ?? []).length, 2, "asked again later, as the Dependabot sweep asks a failed request again");
 });
 
 test("A11-428: with tickets.fixRedMain off, the sweep asks the writer for no fix", async () => {
-  const b = board(false);
-  await b.sweep();
-  assert.deepEqual([b.store.get().writers ?? [], b.record()], [[], {}]);
+  const rig = board({ fixRedMain: false });
+  await rig.sweep();
+  assert.deepEqual([rig.store.get().writers ?? [], rig.record()], [[], {}]);
 });
