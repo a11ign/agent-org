@@ -52,7 +52,7 @@ function tick({ comments, table = "", events = [], refuse = [], closed = [] }: {
   substituteCodeHost(host);
   const agents = () => [{ label: "ceo", status: "idle" }, { label: "orchestrator", status: "idle" }];
   boardTruthNow({ openRowsRead: [], claimedComments: [], waitFacts: { items: {} }, now: NOW }, { repo: "a11ign/a11ign", agents, log: (line: string) => logged.push(line) } as any);
-  const labels = [...code.rows.values()].flatMap((row) => row.labels.filter((l) => l.startsWith("answer:")).map((l) => `${row.number} ${l}`));
+  const labels = [...code.rows.values()].flatMap((row) => row.labels.filter((label) => label.startsWith("answer:")).map((label) => `${row.number} ${label}`));
   const tables = code.rows.get(928)!.comments.slice(table === "" ? 0 : 1).map((c) => c.body);
   return { labels, tables, logged };
 }
@@ -93,8 +93,8 @@ test("the label names the route of the finding, not the author's account: a comm
 test("a label GitHub refuses is said on the log and the others still go", () => {
   const { labels, logged } = tick({ comments: [posted(4090, COMMENT_4090), posted(4100, READING_4100)], refuse: ["answer:ceo"] });
   assert.deepEqual(labels, [], "every call was refused");
-  assert.equal(logged.filter((l) => /answer:ceo was not added to #4090/.test(l)).length, 1);
-  assert.equal(logged.filter((l) => /answer:ceo was not added to #4100/.test(l)).length, 1, "the refusal of the first did not stop the second");
+  assert.equal(logged.filter((line) => /answer:ceo was not added to #4090/.test(line)).length, 1);
+  assert.equal(logged.filter((line) => /answer:ceo was not added to #4100/.test(line)).length, 1, "the refusal of the first did not stop the second");
 });
 
 test("a closed row, and a row whose newest comment asks nothing, are not labelled, and the log says why (a11ign/a11ign#4679)", () => {

@@ -23,8 +23,8 @@ import { forgetActivation, messagingHost } from "../plugins/fakes/messaging-worl
 const REPO = "owner/project";
 const dir = mkdtempSync(join(tmpdir(), "outside-refusals-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-let n = 0;
-const fresh = (): string => join(dir, `state-${n++}`);
+let stateCount = 0;
+const fresh = (): string => join(dir, `state-${stateCount++}`);
 const declared = (name: string, text: string | null): string => {
   const path = join(dir, name);
   if (text !== null) writeFileSync(path, text);

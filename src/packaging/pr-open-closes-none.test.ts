@@ -72,26 +72,26 @@ function drive(body: string, { trackers, branch = BRANCH, wired = true }: { trac
 const BOTH = { [REPO]: [] as ClaimedRow[], [OTHER]: [rowOf(OTHER, 744, BRANCH)] };
 
 test("#744 positive control: `Closes: none` on a branch a claim of the OTHER tracker names is REFUSED at the command, and nothing is sent", () => {
-  const r = drive(NONE_BODY, { trackers: BOTH });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, [], "nothing was sent to GitHub");
-  assert.equal(r.acceptance, 0, "refused BEFORE the Acceptance ran");
-  assert.ok(r.err.includes(`claimed branch of open row ${OTHER}#744`), r.err);
-  assert.ok(r.err.includes(`declare \`Closes ${OTHER}#744\``), "the remedy names the row in full");
-  assert.match(r.err, /file what remains \(a live reading, a decision, a later step\) as its own row/);
+  const result = drive(NONE_BODY, { trackers: BOTH });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(result.sent, [], "nothing was sent to GitHub");
+  assert.equal(result.acceptance, 0, "refused BEFORE the Acceptance ran");
+  assert.ok(result.err.includes(`claimed branch of open row ${OTHER}#744`), result.err);
+  assert.ok(result.err.includes(`declare \`Closes ${OTHER}#744\``), "the remedy names the row in full");
+  assert.match(result.err, /file what remains \(a live reading, a decision, a later step\) as its own row/);
 });
 
 test("#744: the same branch declaring `Closes <row>` is not refused, and asks nothing", () => {
-  const r = drive(CLOSES_BODY, { trackers: BOTH });
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.asked, [], "a body that is not `none` costs no read");
+  const result = drive(CLOSES_BODY, { trackers: BOTH });
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(result.asked, [], "a body that is not `none` costs no read");
 });
 
 test("#744 negative control: `Closes: none` on a branch no claim names is accepted with its `-- <reason>`: a PR that finishes no row is not stopped", () => {
-  const r = drive(NONE_BODY, { trackers: BOTH, branch: "dependabot/pnpm/yaml-2.8.0" });
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.asked.length, 1, "the claim records were asked");
-  assert.ok(r.sent.some((args) => args[1] === "create"), "and the pull request was sent");
+  const result = drive(NONE_BODY, { trackers: BOTH, branch: "dependabot/pnpm/yaml-2.8.0" });
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.asked.length, 1, "the claim records were asked");
+  assert.ok(result.sent.some((args) => args[1] === "create"), "and the pull request was sent");
 });
 
 test("#744: an unreadable tracker is `could not tell`, named and never `no claim` -- and a match in a readable one still refuses", () => {
@@ -105,7 +105,7 @@ test("#744: an unreadable tracker is `could not tell`, named and never `no claim
 });
 
 test("#744: with no `claimedRows` wired (every direct caller of `main`) the step is off and nothing is read", () => {
-  const r = drive(NONE_BODY, { trackers: BOTH, wired: false });
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.asked, []);
+  const result = drive(NONE_BODY, { trackers: BOTH, wired: false });
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(result.asked, []);
 });

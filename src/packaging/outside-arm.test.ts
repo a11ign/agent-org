@@ -109,21 +109,21 @@ const off = declared("pass-off.json", '{ "outside.arm": false }');
 const readsRefused = (w: World) => { for (const name of ["readOutsideArmListed", "readOpenPullNodes", "armedNodeOf"]) w.rowsWorld.failures.set(name, new Error(`the code host was asked: ${name}`)); };
 
 test("OFF reads nothing and writes nothing: no list, no query, no arm", () => {
-  const w = world([OPEN]);
-  readsRefused(w); // any read of the code host would be COULD NOT ASK, which the result would show
+  const scene = world([OPEN]);
+  readsRefused(scene); // any read of the code host would be COULD NOT ASK, which the result would show
   for (const switchesPath of [off, declared("pass-absent.json", null)]) {
-    const result = outsideArmPass({ repo: REPO, switchesPath, arm: armOf(w), log: () => {} });
+    const result = outsideArmPass({ repo: REPO, switchesPath, arm: armOf(scene), log: () => {} });
     assert.deepEqual(result, { armed: [], readied: [], left: [], failed: [], cannotAsk: false });
   }
-  assert.deepEqual(w.writes(), []);
+  assert.deepEqual(scene.writes(), []);
   // CONTROL: the same world, on, does act, so the silence above is the flag and not a pass that never runs.
-  w.rowsWorld.failures.clear();
-  const acted = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(w), log: () => {} });
+  scene.rowsWorld.failures.clear();
+  const acted = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(scene), log: () => {} });
   assert.deepEqual(acted.armed, [7]);
 });
 
 test("ON arms what the job would arm, readies an approved draft first, and leaves every refusal alone", () => {
-  const w = world([
+  const scene = world([
     OPEN,
     { ...OPEN, number: 8, isDraft: true, reviewDecision: "APPROVED" },
     { ...OPEN, number: 9, isDraft: true },
@@ -131,35 +131,35 @@ test("ON arms what the job would arm, readies an approved draft first, and leave
     { ...OPEN, number: 11, labels: [{ name: "hold:ceo" }] },
     { ...OPEN, number: 12, baseRefName: "release" },
   ]);
-  const result = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(w), log: () => {} });
+  const result = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(scene), log: () => {} });
   assert.deepEqual(result.armed, [7, 8]);
   assert.deepEqual(result.readied, [8]);
-  assert.deepEqual(w.writes(), ["arm 7", "readyPullRequest #8", "arm 8"], "the ready comes before the arm, and nothing else is written");
-  assert.deepEqual(result.left.map((l) => l.number), [9, 10, 11, 12]);
+  assert.deepEqual(scene.writes(), ["arm 7", "readyPullRequest #8", "arm 8"], "the ready comes before the arm, and nothing else is written");
+  assert.deepEqual(result.left.map((leftOver) => leftOver.number), [9, 10, 11, 12]);
 });
 
 test("THE SECOND ACTOR DOES NOTHING: a pull request the project's job armed first, and one this pass armed a pass ago, take no write", () => {
-  const w = world([OPEN, { ...OPEN, number: 8 }], [8]); // the project's own job armed #8 before this pass looked
-  const first = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(w), log: () => {} });
+  const scene = world([OPEN, { ...OPEN, number: 8 }], [8]); // the project's own job armed #8 before this pass looked
+  const first = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(scene), log: () => {} });
   assert.deepEqual(first.armed, [7], "only the unarmed one");
   assert.deepEqual(first.left, [{ number: 8, why: "already armed" }]);
-  w.rowsWorld.calls.length = 0;
-  const second = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(w), log: () => {} });
+  scene.rowsWorld.calls.length = 0;
+  const second = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(scene), log: () => {} });
   assert.deepEqual(second.armed, [], "the work is done");
-  assert.deepEqual(w.writes(), [], "and nothing is written");
-  assert.deepEqual(second.left.map((l) => l.why), ["already armed", "already armed"]);
+  assert.deepEqual(scene.writes(), [], "and nothing is written");
+  assert.deepEqual(second.left.map((leftOver) => leftOver.why), ["already armed", "already armed"]);
 });
 
 test("a read that fails is COULD NOT ASK and arms nothing; an arm that fails is named, and the pass goes on", () => {
   const lines: string[] = [];
-  const w = world([OPEN, { ...OPEN, number: 8 }]);
-  w.rowsWorld.failures.set("readOutsideArmListed", new Error("API rate limit exceeded"));
-  const broken = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(w), log: (l) => lines.push(l) });
+  const scene = world([OPEN, { ...OPEN, number: 8 }]);
+  scene.rowsWorld.failures.set("readOutsideArmListed", new Error("API rate limit exceeded"));
+  const broken = outsideArmPass({ repo: REPO, switchesPath: on, arm: armOf(scene), log: (line) => lines.push(line) });
   assert.equal(broken.cannotAsk, true);
-  assert.deepEqual(w.writes(), []);
+  assert.deepEqual(scene.writes(), []);
   assert.match(lines.join("\n"), /COULD NOT ASK -- API rate limit exceeded/);
-  w.rowsWorld.failures.clear();
-  const refusing = outsideArmPass({ repo: REPO, switchesPath: on, arm: (n) => (n === 7 ? 1 : armOf(w)(n)), log: (l) => lines.push(l) });
+  scene.rowsWorld.failures.clear();
+  const refusing = outsideArmPass({ repo: REPO, switchesPath: on, arm: (n) => (n === 7 ? 1 : armOf(scene)(n)), log: (line) => lines.push(line) });
   assert.deepEqual(refusing.failed, [7]);
   assert.deepEqual(refusing.armed, [8]);
   assert.equal(refusing.cannotAsk, false);
@@ -168,10 +168,10 @@ test("a read that fails is COULD NOT ASK and arms nothing; an arm that fails is 
 test("agent-org#1626: an `arm-pr` that writes the arm and then exits nonzero is READ BACK, and the pass reports what GitHub says, not COULD NOT ARM alone", () => {
   // The three exits `arm-pr` takes AFTER its arm write (src/arm-pr.ts EXIT): 1 the retired-session label refusal, 3 ARMED_THEN_LABEL_FAILED, 4 JUMP_UNCONFIRMED.
   for (const [code, line] of [[1, "arm-pr: retired session label"], [3, "arm-pr: labelling failed AFTER the arm step. #7 IS ARMED"], [4, "arm-pr: the jump is not confirmed"]] as const) {
-    const w = world([OPEN]);
+    const exitScene = world([OPEN]);
     const lines: string[] = [];
-    const arm = (number: number, say: (l: string) => void): number => { w.rowsWorld.calls.push(`arm ${number}`); w.markArmed(number); say(`arm-pr: armed #${number} -- open`); say(line); return code; };
-    const result = outsideArmPass({ repo: REPO, switchesPath: on, arm, log: (l) => lines.push(l) });
+    const arm = (number: number, say: (message: string) => void): number => { exitScene.rowsWorld.calls.push(`arm ${number}`); exitScene.markArmed(number); say(`arm-pr: armed #${number} -- open`); say(line); return code; };
+    const result = outsideArmPass({ repo: REPO, switchesPath: on, arm, log: (message) => lines.push(message) });
     assert.deepEqual(result.armed, [7], `exit ${code}: GitHub says armed`);
     assert.deepEqual(result.failed, [], `exit ${code}: not reported as a failure to arm`);
     const out = lines.join("\n");
@@ -179,33 +179,33 @@ test("agent-org#1626: an `arm-pr` that writes the arm and then exits nonzero is 
     assert.doesNotMatch(out, /COULD NOT ARM/, `exit ${code}`);
   }
   // CONTROL, the other direction: the same exit 1 BEFORE any write (the authorship refusal) leaves GitHub unarmed, and the pass says so.
-  const w = world([OPEN]);
+  const scene = world([OPEN]);
   const lines: string[] = [];
-  const refused = outsideArmPass({ repo: REPO, switchesPath: on, arm: (n, say) => { say(`arm-pr: NOT arming #${n} -- authored into a review-only lane`); return 1; }, log: (l) => lines.push(l) });
+  const refused = outsideArmPass({ repo: REPO, switchesPath: on, arm: (n, say) => { say(`arm-pr: NOT arming #${n} -- authored into a review-only lane`); return 1; }, log: (line) => lines.push(line) });
   assert.deepEqual(refused.armed, []);
   assert.deepEqual(refused.failed, [7]);
   assert.match(lines.join("\n"), /COULD NOT ARM -- arm-pr exited 1 \(arm-pr: NOT arming #7 .*\); read back: NOT ARMED/);
   // A read-back that throws after a nonzero exit says it could not tell, and names the exit.
   const unread: string[] = [];
-  w.rowsWorld.failures.set("armedNodeOf", new Error("boom"));
-  const blind = outsideArmPass({ repo: REPO, switchesPath: on, arm: () => 3, log: (l) => unread.push(l) });
+  scene.rowsWorld.failures.set("armedNodeOf", new Error("boom"));
+  const blind = outsideArmPass({ repo: REPO, switchesPath: on, arm: () => 3, log: (line) => unread.push(line) });
   assert.deepEqual(blind.armed, []);
   assert.deepEqual(blind.failed, [7]);
   assert.match(unread.join("\n"), /COULD NOT ARM -- arm-pr exited 3, and the read-back could not say whether it took: boom/);
 });
 
 test("the gate's half takes the tick's list as it is (label objects, no `state`), and off asks the code host nothing", () => {
-  const w = world([OPEN], [7]);
+  const scene = world([OPEN], [7]);
   const tickList = [{ number: 7, isDraft: false, baseRefName: "main", isCrossRepository: false, reviewDecision: "", labels: [{ name: "agent" }], body: "ignored" }];
   const lines: string[] = [];
-  readsRefused(w);
-  const offResult = settleOutsideArm(tickList, { scope: REPO, run: () => { throw new Error("off asks nothing"); }, log: (l) => lines.push(l), switchesPath: off });
+  readsRefused(scene);
+  const offResult = settleOutsideArm(tickList, { scope: REPO, run: () => { throw new Error("off asks nothing"); }, log: (line) => lines.push(line), switchesPath: off });
   assert.deepEqual(offResult, { armed: [], readied: [], left: [], failed: [], cannotAsk: false }, "off reads nothing: a read of the code host would have been COULD NOT ASK");
   // The gate's own list is not read again: only the armed state is, then `arm-pr`'s command is reached for a pull request that needs it (here none does: it is armed).
-  w.rowsWorld.failures.delete("readOpenPullNodes");
-  const result = settleOutsideArm(tickList, { scope: REPO, run: () => { throw new Error("no gh expected"); }, log: (l) => lines.push(l), switchesPath: on });
+  scene.rowsWorld.failures.delete("readOpenPullNodes");
+  const result = settleOutsideArm(tickList, { scope: REPO, run: () => { throw new Error("no gh expected"); }, log: (line) => lines.push(line), switchesPath: on });
   assert.deepEqual(result.left, [{ number: 7, why: "already armed" }]);
-  assert.deepEqual(w.writes(), [], "the tick's list was the list: `readOutsideArmListed` was refused above and not reached, and nothing was written");
+  assert.deepEqual(scene.writes(), [], "the tick's list was the list: `readOutsideArmListed` was refused above and not reached, and nothing was written");
 });
 
 // --- 4. the sweep and the stalled report, as commands, and the workflow
@@ -270,13 +270,13 @@ test("agent-org#1627: `arm-pr` under the pass judges authorship from the lanes t
   const PIPELINE: Lane = { lane: "the pipeline", owner: "ceo", branchPrefixes: ["ceo/"], paths: [".github/workflows/"], why: "trunk health", reviewOnly: true };
   // The one read that proves authorship was judged: the changed-file list is read only when the author owns a review-only lane (`authorshipVerdict`, which asks the code host).
   const drive = (lanes?: { lanes: Lane[]; } | null) => {
-    const w = world([OPEN]);
-    w.pull(7).author = LEADS;
-    w.rowsWorld.tail.readouts.pulls.set(`${REPO}#7`, { title: "", body: "", additions: 0, deletions: 0, files: [".github/workflows/ci.yml"] });
+    const scene = world([OPEN]);
+    scene.pull(7).author = LEADS;
+    scene.rowsWorld.tail.readouts.pulls.set(`${REPO}#7`, { title: "", body: "", additions: 0, deletions: 0, files: [".github/workflows/ci.yml"] });
     const run = (args: string[]): string => { throw new Error(`unexpected gh ${args.join(" ")}`); };
     const lines: string[] = [];
-    const result = outsideArmPass({ repo: REPO, switchesPath: on, run, log: (l) => lines.push(l), ...(lanes === undefined ? {} : { lanes }) });
-    return { result, lines: lines.join("\n"), filesRead: w.rowsWorld.calls.some((call) => call.startsWith("pullFilenamesOf")) };
+    const result = outsideArmPass({ repo: REPO, switchesPath: on, run, log: (line) => lines.push(line), ...(lanes === undefined ? {} : { lanes }) });
+    return { result, lines: lines.join("\n"), filesRead: scene.rowsWorld.calls.some((call) => call.startsWith("pullFilenamesOf")) };
   };
   const home = loadLanes();
   assert.ok(ownsReviewOnlyLane(LEADS, home), "PRECONDITION: the home checkout's file makes this author a lane owner, so the passed lanes below DIFFER from it");

@@ -115,8 +115,8 @@ function world(over: Partial<FakeRowPull> | null = {}) {
 
 test("lookupArmedPrStatus returns null rather than throwing when the code host cannot answer -- never the live gh -- #1408", () => {
   // #1408: this asked the LIVE `gh` for a head that cannot exist, on every local run. The contract is unchanged: ANY failure inside the lookup is `null`, "could not ask", which `racesAnArmedMerge` allows.
-  const w = world();
-  w.failures.set("openPullsOfBranch", new Error("gh: could not answer"));
+  const rowsWorld = world();
+  rowsWorld.failures.set("openPullsOfBranch", new Error("gh: could not answer"));
   assert.equal(lookupArmedPrStatus("agent/armed"), null, "a failed lookup is null, never an answer");
   assert.equal(racesAnArmedMerge(lookupArmedPrStatus("agent/armed")), false, "and so the push is allowed");
 });
@@ -141,8 +141,8 @@ test("#1408: an ARMED PR whose required checks are green reads its behind-by fro
 });
 
 test("#1408: an armed PR whose gate has not concluded is armed and not green, so it is not asked how far behind it is", () => {
-  const w = world({ checkRuns: [{ ...GREEN_RUN, status: "in_progress", conclusion: null, completedAt: null }] });
-  w.failures.set("behindByOf", new Error("behind-by must not be asked of a PR that is not green"));
+  const rowsWorld = world({ checkRuns: [{ ...GREEN_RUN, status: "in_progress", conclusion: null, completedAt: null }] });
+  rowsWorld.failures.set("behindByOf", new Error("behind-by must not be asked of a PR that is not green"));
   assert.deepEqual(lookupArmedPrStatus("agent/armed"), { number: 7, armed: true, green: false, behindBy: null, reviewDecision: "APPROVED" });
 });
 
@@ -152,9 +152,9 @@ test("#442: armed, green and up to date is the race the push guard refuses, read
 });
 
 test("an open PR that is NOT armed is the unarmed shape, whatever its checks say, and is not asked for its checks or its distance from main", () => {
-  const w = world({ armed: false });
-  w.failures.set("behindByOf", new Error("an unarmed PR is not asked how far behind it is"));
-  w.failures.set("checkRunsOfCommit", new Error("an unarmed PR's checks are not read"));
+  const rowsWorld = world({ armed: false });
+  rowsWorld.failures.set("behindByOf", new Error("an unarmed PR is not asked how far behind it is"));
+  rowsWorld.failures.set("checkRunsOfCommit", new Error("an unarmed PR's checks are not read"));
   assert.deepEqual(lookupArmedPrStatus("agent/armed"), { number: 7, armed: false, green: false, behindBy: null });
   assert.equal(racesAnArmedMerge(lookupArmedPrStatus("agent/armed")), false);
 });

@@ -48,21 +48,21 @@ function quietly<T>(body: () => T): { value: T; err: string } {
   const out = process.stdout.write.bind(process.stdout);
   const err = process.stderr.write.bind(process.stderr);
   let captured = "";
-  const w = process as unknown as { stdout: { write: unknown }; stderr: { write: unknown } };
-  w.stdout.write = () => true;
-  w.stderr.write = (s: string) => { captured += s; return true; };
+  const writableProcess = process as unknown as { stdout: { write: unknown }; stderr: { write: unknown } };
+  writableProcess.stdout.write = () => true;
+  writableProcess.stderr.write = (s: string) => { captured += s; return true; };
   try {
     return { value: body(), err: captured };
   } finally {
-    w.stdout.write = out;
-    w.stderr.write = err;
+    writableProcess.stdout.write = out;
+    writableProcess.stderr.write = err;
   }
 }
 
 const lines = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []);
 const accepting = () => "";
-const refusingPrompt = (a: string[]) => {
-  if (a[2] === "agent" && a[3] === "prompt" && !a.includes("/clear")) throw new Error("agent_blocked");
+const refusingPrompt = (args: string[]) => {
+  if (args[2] === "agent" && args[3] === "prompt" && !args.includes("/clear")) throw new Error("agent_blocked");
   return "";
 };
 

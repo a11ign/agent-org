@@ -70,55 +70,55 @@ test("#1100: BOTH of gh's spellings reach the same verdict, in this file's predi
 });
 
 test("stalledVerdict: not armed at all is never this check's concern", () => {
-  const v = stalledVerdict({ armed: false, gateConclusion: "SUCCESS", conflict: true, ageMs: 1e9 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "NOT_ARMED");
+  const verdict = stalledVerdict({ armed: false, gateConclusion: "SUCCESS", conflict: true, ageMs: 1e9 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "NOT_ARMED");
 });
 
 test("stalledVerdict: armed with gate still running (no conclusion) is healthy, not stalled", () => {
-  const v = stalledVerdict({ armed: true, gateConclusion: null, conflict: false, ageMs: 10 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "WAITING");
+  const verdict = stalledVerdict({ armed: true, gateConclusion: null, conflict: false, ageMs: 10 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "WAITING");
 });
 
 test("stalledVerdict: armed, gate FAILURE (not SUCCESS) is WAITING too -- a different problem, not this one", () => {
-  const v = stalledVerdict({ armed: true, gateConclusion: "FAILURE", conflict: false, ageMs: 1e9 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "WAITING");
+  const verdict = stalledVerdict({ armed: true, gateConclusion: "FAILURE", conflict: false, ageMs: 1e9 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "WAITING");
 });
 
 test("stalledVerdict: armed, green, no conflict -- waiting its turn, never reported", () => {
-  const v = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: false, ageMs: 1e9 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "HEALTHY");
+  const verdict = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: false, ageMs: 1e9 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "HEALTHY");
 });
 
 test("stalledVerdict: a conflict younger than the threshold is TOO_RECENT, not stalled -- avoids a false "
   + "alarm against a stale local view of origin/main", () => {
-  const v = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: 60_000 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "TOO_RECENT");
+  const verdict = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: 60_000 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "TOO_RECENT");
 });
 
 test("stalledVerdict: MUTATION TARGET -- armed, green, conflict, past the threshold IS stalled", () => {
-  const v = stalledVerdict({
+  const verdict = stalledVerdict({
     armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: DEFAULT_STALL_THRESHOLD_MS + 1,
   });
-  assert.equal(v.stalled, true);
-  assert.equal(v.code, "CONFLICTING");
+  assert.equal(verdict.stalled, true);
+  assert.equal(verdict.code, "CONFLICTING");
 });
 
 test("stalledVerdict: exactly AT the threshold counts as past it -- the floor is inclusive of staleness, "
   + "never a reason to wait one more tick", () => {
-  const v = stalledVerdict({
+  const verdict = stalledVerdict({
     armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: DEFAULT_STALL_THRESHOLD_MS,
   });
-  assert.equal(v.stalled, true);
+  assert.equal(verdict.stalled, true);
 });
 
 test("stalledVerdict: a custom thresholdMs is honoured, not the default silently", () => {
-  const v = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: 5000, thresholdMs: 1000 });
-  assert.equal(v.stalled, true);
+  const verdict = stalledVerdict({ armed: true, gateConclusion: "SUCCESS", conflict: true, ageMs: 5000, thresholdMs: 1000 });
+  assert.equal(verdict.stalled, true);
 });
 
 // --- mergeTreeConflict: real `git merge-tree` output, captured and replayed ---
@@ -182,7 +182,7 @@ test("mergeTreeConflict: runs the REAL git binary against real objects in this r
 // --- behindByCount: the real commit-count git does not expose via the API ---
 
 test("behindByCount: zero when base and head are the same object", () => {
-  const n = behindByCount("origin/main", "origin/main", (args) => {
+  const behind = behindByCount("origin/main", "origin/main", (args) => {
     try {
       const stdout = execFileSync("git", args, { encoding: "utf8", env: sandboxGitEnv() });
       return { status: 0, stdout };
@@ -191,61 +191,61 @@ test("behindByCount: zero when base and head are the same object", () => {
       return { status: err.status ?? 1, stdout: err.stdout ?? "" };
     }
   });
-  assert.equal(n, 0);
+  assert.equal(behind, 0);
 });
 
 test("behindByCount: reads the real rev-list --count output", () => {
-  const n = behindByCount("origin/main", "deadbeef", () => ({ status: 0, stdout: "14\n" }));
-  assert.equal(n, 14);
+  const behind = behindByCount("origin/main", "deadbeef", () => ({ status: 0, stdout: "14\n" }));
+  assert.equal(behind, 14);
 });
 
 test("behindByCount: a failed git call reports 0, never a negative or NaN count", () => {
-  const n = behindByCount("origin/main", "deadbeef", () => ({ status: 128, stdout: "" }));
-  assert.equal(n, 0);
+  const behind = behindByCount("origin/main", "deadbeef", () => ({ status: 128, stdout: "" }));
+  assert.equal(behind, 0);
 });
 
 // --- neverScheduledVerdict: #1810, a PR GitHub never scheduled a run for ---
 
 test("neverScheduledVerdict: ACCEPTANCE -- open, not draft, past the threshold, zero check runs -- flagged", () => {
-  const v = neverScheduledVerdict({
+  const verdict = neverScheduledVerdict({
     isDraft: false, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS + 1, checkRunCount: 0,
   });
-  assert.equal(v.stalled, true);
-  assert.equal(v.code, "NEVER_SCHEDULED");
+  assert.equal(verdict.stalled, true);
+  assert.equal(verdict.code, "NEVER_SCHEDULED");
 });
 
 test("neverScheduledVerdict: exactly at the threshold counts as past it, same as every other floor in "
   + "this file", () => {
-  const v = neverScheduledVerdict({ isDraft: false, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS, checkRunCount: 0 });
-  assert.equal(v.stalled, true);
+  const verdict = neverScheduledVerdict({ isDraft: false, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS, checkRunCount: 0 });
+  assert.equal(verdict.stalled, true);
 });
 
 test("neverScheduledVerdict: POSITIVE CONTROL -- a PR seconds old with no runs is TOO_RECENT, never "
   + "flagged -- ordinary Actions scheduling jitter is not this defect", () => {
-  const v = neverScheduledVerdict({ isDraft: false, ageMs: 5000, checkRunCount: 0 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "TOO_RECENT");
+  const verdict = neverScheduledVerdict({ isDraft: false, ageMs: 5000, checkRunCount: 0 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "TOO_RECENT");
 });
 
 test("neverScheduledVerdict: any check run at all -- whatever it concluded -- clears it, old or not", () => {
   for (const checkRunCount of [1, 3]) {
-    const v = neverScheduledVerdict({
+    const verdict = neverScheduledVerdict({
       isDraft: false, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS * 10, checkRunCount,
     });
-    assert.equal(v.stalled, false, `checkRunCount=${checkRunCount}`);
-    assert.equal(v.code, "HAS_RUNS", `checkRunCount=${checkRunCount}`);
+    assert.equal(verdict.stalled, false, `checkRunCount=${checkRunCount}`);
+    assert.equal(verdict.code, "HAS_RUNS", `checkRunCount=${checkRunCount}`);
   }
 });
 
 test("neverScheduledVerdict: a draft is never flagged, however old and however empty its check runs", () => {
-  const v = neverScheduledVerdict({ isDraft: true, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS * 100, checkRunCount: 0 });
-  assert.equal(v.stalled, false);
-  assert.equal(v.code, "DRAFT");
+  const verdict = neverScheduledVerdict({ isDraft: true, ageMs: DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS * 100, checkRunCount: 0 });
+  assert.equal(verdict.stalled, false);
+  assert.equal(verdict.code, "DRAFT");
 });
 
 test("neverScheduledVerdict: a custom thresholdMs is honoured, not the default silently", () => {
-  const v = neverScheduledVerdict({ isDraft: false, ageMs: 2000, checkRunCount: 0, thresholdMs: 1000 });
-  assert.equal(v.stalled, true);
+  const verdict = neverScheduledVerdict({ isDraft: false, ageMs: 2000, checkRunCount: 0, thresholdMs: 1000 });
+  assert.equal(verdict.stalled, true);
 });
 
 test("neverScheduledLine: zero flagged still states the claim, not silence", () => {

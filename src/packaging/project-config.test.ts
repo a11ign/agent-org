@@ -114,14 +114,14 @@ testEach("the reader gives the declaration's values", [
       assert.ok(!JSON.stringify(declaration).includes("a11ign"), "the second project's answer must carry nothing of a11ign's");
     },
   },
-], (c) => withFixtureProject(c.declaration, ({ dir }) => {
+], (testCase) => withFixtureProject(testCase.declaration, ({ dir }) => {
   const declaration = readProjectDeclaration(dir);
-  assert.equal(declaration.repo, c.repo);
-  assert.equal(declaration.boardOwner, c.boardOwner);
-  assert.equal(declaration.boardNumber, c.boardNumber);
-  assert.deepEqual(declaration.code, c.declaration.code);
-  assert.deepEqual(declaration.tracker, c.declaration.tracker);
-  c.check(declaration);
+  assert.equal(declaration.repo, testCase.repo);
+  assert.equal(declaration.boardOwner, testCase.boardOwner);
+  assert.equal(declaration.boardNumber, testCase.boardNumber);
+  assert.deepEqual(declaration.code, testCase.declaration.code);
+  assert.deepEqual(declaration.tracker, testCase.declaration.tracker);
+  testCase.check(declaration);
 }));
 
 test("the constants every importer reads are the declaration's values, read at import from the project the host file names", () => {

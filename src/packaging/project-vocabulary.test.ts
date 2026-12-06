@@ -408,8 +408,8 @@ function refusalOf(parsed: unknown): ProjectDeclarationRefusal {
 }
 
 test("POSITIVE CONTROL: the unmutated base of every refusal below is ACCEPTED", () => {
-  const v = parseVocabulary(VALID_VOCABULARY);
-  assert.equal(v.labels.backlog, "backlog");
+  const vocabulary = parseVocabulary(VALID_VOCABULARY);
+  assert.equal(vocabulary.labels.backlog, "backlog");
 });
 
 test("a MISSING field is refused naming that field", () => {
@@ -439,8 +439,8 @@ test("a MISSING field is refused naming that field", () => {
 });
 
 test("`resources` is OPTIONAL and an ABSENT list reads as empty -- a project with no fleet or lab has none of its own", () => {
-  const v = parseVocabulary(withoutField("vocabulary.resources"));
-  assert.deepEqual(v.resources, []);
+  const vocabulary = parseVocabulary(withoutField("vocabulary.resources"));
+  assert.deepEqual(vocabulary.resources, []);
 });
 
 test("a MISTYPED field is refused naming that field", () => {

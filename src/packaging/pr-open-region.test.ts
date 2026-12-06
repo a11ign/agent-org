@@ -74,8 +74,8 @@ function drive(argv: string[], { rows, changed, rowBody, origin }: { rows?: Reco
     // The login is named, never read from `gh api user`: a project whose lanes file marks a lane `reviewOnly` (#3254) asks it
     // for any diff touching that lane, and this suite must not answer by whichever account the machine happens to hold.
     login: () => "a11ign-ai-workers",
-    out: (l: string) => { out.push(l); },
-    err: (l: string) => { err.push(l); },
+    out: (line: string) => { out.push(line); },
+    err: (line: string) => { err.push(line); },
   });
   return { code, sent, acceptance, out: out.join(""), err: err.join("") };
 }
@@ -90,16 +90,16 @@ const ROW = { 2417: regionBody(IN_REGION) };
 
 test("#2417 done-when 1: a path outside the Region is REFUSED, naming the path, the Region, the escape's exact spelling "
   + "and the exempt set -- and nothing is sent, and no Acceptance command runs", () => {
-  const r = drive(create(prBody("Closes #2417")), { rows: ROW, changed: [...IN_REGION, "docs/operational-lessons.md"] });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, [], "nothing was sent to GitHub");
-  assert.equal(r.acceptance, 0, "refused BEFORE the Acceptance ran, as #1344's head refusal is");
-  assert.match(r.err, /docs\/operational-lessons\.md/, "the path is named");
-  assert.doesNotMatch(r.err, /^ {2}packages\/agent-org\/src\/pr-open\.ts$/m, "an in-Region path is not listed as an offender");
-  assert.ok(r.err.includes(IN_REGION.join(", ")), "the Region it was read against is printed");
-  assert.ok(r.err.includes(`Outside-Region: <path> ${EM} <reason>`), "the escape's exact spelling is printed");
+  const result = drive(create(prBody("Closes #2417")), { rows: ROW, changed: [...IN_REGION, "docs/operational-lessons.md"] });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(result.sent, [], "nothing was sent to GitHub");
+  assert.equal(result.acceptance, 0, "refused BEFORE the Acceptance ran, as #1344's head refusal is");
+  assert.match(result.err, /docs\/operational-lessons\.md/, "the path is named");
+  assert.doesNotMatch(result.err, /^ {2}packages\/agent-org\/src\/pr-open\.ts$/m, "an in-Region path is not listed as an offender");
+  assert.ok(result.err.includes(IN_REGION.join(", ")), "the Region it was read against is printed");
+  assert.ok(result.err.includes(`Outside-Region: <path> ${EM} <reason>`), "the escape's exact spelling is printed");
   for (const { entry, reason } of REGION_EXEMPT) {
-    assert.ok(r.err.includes(entry) && r.err.includes(reason), `the exempt entry \`${entry}\` and its reason are printed`);
+    assert.ok(result.err.includes(entry) && result.err.includes(reason), `the exempt entry \`${entry}\` and its reason are printed`);
   }
 });
 
@@ -140,17 +140,17 @@ const NOT_CLEARING: [string, string][] = [
 ];
 for (const [what, line] of NOT_CLEARING) {
   test(`#2417 done-when 2: a line with ${what} does NOT clear the path`, () => {
-    const r = drive(create(prBody("Closes #2417", `${line}\n`)), { rows: ROW, changed: [...IN_REGION, "docs/a.md"] });
-    assert.equal(r.code, EXIT_NOTHING_SENT, "still refused");
-    assert.deepEqual(r.sent, []);
-    assert.match(r.err, /^ {2}docs\/a\.md$/m);
+    const result = drive(create(prBody("Closes #2417", `${line}\n`)), { rows: ROW, changed: [...IN_REGION, "docs/a.md"] });
+    assert.equal(result.code, EXIT_NOTHING_SENT, "still refused");
+    assert.deepEqual(result.sent, []);
+    assert.match(result.err, /^ {2}docs\/a\.md$/m);
   });
 }
 
 test("#2417: a line that names the escape and misses its shape is REPORTED as ignored, so the author is told why", () => {
-  const r = drive(create(prBody("Closes #2417", "Outside-Region: docs/a.md -- the reason\n")),
+  const result = drive(create(prBody("Closes #2417", "Outside-Region: docs/a.md -- the reason\n")),
     { rows: ROW, changed: [...IN_REGION, "docs/a.md"] });
-  assert.match(r.err, /IGNORED, not the declared shape.*Outside-Region: docs\/a\.md -- the reason/);
+  assert.match(result.err, /IGNORED, not the declared shape.*Outside-Region: docs\/a\.md -- the reason/);
   assert.deepEqual(outsideRegionDeclarations(`Outside-Region: a ${EM} b\nOutside-Region: c - d\n`),
     { declared: [{ path: "a", reason: "b" }], malformed: ["Outside-Region: c - d"] });
 });
@@ -158,18 +158,18 @@ test("#2417: a line that names the escape and misses its shape is REPORTED as ig
 // --- done-when 3: the guard's green states are reachable
 
 test("#2417 done-when 3 (positive control): a diff touching only in-Region paths PASSES, and says what it read", () => {
-  const r = drive(create(prBody("Closes #2417")), { rows: ROW, changed: IN_REGION });
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(CREATE_ONLY(r.sent), [["fake-pull-write", "create"]], "the create was sent");
-  assert.equal(r.acceptance, 1, "and the Acceptance ran, after the Region check");
-  assert.match(r.out, /REGION: 2 changed path\(s\) against #2417's Region.*: 2 inside, 0 exempt, 0 cleared/);
+  const result = drive(create(prBody("Closes #2417")), { rows: ROW, changed: IN_REGION });
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(CREATE_ONLY(result.sent), [["fake-pull-write", "create"]], "the create was sent");
+  assert.equal(result.acceptance, 1, "and the Acceptance ran, after the Region check");
+  assert.match(result.out, /REGION: 2 changed path\(s\) against #2417's Region.*: 2 inside, 0 exempt, 0 cleared/);
 });
 
 test("#2417 done-when 3: a diff touching only EXEMPT paths passes, each exempt entry on its own", () => {
   const changed = ["pnpm-lock.yaml", "docs/commands.md", ".changeset/some-row-2417.md"];
-  const r = drive(create(prBody("Closes #2417")), { rows: ROW, changed });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /0 inside, 3 exempt/);
+  const result = drive(create(prBody("Closes #2417")), { rows: ROW, changed });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /0 inside, 3 exempt/);
   for (const file of changed) assert.equal(standingAgainstRegion(file, { region: [], declared: [] }), "exempt", file);
 });
 
@@ -193,7 +193,7 @@ const ROW_2167_WHEN_REFUSED = regionBody([".claude/rules/agent-practices.md", "p
 const PR_2253_AT_A308B8B6 = [".claude/rules/agent-practices.md", "docs/operational-lessons.md",
   "packages/agent-org/src/prompt-session.ts", "packages/lab/src/packaging/prompt-session.test.ts"];
 
-const ROW_2406 = regionBody(["packages/agent-org/docs/roles/engineer.md", "packages/agent-org/docs/roles/sessions.json",
+const WAKE_ENGINEER_ROW = regionBody(["packages/agent-org/docs/roles/engineer.md", "packages/agent-org/docs/roles/sessions.json",
   "packages/agent-org/src/wake.ts", "packages/lab/src/packaging/wake-engineer-brief.test.ts",
   "packages/lab/src/packaging/wake.test.ts", "packages/nvda-worker/CLAUDE.md", "packages/lab/CLAUDE.md",
   "packages/judge/CLAUDE.md"]);
@@ -220,7 +220,7 @@ const replayCases: ReplayCase[] = [
   {
     name: "#2408 at a0ffb58a (the round that refused): `roles/README.md` is the one path refused; without it, it passes",
     closes: "Closes #2406",
-    rows: { 2406: ROW_2406 },
+    rows: { 2406: WAKE_ENGINEER_ROW },
     changed: PR_2408_AT_A0FFB58A,
     refused: /1 path\(s\) changed outside #2406's Region/,
     refusedPath: /^ {2}packages\/agent-org\/docs\/roles\/README\.md$/m,
@@ -230,14 +230,14 @@ const replayCases: ReplayCase[] = [
     },
   },
 ];
-testEach("#2417 REPLAY, #2253 at a308b8b6 (refused by both reviewers): `docs/operational-lessons.md` is the one path refused", replayCases, (c) => {
-  const r = drive(create(prBody(c.closes)), { rows: c.rows, changed: c.changed });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, []);
-  assert.match(r.err, c.refused);
-  assert.match(r.err, c.refusedPath);
-  const cleared = drive(create(c.clearing.body), { rows: c.rows, changed: c.clearing.changed });
-  assert.equal(cleared.code, 0, c.clearedMessage ?? cleared.err);
+testEach("#2417 REPLAY, #2253 at a308b8b6 (refused by both reviewers): `docs/operational-lessons.md` is the one path refused", replayCases, (testCase) => {
+  const result = drive(create(prBody(testCase.closes)), { rows: testCase.rows, changed: testCase.changed });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(result.sent, []);
+  assert.match(result.err, testCase.refused);
+  assert.match(result.err, testCase.refusedPath);
+  const cleared = drive(create(testCase.clearing.body), { rows: testCase.rows, changed: testCase.clearing.changed });
+  assert.equal(cleared.code, 0, testCase.clearedMessage ?? cleared.err);
 });
 
 // --- done-when 5, and the three decisions the row took
@@ -245,17 +245,17 @@ testEach("#2417 REPLAY, #2253 at a308b8b6 (refused by both reviewers): `docs/ope
 test("#2417 done-when 5: the Region is read through `region-paths.ts`, so its forms are honoured (a directory "
   + "entry, a fenced path with no extension) and no second parser exists in pr-open", () => {
   const row = "## Region\n\n```\nscripts/git-hooks/pre-push\n```\n\n- `packages/control/ansible/`\n";
-  const r = drive(create(prBody("Closes #9")), { rows: { 9: row },
+  const result = drive(create(prBody("Closes #9")), { rows: { 9: row },
     changed: ["scripts/git-hooks/pre-push", "packages/control/ansible/roles/x/tasks/main.yml"] });
-  assert.equal(r.code, 0, r.err);
+  assert.equal(result.code, 0, result.err);
   assert.match(PR_OPEN_SOURCE, /import \{[^}]*declaredRegionFiles[^}]*\} from "\.\/region-paths\.ts"/);
   assert.doesNotMatch(PR_OPEN_SOURCE, /PATH_IN_PROSE|pathInProse\(|extractRegionSection/, "no second reading of a row's paths");
 });
 
 test("#2417 decision 1: `Closes: none` has no row and so no Region: it is NOT checked, and the output says so", () => {
-  const r = drive(create(prBody(`Closes: none ${EM} a docs-only change`)), { rows: {}, changed: ["anywhere/at/all.md"] });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /REGION: not checked -- `Closes: none` names no row/);
+  const result = drive(create(prBody(`Closes: none ${EM} a docs-only change`)), { rows: {}, changed: ["anywhere/at/all.md"] });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /REGION: not checked -- `Closes: none` names no row/);
 });
 
 test("#2417 decision 1: several rows closed means the UNION of their Regions", () => {
@@ -310,33 +310,33 @@ test("#2417 WIRING: the shipped entry hands `main` the real row reader, and `mai
 /** The row #3078 and #3083 were filed as: the Region spelled bare, and a sentence saying whose root the paths are relative to. */
 const AGENT_ORG_ROW_PATHS = ["src/row-file.ts", "src/packaging/pr-open-region.test.ts"];
 const agentOrgRow = (stated: string) => `The repository is **\`${stated}\`**; paths are relative to its root.\n\n${regionBody(AGENT_ORG_ROW_PATHS)}`;
-const CLOSES_3083 = prBody("Closes a11ign/a11ign#3083");
+const CLOSES_STATED_ROW = prBody("Closes a11ign/a11ign#3083");
 const inAgentOrg = (body: string) => ["create", "--draft", "--repo", "a11ign/agent-org", "--body", `${body}\nDraft-because: a test of the wrapper, not a review\n`];
 
 test("#3083 done-when 1: a PR opened in agent-org whose diff is exactly the paths the row names reads them all INSIDE, with no Outside-Region line", () => {
-  const r = drive(inAgentOrg(CLOSES_3083), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /REGION: 2 changed path\(s\) .*2 inside, 0 exempt, 0 cleared by an Outside-Region line\./);
+  const result = drive(inAgentOrg(CLOSES_STATED_ROW), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /REGION: 2 changed path\(s\) .*2 inside, 0 exempt, 0 cleared by an Outside-Region line\./);
 });
 
 test("#3083 done-when 1: a path the row does NOT name is still refused, and it is the only one", () => {
-  const r = drive(inAgentOrg(CLOSES_3083), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: [...AGENT_ORG_ROW_PATHS, "src/board.ts"] });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.match(r.err, /^ {2}src\/board\.ts$/m);
-  assert.doesNotMatch(r.err, /^ {2}src\/row-file\.ts$/m, "a path the row names is not listed as an offender");
-  assert.match(r.err, /1 path\(s\) changed outside/);
+  const result = drive(inAgentOrg(CLOSES_STATED_ROW), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: [...AGENT_ORG_ROW_PATHS, "src/board.ts"] });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.match(result.err, /^ {2}src\/board\.ts$/m);
+  assert.doesNotMatch(result.err, /^ {2}src\/row-file\.ts$/m, "a path the row names is not listed as an offender");
+  assert.match(result.err, /1 path\(s\) changed outside/);
 });
 
 test("#3083 done-when 1: the sentence is read for the repository the PR is opened in -- a row stating ANOTHER repository does not widen this tree", () => {
-  const r = drive(inAgentOrg(CLOSES_3083), { rows: { 3083: agentOrgRow("a11ign/a11ign") }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, EXIT_NOTHING_SENT, "bare paths of a row that states the first repository are that repository's, as before");
-  assert.match(r.err, /2 path\(s\) changed outside/);
+  const result = drive(inAgentOrg(CLOSES_STATED_ROW), { rows: { 3083: agentOrgRow("a11ign/a11ign") }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, EXIT_NOTHING_SENT, "bare paths of a row that states the first repository are that repository's, as before");
+  assert.match(result.err, /2 path\(s\) changed outside/);
 });
 
 test("#3083 done-when 1: a row stating agent-org, opened WITHOUT --repo (the home tree), reads exactly as it did before", () => {
-  const r = drive(create(CLOSES_3083), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /2 inside, 0 exempt, 0 cleared/, "a bare entry is the first repository's tree here, as #2617 pinned");
+  const result = drive(create(CLOSES_STATED_ROW), { rows: { 3083: agentOrgRow("a11ign/agent-org") }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /2 inside, 0 exempt, 0 cleared/, "a bare entry is the first repository's tree here, as #2617 pinned");
 });
 
 test("#3083 done-when 1: a row of the home repository is read byte for byte as before, with or without the sentence", () => {
@@ -354,36 +354,36 @@ test("#3083 WIRING: the sentence is read by the one `statedRepository` in row-fi
 
 // --- #1182: a bare Region path of a row QUALIFIED to another repository is read in that repository's tree
 
-const CLOSES_1182 = prBody("Closes a11ign/agent-org#805");
-const ROW_805 = regionBody(AGENT_ORG_ROW_PATHS);
+const CLOSES_QUALIFIED_ROW = prBody("Closes a11ign/agent-org#805");
+const BARE_REGION_ROW = regionBody(AGENT_ORG_ROW_PATHS);
 
 test("#1182 done-when 1: a PR opened in agent-org for a row qualified to agent-org, with bare Region paths, reads them INSIDE with no Outside-Region line", () => {
-  const r = drive(inAgentOrg(CLOSES_1182), { rows: { 805: ROW_805 }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /REGION: 2 changed path\(s\) .*2 inside, 0 exempt, 0 cleared by an Outside-Region line\./);
-  assert.doesNotMatch(r.out + r.err, /Outside-Region:/);
+  const result = drive(inAgentOrg(CLOSES_QUALIFIED_ROW), { rows: { 805: BARE_REGION_ROW }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /REGION: 2 changed path\(s\) .*2 inside, 0 exempt, 0 cleared by an Outside-Region line\./);
+  assert.doesNotMatch(result.out + result.err, /Outside-Region:/);
 });
 
 test("#1182 done-when 2: a path the qualified row does NOT name is still refused, and it is the only one", () => {
-  const r = drive(inAgentOrg(CLOSES_1182), { rows: { 805: ROW_805 }, changed: [...AGENT_ORG_ROW_PATHS, "src/board.ts"] });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.match(r.err, /^ {2}src\/board\.ts$/m);
-  assert.doesNotMatch(r.err, /^ {2}src\/row-file\.ts$/m);
-  assert.match(r.err, /1 path\(s\) changed outside/);
+  const result = drive(inAgentOrg(CLOSES_QUALIFIED_ROW), { rows: { 805: BARE_REGION_ROW }, changed: [...AGENT_ORG_ROW_PATHS, "src/board.ts"] });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.match(result.err, /^ {2}src\/board\.ts$/m);
+  assert.doesNotMatch(result.err, /^ {2}src\/row-file\.ts$/m);
+  assert.match(result.err, /1 path\(s\) changed outside/);
 });
 
 test("#1182 done-when 2: a path keyed to ANOTHER repository in the row is still refused, though the bare path beside it is covered", () => {
   const keyed = regionBody(["nvda-worker:src/row-file.ts", "src/packaging/pr-open-region.test.ts"]);
-  const r = drive(inAgentOrg(CLOSES_1182), { rows: { 805: keyed }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.match(r.err, /^ {2}src\/row-file\.ts$/m, "a path keyed to another repository covers nothing in this tree");
-  assert.doesNotMatch(r.err, /^ {2}src\/packaging\/pr-open-region\.test\.ts$/m);
+  const result = drive(inAgentOrg(CLOSES_QUALIFIED_ROW), { rows: { 805: keyed }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, EXIT_NOTHING_SENT);
+  assert.match(result.err, /^ {2}src\/row-file\.ts$/m, "a path keyed to another repository covers nothing in this tree");
+  assert.doesNotMatch(result.err, /^ {2}src\/packaging\/pr-open-region\.test\.ts$/m);
 });
 
 test("#1182: a row of the home repository is still the first repository's, so its bare paths are refused in agent-org", () => {
-  const r = drive(inAgentOrg(prBody("Closes a11ign/a11ign#805")), { rows: { 805: ROW_805 }, changed: AGENT_ORG_ROW_PATHS });
-  assert.equal(r.code, EXIT_NOTHING_SENT, "a row of the home repository's bare paths are the home tree's, not agent-org's");
-  assert.match(r.err, /2 path\(s\) changed outside/);
+  const result = drive(inAgentOrg(prBody("Closes a11ign/a11ign#805")), { rows: { 805: BARE_REGION_ROW }, changed: AGENT_ORG_ROW_PATHS });
+  assert.equal(result.code, EXIT_NOTHING_SENT, "a row of the home repository's bare paths are the home tree's, not agent-org's");
+  assert.match(result.err, /2 path\(s\) changed outside/);
 });
 
 // --- #3149: the refusal names `--repo` when this checkout is another repository of the project, and `(new)` is a note
@@ -391,33 +391,33 @@ test("#1182: a row of the home repository is still the first repository's, so it
 const AGENT_ORG_ORIGINS = ["https://github.com/a11ign/agent-org", "https://github.com/a11ign/agent-org.git", "git@github.com:a11ign/agent-org.git\n"];
 const PREFIXED_PATHS = ["agent-org:src/row-file.ts", "agent-org:src/packaging/pr-open-region.test.ts"];
 const PREFIXED_ROW = regionBody(PREFIXED_PATHS);
-const CLOSES_3149 = prBody("Closes a11ign/a11ign#3149");
+const CLOSES_PREFIXED_ROW = prBody("Closes a11ign/a11ign#3149");
 const FILE_PATHS = ["src/row-file.ts", "src/packaging/pr-open-region.test.ts"];
 
 for (const origin of AGENT_ORG_ORIGINS) {
   test(`#3149 done-when 1: from an agent-org checkout (origin ${JSON.stringify(origin)}) WITHOUT --repo, the refusal names \`--repo a11ign/agent-org\``, () => {
-    const r = drive(create(CLOSES_3149), { rows: { 3149: PREFIXED_ROW }, changed: FILE_PATHS, origin });
-    assert.equal(r.code, EXIT_NOTHING_SENT);
-    assert.match(r.err, /--repo a11ign\/agent-org/);
-    assert.match(r.err, /BEFORE writing any Outside-Region line/);
+    const result = drive(create(CLOSES_PREFIXED_ROW), { rows: { 3149: PREFIXED_ROW }, changed: FILE_PATHS, origin });
+    assert.equal(result.code, EXIT_NOTHING_SENT);
+    assert.match(result.err, /--repo a11ign\/agent-org/);
+    assert.match(result.err, /BEFORE writing any Outside-Region line/);
   });
 }
 
 test("#3149 done-when 1: the hint is for a checkout that LEFT THE FLAG OFF -- with --repo passed, the same diff passes and prints none", () => {
-  const r = drive(inAgentOrg(prBody("Closes a11ign/a11ign#3149")), { rows: { 3149: PREFIXED_ROW }, changed: FILE_PATHS, origin: AGENT_ORG_ORIGINS[0] });
-  assert.equal(r.code, 0, r.err);
-  const refused = drive(inAgentOrg(CLOSES_3149), { rows: { 3149: PREFIXED_ROW }, changed: [...FILE_PATHS, "src/board.ts"], origin: AGENT_ORG_ORIGINS[0] });
+  const result = drive(inAgentOrg(prBody("Closes a11ign/a11ign#3149")), { rows: { 3149: PREFIXED_ROW }, changed: FILE_PATHS, origin: AGENT_ORG_ORIGINS[0] });
+  assert.equal(result.code, 0, result.err);
+  const refused = drive(inAgentOrg(CLOSES_PREFIXED_ROW), { rows: { 3149: PREFIXED_ROW }, changed: [...FILE_PATHS, "src/board.ts"], origin: AGENT_ORG_ORIGINS[0] });
   assert.equal(refused.code, EXIT_NOTHING_SENT);
   assert.doesNotMatch(refused.err, /--repo was not passed|`--repo` was not passed/, "the flag WAS passed, so it is not claimed missing");
 });
 
 test("#3149 done-when 1: no hint when origin is the project's own repository, is not a declared repository, or cannot be read", () => {
   for (const origin of ["https://github.com/a11ign/a11ign", "https://github.com/someone/else", "deadbeef"]) {
-    const r = drive(create(prBody("Closes #2417")), { rows: ROW, changed: [...IN_REGION, "docs/x.md"], origin });
-    assert.equal(r.code, EXIT_NOTHING_SENT);
-    assert.doesNotMatch(r.err, /was not passed/, origin);
+    const result = drive(create(prBody("Closes #2417")), { rows: ROW, changed: [...IN_REGION, "docs/x.md"], origin });
+    assert.equal(result.code, EXIT_NOTHING_SENT);
+    assert.doesNotMatch(result.err, /was not passed/, origin);
   }
-  const unreadable = checkRegion(CLOSES_3149, [], { rowBody: () => PREFIXED_ROW, rootFiles: NO_ROOT_FILES,
+  const unreadable = checkRegion(CLOSES_PREFIXED_ROW, [], { rowBody: () => PREFIXED_ROW, rootFiles: NO_ROOT_FILES,
     git: (args) => { if (args[0] === "remote") throw new Error("no origin"); return FILE_PATHS.join("\0"); } });
   assert.match(unreadable.refusal ?? "", /changed outside/, "an unreadable origin loses the hint and keeps the refusal");
   assert.doesNotMatch(unreadable.refusal ?? "", /was not passed/);
@@ -436,7 +436,7 @@ test("#3149 done-when 2: the row #3134 was filed with is read whole -- its `(new
   const changed = [".github/workflows/release.yml", "src/packaging/release-safety.test.ts", "src/packaging/release-triggers-itself.test.ts"];
   // release.yml IS machinery (a11ign#5100), so the body carries its three lines: this test is about the Region, and the declaration is whole.
   const declared = "Closes a11ign/a11ign#3134\n\nFlag: none -- a test of the Region, not of a flag\nHealth-signals: release-failures\nRevert: revert this pull request";
-  const r = drive(inAgentOrg(prBody(declared)), { rows: { 3134: row }, changed });
-  assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /3 inside, 0 exempt, 0 cleared/);
+  const result = drive(inAgentOrg(prBody(declared)), { rows: { 3134: row }, changed });
+  assert.equal(result.code, 0, result.err);
+  assert.match(result.out, /3 inside, 0 exempt, 0 cleared/);
 });

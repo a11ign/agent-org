@@ -154,7 +154,7 @@ function lift(raw: Record<string, unknown>, facts: Record<string, Fact>, { ok = 
   const asked: [number, string, string | undefined][] = [];
   const said: string[] = [];
   const stale = staleWaits({ items: [waitItemOf(raw, "pr")], facts: { items: facts }, now: NOW });
-  const remaining = liftResolvedHolds(stale, { now: NOW, release: (n: number, s: string, key?: string) => { asked.push([n, s, key]); return ok; }, log: (l: string) => said.push(l) });
+  const remaining = liftResolvedHolds(stale, { now: NOW, release: (n: number, s: string, key?: string) => { asked.push([n, s, key]); return ok; }, log: (line: string) => said.push(line) });
   return { asked, said, remaining, stale };
 }
 

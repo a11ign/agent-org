@@ -573,8 +573,8 @@ test("#2782 DONE-WHEN 1: a removal is logged BEFORE the delete, names the worktr
   pruneTmp(root, { dryRun: false, procRoot: "/proc", env: {}, run: () => "[]",
     record: (line) => recordRemoval(line, { env: { [REMOVAL_LOG_ENV]: log } }),
     remove: () => { linesAtDelete.push(readFileSync(log, "utf8")); } });
-  const lines = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(lines.map((l) => l.event), ["removing", "removed"]);
+  const lines = readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(lines.map((entry) => entry.event), ["removing", "removed"]);
   assert.equal(lines[0].path, dead);
   assert.equal(lines[0].caller, "prune-tmp.ts");
   assert.match(lines[0].owner, new RegExp(`${tree}=worker-2000`), "the owner file is read before the tree is gone");

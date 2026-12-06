@@ -119,12 +119,12 @@ testEach("CLI: a real failing log prints the not-ok lines, the fail count, and R
     says: [/^UNKNOWN:/m, /^RECHECK_RESULT=unknown$/m],
     notSays: [/RECHECK_RESULT=fail/],
   },
-], (c) => {
-  withTempLog(c.content, (logPath) => {
+], (testCase) => {
+  withTempLog(testCase.content, (logPath) => {
     const out = execFileSync("node", [realpathSync(CLI), logPath],
       { encoding: "utf8" });
-    for (const re of c.says) assert.match(out, re);
-    for (const re of c.notSays) assert.doesNotMatch(out, re);
+    for (const re of testCase.says) assert.match(out, re);
+    for (const re of testCase.notSays) assert.doesNotMatch(out, re);
   });
 });
 

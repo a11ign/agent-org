@@ -208,10 +208,10 @@ test("a patched list written back with the whole read's instant ages out; one st
   const path = file();
   writePrList({ path, repo: REPO, prs: REMEMBERED, readAtMs: NOW });
   let tick = NOW;
-  for (let n = 0; n < 3; n++) {
+  for (let patchRound = 0; patchRound < 3; patchRound++) {
     tick += 400_000;
     const read = readPrList({ path, repo: REPO, nowMs: tick, maxAgeMs: MAX_AGE });
-    if (n === 1) { assert.equal(read.ok === false && read.reason, "too-old"); return; }
+    if (patchRound === 1) { assert.equal(read.ok === false && read.reason, "too-old"); return; }
     const result = narrowedPrList({ repo: REPO, memory: read, scopes: [prScope(12)], view: recorder().view });
     assert.equal(result.mode, "narrowed");
     if (result.mode === "narrowed") writePrList({ path, repo: REPO, prs: result.prs, readAtMs: result.readAtMs });

@@ -296,7 +296,7 @@ test("MUTATION TARGET: the compressor is read by LABEL, never by field position"
     "Pageouts:                              10614194.",
   ].join("\n");
 
-  const positional = Number(stat.split("\n").find((l) => l.includes("compressor"))!.split(/\s+/)[2]);
+  const positional = Number(stat.split("\n").find((line) => line.includes("compressor"))!.split(/\s+/)[2]);
   assert.ok(Number.isNaN(positional) || positional === 0,
     "the third field of that line is the word `by` -- this is the read that reported zero on a host "
     + "holding 12 GB, and the reason the parser must be labelled");
@@ -315,9 +315,9 @@ test("the page size comes from vm_stat's own header, never a hard-coded 4096", (
 });
 
 test("an unreadable host is CANNOT-ASK, never a healthy default", () => {
-  const v = renderHost(null);
-  assert.match(v.lines[0], /could not read/);
-  assert.equal(v.incomplete, true);
+  const rendered = renderHost(null);
+  assert.match(rendered.lines[0], /could not read/);
+  assert.equal(rendered.incomplete, true);
 });
 
 test("section 5 is always present, like the other four", () => {

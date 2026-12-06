@@ -79,12 +79,12 @@ testEach("a refusal is REFUSED naming what it refuses", [
     value: "roles.dir",
     pattern: /\.agent-org\/roles/,
   },
-], (c) => {
-  for (const attempt of c.attempts) {
+], (testCase) => {
+  for (const attempt of testCase.attempts) {
     assert.throws(attempt, (error: unknown) => {
-      assert.ok(error instanceof c.refusal, `expected a ${c.refusal.name}, got ${String(error)}`);
-      assert.equal((error as any)[c.key], c.value);
-      assert.match(error.message, c.pattern);
+      assert.ok(error instanceof testCase.refusal, `expected a ${testCase.refusal.name}, got ${String(error)}`);
+      assert.equal((error as any)[testCase.key], testCase.value);
+      assert.match(error.message, testCase.pattern);
       return true;
     });
   }

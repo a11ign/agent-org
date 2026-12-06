@@ -182,7 +182,7 @@ test("parseWorktreeList reads path, branch, and detached state from real porcela
 // here rather than in six weeks on somebody's disk.
 
 test("#671/#696: `classify` CANNOT BE TOLD a branch name -- the strongest form the fix has", () => {
-  // The obvious test here would be `classify({ ...C, branch: "lead/x" })` against every role prefix and
+  // The obvious test here would be `classify({ ...REMOVABLE_TREE, branch: "lead/x" })` against every role prefix and
   // against null, asserting the name is ignored. IT DOES NOT COMPILE, and that is a better result than
   // any assertion: the parameter type no longer has a `branch` field, so a future clause reading one
   // cannot be written without changing the signature -- which is a diff a reviewer sees. A runtime
@@ -190,12 +190,12 @@ test("#671/#696: `classify` CANNOT BE TOLD a branch name -- the strongest form t
   //
   // What remains testable is that state alone decides, which is the whole predicate:
   const verdicts: [Parameters<typeof classify>[0], string][] = [
-    [{ ...C }, "remove"],
-    [{ ...C, merge: "not-merged" }, "dirty"],
-    [{ ...C, workingTreeClean: false }, "dirty"],
-    [{ ...C, merge: "unknown" }, "inconclusive"],
-    [{ ...C, recentlyActive: true }, "active"],
-    [{ ...C, merge: "not-merged", contentMerged: true }, "cherry-picked"],
+    [{ ...REMOVABLE_TREE }, "remove"],
+    [{ ...REMOVABLE_TREE, merge: "not-merged" }, "dirty"],
+    [{ ...REMOVABLE_TREE, workingTreeClean: false }, "dirty"],
+    [{ ...REMOVABLE_TREE, merge: "unknown" }, "inconclusive"],
+    [{ ...REMOVABLE_TREE, recentlyActive: true }, "active"],
+    [{ ...REMOVABLE_TREE, merge: "not-merged", contentMerged: true }, "cherry-picked"],
   ];
   for (const [input, verdict] of verdicts) assert.equal(classify(input), verdict);
 });
@@ -215,25 +215,25 @@ test("#671 LIVE: a merged, clean ROLE tree is removed -- against real branches, 
 
 // --- classify: pure ---
 
-const C = {
+const REMOVABLE_TREE = {
   merge: "merged" as const, workingTreeClean: true, contentMerged: false,
   recentlyActive: false as boolean | "unknown",
 };
 
 test("classify: merged and clean is REMOVE", () => {
-  assert.equal(classify(C), "remove");
+  assert.equal(classify(REMOVABLE_TREE), "remove");
 });
 test("classify: merged, clean, but RECENTLY ACTIVE is its own state (#220) -- not removed, not called dirty", () => {
-  assert.equal(classify({ ...C, recentlyActive: true }), "active");
+  assert.equal(classify({ ...REMOVABLE_TREE, recentlyActive: true }), "active");
 });
 test("classify: activity status UNKNOWN is inconclusive, even when merge and clean both read positively", () => {
-  assert.equal(classify({ ...C, recentlyActive: "unknown" }), "inconclusive");
+  assert.equal(classify({ ...REMOVABLE_TREE, recentlyActive: "unknown" }), "inconclusive");
 });
 test("classify: merged but dirty working tree is DIRTY, not removed", () => {
-  assert.equal(classify({ ...C, workingTreeClean: false }), "dirty");
+  assert.equal(classify({ ...REMOVABLE_TREE, workingTreeClean: false }), "dirty");
 });
 test("classify: unmerged, not content-merged, even with a clean working tree, is DIRTY", () => {
-  assert.equal(classify({ ...C, merge: "not-merged" }), "dirty");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "not-merged" }), "dirty");
 });
 test("#696: a detached worktree is classified on its STATE, not on having no branch name", () => {
   // Was `if (branch === null) return "dirty"` -- filed under a heading reading "uncommitted or unmerged
@@ -241,23 +241,23 @@ test("#696: a detached worktree is classified on its STATE, not on having no bra
   // neither: 0 uncommitted files, 0 commits `origin/main` lacks.
   // `branch: null` is not passed here either, and cannot be -- see the type note above. The detached
   // case is proved end to end instead, by `#696 LIVE` below, which builds real detached worktrees.
-  assert.equal(classify({ ...C }), "remove");
-  assert.equal(classify({ ...C, workingTreeClean: false }), "dirty");
-  assert.equal(classify({ ...C, merge: "not-merged" }), "dirty");
-  assert.equal(classify({ ...C, merge: "unknown" }), "inconclusive");
-  assert.equal(classify({ ...C, recentlyActive: true }), "active");
+  assert.equal(classify({ ...REMOVABLE_TREE }), "remove");
+  assert.equal(classify({ ...REMOVABLE_TREE, workingTreeClean: false }), "dirty");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "not-merged" }), "dirty");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "unknown" }), "inconclusive");
+  assert.equal(classify({ ...REMOVABLE_TREE, recentlyActive: true }), "active");
 });
 test("classify: unmerged but CONTENT-merged (cherry-picked) is its own state, not dirty and not removed", () => {
-  assert.equal(classify({ ...C, merge: "not-merged", contentMerged: true }), "cherry-picked");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "not-merged", contentMerged: true }), "cherry-picked");
 });
 test("classify: merge status UNKNOWN is its own state -- never guessed as merged or not-merged", () => {
-  assert.equal(classify({ ...C, merge: "unknown" }), "inconclusive");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "unknown" }), "inconclusive");
 });
 test("classify: working tree UNKNOWN is its own state, even when merge status is clean", () => {
-  assert.equal(classify({ ...C, workingTreeClean: "unknown" }), "inconclusive");
+  assert.equal(classify({ ...REMOVABLE_TREE, workingTreeClean: "unknown" }), "inconclusive");
 });
 test("classify: inconclusive beats cherry-picked -- 'could not tell' must never be folded into a resolved state", () => {
-  assert.equal(classify({ ...C, merge: "unknown", contentMerged: true }), "inconclusive");
+  assert.equal(classify({ ...REMOVABLE_TREE, merge: "unknown", contentMerged: true }), "inconclusive");
 });
 
 // --- Live, against real disposable fixtures ---
@@ -505,8 +505,8 @@ const runCli = (repoRoot: string, ...args: string[]) => {
       { env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
     return { status: 0, stdout, stderr: "" };
   } catch (err) {
-    const e = err as { status?: number; stdout?: string; stderr?: string };
-    return { status: e.status ?? -1, stdout: e.stdout ?? "", stderr: e.stderr ?? "" };
+    const failure = err as { status?: number; stdout?: string; stderr?: string };
+    return { status: failure.status ?? -1, stdout: failure.stdout ?? "", stderr: failure.stderr ?? "" };
   }
 };
 
@@ -707,8 +707,8 @@ test("#1058: a merge status nobody could read is NOT rendered as 'not an ancesto
     };
     const read = strandedWork(root, { run });
     assert.ok(read.stranded.length > 0, "this must not pass by having found nothing to report on");
-    for (const w of read.stranded.filter((x) => x.branch !== null)) {
-      assert.equal(w.onMain, "unknown",
+    for (const worktree of read.stranded.filter((x) => x.branch !== null)) {
+      assert.equal(worktree.onMain, "unknown",
         "an unreadable merge status is `unknown`, never `false` — `=== \"merged\"` is the collapse");
     }
     assert.doesNotMatch(formatStranded(read), /is not an ancestor of it/,
@@ -752,14 +752,14 @@ testEach("#1373: three runs/ records ABSENT from the primary refuse the removal,
     removedMessage: "two EMPTY readings compared equal must never authorise a removal",
     reason: /holds 3 of 3 runs\/ file\(s\) not present, with a matching NON-EMPTY sha256/,
   },
-], (c) => {
+], (testCase) => {
   const { root, worktree } = buildRecordsFixture(RECORDS);
   try {
-    for (const file of c.primary) plantRecord(root, file);
-    const report = pruneWorktrees(root, { now: LONG_AFTER(), hash: c.hash });
-    assert.deepEqual(report.removed, [], c.removedMessage);
+    for (const file of testCase.primary) plantRecord(root, file);
+    const report = pruneWorktrees(root, { now: LONG_AFTER(), hash: testCase.hash });
+    assert.deepEqual(report.removed, [], testCase.removedMessage);
     assert.deepEqual(report.records.map((r) => r.path), [worktree]);
-    assert.match(report.records[0].reason, c.reason);
+    assert.match(report.records[0].reason, testCase.reason);
     for (const file of RECORDS) assert.ok(existsSync(join(worktree, file)), `${file} must still be on disk`);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -767,10 +767,10 @@ testEach("#1373: three runs/ records ABSENT from the primary refuse the removal,
 testEach("#1373: the same three records PRESENT in the primary with matching sha256 -- removed", [
   { name: "the same three records PRESENT in the primary with matching sha256", files: RECORDS, primary: RECORDS },
   { name: "CONTROL: a merged, clean worktree with NO runs/ records is removed as it always was", files: [], primary: [] },
-], (c) => {
-  const { root, worktree } = buildRecordsFixture(c.files);
+], (testCase) => {
+  const { root, worktree } = buildRecordsFixture(testCase.files);
   try {
-    for (const file of c.primary) plantRecord(root, file);
+    for (const file of testCase.primary) plantRecord(root, file);
     const report = pruneWorktrees(root, { now: LONG_AFTER() });
     assert.deepEqual(report.records, []);
     assert.deepEqual(report.removed.map((r) => r.path), [worktree]);
@@ -1210,7 +1210,7 @@ function seededRows(rows: Record<number, { state?: string; labels: string[] }>) 
   substituteCodeHost(host);
   return { asked };
 }
-const logLines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const logLines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 
 test("#2782 DONE-WHEN 3: an UNSTAMPED tree whose row still carries a session label is REFUSED, and the delivered tree beside it is still removed", () => {
   const { root, delivered, unstamped } = buildHeldFixture();
@@ -1224,7 +1224,7 @@ test("#2782 DONE-WHEN 3: an UNSTAMPED tree whose row still carries a session lab
     assert.ok(existsSync(unstamped), "and the tree is still on disk");
     // THE OTHER HALF: without it, "refuse everything" passes.
     assert.ok(report.removed.some((r) => r.path === delivered), "an unclaimed row's delivered tree must still be removed");
-    assert.equal(logLines(log).some((l) => l.path === unstamped), false, "a refused tree is not a removal, so it writes no removal line");
+    assert.equal(logLines(log).some((entry) => entry.path === unstamped), false, "a refused tree is not a removal, so it writes no removal line");
   } finally { rmSync(root, { recursive: true, force: true }); rmSync(log, { force: true }); }
 });
 
@@ -1245,9 +1245,9 @@ test("#2782 DONE-WHEN 1: a removal writes `removing` BEFORE the delete and `remo
     const seenBeforeDelete: string[] = [];
     pruneWorktrees(root, { now: LONG_AFTER(),
       record: (line) => recordRemoval(line, { env: { [REMOVAL_LOG_ENV]: log } }),
-      remove: (path, { run }) => { seenBeforeDelete.push(...logLines(log).map((l) => l.event)); run("git", ["worktree", "remove", path], { cwd: root }); } });
-    const mine = logLines(log).filter((l) => l.path === delivered);
-    assert.deepEqual(mine.map((l) => l.event), ["removing", "removed"]);
+      remove: (path, { run }) => { seenBeforeDelete.push(...logLines(log).map((entry) => entry.event)); run("git", ["worktree", "remove", path], { cwd: root }); } });
+    const mine = logLines(log).filter((entry) => entry.path === delivered);
+    assert.deepEqual(mine.map((entry) => entry.event), ["removing", "removed"]);
     assert.deepEqual(seenBeforeDelete.filter((e) => e === "removing").length > 0, true, "the line exists when the delete begins, so a crash mid-delete is still a line");
     assert.equal(mine[0].owner, "worker-capture", "the owner file is read at the moment of removal, while it still exists");
     assert.equal(mine[0].branch, "agent/delivered-1948");
@@ -1359,9 +1359,9 @@ test("recordRemoval appends one JSON line naming the tree, the asker, the reason
     const env = { [REMOVAL_LOG_ENV]: join(dir, "logs", "worktree-removals") };
     recordRemoval({ path: tree, caller: "prune-worktrees.ts", reason: "merged", event: "removing", branch: "agent/x-2623" }, { env });
     recordRemoval({ path: tree, caller: "prune-worktrees.ts", reason: "merged", event: "removed" }, { env });
-    const lines = readFileSync(removalLogPath(env), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const lines = readFileSync(removalLogPath(env), "utf8").trim().split("\n").map((line) => JSON.parse(line));
     assert.equal(lines.length, 2, "appended, never overwritten");
-    assert.deepEqual(lines.map((l) => l.event), ["removing", "removed"]);
+    assert.deepEqual(lines.map((entry) => entry.event), ["removing", "removed"]);
     assert.equal(lines[0].owner, "worker-2623");
     assert.equal(lines[0].path, tree);
     assert.equal(lines[0].caller, "prune-worktrees.ts");

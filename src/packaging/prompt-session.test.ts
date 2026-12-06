@@ -100,9 +100,9 @@ test("a refused CLEAR still delivers the prompt, and says so", () => {
   // A session whose clear failed still gets its order -- on a bloated context, reported rather than
   // swallowed.
   let sent = false;
-  const run = (a: string[]) => {
-    if (a.includes("/clear")) throw new Error("no socket");
-    if (a.some((x) => x.includes("Draft #2"))) sent = true;
+  const run = (args: string[]) => {
+    if (args.includes("/clear")) throw new Error("no socket");
+    if (args.some((x) => x.includes("Draft #2"))) sent = true;
     return "";
   };
   assert.match(String(clearThenPrompt(run, "reviewer", "Draft #2")), /clear refused/);
@@ -110,9 +110,9 @@ test("a refused CLEAR still delivers the prompt, and says so", () => {
 });
 
 test("a refused PROMPT is reported, never reported as delivered", () => {
-  const run = (a: string[]) => {
-    if (a.includes("/clear")) return "";
-    if (a[2] === "agent" && a[3] === "prompt") throw new Error("agent_blocked");
+  const run = (args: string[]) => {
+    if (args.includes("/clear")) return "";
+    if (args[2] === "agent" && args[3] === "prompt") throw new Error("agent_blocked");
     return "";
   };
   assert.match(String(clearThenPrompt(run, "reviewer", "Draft #3")), /prompt refused: agent_blocked/);
@@ -226,9 +226,9 @@ test("A DEEP QUEUE IS SAID TO THE AUTHOR, with the count and the oldest wait", (
     const path = join(dir, "q");
     // Nine earlier orders for the same target, the oldest ten hours old: the 2026-09-23 shape, smaller.
     const now = Date.now();
-    writeFileSync(path, Array.from({ length: 9 }, (_, i) => JSON.stringify({
-      id: `handoff/product-manager/${i}`, session: "product-manager", prompt: `report ${i}`,
-      queuedAt: now - (10 - i) * 60 * 60_000,
+    writeFileSync(path, Array.from({ length: 9 }, (_, index) => JSON.stringify({
+      id: `handoff/product-manager/${index}`, session: "product-manager", prompt: `report ${index}`,
+      queuedAt: now - (10 - index) * 60 * 60_000,
     })).join("\n") + "\n");
 
     const { value, err } = withStderr(() => queueOrLose({
@@ -287,12 +287,12 @@ test("a queue that cannot be read back is a DIAGNOSTIC, never a lost order", () 
 // where it decides. BOTH DIRECTIONS ARE PINNED BELOW, and the second is not a formality: without it this
 // is a mute button on the one inbox that must never be muted.
 
-/** A queue of `n` orders for `session`, the oldest `oldestHours` old. The 2026-09-23 shape, resized. */
-function queueOf(path: string, session: string, n: number, oldestHours: number): void {
+/** A queue of `count` orders for `session`, the oldest `oldestHours` old. The 2026-09-23 shape, resized. */
+function queueOf(path: string, session: string, count: number, oldestHours: number): void {
   const now = Date.now();
-  writeFileSync(path, Array.from({ length: n }, (_unused, i) => JSON.stringify({
-    id: `handoff/${session}/${i}`, session, prompt: `report ${i}`,
-    queuedAt: now - (oldestHours - (i * oldestHours) / n) * 60 * 60_000,
+  writeFileSync(path, Array.from({ length: count }, (_unused, index) => JSON.stringify({
+    id: `handoff/${session}/${index}`, session, prompt: `report ${index}`,
+    queuedAt: now - (oldestHours - (index * oldestHours) / count) * 60 * 60_000,
   })).join("\n") + "\n");
 }
 
@@ -447,8 +447,8 @@ const workspaces = [{ workspace_id: "w3", label: "worker-5" }, { workspace_id: "
 /** What the cleared session was actually typed, as its FIRST (and only) prompt after the clear. */
 function firstMessage(label: string, text: string, sender: string | null): string {
   const prompts: string[] = [];
-  const run = (a: string[]) => {
-    if (a[2] === "agent" && a[3] === "prompt" && a[5] !== "/clear") prompts.push(a[5]);
+  const run = (args: string[]) => {
+    if (args[2] === "agent" && args[3] === "prompt" && args[5] !== "/clear") prompts.push(args[5]);
     return "";
   };
   assert.equal(clearThenPrompt(run, label, text, { sender }), null);
