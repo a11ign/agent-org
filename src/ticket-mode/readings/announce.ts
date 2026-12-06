@@ -54,19 +54,23 @@ const DAY_DAYS = 1;
 const SENT = new Set(["sent", "duplicate"]);
 
 /**
- * Tell the chairman each of `readings`, once, through `seams`. Nothing is sent when messaging is not configured or is switched off, and a failure to build the provider or to send is a log line: this never rejects. The ledger decides
- * what is already told, so a reading read again sends nothing.
+ * Tell the chairman each of `readings`, once, through `seams`, and answer the ledger keys of those that are told now or were told before. Nothing is sent when messaging is not configured or is switched off, and a failure to build the
+ * provider or to send is a log line: this never rejects. The ledger decides what is already told, so a reading read again sends nothing; a caller that holds the answer need not ask again.
  */
-export async function announceReadings(readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
-  if (readings.length === 0) return;
-  await tellAll(readings, seams).catch((error: unknown) => seams.say(`readings: could not tell the chairman ${readings.map(readingKey).join(", ")}: ${error instanceof Error ? error.message : String(error)}`));
+export async function announceReadings(readings: readonly Reading[], seams: AnnounceSeams): Promise<ReadonlySet<string>> {
+  if (readings.length === 0) return new Set();
+  return tellAll(readings, seams).catch((error: unknown) => {
+    seams.say(`readings: could not tell the chairman ${readings.map(readingKey).join(", ")}: ${error instanceof Error ? error.message : String(error)}`);
+    return new Set<string>();
+  });
 }
 
-/** Send `readings` when the declaration of `seams` has messaging on; else say, for each, that it was not sent, and why. */
-async function tellAll(readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
+/** Send `readings` when the declaration of `seams` has messaging on, and answer the keys told; else say, for each, that it was not sent, and why. */
+async function tellAll(readings: readonly Reading[], seams: AnnounceSeams): Promise<ReadonlySet<string>> {
   const declared = declarationOf(seams);
-  if (declared.config === null) return notSent(readings, seams, declared.why);
-  await sendThrough(declared.config, readings, seams);
+  if (declared.config !== null) return sendThrough(declared.config, readings, seams);
+  notSent(readings, seams, declared.why);
+  return new Set();
 }
 
 /** The project's messaging declaration when it is on, or why it is not, from the `seams`: no checkout to read it from, a declaration that is refused, or messaging not configured or switched off. A failure that is none of these THROWS. */
@@ -95,14 +99,16 @@ function notSent(readings: readonly Reading[], seams: AnnounceSeams, why: string
   for (const reading of readings) sayOnce(seams, readingKey(reading), `readings: ${readingKey(reading)} was not sent: ${why}`);
 }
 
-/** Send each of `readings` through the provider `config` names, and say through `seams` the ones that did not go out and were not already told. */
-async function sendThrough(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
+/** Send each of `readings` through the provider `config` names, say through `seams` the ones that did not go out and were not already told, and answer the keys of the rest. */
+async function sendThrough(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<ReadonlySet<string>> {
   const provider = await providerOf(config, readings, seams);
-  if (provider === null) return;
+  if (provider === null) return new Set();
   const { now, home = homedir(), config: kinds = READING_CONFIG } = seams;
   const messenger = createMessenger({ provider, ledger: createLedger({ path: defaultLedgerPath(home), now }), now, config: kinds });
   const events = readings.map((reading) => eventOf(reading, now()));
-  reportUnsent(events, await messenger.tick(events), seams);
+  const decisions = await messenger.tick(events);
+  reportUnsent(events, decisions, seams);
+  return new Set(decisions.filter(({ action }) => SENT.has(action)).map(({ key }) => key));
 }
 
 /** The provider `config` names, built as `seams` says; null, with a line for each of `readings`, when a secret file is refused. Any other failure THROWS. */

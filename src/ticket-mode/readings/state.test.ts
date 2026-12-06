@@ -15,7 +15,7 @@ test("A11-548: a target missed in two consecutive periods is exactly one target-
   const record = seen(readingOf("2026-11-23", [{ ...PASS_RATE, value: "70%" }]), readingOf("2026-11-30", [PASS_RATE]));
   assert.deepEqual(repeatedMisses(record, NOW), [{
     kind: "target-missed", key: null, since: Date.parse("2026-11-30"), act: ACT,
-    reason: "a11ign/a11ign: First-run pass rate missed two readings running: 70% (2026-11-23), 72% (2026-11-30); target at least 80%",
+    reason: "acme/app: First-run pass rate missed two readings running: 70% (2026-11-23), 72% (2026-11-30); target at least 80%",
   }]);
   assert.equal(ACT, "no board action: a target the chairman set; the reading is in the announcements channel");
 });

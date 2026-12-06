@@ -14,7 +14,7 @@ import { putReading } from "./put-command.ts";
 import { GOOD, PASS_RATE, QUEUE_FAILURES, readingOf } from "./reading.test.support.ts";
 import { READING_ARTIFACT, READING_FILE, type Reading } from "./reading.ts";
 import { ACT, readingsStatePath } from "./state.ts";
-import { queuedFiles, READ_EVERY_MS, type ReadingReads, syncReadings } from "./sweep.ts";
+import { MAX_AHEAD_MS, projectCheckout, queuedFiles, READ_EVERY_MS, type ReadingReads, syncReadings } from "./sweep.ts";
 
 /** The Tuesday after the week of 2026-11-16 ended: the board reads the reading its project published on the Monday. */
 const NOW = Date.parse("2026-11-24T09:00:00Z");
@@ -37,6 +37,7 @@ function boardOver({ declaration = DECLARED as Record<string, unknown>, reposito
   const artifacts = new Map<string, string | null | Error>();
   const asked: string[][] = [];
   const said: string[] = [];
+  const built: unknown[] = [];
   const clock = { ms: NOW };
   const codeHost = {
     ...(hostHasRead ? { readArtifactFile: async (repository: string, name: string, file: string) => {
@@ -49,10 +50,10 @@ function boardOver({ declaration = DECLARED as Record<string, unknown>, reposito
   const ctx = { codeHost, settings: { stateDir }, now: () => clock.ms } as unknown as PoolContext;
   const reads: ReadingReads = {
     repositories: async () => repositories, queued: queuedFiles, say: (line) => { said.push(line); },
-    announce: (readings) => announceReadings(readings, { checkout, home, now: () => clock.ms, say: (line) => { said.push(line); }, said: new Set(), providerFor: async () => provider as never }),
+    announce: (readings) => announceReadings(readings, { checkout, home, now: () => clock.ms, say: (line) => { said.push(line); }, said: new Set(), providerFor: async (config) => { built.push(config); return provider as never; } }),
   };
   return {
-    stateDir, provider, artifacts, asked, said, clock, ctx, reads,
+    stateDir, provider, artifacts, asked, said, built, clock, ctx, reads,
     publish: (reading: Reading | string) => artifacts.set(A11IGN, typeof reading === "string" ? reading : JSON.stringify(reading)),
     read: () => syncReadings(ctx, reads),
     week: async (reading: Reading) => {
@@ -80,7 +81,7 @@ test("A11-548: a week's reading is told to the announcement channel once, and th
   assert.deepEqual(board.told(), ["CI health, week of 2026-11-23", "CI health, week of 2026-11-30"]);
   const [signal, ...rest] = board.signals();
   assert.equal(rest.length, 0, "exactly one item");
-  assert.equal(signal.reason, "a11ign/a11ign: First-run pass rate missed two readings running: 72% (2026-11-23), 72% (2026-11-30); target at least 80%");
+  assert.equal(signal.reason, "acme/app: First-run pass rate missed two readings running: 72% (2026-11-23), 72% (2026-11-30); target at least 80%");
   assert.deepEqual([signal.key, signal.since, signal.act], [null, Date.parse("2026-11-30"), ACT]);
   assert.deepEqual(boardSignalItems(loadSignals(board.stateDir)).map(({ kind, key, reason, act }) => ({ kind, key, reason, act })), [{ kind: "target-missed", key: null, reason: signal.reason, act: ACT }]);
 });
@@ -121,7 +122,7 @@ test("A11-548: a week the board did not see breaks the run, and a project's othe
   board.weeks(1);
   board.publish(readingOf("2026-12-07", [PASS_RATE, QUEUE_FAILURES]));
   await board.read();
-  assert.deepEqual(board.signals().map((signal) => signal.reason.split(" missed")[0]), ["a11ign/a11ign: First-run pass rate"]);
+  assert.deepEqual(board.signals().map((signal) => signal.reason.split(" missed")[0]), ["acme/app: First-run pass rate"]);
 });
 
 test("A11-548: a reading that is not valid is one log line naming where it came from and why, tells nothing, and is not kept", async () => {
@@ -243,4 +244,57 @@ test("A11-548: the source replaces its own list and leaves the other sources' si
   board.publish(readingOf("2026-11-30"));
   await board.read();
   assert.deepEqual(loadSignals(board.stateDir).map((signal) => signal.kind), ["stalled", "target-missed"], "the stall is still there, and the readings' item beside it");
+});
+
+test("A11-548: a reading already told is not asked of the messenger again at the next hour's read, so the provider is built only for a new one", async () => {
+  const board = boardOver();
+  board.publish(readingOf("2026-11-23"));
+  await board.read();
+  for (let hour = 0; hour < 3; hour++) {
+    board.clock.ms += READ_EVERY_MS;
+    await board.read();
+  }
+  assert.equal(board.built.length, 1, "built once, for the one new reading");
+  board.weeks(1);
+  board.publish(readingOf("2026-11-30"));
+  await board.read();
+  assert.equal(board.built.length, 2);
+});
+
+test("A11-548: a reading whose send failed is asked of the messenger again at the next read", async () => {
+  const board = boardOver();
+  board.provider.failNext(new Error("telegram is down"));
+  board.publish(readingOf("2026-11-23"));
+  await board.read();
+  assert.deepEqual(board.told(), []);
+  board.clock.ms += READ_EVERY_MS;
+  await board.read();
+  assert.deepEqual(board.told(), ["CI health, week of 2026-11-23"]);
+});
+
+test("A11-548: a period more than a day ahead of the clock is a typo that would shadow every real reading: it is said and left out, and the real one is still kept", async () => {
+  const board = boardOver();
+  board.publish(readingOf("2062-11-30"));
+  await board.read();
+  assert.match(board.said[0], /a11ign\/a11ign's board-reading artifact is not a valid reading.*period 2062-11-30 is in the future/);
+  assert.deepEqual(board.told(), []);
+  assert.deepEqual(JSON.parse(readFileSync(readingsStatePath(board.stateDir), "utf8")), {}, "the future period is not kept");
+  board.clock.ms += READ_EVERY_MS;
+  board.publish(readingOf(new Date(board.clock.ms + MAX_AHEAD_MS).toISOString().slice(0, 10)));
+  await board.read();
+  assert.equal(board.told().length, 1, "a period within the day ahead is read");
+});
+
+test("A11-548: a host that declares no project has no checkout, and its readings are still judged: needs-attention does not depend on a project", async () => {
+  assert.equal(await projectCheckout(async () => { throw new Error("no project is declared"); }), "");
+  assert.equal(await projectCheckout(async () => ({ HOME_CHECKOUT: "/srv/project" })), "/srv/project");
+  const board = boardOver();
+  const noProject: ReadingReads = { ...board.reads, announce: (readings) => announceReadings(readings, { checkout: "", now: () => board.clock.ms, say: (line) => { board.said.push(line); } }) };
+  board.publish(readingOf("2026-11-23"));
+  await syncReadings(board.ctx, noProject);
+  board.weeks(1);
+  board.publish(readingOf("2026-11-30"));
+  await syncReadings(board.ctx, noProject);
+  assert.equal(board.signals().length, 1);
+  assert.equal(board.provider.sent.length, 0);
 });

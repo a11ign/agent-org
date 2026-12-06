@@ -443,7 +443,7 @@ export interface CodeHost extends CodeHostPort {
   recentWorkflowRuns?(repository: string, limit: number): Promise<readonly WorkflowRunBrief[] | null>;
   /**
    * Contract 4.8 (A11-548). The text of `fileName` in the newest unexpired workflow artifact named `artifactName` of `repository` (`owner/name`), with the time the host created that artifact (an ISO time), or null. Null is "nothing to read": the repository has no
-   * unexpired artifact of that name, the artifact has no such file, or the host could not be asked or answered something unreadable. The board reads a project's `board-reading` artifact with it. A host without it is read as one that cannot be asked.
+   * unexpired artifact of that name, the artifact has no such file, or the host could not be asked or answered something unreadable. The artifact's run must be on the repository's default branch, never a pull request's or a fork's. The board reads a project's `board-reading` artifact with it. A host without it is read as one that cannot be asked.
    */
   readArtifactFile?(repository: string, artifactName: string, fileName: string): Promise<Readonly<{ text: string; createdAt: string }> | null>;
   /**

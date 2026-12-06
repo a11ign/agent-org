@@ -8,7 +8,7 @@
  *   "misses": [ { "id": "a11ign/a11ign firstRunPassRate", "label": "a11ign/a11ign: First-run pass rate", "value": "72%", "target": "at least 80%" } ] }
  * ```
  *
- * `name` is `[a-z0-9-]+` and names the reading for good: the announcement's key and the run of misses are both kept by it. `title` (optional) heads the announcement; without it the name is the title. `period` is the UTC date the period
+ * `name` is `[a-z0-9-]+` of at most {@link MAX_NAME} characters and names the reading for good: the announcement's key and the run of misses are both kept by it. `title` (optional) heads the announcement; without it the name is the title. `period` is the UTC date the period
  * starts, and `cadenceDays` how many days one period lasts. `text` is plain text of at most {@link MAX_TEXT} characters, with no markdown table (Telegram shows the pipes as pipes). `misses` lists only the targets MISSED in this
  * period, never one that could not be read or was not read here: a target that was not measured is not a miss, and must not start or continue a run.
  */
@@ -27,6 +27,8 @@ export const MAX_MISSES = 100;
 export const MAX_WORD = 300;
 /** The longest cadence read: a year. A cadence past it is a typo for a period no board would wait on. */
 export const MAX_CADENCE_DAYS = 366;
+/** The most characters of `name`: it is part of the announcement's ledger key, which the messenger holds to 200, and of a file name. */
+export const MAX_NAME = 64;
 
 const MS_PER_DAY = 86_400_000;
 const NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -88,7 +90,7 @@ function problemWithSchema(schema: unknown): string | null {
 }
 
 function problemWithName(name: unknown): string | null {
-  return typeof name === "string" && NAME.test(name) ? null : "name must be lower-case words of letters and digits joined by hyphens";
+  return typeof name === "string" && name.length <= MAX_NAME && NAME.test(name) ? null : `name must be lower-case words of letters and digits joined by hyphens, at most ${MAX_NAME} characters`;
 }
 
 function problemWithTitle(title: unknown): string | null {

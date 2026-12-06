@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GOOD } from "./reading.test.support.ts";
-import { daysBetween, MAX_CADENCE_DAYS, MAX_MISSES, MAX_TEXT, MAX_WORD, parseReading, parseReadingText, periodStart, READING_SCHEMA } from "./reading.ts";
+import { daysBetween, MAX_CADENCE_DAYS, MAX_NAME, MAX_MISSES, MAX_TEXT, MAX_WORD, parseReading, parseReadingText, periodStart, READING_SCHEMA } from "./reading.ts";
 
 /** The reason `value` is refused for; the call fails when it was accepted. */
 const reasonOf = (value: unknown): string => {
@@ -28,7 +28,8 @@ test("A11-548: a reading of another schema, or not an object, is refused with th
 
 test("A11-548: a name that is not lower-case words joined by hyphens is refused, because it keys the announcement and the run of misses", () => {
   for (const name of ["", "CI-health", "ci health", "ci_health", "-ci", "ci-", "ci--health", "../ci", 7, undefined]) assert.match(reasonOf({ ...GOOD, name }), /name must be/, String(name));
-  for (const name of ["ci", "token-cost", "a1-b2"]) assert.equal(parseReading({ ...GOOD, name }).ok, true, name);
+  assert.match(reasonOf({ ...GOOD, name: "a".repeat(MAX_NAME + 1) }), /at most 64 characters/);
+  for (const name of ["a".repeat(MAX_NAME), "ci", "token-cost", "a1-b2"]) assert.equal(parseReading({ ...GOOD, name }).ok, true, name);
 });
 
 test("A11-548: a period is a real UTC calendar date, and a cadence a whole number of days", () => {

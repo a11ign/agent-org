@@ -14,18 +14,20 @@ import { setSignals } from "../board-signals/store.ts";
 import type { PoolContext } from "../pool-context.ts";
 import { log, messageOf } from "../pool-state.ts";
 import { servedRepositories } from "../workflow-startups/sweep.ts";
-import { announceReadings } from "./announce.ts";
-import { parseReadingText, READING_ARTIFACT, READING_FILE, READINGS_DIRECTORY, type Reading } from "./reading.ts";
+import { announceReadings, readingKey } from "./announce.ts";
+import { parseReadingText, periodStart, READING_ARTIFACT, READING_FILE, READINGS_DIRECTORY, type Reading } from "./reading.ts";
 import { loadReadings, type ReadingsRecord, recordReading, repeatedMisses, saveReadings } from "./state.ts";
 
 /** How often the readings are read: a week's reading is told within the hour it is published, and the code host is asked once for each repository each time. */
 export const READ_EVERY_MS = 60 * 60 * 1000;
+/** How far ahead of the board's clock a reading's period may start: a day, for a project in a later time zone. */
+export const MAX_AHEAD_MS = 24 * 60 * 60 * 1000;
 
 /** What the sweep reads beside the code host: the repositories the board serves (`owner/name`), the readings queued on the host, what tells the chairman, and where a line is said. A test gives its own. */
 export type ReadingReads = Readonly<{
   repositories: (ctx: PoolContext) => Promise<readonly string[]>;
   queued: (stateDir: string) => readonly QueuedFile[];
-  announce: (readings: readonly Reading[], ctx: PoolContext) => Promise<void>;
+  announce: (readings: readonly Reading[], ctx: PoolContext) => Promise<ReadonlySet<string>>;
   say: (line: string) => void;
 }>;
 
@@ -34,6 +36,8 @@ export type QueuedFile = Readonly<{ source: string; text: string | null }>;
 
 /** When each board last read its readings to the end: in memory, so a restarted board reads at its first refresh. */
 const lastRead = new WeakMap<PoolContext, number>();
+/** The ledger keys each board has told already, in memory: an hour's read tells only what is not in it, so the provider is built and the ledger read only when a reading is new. A restarted board asks once, and the ledger dedupes. */
+const told = new WeakMap<PoolContext, Set<string>>();
 /** The boards whose read is under way: a refresh that starts meanwhile leaves it to finish. */
 const running = new WeakSet<PoolContext>();
 
@@ -54,12 +58,20 @@ const isDue = (last: number | undefined, now: number): boolean => last === undef
 async function readAll(ctx: PoolContext, reads: ReadingReads): Promise<void> {
   const at = ctx.now();
   const readings = await readingsOf(ctx, reads);
-  await reads.announce(readings, ctx);
+  await tellNew(readings, ctx, reads);
   const { stateDir } = ctx.settings;
   const record = readings.reduce(recordReading, recordOrNone(stateDir, reads.say));
   saveReadings(stateDir, record);
   setSignals(stateDir, "readings", repeatedMisses(record, at));
   lastRead.set(ctx, at);
+}
+
+/** Tell the chairman those of `readings` that `ctx`'s board has not told, through `reads`, and keep which are told. */
+async function tellNew(readings: readonly Reading[], ctx: PoolContext, reads: ReadingReads): Promise<void> {
+  const kept = told.get(ctx) ?? new Set<string>();
+  told.set(ctx, kept);
+  const fresh = readings.filter((reading) => !kept.has(readingKey(reading)));
+  for (const key of await reads.announce(fresh, ctx)) kept.add(key);
 }
 
 /** The record in `stateDir`; a file that cannot be read is said through `say` and read as none, because one the sweep cannot read would stop every reading being told until someone mended it, and the next write replaces it. */
@@ -75,17 +87,22 @@ function recordOrNone(stateDir: string, say: (line: string) => void): ReadingsRe
 /** The valid readings of `ctx`'s board that `reads` finds, oldest period first, one for each name and period: those queued on the host, then each served repository's artifact. A reading that is not valid is said and left out. */
 async function readingsOf(ctx: PoolContext, reads: ReadingReads): Promise<Reading[]> {
   const sources = [...reads.queued(ctx.settings.stateDir), ...await artifactsOf(ctx, reads)];
-  const found = sources.flatMap((source) => readingFrom(source, reads.say));
+  const found = sources.flatMap((source) => readingFrom(source, { say: reads.say, now: ctx.now() }));
   return oneForEach(found).sort((first, second) => first.period.localeCompare(second.period) || first.name.localeCompare(second.name));
 }
 
-/** The reading in `source`, as a list of one, or none when its `text` is null or is not valid, which is said through `say`. */
-function readingFrom({ source, text }: QueuedFile, say: (line: string) => void): Reading[] {
+/** The reading in `source`, as a list of one, or none when its `text` is null or is not valid, which is said through `say`; `now` is the clock the period is held to. */
+function readingFrom({ source, text }: QueuedFile, { say, now }: Readonly<{ say: (line: string) => void; now: number }>): Reading[] {
   if (text === null) return [];
   const parsed = parseReadingText(text);
-  if (!parsed.ok) say(`readings: ${source} is not a valid reading, so it is left out: ${parsed.reason}`);
-  return parsed.ok ? [parsed.reading] : [];
+  const problem = parsed.ok ? problemWithAge(parsed.reading, now) : parsed.reason;
+  if (problem !== null) say(`readings: ${source} is not a valid reading, so it is left out: ${problem}`);
+  return parsed.ok && problem === null ? [parsed.reading] : [];
 }
+
+/** What is wrong with the `period` of a reading at `now`: one that starts more than {@link MAX_AHEAD_MS} ahead is a typo that would shadow every real reading after it. PURE. */
+const problemWithAge = ({ period }: Reading, now: number): string | null =>
+  (periodStart(period) ?? 0) > now + MAX_AHEAD_MS ? `period ${period} is in the future, and a period is read only up to a day ahead` : null;
 
 /** `readings` with the first of each name and period, so a reading both queued and published is told once. PURE. */
 function oneForEach(readings: readonly Reading[]): Reading[] {
@@ -124,10 +141,18 @@ function readOrNull(path: string): string | null {
   }
 }
 
-/** Tell the chairman `readings` through the messenger the board's project declares: its checkout is `HOME_CHECKOUT` of project-config, read when it is needed, as `decision-confidence-post.ts` reads it; `ctx` is the board's clock. */
-async function announceThroughHost(readings: readonly Reading[], ctx: PoolContext): Promise<void> {
-  const { HOME_CHECKOUT } = await import("../../project-config.ts");
-  await announceReadings(readings, { checkout: HOME_CHECKOUT, now: ctx.now, say: log });
+/** Tell the chairman `readings` through the messenger the board's project declares, with the checkout it names, and `ctx`'s clock. Nothing is loaded for no readings. */
+async function announceThroughHost(readings: readonly Reading[], ctx: PoolContext): Promise<ReadonlySet<string>> {
+  if (readings.length === 0) return new Set();
+  return announceReadings(readings, { checkout: await projectCheckout(() => import("../../project-config.ts")), now: ctx.now, say: log });
+}
+
+/**
+ * The checkout of the board's project, `HOME_CHECKOUT` of project-config, which resolves it when it is first loaded and THROWS on a host that declares no project. Such a host has no messaging declaration to read, so its checkout is
+ * none (an empty text) and its readings are still judged: needs-attention does not depend on Telegram. `load` loads project-config.
+ */
+export async function projectCheckout(load: () => Promise<Readonly<{ HOME_CHECKOUT: string }>>): Promise<string> {
+  return load().then(({ HOME_CHECKOUT }) => HOME_CHECKOUT, () => "");
 }
 
 const defaultReads: ReadingReads = { repositories: servedRepositories, queued: queuedFiles, announce: announceThroughHost, say: log };

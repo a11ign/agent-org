@@ -4,6 +4,9 @@
  * `gh run download <run id> --repo <repository> -n <name> -D <directory>` through the plugin's own `gh`, so this stays the one place a call to GitHub is made on ticket mode's behalf. The download goes to a directory of its own in
  * the machine's temporary directory, which is removed whether or not the file was read.
  *
+ * ONLY A RUN OF THE REPOSITORY'S OWN DEFAULT BRANCH IS TRUSTED: a pull request's workflow can upload an artifact of the same name, and its text would be told to the chairman as the reading (and its period could shadow the real
+ * one). The artifact's run must be on the default branch (`gh api repos/<repository>`'s `default_branch`) of the repository itself, not a fork's branch of the same name.
+ *
  * NULL IS "NOTHING TO READ", NEVER AN ERROR: no unexpired artifact of that name, no such file in it, a refused `gh`, an answer that does not parse, and a file that is not a plain file under {@link MAX_FILE_BYTES} are all null. The
  * board treats a week with no artifact as no reading (the workflow's own red run is the signal), so the host does not tell the two apart.
  */
@@ -52,15 +55,29 @@ type Download = Readonly<{ ask: ArtifactAsk; newest: Newest; directory: string }
 /** The artifact the board reads: the run that made it, and when GitHub created it. */
 type Newest = Readonly<{ runId: number; createdAt: string }>;
 
+/** An unexpired artifact of the listing: its {@link Newest} facts, its creation time in ms, and the branch of its run, which is `sameRepository` when the run's head is the repository itself and not a fork. */
+type Candidate = Newest & Readonly<{ at: number; branch: string; sameRepository: boolean }>;
+
 /**
  * `ask`'s file of the newest unexpired artifact of its name, with the time that artifact was created, or null for "nothing to read". `gh` lists and downloads; `files` is where the download goes. A name that is not a plain path
  * segment is null without a call.
  */
 export async function readArtifactFile(ask: ArtifactAsk, gh: AsyncGh, files: ArtifactFiles = realArtifactFiles): Promise<ArtifactRead | null> {
   if (!SAFE_NAME.test(ask.artifactName) || !SAFE_NAME.test(ask.fileName)) return null;
-  const newest = await gh(artifactListArgs(ask.repository, ask.artifactName)).then(newestIn).catch(() => null);
+  const newest = await newestOf(ask, gh);
   return newest === null ? null : downloadAndRead({ ask, newest }, { gh, files });
 }
+
+/** The newest unexpired artifact of `ask` that a run of the default branch of the repository made, or null: `gh` lists the artifacts and, when some are unexpired, names the default branch. */
+async function newestOf(ask: ArtifactAsk, gh: AsyncGh): Promise<Newest | null> {
+  const candidates = await gh(artifactListArgs(ask.repository, ask.artifactName)).then(candidatesIn).catch(() => []);
+  if (candidates.length === 0) return null;
+  const branch = await gh(defaultBranchArgs(ask.repository)).then((text) => text.trim()).catch(() => "");
+  return newestOnBranch(candidates, branch);
+}
+
+/** The `gh` arguments that read the default branch of `repository`. */
+export const defaultBranchArgs = (repository: string): string[] => ["api", `repos/${repository}`, "--jq", ".default_branch"];
 
 /** The `gh` arguments that list the newest artifacts named `artifactName` of `repository`. */
 export const artifactListArgs = (repository: string, artifactName: string): string[] =>
@@ -90,20 +107,31 @@ async function readFrom(download: Download, seams: Seams): Promise<ArtifactRead 
 /** The read of a file whose `text` is held, dated from the `newest` artifact of the download; null for no text. */
 const textOf = ({ newest }: Download, text: string | null): ArtifactRead | null => (text === null ? null : { text, createdAt: newest.createdAt });
 
-/** The newest unexpired artifact `text`, as `gh api` printed the listing, names, or null when it lists none, or is not a listing. GitHub lists newest first, and the newest by time is taken regardless. */
-function newestIn(text: string): Newest | null {
+/** The unexpired artifacts `text` lists, as `gh api` printed the listing: none when it is not a listing. */
+function candidatesIn(text: string): Candidate[] {
   const listed: unknown = JSON.parse(text)?.artifacts;
-  if (!Array.isArray(listed)) return null;
-  const found = listed.map(artifactOf).filter((artifact): artifact is Newest & { at: number } => artifact !== null).sort((first, second) => second.at - first.at)[0];
+  return Array.isArray(listed) ? listed.map(candidateOf).filter((candidate): candidate is Candidate => candidate !== null) : [];
+}
+
+/** The newest of `candidates` whose run is on `branch` of the repository itself, or null when `branch` is empty or none is. GitHub lists newest first, and the newest by time is taken regardless. */
+function newestOnBranch(candidates: readonly Candidate[], branch: string): Newest | null {
+  const trusted = candidates.filter((candidate) => branch !== "" && candidate.branch === branch && candidate.sameRepository);
+  const found = [...trusted].sort((first, second) => second.at - first.at)[0];
   return found === undefined ? null : { runId: found.runId, createdAt: found.createdAt };
 }
 
-/** One `artifact` of GitHub's list as the board reads it, or null for one that has expired, or lacks the run that made it or its creation time. */
-function artifactOf(artifact: unknown): (Newest & { at: number }) | null {
+/** One `artifact` of GitHub's list as the board reads it, or null for one that has expired, or lacks the run that made it, its branch or its creation time. */
+function candidateOf(artifact: unknown): Candidate | null {
   if (typeof artifact !== "object" || artifact === null) return null;
   const { expired, created_at: created, workflow_run: run } = artifact as Record<string, unknown>;
-  const runId = typeof run === "object" && run !== null ? (run as Record<string, unknown>).id : undefined;
   const at = typeof created === "string" ? Date.parse(created) : Number.NaN;
-  if (expired !== false || typeof runId !== "number" || Number.isNaN(at)) return null;
-  return { runId, createdAt: created as string, at };
+  const found = typeof run === "object" && run !== null ? runOf(run as Record<string, unknown>) : null;
+  return expired === false && found !== null && !Number.isNaN(at) ? { ...found, createdAt: created as string, at } : null;
+}
+
+/** The run, `fields` of an artifact's `workflow_run`, as its id, its branch and whether its head is the repository itself; null when it names no id or branch. */
+function runOf(fields: Record<string, unknown>): Pick<Candidate, "runId" | "branch" | "sameRepository"> | null {
+  const { id, head_branch: branch, repository_id: repositoryId, head_repository_id: headId } = fields;
+  if (typeof id !== "number" || typeof branch !== "string") return null;
+  return { runId: id, branch, sameRepository: typeof repositoryId === "number" && repositoryId === headId };
 }

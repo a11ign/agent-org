@@ -561,15 +561,15 @@ A **reading** is a small JSON document a project produces each period: its figur
   "misses": [ { "id": "a11ign/a11ign firstRunPassRate", "label": "a11ign/a11ign: First-run pass rate", "value": "72%", "target": "at least 80%" } ] }
 ```
 
-- `name` is `[a-z0-9-]+` (words joined by hyphens) and names the reading for good: the announcement's key and the run of misses are kept by it. `title` is optional and heads the message; without it the name is the title (`token-cost` is "Token cost").
-- `period` is the UTC date the period starts, `YYYY-MM-DD`. `cadenceDays` is how many days a period lasts (1 to 366). Two periods are *consecutive* when the later starts exactly `cadenceDays` after the earlier.
+- `name` is `[a-z0-9-]+` (words joined by hyphens, at most 64 characters) and names the reading for good: the announcement's key and the run of misses are kept by it. `title` is optional and heads the message; without it the name is the title (`token-cost` is "Token cost").
+- `period` is the UTC date the period starts, `YYYY-MM-DD`; one more than a day ahead of the board's clock is refused, since a typo there would shadow every real reading after it. `cadenceDays` is how many days a period lasts (1 to 366). Two periods are *consecutive* when the later starts exactly `cadenceDays` after the earlier.
 - `text` is plain text with no markdown table: Telegram shows the pipes as pipes. One line for each figure reads best.
 - `misses` lists only the targets **MISSED** in this period, never one that was not read or not measured: a target that could not be measured is not a miss, and must not start or continue a run. An `id` names the target for good (`<repository> <target key>`), and appears once in a reading. `label`, `value` and `target` are the words the chairman reads.
 - A reading that does not validate is **left out** and the board logs one line naming where it came from and why. A half-read table is worse than none. A field a newer reading adds is left unread, not refused.
 
 **How a reading reaches the board.** Every hour, at a tracker refresh, the board reads:
 
-1. For each repository it serves, the file `reading.json` of the newest unexpired workflow artifact named `board-reading` (code host contract 4.8, `readArtifactFile`). A repository with no such artifact gives none, and nothing is logged: the project's own red workflow run is the signal that a week's reading did not come. Publish it with `actions/upload-artifact`, `name: board-reading`, a `retention-days` of at least 35 and the file `reading.json`; the job needs only `contents: read`.
+1. For each repository it serves, the file `reading.json` of the newest unexpired workflow artifact named `board-reading` (code host contract 4.8, `readArtifactFile`). A repository with no such artifact gives none, and nothing is logged: the project's own red workflow run is the signal that a week's reading did not come. Only an artifact made by a run of the repository's own default branch is read (a pull request's workflow can upload one of the same name, and it would be told to the chairman). Publish it with `actions/upload-artifact`, `name: board-reading`, a `retention-days` of at least 35 and the file `reading.json`; the job needs only `contents: read`.
 2. Every `*.json` in `<stateDir>/readings/`, which the command below writes, for a reading built on the host.
 
 ```bash

@@ -74,8 +74,8 @@ test("A11-548: the control: with the kind declared as an ask the same reading go
 });
 
 test("A11-548: the message is titled, carries the reading's text, ends by saying nothing is asked, and has no question mark", () => {
-  const text = renderAnnouncement(readingOf("2026-11-30", [PASS_RATE], { text: "Is it? a11ign/a11ign First-run pass rate: 72% MISSED" }));
-  assert.equal(text, `CI health, week of 2026-11-30\n\nIs it a11ign/a11ign First-run pass rate: 72% MISSED\n\n${NOTHING_ASKED}`);
+  const text = renderAnnouncement(readingOf("2026-11-30", [PASS_RATE], { text: "Is it? acme/app First-run pass rate: 72% MISSED" }));
+  assert.equal(text, `CI health, week of 2026-11-30\n\nIs it acme/app First-run pass rate: 72% MISSED\n\n${NOTHING_ASKED}`);
   assert.equal(text.includes("?"), false);
   assert.equal(renderAnnouncement(readingOf("2026-11-30", [], { cadenceDays: 1 })).split("\n")[0], "CI health, day of 2026-11-30");
   assert.equal(renderAnnouncement(readingOf("2026-11-30", [], { cadenceDays: 30 })).split("\n")[0], "CI health, period from 2026-11-30");
