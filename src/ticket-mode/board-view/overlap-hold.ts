@@ -13,7 +13,7 @@ import { openPulls, type ViewEntry } from "./view-types-and-filters.ts";
 import { repoOf, sequencedBlockers, waitersOn } from "./waits-on.ts";
 
 /** Split a repository-prefixed path, `<repo>:<path>`, into its repository and its path within it. PURE. */
-const repoPath = (path: string): [string, string] => {
+export const repoPath = (path: string): [string, string] => {
   const cut = path.indexOf(":");
   return [path.slice(0, cut), path.slice(cut + 1)];
 };
@@ -68,7 +68,7 @@ const holds = (entry: ViewEntry): boolean => {
 /**
  * Whether two runs are sequenced on purpose: one is a blocker of the other (`waitsOn`, `stackedOn`), so they are never held against each other, and a planner is not shown the other's paths. PURE.
  */
-const sequenced = (entry: ViewEntry, other: ViewEntry): boolean =>
+export const sequenced = (entry: ViewEntry, other: ViewEntry): boolean =>
   sequencedBlockers(entry).some(({ key }) => key === other.ticket.key) || sequencedBlockers(other).some(({ key }) => key === entry.ticket.key);
 
 /** Whether a run is at work: starting or running. */

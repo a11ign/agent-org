@@ -3,6 +3,7 @@ import { pullAnswer } from "./pull-answer.ts";
 import { completedEarly, settledByPulls } from "./pull-settled.ts";
 import { isNotMerging, isReadyToMerge, waitsOnlyOnReview } from "./pull-readiness.ts";
 import { overlapWait, type OverlapWait } from "./overlap-hold.ts";
+import { holdsNote, reservationNote, reservedBy } from "./overlap-reserve.ts";
 import { stepNamed } from "./plan-steps.ts";
 import { parsePull } from "./pull-url.ts";
 import { isStoppedFor, neverFinishes, repoOf, sequencedBlockers, stackBlockersOf, ticketWaitEnded, waitEndsIn } from "./waits-on.ts";
@@ -147,7 +148,11 @@ export function waitNote(entry: ViewEntry, entries: readonly ViewEntry[]): strin
   if (merging.length > 0) return [...plan, `Waits for ${merging.join(", ")} to merge`, ...crashed].join("; ");
   const reasons = [...plan, ...waits.map((blocker) => blockerWait(entry, blocker, entries))];
   const overlap = overlapWait(entry, entries);
+  const reservation = overlap === null ? reservedBy(entry, entries) : null;
   if (overlap !== null) reasons.push(overlapNote(overlap));
+  if (reservation !== null) reasons.push(reservationNote(reservation));
+  const holding = holdsNote(entry);
+  if (holding !== null && reasons.length > 0) reasons.push(holding);
   return reasons.length === 0 ? null : reasons.join("; ");
 }
 
@@ -403,11 +408,14 @@ export type RunAction = "remove" | "stop" | "retry" | "close" | "approve" | "res
 export const START_ANYWAY_TITLE = "Start this run now, beside the run that holds a path it shares: the two may conflict on that path";
 
 /**
- * Whether a queued run may be started anyway: it is Blocked on an overlap with a run that holds a path it shares, and on no ticket that blocks it, nor
+ * Whether a queued run may be started anyway: it is Blocked on an overlap with a run that holds a path it shares, or on the reservation of an older run that touches them, and on no ticket that blocks it, nor
  * on its plan's download (a plan that could not be read). PURE.
  */
 const startAnywayOffered = (entry: ViewEntry, entries: readonly ViewEntry[]): boolean =>
-  entry.phase === "queued" && unblockedByTicket(entry, entries) && overlapWait(entry, entries) !== null;
+  entry.phase === "queued" && unblockedByTicket(entry, entries) && heldOnFiles(entry, entries);
+
+/** Whether the run `entry` is held on files: by an overlap with a run that holds them, or by the reservation of an older run (A11-556). `entries` is the queue. PURE. */
+const heldOnFiles = (entry: ViewEntry, entries: readonly ViewEntry[]): boolean => overlapWait(entry, entries) !== null || reservedBy(entry, entries) !== null;
 
 /** Whether a queued run waits on no ticket that blocks it, its plan could be read, and no session holds it back, so an overlap alone may hold it. PURE. */
 const unblockedByTicket = (entry: ViewEntry, entries: readonly ViewEntry[]): boolean =>
@@ -415,7 +423,7 @@ const unblockedByTicket = (entry: ViewEntry, entries: readonly ViewEntry[]): boo
 
 /** Whether a queued run is held back: by a ticket that blocks it, by a path another run holds, or by a plan that could not be downloaded. PURE. */
 const queuedHeld = (entry: ViewEntry, entries: readonly ViewEntry[]): boolean =>
-  !unblockedByTicket(entry, entries) || overlapWait(entry, entries) !== null;
+  !unblockedByTicket(entry, entries) || heldOnFiles(entry, entries);
 
 /**
  * The note a run started past its overlap keeps on its row, for as long as it is on the board (A11-125): which run it overlapped, and where, such as

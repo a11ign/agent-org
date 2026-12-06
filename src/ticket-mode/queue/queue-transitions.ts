@@ -1,6 +1,7 @@
 import { openPulls, type CheckHead, type StackBaseRecord } from "../board-view/view-types-and-filters.ts";
 import { listedOpenPulls } from "../board-view/listed-pulls.ts";
 import { overlapWait } from "../board-view/overlap-hold.ts";
+import { reservedBy } from "../board-view/overlap-reserve.ts";
 import { isParked, isPublishing, isWatched, publishable, resumesOnConflict, runActions } from "../board-view/pull-status-and-notes.ts";
 import { DEFAULT_PUBLISH_WHEN, type PublishWhen } from "../board-view/publish-when.ts";
 import { settledByPulls } from "../board-view/pull-settled.ts";
@@ -76,10 +77,21 @@ function conflictToCarry(entry: Entry): string | null {
 export function startAnyway(queue: Queue, key: string, now: number): Queue {
   const entry = find(queue, key);
   if (entry === undefined || entry.phase !== "queued") throw new Error(`${key} is not queued, so there is no overlap to start past`);
-  const wait = overlapWait(entry, queue.entries);
-  if (wait === null) throw new Error(`nothing overlaps ${key} now, so there is no overlap to start past`);
+  const held = heldOverlap(entry, queue.entries);
+  if (held === null) throw new Error(`nothing overlaps ${key} now, so there is no overlap to start past`);
   if (!runActions(entry, undefined, queue.entries).includes("start-anyway")) throw new Error(`${key} waits on a ticket or its plan, which Start anyway does not pass`);
-  return replace(queue, key, (e) => ({ ...e, overlapOverride: { holder: wait.key, pull: wait.pull, path: wait.path, at: now } }));
+  return replace(queue, key, (e) => ({ ...e, overlapOverride: { ...held, at: now } }));
+}
+
+/**
+ * What holds the queued run `entry` on files, as the override records it: the run it overlaps, else (A11-556) the run whose reservation holds it, with no pull request and the first file they share (null when they share a repository, not a
+ * file). Null when neither holds it. `entries` is the queue. PURE.
+ */
+function heldOverlap(entry: Entry, entries: readonly Entry[]): Omit<NonNullable<Entry["overlapOverride"]>, "at"> | null {
+  const wait = overlapWait(entry, entries);
+  if (wait !== null) return { holder: wait.key, pull: wait.pull, path: wait.path };
+  const reservation = reservedBy(entry, entries);
+  return reservation === null ? null : { holder: reservation.key, pull: null, path: reservation.overlaps[0] ?? null };
 }
 
 export { MAX_FEEDBACK_ROUNDS, roundsLeft };
