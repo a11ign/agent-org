@@ -36,7 +36,7 @@ const LOG_LINES: TrimmableList = { path: ["lines"], drop: "front", get: () => "b
 export function logTools(deps: ReadDeps): Tool[] {
   return [
     readTool(deps, { name: "board_log", title: "Board log", inputSchema: objectSchema({ since: timeSchema("only lines after this; 1h when not given, and at most 7 days back"),
-      kind: { type: "string", enum: [...LOG_KINDS], description: "only lines of this kind: fill (why the board starts nothing), watchdog, reviewer, start (a run started) or error; every line when not given" },
+      kind: { type: "string", enum: [...LOG_KINDS], description: "only lines of this kind: fill (why the board starts nothing), watchdog, reviewer, start (a run started), error or operator (what the operator run routed, did and refused, A11-555); every line when not given" },
       detail: DETAIL_SCHEMA }),
     description: "The board's own log lines, the instance's and the watchdog's, newest last: why fill starts nothing, the watchdog's restarts, reviewers, run starts and errors, as the user journal holds them, without ssh or journalctl. "
       + "Concise by default; detail: true answers the lines as JSON." }, boardLog),

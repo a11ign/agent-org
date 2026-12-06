@@ -16,6 +16,7 @@ export const MCP_TOOL_NAMES = [
   "answer_session_ask", "queue", "retry", "respond", "approve", "stop", "remove", "pause", "unpause", "add_decision", "restart_board",
   "file_ticket", "comment", "set_state", "link", "unlink",
   "pr", "close_pr", "arm", "repo_file", "pair_code",
+  "rerun_checks", "ask_rebase",
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
