@@ -549,3 +549,39 @@ would change). The states that end a watch: a row `closed`; a pull request `merg
 **A run in progress can be watched** because its state is `{{run:<id>.status}}`: the run's status (`queued`, `in_progress`, `waiting`) while it runs and its conclusion once it has one, so one field follows
 a run from start to end, and each move is told. `{{run:<id>.conclusion}}` is unchanged and still refuses a run that has not concluded. Before this field, `add` could not succeed for a run: the one reader
 refused every run still going, and a run that has concluded is final.
+
+## Readings: a project's weekly figures, told to the chairman and watched for a repeated miss (A11-548)
+
+A **reading** is a small JSON document a project produces each period: its figures as plain text, and the targets it missed. The board does two things with it and nothing more. It **tells the chairman once** for each period, as a silent announcement in the announcements channel. And it turns **a target missed in two periods running** into a `target-missed` item of `needs_attention`. It is never a gate: no target blocks, holds or fails anything, and there are no spend caps (the chairman, A11-548: "hard enforcement is not wanted"). The reading replaces a GitHub issue that nobody reads: a11ign's CI-health table posted to a closed issue for ten weeks.
+
+**The contract, version 1** (`src/ticket-mode/readings/reading.ts` is the one place it is written; a project that makes a reading restates it as a fixture in its own tests, since no repository imports another's code, ADR 0045):
+
+```json
+{ "schema": 1, "name": "ci-health", "title": "CI health", "period": "2026-11-30", "cadenceDays": 7, "text": "<plain text, at most 3,500 characters>",
+  "misses": [ { "id": "a11ign/a11ign firstRunPassRate", "label": "a11ign/a11ign: First-run pass rate", "value": "72%", "target": "at least 80%" } ] }
+```
+
+- `name` is `[a-z0-9-]+` (words joined by hyphens) and names the reading for good: the announcement's key and the run of misses are kept by it. `title` is optional and heads the message; without it the name is the title (`token-cost` is "Token cost").
+- `period` is the UTC date the period starts, `YYYY-MM-DD`. `cadenceDays` is how many days a period lasts (1 to 366). Two periods are *consecutive* when the later starts exactly `cadenceDays` after the earlier.
+- `text` is plain text with no markdown table: Telegram shows the pipes as pipes. One line for each figure reads best.
+- `misses` lists only the targets **MISSED** in this period, never one that was not read or not measured: a target that could not be measured is not a miss, and must not start or continue a run. An `id` names the target for good (`<repository> <target key>`), and appears once in a reading. `label`, `value` and `target` are the words the chairman reads.
+- A reading that does not validate is **left out** and the board logs one line naming where it came from and why. A half-read table is worse than none. A field a newer reading adds is left unread, not refused.
+
+**How a reading reaches the board.** Every hour, at a tracker refresh, the board reads:
+
+1. For each repository it serves, the file `reading.json` of the newest unexpired workflow artifact named `board-reading` (code host contract 4.8, `readArtifactFile`). A repository with no such artifact gives none, and nothing is logged: the project's own red workflow run is the signal that a week's reading did not come. Publish it with `actions/upload-artifact`, `name: board-reading`, a `retention-days` of at least 35 and the file `reading.json`; the job needs only `contents: read`.
+2. Every `*.json` in `<stateDir>/readings/`, which the command below writes, for a reading built on the host.
+
+```bash
+agent-org reading:put --file=<path to reading.json>
+# reading ci-health 2026-11-30 queued for the board     (exit 0)
+# reading:put: <file> is not a reading: <the reason>    (exit 2, nothing written)
+```
+
+`reading:put` checks the file against the contract and copies it atomically to `<stateDir>/readings/<name>.json` (the host's `stateDir`, from `$AGENT_ORG_HOST`); a newer reading of the same name replaces it. The board tells it at its next read, within the hour.
+
+**What the chairman sees.** One silent message in the announcements channel for each name and period, titled `<title>, week of <period>` (`day of` for a cadence of 1, `period from` for any other), then the reading's text, and the last line `Told, not asked: nothing here needs an answer.` It rides the existing kind `summary`, audience `announcement`, key `summary:reading:<name>:<period>`, as `decision-confidence-post.ts` does, so **the ledger dedupes it**: the board reads hourly and a project may publish a week's reading more than once, and a period is told once. A period whose send failed is tried again at the next read. With no `announcementsFile` declared the provider sends it to the chairman's chat, as every announcement did before the channel existed. With messaging not configured or switched off, a declaration or secret file that is refused, or no project checkout, nothing is sent and the board logs one line for each reading: **needs-attention does not depend on Telegram**, so the items below are still written.
+
+**Two in a row.** The board keeps, for each reading name, the last two periods it saw with their misses (`<stateDir>/readings-state.json`). A miss whose `id` is in the later period and in the period one `cadenceDays` earlier is one `target-missed` item: `<label> missed two readings running: <value earlier> (<period earlier>), <value later> (<period later>); target <target>`, dated from the later period, with the action `no board action: a target the chairman set; the reading is in the announcements channel`. The list is written afresh at every read, so a target met in the next period clears its item. A period the board did not see (it was down for the whole week, or the project published none) is a gap, which breaks the run: the next miss starts counting again from one. A reading of a period already kept (a project's second run of the week) replaces it; one of an earlier period is left out. An item whose later period began more than three cadences ago is dropped, so a reading that stopped coming is not listed as still missed.
+
+**Two readings of one name from two repositories** share a key and a run, because the name is what keeps them: give each reading a name of its own.

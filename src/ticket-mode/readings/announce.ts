@@ -1,0 +1,159 @@
+// @ts-check
+/**
+ * Telling the chairman a reading (A11-548): each valid reading is sent ONCE through the messenger as a silent announcement, the way `decision-confidence-post.ts` sends its daily reading: kind `summary`, audience `announcement`, which
+ * the Telegram provider routes to the announcements channel (`messaging.announcementsFile`), and a key the ledger dedupes by, `summary:reading:<name>:<period>`. A period read a second time (the board reads hourly, and a project may
+ * publish a week's reading more than once) sends nothing. THE MESSENGER IS BUILT HERE AND NOT SHARED with that file, whose own extraction is its follow-up.
+ *
+ * IT IS TOLD, NEVER ASKED. The text carries no `?` and ends {@link NOTHING_ASKED}; the kind declares its audience in {@link READING_CONFIG}, in this file where a reader meets it.
+ *
+ * NOTHING HERE STOPS THE BOARD. Messaging that is not configured or is switched off, a declaration or a secret file that is refused, and a provider that fails are each ONE LOG LINE, and the readings' misses are still judged
+ * (`sweep.ts`): needs-attention does not depend on Telegram.
+ */
+import { homedir } from "node:os";
+import { type MessagingOn, MessagingConfigRefusal, readMessagingConfig } from "../../messaging/config.ts";
+import { createMessenger } from "../../messaging/core.ts";
+import { createLedger } from "../../messaging/ledger.ts";
+import { messagingProvider } from "../../messaging/plugin.ts";
+import { AUDIENCE } from "../../messaging/provider-contract.ts";
+import { SecretFileRefusal } from "../../messaging/secret.ts";
+import { defaultLedgerPath } from "../../messaging/state.ts";
+import type { Reading } from "./reading.ts";
+
+/** The existing kind the announcement rides on: `summary` is the one silent kind, is never reminded and has no hold-down. */
+export const READING_KIND = "summary";
+/** THE DECLARATION: this kind is for the chairman to be told. Overridden to `ask` in the test, which is what shows the destination assertions bite. */
+export const READING_CONFIG = Object.freeze({ kinds: Object.freeze({ [READING_KIND]: Object.freeze({ audience: AUDIENCE.announcement }) }) });
+/** The last line of every announcement. */
+export const NOTHING_ASKED = "Told, not asked: nothing here needs an answer.";
+
+/** The ledger key of a reading: one announcement for each `name` and `period`. */
+export const readingKey = ({ name, period }: Pick<Reading, "name" | "period">): string => `${READING_KIND}:reading:${name}:${period}`;
+
+/** What the announcer reads and writes beside the messenger: where the project's declaration is, whose home holds the secrets and the ledger, the clock, where a line is said, and which lines were already said. A test gives its own. */
+export type AnnounceSeams = Readonly<{
+  /** The checkout whose `.agent-org/project.json` declares `messaging`; none (an empty text) is a board with no project checkout. */
+  checkout: string;
+  home?: string;
+  now: () => number;
+  say: (line: string) => void;
+  /** The lines said already, by reading and reason, so a state that lasts (messaging off) is said once for each reading and not at each read. */
+  said?: Set<string>;
+  /** The kinds' declarations the messenger is made with: {@link READING_CONFIG}. A test gives the kind as an ask, to see the destination assertion fail. */
+  config?: Parameters<typeof createMessenger>[0]["config"];
+  /** How the provider is built from the configuration: `messagingProvider`. */
+  providerFor?: (config: MessagingOn, context: Readonly<{ log: (line: string) => void }>) => ReturnType<typeof messagingProvider>;
+}>;
+
+/** The project's messaging declaration when it is on, or why it is not. */
+type Declaration = Readonly<{ config: MessagingOn; why?: undefined } | { config: null; why: string }>;
+
+/** The lines said for a reading already, for a board that runs for days: a line is said once for each reading and reason. */
+const saidAlready = new Set<string>();
+const WEEK_DAYS = 7;
+const DAY_DAYS = 1;
+const SENT = new Set(["sent", "duplicate"]);
+
+/**
+ * Tell the chairman each of `readings`, once, through `seams`. Nothing is sent when messaging is not configured or is switched off, and a failure to build the provider or to send is a log line: this never rejects. The ledger decides
+ * what is already told, so a reading read again sends nothing.
+ */
+export async function announceReadings(readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
+  if (readings.length === 0) return;
+  await tellAll(readings, seams).catch((error: unknown) => seams.say(`readings: could not tell the chairman ${readings.map(readingKey).join(", ")}: ${error instanceof Error ? error.message : String(error)}`));
+}
+
+/** Send `readings` when the declaration of `seams` has messaging on; else say, for each, that it was not sent, and why. */
+async function tellAll(readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
+  const declared = declarationOf(seams);
+  if (declared.config === null) return notSent(readings, seams, declared.why);
+  await sendThrough(declared.config, readings, seams);
+}
+
+/** The project's messaging declaration when it is on, or why it is not, from the `seams`: no checkout to read it from, a declaration that is refused, or messaging not configured or switched off. A failure that is none of these THROWS. */
+function declarationOf(seams: AnnounceSeams): Declaration {
+  return seams.checkout === "" ? { config: null, why: "there is no project checkout to read the messaging declaration from" } : readDeclaration(seams);
+}
+
+/** The declaration of the project checked out at `checkout`, read with the secrets' `home` as `messaging` says. */
+function readDeclaration({ checkout, home }: AnnounceSeams): Declaration {
+  try {
+    const config = readMessagingConfig(checkout, { home });
+    return config.enabled ? { config } : { config: null, why: "messaging is not configured or is switched off" };
+  } catch (error) {
+    return refusedDeclaration(error);
+  }
+}
+
+/** Why a declaration was refused, when `error` is its refusal; any other failure THROWS. */
+function refusedDeclaration(error: unknown): Declaration {
+  if (!(error instanceof MessagingConfigRefusal)) throw error;
+  return { config: null, why: `the messaging declaration was refused: ${error.message}` };
+}
+
+/** One line, through `seams`, for each of `readings`: that it was not sent, and `why`. */
+function notSent(readings: readonly Reading[], seams: AnnounceSeams, why: string): void {
+  for (const reading of readings) sayOnce(seams, readingKey(reading), `readings: ${readingKey(reading)} was not sent: ${why}`);
+}
+
+/** Send each of `readings` through the provider `config` names, and say through `seams` the ones that did not go out and were not already told. */
+async function sendThrough(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<void> {
+  const provider = await providerOf(config, readings, seams);
+  if (provider === null) return;
+  const { now, home = homedir(), config: kinds = READING_CONFIG } = seams;
+  const messenger = createMessenger({ provider, ledger: createLedger({ path: defaultLedgerPath(home), now }), now, config: kinds });
+  const events = readings.map((reading) => eventOf(reading, now()));
+  reportUnsent(events, await messenger.tick(events), seams);
+}
+
+/** The provider `config` names, built as `seams` says; null, with a line for each of `readings`, when a secret file is refused. Any other failure THROWS. */
+async function providerOf(config: MessagingOn, readings: readonly Reading[], seams: AnnounceSeams): Promise<Awaited<ReturnType<typeof messagingProvider>> | null> {
+  try {
+    return await (seams.providerFor ?? messagingProvider)(config, { log: seams.say });
+  } catch (error) {
+    return refusedSecret(error, () => notSent(readings, seams, `a secret file was refused: ${(error as Error).message}`));
+  }
+}
+
+/** Null after `say`, when `error` is a refused secret file; any other failure THROWS. */
+function refusedSecret(error: unknown, say: () => void): null {
+  if (!(error instanceof SecretFileRefusal)) throw error;
+  say();
+  return null;
+}
+
+/** The messenger's event for `reading`, first seen at `at`. */
+const eventOf = (reading: Reading, at: number): Record<string, unknown> => ({ key: readingKey(reading), kind: READING_KIND, severity: "info", firstSeenAt: at, text: renderAnnouncement(reading) });
+
+/** Say, through `seams`, each of `events` the messenger's `decisions` say was neither sent nor already told. */
+function reportUnsent(events: readonly Record<string, unknown>[], decisions: readonly Readonly<{ key: string; action: string }>[], seams: AnnounceSeams): void {
+  for (const { key } of events) {
+    const action = decisions.find((decision) => decision.key === key)?.action ?? "none";
+    if (!SENT.has(action)) sayOnce(seams, String(key), `readings: ${String(key)} was not sent (${action}); it is tried again at the next read`);
+  }
+}
+
+/** Say `line` through `say` once for `key`, which is the reading it is about; `said` holds what was said already. */
+function sayOnce({ said = saidAlready, say }: Pick<AnnounceSeams, "said" | "say">, key: string, line: string): void {
+  if (said.has(`${key}\t${line}`)) return;
+  said.add(`${key}\t${line}`);
+  say(line);
+}
+
+/**
+ * THE MESSAGE: `<title>, <week of> <period>`, the reading's text, and the line that says nothing is asked. Every `?` in it is removed at the end, because a label or a value is data and the one property this text must have is that
+ * it asks nothing. The `reading` is the one told. PURE.
+ */
+export function renderAnnouncement(reading: Reading): string {
+  const heading = `${titleOf(reading)}, ${spanOf(reading.cadenceDays)} ${reading.period}`;
+  return [heading, reading.text.trim(), NOTHING_ASKED].join("\n\n").replaceAll("?", "");
+}
+
+/** The title of a reading: its own `title`, else its `name` with the hyphens as spaces and a capital first letter. PURE. */
+export function titleOf({ name, title }: Pick<Reading, "name" | "title">): string {
+  if (title !== undefined) return title;
+  const words = name.replaceAll("-", " ");
+  return `${words.slice(0, 1).toUpperCase()}${words.slice(1)}`;
+}
+
+/** What the period is called in the heading: a week when its `cadenceDays` are seven, a day when it is one, else the days from its start. PURE. */
+const spanOf = (cadenceDays: number): string => (cadenceDays === WEEK_DAYS ? "week of" : cadenceDays === DAY_DAYS ? "day of" : "period from");

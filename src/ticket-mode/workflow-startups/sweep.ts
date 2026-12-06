@@ -71,7 +71,7 @@ async function readRepository({ ctx, reads, before }: RepositoryRead, repository
  * The repositories `ctx`'s board serves: those the reviewer gate names (`reviewedRepositoriesOf`), as the reviewers' sweeps read them. A board whose gate is not loaded (it starts no reviewer) or does not load still serves its
  * clones, which are then the repositories their `origin` remotes name, as the code host reads a remote.
  */
-async function servedRepositories(ctx: PoolContext): Promise<readonly string[]> {
+export async function servedRepositories(ctx: PoolContext): Promise<readonly string[]> {
   const { settings: { clones }, codeHost } = ctx;
   const remote = await warmOrigins(clones);
   try {
