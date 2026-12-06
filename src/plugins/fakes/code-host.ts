@@ -194,6 +194,9 @@ export function createFakeCodeHost(login: string | null = "fake-worker") {
     repoPaths,
     /** The owners, repositories and clones the fake's `repositories` group holds, for a test to seed and read (see {@link FakeRepositories}). */
     repositoriesWorld,
+    refuseReruns(reason: string | null) {
+      checksAndClaims.rerunRefusal = reason;
+    },
     /** Say which owners the fake lists (the account first, as the contract says), or null for a host that cannot be asked. */
     seedOwners(owners: readonly RepositoryOwner[] | null) {
       repositoriesWorld.owners = owners;

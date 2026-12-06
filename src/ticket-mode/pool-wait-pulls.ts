@@ -89,8 +89,7 @@ function watchedPulls(entry: Entry): ReadonlyMap<string, { reviewIsTheWait: bool
 /** One read of the pull requests an idle run waits on, and what follows from it: the prompt, the record, and the hour's end. The run is read again from the store after the reads, since it may have moved on while the host answered. */
 async function readAndTell(ctx: PoolContext, started: Entry): Promise<void> {
   const { codeHost, now } = ctx;
-  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(codeHost);
   if (self === null) return log("the GitHub account the workers use could not be read, so no pull request a run waits on was checked");
   const troubles = await troublesOf(ctx, started, self);
   const entry = ctx.store.get().entries.find((each) => each.ticket.key === started.ticket.key);

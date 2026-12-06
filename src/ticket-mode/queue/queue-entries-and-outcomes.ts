@@ -27,6 +27,7 @@ import type { AutoAnswer } from "./auto-answer-record.ts";
 import type { AfterWriting, QueueAfter } from "./queue-after-writing.ts";
 import type { OutcomeRun } from "../outcomes/outcome-record.ts";
 import type { FallbackSite, FreshAgent } from "../fallback-once.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 
 
@@ -786,8 +787,7 @@ export function clearEdit(queue: Queue, key: string): Queue {
   return replace(queue, key, (entry) => {
     const { outcome } = entry;
     if (outcome === undefined || !("edit" in outcome) || outcome.edit === undefined) return entry;
-    const { edit: _proposed, ...rest } = outcome;
-    return { ...entry, outcome: rest };
+    return { ...entry, outcome: withoutKeys(outcome, "edit") };
   });
 }
 
@@ -848,7 +848,7 @@ export function reviewRound(entry: Entry, prs: readonly PullRequest[], now: numb
  * replaces is kept as `talkFrom`, and goes back on the board if the session cannot start. PURE.
  */
 export function talkRound(entry: Entry, now: number): Entry {
-  const { talkFrom: _earlier, ...before } = entry;
+  const before = withoutKeys(entry, "talkFrom");
   const { ticket, repos, model, effort, plan, planned, session, batch, published, overlapOverride, toolRoot, toolVersion, pluginCopy, cycleRound } = entry;
   // The session resumes the run's own settings, which name the version folder it was prepared with: the pin goes with it (A11-169).
   const pin = { ...(toolRoot !== undefined ? { toolRoot } : {}), ...(toolVersion !== undefined ? { toolVersion } : {}), ...(pluginCopy !== undefined ? { pluginCopy } : {}) };

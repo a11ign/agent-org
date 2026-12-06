@@ -9,7 +9,7 @@
 // `agent-org update` counts live runs by, so a writer run of any mode and the publish run count too. A queue that cannot be read, or lists no `live` (an older board), refuses it: nothing then shows that no run is live. `pause` keeps new runs from starting until the live ones finish.
 //
 // A RUN THAT BEGINS BETWEEN THE CHECK AND THE RESTART IS NOT CUT OFF: the instance's own stop holds it. The restart sends the instance SIGTERM, and from that moment its pool starts nothing (`endStarts`;
-// every start, a ticket run's, a round's, a publish run's and a writer run's, asks `fillState.stopping` after each wait, A11-504), and it waits up to `STARTS_WAIT_MS` for the runs already starting before it
+// every start, a ticket run's, a round's, a publish run's and a writer run's, asks `fillState.isStopping()` after each wait, A11-504), and it waits up to `STARTS_WAIT_MS` for the runs already starting before it
 // exits (A11-363). A run that had started lives on in herdr's own service and the next instance adopts it (`pool-readopt.ts`); one not yet recorded as starting stays queued for the next instance.
 //
 // THE INSTANCE, THEN THE PAGE: `ticket:serve` and `ticket:ui` both read a `board` key when they start. The page is restarted only when its service is running. herdr is never restarted, so the workers' panes

@@ -13,6 +13,7 @@ import { capDecided, MAX_CAP_PLANS, ticketWaitEnded, ticketWaits, type CapDecisi
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { PLAN_DIR } from "./worker-files.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** What settling the planner's round at the cap decided: the decision it took, or the words that say why it could not be taken. */
 export type CapSettled = Readonly<{ decided: CapDecision } | { refused: string }>;
@@ -75,7 +76,7 @@ export async function resumeTicketWaits(ctx: PoolContext): Promise<void> {
   const waits = ticketWaits(store.get());
   if (waits.length === 0) return;
   const keys = [...new Set(waits.map(({ on }) => on))];
-  try {
+  const swept = await attemptAsync(async () => {
     const pulls = source.pullStates === undefined ? new Map() : await source.pullStates(keys);
     const states = source.stateTypes === undefined ? new Map() : await source.stateTypes(keys);
     const known = source.stateTypes !== undefined;
@@ -85,9 +86,8 @@ export async function resumeTicketWaits(ctx: PoolContext): Promise<void> {
       update(ctx, (queue) => ticketWaitEnded(queue, key, why, ctx.now()));
       log(`${key}: ${on} ${why}, so the run's wait on it is over and a round is queued`);
     }
-  } catch (err) {
-    log(`the tickets ${keys.join(", ")} could not be read for the runs waiting on them (${messageOf(err).split("\n")[0]}); the next sweep asks again`);
-  }
+  });
+  if (!swept.ok) log(`the tickets ${keys.join(", ")} could not be read for the runs waiting on them (${messageOf(swept.error).split("\n")[0]}); the next sweep asks again`);
 }
 
 /**
