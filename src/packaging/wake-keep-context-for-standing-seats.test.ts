@@ -117,11 +117,11 @@ for (const scenario of SCENARIOS) {
 
   test(`#3440 (5) clearThenPrompt takes the same decision as deliver: ${scenario.name}`, () => {
     const delivered = viaDeliver(scenario);
-    const clearedFirst = viaClearThenPrompt(scenario);
-    assert.equal(clearedFirst.report, null);
-    assert.deepEqual(clearedFirst.recorded.commands(), delivered.recorded.commands(), "the same commands before the order, from either caller");
-    assert.equal(clearedFirst.recorded.typed().length, delivered.recorded.typed().length);
-    assert.equal(FOLLOW_UP.test(clearedFirst.typedOrder), FOLLOW_UP.test(delivered.typedOrder), "and the same shape");
+    const clearThenPrompted = viaClearThenPrompt(scenario);
+    assert.equal(clearThenPrompted.report, null);
+    assert.deepEqual(clearThenPrompted.recorded.commands(), delivered.recorded.commands(), "the same commands before the order, from either caller");
+    assert.equal(clearThenPrompted.recorded.typed().length, delivered.recorded.typed().length);
+    assert.equal(FOLLOW_UP.test(clearThenPrompted.typedOrder), FOLLOW_UP.test(delivered.typedOrder), "and the same shape");
     assert.equal(promptWithContext(recorder().run, LEAD, "x", { sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) }).action,
       scenario.action, "and prepareContext's own word for it");
   });
