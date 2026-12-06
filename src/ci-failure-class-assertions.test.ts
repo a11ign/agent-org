@@ -44,12 +44,12 @@ test("a passing test's rate-limit text beside a failing assertion is the test's 
   const before = readCiFailure(PR, redCheck(RED_TEST_LOG), NOW, OFF)!;
   assert.equal(before.rateLimitOrRunnerLost, true, "OFF reads the whole log: the printed rate limit is read as the runner's");
   const wrong = await classifyCiFailure(before, NO_PROVIDER);
-  assert.deepEqual([wrong.klass, wrong.route], ["infrastructure", "rerun-after-reset"]);
+  assert.deepEqual([wrong.failureClass, wrong.route], ["infrastructure", "rerun-after-reset"]);
 
   const after = readCiFailure(PR, redCheck(RED_TEST_LOG), NOW, ON)!;
   assert.equal(after.rateLimitOrRunnerLost, false, "ON reads only the failing assertion lines, which name no rate limit");
   const decision = await classifyCiFailure(after, NO_PROVIDER);
-  assert.deepEqual([decision.klass, decision.route, decision.via], ["own-defect", "owner", "none"]);
+  assert.deepEqual([decision.failureClass, decision.route, decision.via], ["own-defect", "owner", "none"]);
 });
 
 test("a same-head re-fail that fails the same way reaches the owner with the assertion, on its first run and its second", async () => {
@@ -58,7 +58,7 @@ test("a same-head re-fail that fails the same way reaches the owner with the ass
     assert.equal(failure.rerunAlready, attempt > 1);
     assert.ok(failure.errorLines.some((line) => line.includes("AssertionError [ERR_ASSERTION]: expected 'quiet', got 'backlog'")), "the assertion is what the owner is sent");
     const decision = await classifyCiFailure(failure, NO_PROVIDER);
-    assert.deepEqual([decision.klass, decision.route], ["own-defect", "owner"], `attempt ${attempt}`);
+    assert.deepEqual([decision.failureClass, decision.route], ["own-defect", "owner"], `attempt ${attempt}`);
   }
   assert.equal(routeFor("own-defect", { rerunAlready: true }), "owner");
 });
@@ -67,7 +67,7 @@ test("a runner lost before any assertion ran is still infrastructure, with the f
   const failure = readCiFailure(PR, redCheck(LOST_RUNNER_LOG), NOW, ON)!;
   assert.equal(failure.rateLimitOrRunnerLost, true);
   const decision = await classifyCiFailure(failure, NO_PROVIDER);
-  assert.deepEqual([decision.klass, decision.route], ["infrastructure", "rerun-after-reset"]);
+  assert.deepEqual([decision.failureClass, decision.route], ["infrastructure", "rerun-after-reset"]);
 });
 
 test("a rate limit that a failing assertion itself names is still the cause, with the flag ON", () => {

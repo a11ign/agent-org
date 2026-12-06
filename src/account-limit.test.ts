@@ -114,7 +114,8 @@ test("a newer reset while holding extends the pause silently", () => {
 function stateDir(): string {
   return mkdtempSync(join(tmpdir(), "account-limit-"));
 }
-const flagOn = (on: boolean): CanaryState => withMachineryFlag(emptyCanaryState(), { name: ACCOUNT_LIMIT_FLAG, on });
+const flagOn = (): CanaryState => withMachineryFlag(emptyCanaryState(), { name: ACCOUNT_LIMIT_FLAG, on: true });
+const flagOff = (): CanaryState => withMachineryFlag(emptyCanaryState(), { name: ACCOUNT_LIMIT_FLAG, on: false });
 
 test("the record is written whole and read back by account; no file is no record, and a file that is not a record is unreadable", () => {
   const dir = stateDir();
@@ -139,10 +140,10 @@ test("the flag is default off: a limited record holds nothing until `gate.accoun
   const dir = stateDir();
   try {
     writeAccountLimits(join(dir, ACCOUNT_LIMIT_FILE), { [ACCOUNT]: LIMIT });
-    assert.equal(pausedNow(NOW, dir, flagOn(false), ACCOUNT), null, "flag off");
+    assert.equal(pausedNow(NOW, dir, flagOff(), ACCOUNT), null, "flag off");
     assert.equal(pausedNow(NOW, dir, { flags: {}, samples: [], memo: {} }, ACCOUNT), null, "flag absent");
-    assert.deepEqual(pausedNow(NOW, dir, flagOn(true), ACCOUNT), LIMIT, "flag on");
-    assert.equal(pausedNow(RESET, dir, flagOn(true), ACCOUNT), null, "and it ends by itself at the reset");
+    assert.deepEqual(pausedNow(NOW, dir, flagOn(), ACCOUNT), LIMIT, "flag on");
+    assert.equal(pausedNow(RESET, dir, flagOn(), ACCOUNT), null, "and it ends by itself at the reset");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -152,8 +153,8 @@ test("the record is kept per account: another account's pause holds nothing for 
   const dir = stateDir();
   try {
     writeAccountLimits(join(dir, ACCOUNT_LIMIT_FILE), { "account-b": LIMIT });
-    assert.equal(pausedNow(NOW, dir, flagOn(true), ACCOUNT), null);
-    assert.deepEqual(pausedNow(NOW, dir, flagOn(true), "account-b"), LIMIT);
+    assert.equal(pausedNow(NOW, dir, flagOn(), ACCOUNT), null);
+    assert.deepEqual(pausedNow(NOW, dir, flagOn(), "account-b"), LIMIT);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -164,16 +165,16 @@ test("an unreadable record holds Claude work with no end, until the file is repa
   try {
     const path = join(dir, ACCOUNT_LIMIT_FILE);
     writeFileSync(path, "{ not json");
-    const held = pausedNow(RESET + 86_400_000, dir, flagOn(true), ACCOUNT);
+    const held = pausedNow(RESET + 86_400_000, dir, flagOn(), ACCOUNT);
     assert.ok(held !== null, "held, whatever the time");
     assert.equal(held?.seenOn, UNREADABLE_RECORD);
     assert.match(pauseRefusal(held!), /account-limit\.json cannot be read/);
     writeFileSync(path, JSON.stringify({ [ACCOUNT]: { limitedUntil: "soon" } }));
-    assert.ok(pausedNow(NOW, dir, flagOn(true), ACCOUNT) !== null, "a file that is not a record holds too");
+    assert.ok(pausedNow(NOW, dir, flagOn(), ACCOUNT) !== null, "a file that is not a record holds too");
     writeAccountLimits(path, {});
-    assert.equal(pausedNow(NOW, dir, flagOn(true), ACCOUNT), null, "repaired: no limit recorded, so no pause");
+    assert.equal(pausedNow(NOW, dir, flagOn(), ACCOUNT), null, "repaired: no limit recorded, so no pause");
     writeFileSync(path, "{ not json");
-    assert.equal(pausedNow(NOW, dir, flagOn(false), ACCOUNT), null, "flag off releases it");
+    assert.equal(pausedNow(NOW, dir, flagOff(), ACCOUNT), null, "flag off releases it");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -186,8 +187,8 @@ test("an unknown flag (its canary state cannot be read) is not off: a recorded p
     writeFileSync(join(dir, CANARY_STATE_FILE), "{ not json");
     assert.equal(accountLimitFlag(dir), "unknown");
     assert.deepEqual(pausedNow(NOW, dir, undefined, ACCOUNT), LIMIT, "unknown: the recorded pause holds");
-    assert.equal(accountLimitFlag(dir, flagOn(false)), "off");
-    assert.equal(pausedNow(NOW, dir, flagOn(false), ACCOUNT), null, "read OFF: released");
+    assert.equal(accountLimitFlag(dir, flagOff()), "off");
+    assert.equal(pausedNow(NOW, dir, flagOff(), ACCOUNT), null, "read OFF: released");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -244,11 +245,11 @@ test("after `limitedUntil` the same tick claims and starts again, from the recor
     writeAccountLimits(join(dir, ACCOUNT_LIMIT_FILE), { [ACCOUNT]: LIMIT });
     const herdr = recordingHerdr();
     const before = deliver([engineerOrder], agents({ ceo: "working" }), [], {
-      run: herdr.run, checkout, hostLoad: () => ({ load: 4, cores: 16 }), accountPause: pausedNow(RESET - 1, dir, flagOn(true), ACCOUNT),
+      run: herdr.run, checkout, hostLoad: () => ({ load: 4, cores: 16 }), accountPause: pausedNow(RESET - 1, dir, flagOn(), ACCOUNT),
     } as never);
     assert.equal(before.sent.length, 0, "one millisecond before the reset the engineer is still refused");
     const after = deliver([engineerOrder], agents({ ceo: "working" }), [], {
-      run: herdr.run, checkout, hostLoad: () => ({ load: 4, cores: 16 }), accountPause: pausedNow(RESET, dir, flagOn(true), ACCOUNT),
+      run: herdr.run, checkout, hostLoad: () => ({ load: 4, cores: 16 }), accountPause: pausedNow(RESET, dir, flagOn(), ACCOUNT),
     } as never);
     assert.equal(after.sent.length, 1, "at the reset the pause is gone, so the engineer is started: " + after.refused.join(" | "));
     assert.equal(herdr.started().length, 1);
@@ -329,7 +330,7 @@ test("CONTROL: a blocked seat on the limit menu whose reset has passed gets exac
   const herdr = seatHerdr(MENU);
   const said: string[] = [];
   const freed = freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: herdr.run, home: homeSaying(SAID, WRITTEN), now: PAST,
-    say: (line) => said.push(line), state: flagOn(true) });
+    say: (line) => said.push(line), state: flagOn() });
   assert.deepEqual(freed, ["worker-1"]);
   assert.deepEqual(herdr.keys(), ["--session org agent send-keys worker-1 esc"], "the one key is `esc`: never `enter`, never a digit");
   assert.deepEqual(said, ["freed 1 seats from the limit menu: worker-1"]);
@@ -339,7 +340,7 @@ test("a menu seat whose reset has NOT come is left alone: no key, and nothing sa
   const herdr = seatHerdr(MENU);
   const said: string[] = [];
   const freed = freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: herdr.run, home: homeSaying(SAID, WRITTEN), now: NOW,
-    say: (line) => said.push(line), state: flagOn(true) });
+    say: (line) => said.push(line), state: flagOn() });
   assert.deepEqual(freed, []);
   assert.deepEqual(herdr.keys(), []);
   assert.deepEqual(said, []);
@@ -348,7 +349,7 @@ test("a menu seat whose reset has NOT come is left alone: no key, and nothing sa
 test("a blocked seat on another question, not the menu, gets neither `esc` nor limit handling, even with a past reset", () => {
   const herdr = seatHerdr("Which branch should I use?\n(y/n)");
   const freed = freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: herdr.run, home: homeSaying(SAID, WRITTEN), now: PAST, say: quiet,
-    state: flagOn(true) });
+    state: flagOn() });
   assert.deepEqual(freed, []);
   assert.deepEqual(herdr.keys(), []);
 });
@@ -356,7 +357,7 @@ test("a blocked seat on another question, not the menu, gets neither `esc` nor l
 test("only a `blocked` seat is freed: a working seat that shows the menu is not touched", () => {
   const herdr = seatHerdr(MENU);
   const freed = freeLimitMenuSeats(agents({ "worker-1": "working" }), { run: herdr.run, home: homeSaying(SAID, WRITTEN), now: PAST, say: quiet,
-    state: flagOn(true) });
+    state: flagOn() });
   assert.deepEqual(freed, []);
   assert.deepEqual(herdr.keys(), []);
 });
@@ -364,7 +365,7 @@ test("only a `blocked` seat is freed: a working seat that shows the menu is not 
 test("a menu seat whose last word is no longer the limit message (it has answered since) is not freed", () => {
   const herdr = seatHerdr(MENU);
   const freed = freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: herdr.run, home: homeSaying("Done.", WRITTEN), now: PAST, say: quiet,
-    state: flagOn(true) });
+    state: flagOn() });
   assert.deepEqual(freed, []);
   assert.deepEqual(herdr.keys(), []);
 });
@@ -372,11 +373,11 @@ test("a menu seat whose last word is no longer the limit message (it has answere
 test("the flag OFF frees nothing, even a menu seat with a past reset; a pane that cannot be read frees nothing", () => {
   const off = seatHerdr(MENU);
   assert.deepEqual(freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: off.run, home: homeSaying(SAID, WRITTEN), now: PAST, say: quiet,
-    state: flagOn(false) }), []);
+    state: flagOff() }), []);
   assert.deepEqual(off.keys(), []);
   const unreadable = seatHerdr(null);
   assert.deepEqual(freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: unreadable.run, home: homeSaying(SAID, WRITTEN), now: PAST, say: quiet,
-    state: flagOn(true) }), []);
+    state: flagOn() }), []);
   assert.deepEqual(unreadable.keys(), []);
 });
 
@@ -384,7 +385,7 @@ test("a seat whose `esc` is refused is not counted as freed, and nothing is said
   const herdr = seatHerdr(MENU, { refuseKeys: true });
   const said: string[] = [];
   const freed = freeLimitMenuSeats(agents({ "worker-1": "blocked" }), { run: herdr.run, home: homeSaying(SAID, WRITTEN), now: PAST,
-    say: (line) => said.push(line), state: flagOn(true) });
+    say: (line) => said.push(line), state: flagOn() });
   assert.deepEqual(freed, []);
   assert.deepEqual(said, []);
 });
@@ -455,7 +456,7 @@ test("CONTROL, through the tick's own step: a menu seat whose reset has passed g
   const herdr = seatHerdr(MENU);
   const said: string[] = [];
   const pause = limitMenuTick(agents({ "worker-1": "blocked" }), { now: PAST, run: herdr.run, home: homeSaying(SAID, WRITTEN), dir: tickDir(),
-    say: (line) => said.push(line), state: flagOn(true) });
+    say: (line) => said.push(line), state: flagOn() });
   assert.equal(pause, null, "the reset has passed, so no account pause holds");
   assert.deepEqual(herdr.keys(), ["--session org agent send-keys worker-1 esc"], "the one key is `esc`");
   assert.deepEqual(said, ["freed 1 seats from the limit menu: worker-1"]);
@@ -465,7 +466,7 @@ test("through the tick's own step: before the reset the pause holds, the menu se
   const herdr = seatHerdr(MENU);
   const said: string[] = [];
   const pause = limitMenuTick(agents({ "worker-1": "blocked" }), { now: NOW, run: herdr.run, home: homeSaying(SAID, WRITTEN), dir: tickDir(),
-    say: (line) => said.push(line), state: flagOn(true) });
+    say: (line) => said.push(line), state: flagOn() });
   assert.equal(pause?.limitedUntil, RESET, "the account pause holds until the reset");
   assert.deepEqual(herdr.keys(), [], "no key is sent to the seat while the pause holds");
   assert.equal(said.length, 1, "only the pause's entering is said, not the freeing");
@@ -475,7 +476,7 @@ test("through the tick's own step: before the reset the pause holds, the menu se
 test("through the tick's own step: with the flag OFF nothing is freed and no pause holds, whatever the menu shows", () => {
   const herdr = seatHerdr(MENU);
   const pause = limitMenuTick(agents({ "worker-1": "blocked" }), { now: PAST, run: herdr.run, home: homeSaying(SAID, WRITTEN), dir: tickDir(),
-    say: quiet, state: flagOn(false) });
+    say: quiet, state: flagOff() });
   assert.equal(pause, null);
   assert.deepEqual(herdr.keys(), []);
 });
@@ -483,7 +484,7 @@ test("through the tick's own step: with the flag OFF nothing is freed and no pau
 test("the default herdr readers, through a fake `herdr` on PATH: the tick frees a menu seat whose reset has passed with exactly one `esc`", () => {
   const said: string[] = [];
   const { result, calls } = withFakeHerdr(MENU, homeSaying(SAID, WRITTEN), () => limitMenuTick(agents({ "worker-1": "blocked" }),
-    { now: PAST, dir: tickDir(), say: (line) => said.push(line), state: flagOn(true) }));
+    { now: PAST, dir: tickDir(), say: (line) => said.push(line), state: flagOn() }));
   assert.equal(result, null);
   assert.deepEqual(calls.filter((call) => call.includes(" send-keys ")), ["--session org agent send-keys worker-1 esc"],
     "the production reader names the seat, and the only key is `esc`");

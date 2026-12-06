@@ -277,7 +277,7 @@ export function closingPrFromResponse(raw: string, number: number): ClosingPr | 
     headRefName: typeof pr.headRefName === "string" ? pr.headRefName : "an unrecorded branch",
     merged: pr.merged === true,
     createdAt: pr.createdAt,
-    sessionLabels: (pr.labels?.nodes ?? []).map((l: any) => l?.name)
+    sessionLabels: (pr.labels?.nodes ?? []).map((label: any) => label?.name)
       .filter((n: unknown) => typeof n === "string" && n.startsWith(SESSION_PREFIX)),
   };
 }
@@ -351,11 +351,11 @@ export function fetchClosedRowEvents({ run = defaultRun, openIssues }: { run?: R
 export function claimsWithNoEvent(openIssues: { number: number; labels: string[]; }[], byNumber: Map<number, LabelEvent[]>): number[] {
   const missing = [];
   for (const { number, labels } of openIssues) {
-    const live = labels.filter((l) => l.startsWith(SESSION_PREFIX));
+    const live = labels.filter((label) => label.startsWith(SESSION_PREFIX));
     if (live.length === 0) continue;
     const events = byNumber.get(number) ?? [];
     const seen = new Set(events.filter((e) => e.event === "labeled").map((e) => e.label));
-    if (live.some((l) => !seen.has(l))) missing.push(number);
+    if (live.some((label) => !seen.has(label))) missing.push(number);
   }
   return missing;
 }
@@ -384,18 +384,18 @@ export function parseClosedRows(raw: string, limit: number): { number: number; t
       + `-- indistinguishable from a truncated result. Raise CLOSED_ROW_LIMIT.`);
   }
   return parsed.map((entry: unknown) => {
-    const o = (entry as any);
-    if (typeof o?.number !== "number" || typeof o?.title !== "string" || typeof o?.closedAt !== "string") {
+    const row = (entry as any);
+    if (typeof row?.number !== "number" || typeof row?.title !== "string" || typeof row?.closedAt !== "string") {
       throw new Error(`claim-provenance: a closed row is missing number/title/closedAt -- refusing to `
         + `guess. Got: ${JSON.stringify(entry).slice(0, 200)}`);
     }
     return {
-      number: o.number, title: o.title, closedAt: o.closedAt,
+      number: row.number, title: row.title, closedAt: row.closedAt,
       // OPTIONAL, and absent is not NOT_PLANNED. A caller that did not ask `gh` for `stateReason` gets
       // `undefined` here and every row stays reportable -- reading a missing field as "not planned" would
       // silently empty the finding, which is the cleanest possible output and the exact failure this
       // module's own header warns about.
-      stateReason: typeof o.stateReason === "string" ? o.stateReason : undefined,
+      stateReason: typeof row.stateReason === "string" ? row.stateReason : undefined,
     };
   });
 }
@@ -408,16 +408,16 @@ export function parseClosedRows(raw: string, limit: number): { number: number; t
 export function labelEventsByIssue(events: unknown[]): Map<number, LabelEvent[]> {
   const byNumber: Map<number, LabelEvent[]> = new Map();
   for (const raw of events) {
-    const e = (raw as any);
-    const isMalformedEvent = typeof e?.number !== "number" || typeof e?.label !== "string" || typeof e?.at !== "string"
-      || (e?.event !== "labeled" && e?.event !== "unlabeled");
+    const event = (raw as any);
+    const isMalformedEvent = typeof event?.number !== "number" || typeof event?.label !== "string" || typeof event?.at !== "string"
+      || (event?.event !== "labeled" && event?.event !== "unlabeled");
     if (isMalformedEvent) {
       throw new Error(`claim-provenance: a label event is missing its issue, label, kind or time -- `
-        + `refusing to guess. Got: ${JSON.stringify(e).slice(0, 200)}`);
+        + `refusing to guess. Got: ${JSON.stringify(event).slice(0, 200)}`);
     }
-    const list = byNumber.get(e.number) ?? [];
-    list.push({ event: e.event, label: e.label, at: e.at });
-    byNumber.set(e.number, list);
+    const list = byNumber.get(event.number) ?? [];
+    list.push({ event: event.event, label: event.label, at: event.at });
+    byNumber.set(event.number, list);
   }
   return byNumber;
 }
@@ -429,11 +429,11 @@ export function labelEventsByIssue(events: unknown[]): Map<number, LabelEvent[]>
  * @returns {unknown[]}
  */
 export function parseEventLines(raw: string): unknown[] {
-  return raw.split("\n").filter((line) => line.trim().length > 0).map((line, i) => {
+  return raw.split("\n").filter((line) => line.trim().length > 0).map((line, index) => {
     try {
       return JSON.parse(line);
     } catch (cause) {
-      throw new Error(`claim-provenance: line ${i + 1} of the event log was not JSON -- refusing to `
+      throw new Error(`claim-provenance: line ${index + 1} of the event log was not JSON -- refusing to `
         + `guess. First 200 chars: ${line.slice(0, 200)}`, { cause });
     }
   });

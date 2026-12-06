@@ -191,9 +191,9 @@ const MS_PER_MINUTE = 60_000;
  * @returns {{ stated: string, driftMinutes: number } | null} null when no time is stated at all
  */
 export function statedWritingTime(text: string, now: Date | string): { stated: string; driftMinutes: number; } | null {
-  const m = /written at (\d{2}):(\d{2})(?: on (\d{1,2}) ([a-z]+))?/i.exec(text);
-  if (!m) return null;
-  const [, hh, mm, day, monthName] = m;
+  const match = /written at (\d{2}):(\d{2})(?: on (\d{1,2}) ([a-z]+))?/i.exec(text);
+  if (!match) return null;
+  const [, hh, mm, day, monthName] = match;
   const stated = `${hh}:${mm}`;
   const statedOfDay = Number(hh) * MINUTES_PER_HOUR + Number(mm);
   if (typeof now === "string") {
@@ -572,7 +572,7 @@ function dirOnOriginMain(relDir: string): { files: Map<string, string> | null; a
   try {
     const listing = execFileSync("git", ["ls-tree", "-r", "--name-only", "origin/main", "--", relDir],
       { encoding: "utf8", cwd: ROOT, env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
-    const paths = listing.split("\n").map((l) => l.trim()).filter((l) => l.endsWith(".json"));
+    const paths = listing.split("\n").map((line) => line.trim()).filter((line) => line.endsWith(".json"));
     // AN EMPTY LISTING IS ABSENCE, and `ls-tree` reports it with exit 0 and no output rather than by
     // failing -- so the catch below never sees the commonest case: the directory is not on origin/main
     // at all. Found in review by running it against the real remote during this migration's own

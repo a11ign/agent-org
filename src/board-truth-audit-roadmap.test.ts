@@ -124,11 +124,11 @@ const read = () => readBoardFacts("a11ign/agent-org", { agents: () => null, now:
 const onProject = (project: number, value: string | null = null) => ({ owner: "a11ign", project, value });
 
 test("readBoardFacts: the rows' values and their parents' are read, a parent in another repository is named whole, and a text value is read", () => {
-  const t = tracker([1, 2, 3]);
-  t.roadmaps.set(4437, { items: [onProject(2, SELF_HEALING)], parent: null, repo: "a11ign/a11ign" });
-  t.roadmaps.set(1, { items: [onProject(2)], parent: 4437 });
-  t.roadmaps.set(2, { items: [onProject(2, SPEND)], parent: 4437 });
-  t.roadmaps.set(3, { items: [onProject(1, "free text")], parent: null });
+  const seeded = tracker([1, 2, 3]);
+  seeded.roadmaps.set(4437, { items: [onProject(2, SELF_HEALING)], parent: null, repo: "a11ign/a11ign" });
+  seeded.roadmaps.set(1, { items: [onProject(2)], parent: 4437 });
+  seeded.roadmaps.set(2, { items: [onProject(2, SPEND)], parent: 4437 });
+  seeded.roadmaps.set(3, { items: [onProject(1, "free text")], parent: null });
   const read1 = read();
   assert.deepEqual(read1.roadmaps?.[1].parent, { ref: "a11ign/a11ign#4437", items: [{ project: P2, value: SELF_HEALING }], parent: null });
   assert.deepEqual(read1.roadmaps?.[1].items, [{ project: P2, value: null }]);
@@ -140,10 +140,10 @@ test("readBoardFacts: the rows' values and their parents' are read, a parent in 
 
 test("readBoardFacts: the rows are asked 50 to a request, and every row's answer is read", () => {
   const rows = Array.from({ length: 120 }, (_, i) => i + 1);
-  const t = tracker(rows);
+  const seeded = tracker(rows);
   const read2 = read();
-  assert.deepEqual(t.calls.filter((c) => c.op === "roadmapFactsOf").map((c) => c.request.numbers.length), [50, 50, 20]);
-  assert.deepEqual(t.calls.filter((c) => c.op === "roadmapFactsOf").flatMap((c) => c.request.numbers).sort((a: number, b: number) => a - b), rows, "each row once");
+  assert.deepEqual(seeded.calls.filter((c) => c.op === "roadmapFactsOf").map((c) => c.request.numbers.length), [50, 50, 20]);
+  assert.deepEqual(seeded.calls.filter((c) => c.op === "roadmapFactsOf").flatMap((c) => c.request.numbers).sort((a: number, b: number) => a - b), rows, "each row once");
   assert.equal(Object.keys(read2.roadmaps ?? {}).length, 120);
 });
 

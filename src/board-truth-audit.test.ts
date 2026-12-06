@@ -33,7 +33,7 @@ type Tracker = ReturnType<typeof tracker>;
 /** A row of the world, open, with the labels given. */
 const held = (world: FakeRowsWorld, number: number, labels: string[], over: Partial<FakeRow> = {}) => { world.rows.set(number, fakeRow(world, number, { labels, ...over })); };
 /** The rows a test passes the audit (`labels` as the gate's page states them: objects, or names), held by the tracker as well, so the code host can answer the `Roadmap` of each. */
-const holdAll = (world: FakeRowsWorld, rows: { number: number; labels?: (string | { name: string })[] }[]) => rows.forEach((r) => held(world, r.number, (r.labels ?? []).map((l) => (typeof l === "string" ? l : l.name))));
+const holdAll = (world: FakeRowsWorld, rows: { number: number; labels?: (string | { name: string })[] }[]) => rows.forEach((r) => held(world, r.number, (r.labels ?? []).map((label) => (typeof label === "string" ? label : label.name))));
 const mergedPull = (number: number, body: string, mergedAt: string | null = null): FakeRowPull => ({ number, body, headRefName: `agent/pr-${number}`, labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: "2026-10-08T00:00:00Z", comments: [] });
 const requestsOf = (t: Tracker, op: string) => t.calls.filter((c) => c.op === op).map((c) => c.request);
 
@@ -207,12 +207,12 @@ test("#4116: the table says `N merging, not judged` beside the count only when N
 });
 
 test("#4116: every merged-PR read asks for `mergedAt`, the first tracker's and the code repository's", () => {
-  const t = tracker("a/b");
+  const seeded = tracker("a/b");
   const trackers = [{ key: "", repo: "a/b" }, { key: "agent-org", repo: "a/org", codeRepo: "a/org-code" }];
-  t.world.pulls.set(900, mergedPull(900, "Closes #10", "2026-10-08T11:00:00Z"));
-  t.world.reports.board.pullsByRepo.set("a/org-code", [mergedPull(380, "Closes #7", "2026-10-08T11:30:00Z")]);
+  seeded.world.pulls.set(900, mergedPull(900, "Closes #10", "2026-10-08T11:00:00Z"));
+  seeded.world.reports.board.pullsByRepo.set("a/org-code", [mergedPull(380, "Closes #7", "2026-10-08T11:30:00Z")]);
   const read = readBoardFacts("a/b", { agents: () => null, now: NOW, trackers });
-  const asked = requestsOf(t, "pullsListedIn");
+  const asked = requestsOf(seeded, "pullsListedIn");
   assert.deepEqual(asked.map((a) => a.repo), ["a/b", "a/org-code"], "CONTROL: both merged-PR reads were made");
   assert.ok(asked.every((a) => /(^|,)mergedAt(,|$)/.test(a.fields)));
   assert.deepEqual(read.mergedPrs, [{ number: 900, body: "Closes #10", mergedAt: "2026-10-08T11:00:00Z" }], "and the answer carries it");
@@ -307,20 +307,20 @@ test("class-repeat titles of different failure classes are not near-duplicates (
 const switchRowTitle = (flag: number) => `Switch on the flag of agent-org#${flag} (class a11ign#928)`;
 
 test("switch-row titles naming different flags are not near-duplicates (agent-org#1200)", () => {
-  const [a, b] = [row(5216, ["ready"], { title: switchRowTitle(1166) }), row(5217, ["ready"], { title: switchRowTitle(1167) })];
+  const [switchRow, otherSwitchRow] = [row(5216, ["ready"], { title: switchRowTitle(1166) }), row(5217, ["ready"], { title: switchRowTitle(1167) })];
   // POSITIVE CONTROL for the line below: the pair clears the word threshold on its own, so the empty result is the flag rule and not a short title.
-  assert.ok(similarity(wordsOf(a.title), wordsOf(b.title)) >= DUPLICATE_SIMILARITY, "the two real titles clear the word threshold on their own");
-  assert.deepEqual(found({ openRows: [a, b] }, QUESTIONS.DUPLICATE), [], "#5216 and #5217 are two rows for two flags");
-  assert.deepEqual(found({ openRows: [row(5230, ["ready"], { title: "Switch on the flag of agent-org#1180 (class main-red, a11ign#928)" }), b] }, QUESTIONS.DUPLICATE), [], "a different flag under another class is still a different flag");
-  assert.deepEqual(found({ openRows: [b], closedRows: [{ ...a, state: "CLOSED", stateReason: "COMPLETED" }] }, QUESTIONS.DUPLICATE), [], "against a closed row of another flag");
+  assert.ok(similarity(wordsOf(switchRow.title), wordsOf(otherSwitchRow.title)) >= DUPLICATE_SIMILARITY, "the two real titles clear the word threshold on their own");
+  assert.deepEqual(found({ openRows: [switchRow, otherSwitchRow] }, QUESTIONS.DUPLICATE), [], "#5216 and #5217 are two rows for two flags");
+  assert.deepEqual(found({ openRows: [row(5230, ["ready"], { title: "Switch on the flag of agent-org#1180 (class main-red, a11ign#928)" }), otherSwitchRow] }, QUESTIONS.DUPLICATE), [], "a different flag under another class is still a different flag");
+  assert.deepEqual(found({ openRows: [otherSwitchRow], closedRows: [{ ...switchRow, state: "CLOSED", stateReason: "COMPLETED" }] }, QUESTIONS.DUPLICATE), [], "against a closed row of another flag");
   // the same flag is still one row: the later of two is the duplicate, whatever the case of the repository name
-  assert.deepEqual(found({ openRows: [a, row(5220, ["ready"], { title: switchRowTitle(1166) })] }, QUESTIONS.DUPLICATE), [5220]);
-  assert.deepEqual(found({ openRows: [a, row(5220, ["ready"], { title: switchRowTitle(1166).replace("agent-org", "Agent-Org") })] }, QUESTIONS.DUPLICATE), [5220], "a flag reference is compared lower-cased");
+  assert.deepEqual(found({ openRows: [switchRow, row(5220, ["ready"], { title: switchRowTitle(1166) })] }, QUESTIONS.DUPLICATE), [5220]);
+  assert.deepEqual(found({ openRows: [switchRow, row(5220, ["ready"], { title: switchRowTitle(1166).replace("agent-org", "Agent-Org") })] }, QUESTIONS.DUPLICATE), [5220], "a flag reference is compared lower-cased");
   // a title not of the form is compared by words alone, whether or not the other title is of it
   const notOfTheForm = (number: number, title: string) => row(number, ["ready"], { title });
   const flipped = (flag: number) => `Flip the flag of agent-org#${flag} (class a11ign#928)`;
   assert.deepEqual(found({ openRows: [notOfTheForm(5240, flipped(1166)), notOfTheForm(5241, flipped(1167))] }, QUESTIONS.DUPLICATE), [5241], "neither title is of the form: words decide");
-  assert.deepEqual(found({ openRows: [a, notOfTheForm(5242, "Switch on the flag of agent-org #1167 (class a11ign#928)")] }, QUESTIONS.DUPLICATE), [5242], "only one title is of the form (its reference is not written `<repo>#<n>`): words decide");
+  assert.deepEqual(found({ openRows: [switchRow, notOfTheForm(5242, "Switch on the flag of agent-org #1167 (class a11ign#928)")] }, QUESTIONS.DUPLICATE), [5242], "only one title is of the form (its reference is not written `<repo>#<n>`): words decide");
 });
 
 /** The sibling rows of the `agent-org stands alone` epic as filed on 2026-10-16: one template, one function each. @param {string} fn */
@@ -414,10 +414,10 @@ test("org-health: the reading is in the tick only when asked for, and its order 
 });
 
 test("the reader: a failed closed-row or merged-PR read is UNREAD (null), a partial herdr listing is UNREAD, and the open rows are read with the repo named", () => {
-  const t = tracker("a/b");
-  held(t.world, 10, ["ready"]);
-  t.world.pulls.set(900, mergedPull(900, "Closes #10", "2026-10-08T11:00:00Z"));
-  t.world.failures.set("rowsListedIn closed", new Error("HTTP 502"));
+  const seeded = tracker("a/b");
+  held(seeded.world, 10, ["ready"]);
+  seeded.world.pulls.set(900, mergedPull(900, "Closes #10", "2026-10-08T11:00:00Z"));
+  seeded.world.failures.set("rowsListedIn closed", new Error("HTTP 502"));
   const standing = [{ label: "ceo", status: "idle" }, { label: "orchestrator", status: "idle" }, { label: "worker-11", status: "working" }];
   const read = readBoardFacts("a/b", { agents: () => standing, now: NOW, trackers: [] });
   assert.equal(read.closedRows, null);
@@ -426,13 +426,13 @@ test("the reader: a failed closed-row or merged-PR read is UNREAD (null), a part
   assert.deepEqual(read.liveSessions, ["ceo", "orchestrator", "worker-11"]);
   assert.equal(read.waitFacts, null, "the wait facts are the tick's, so they are unread here");
   assert.deepEqual(read.openRows.map((r: any) => [r.number, r.labels]), [[10, [{ name: "ready" }]]], "CONTROL: the open row was read");
-  const listings = [...requestsOf(t, "rowsListedIn"), ...requestsOf(t, "pullsListedIn")];
-  assert.deepEqual(listings.map((l) => l.state), ["open", "closed", "merged"]);
-  assert.ok(listings.every((l) => l.repo === "a/b"));
+  const listings = [...requestsOf(seeded, "rowsListedIn"), ...requestsOf(seeded, "pullsListedIn")];
+  assert.deepEqual(listings.map((request) => request.state), ["open", "closed", "merged"]);
+  assert.ok(listings.every((request) => request.repo === "a/b"));
   assert.deepEqual(Object.keys(read.roadmaps ?? {}), ["10"], "the one `Roadmap` read is aliased by row, and its answer is read");
   assert.equal(readBoardFacts("a/b", { agents: () => [{ label: "worker-11", status: "working" }], now: NOW, trackers: [] }).liveSessions, null, "no standing pane is not a listing of the org");
   assert.equal(readBoardFacts("a/b", { agents: () => null, now: NOW, trackers: [] }).liveSessions, null);
-  t.world.failures.set("rowsListedIn", new Error("HTTP 502"));
+  seeded.world.failures.set("rowsListedIn", new Error("HTTP 502"));
   assert.throws(() => readBoardFacts("a/b", { agents: () => null }), /502/);
 });
 
@@ -494,13 +494,13 @@ test("tick: the wait facts the gate built are PASSED, so wait-already-true is re
 });
 
 test("tick: the open rows are the tick's own (no second open-list read), and a claimed row is judged only when its comments came with the page", () => {
-  const t = tracker("a/b");
-  holdAll(t.world, [tickRow(10, ["ready"])]);
+  const seeded = tracker("a/b");
+  holdAll(seeded.world, [tickRow(10, ["ready"])]);
   boardTruthNow({ openRowsRead: [tickRow(10, ["ready"])], waitFacts: null, now: NOW }, wire());
   // the tick's own repository only: a second declared tracker (the ambient project's) is read beside it and has its own open-list read
-  const lists = [...requestsOf(t, "rowsListedIn"), ...requestsOf(t, "pullsListedIn")].filter((request) => request.repo === "a/b");
-  assert.equal(requestsOf(t, "roadmapFactsOf").filter((request) => request.repo === "a/b").length, 1, "and ONE aliased `Roadmap` read for the 10 rows, not a request per row");
-  assert.deepEqual(requestsOf(t, "roadmapFactsOf")[0].numbers, [10]);
+  const lists = [...requestsOf(seeded, "rowsListedIn"), ...requestsOf(seeded, "pullsListedIn")].filter((request) => request.repo === "a/b");
+  assert.equal(requestsOf(seeded, "roadmapFactsOf").filter((request) => request.repo === "a/b").length, 1, "and ONE aliased `Roadmap` read for the 10 rows, not a request per row");
+  assert.deepEqual(requestsOf(seeded, "roadmapFactsOf")[0].numbers, [10]);
   assert.ok(lists.length > 0 && lists.every((request) => ["closed", "merged"].includes(request.state)), JSON.stringify(lists));
   const closedRead = lists.find((request) => request.state === "closed");
   assert.ok(closedRead && !/body/.test(closedRead.fields), "the closed rows ask for no body");
@@ -516,14 +516,14 @@ test("tick: the open rows are the tick's own (no second open-list read), and a c
 });
 
 test("the poster: a table is posted once per edition day -- count first, `0 disagree` stated -- and a second tick, a restart or a second host posts nothing", () => {
-  const t = tracker("a/b");
-  held(t.world, Number(TABLE_ROW), ["meta"]);
-  const record = () => t.world.rows.get(Number(TABLE_ROW))!.comments;
+  const seeded = tracker("a/b");
+  held(seeded.world, Number(TABLE_ROW), ["meta"]);
+  const record = () => seeded.world.rows.get(Number(TABLE_ROW))!.comments;
   const clear = boardTruthAudit(facts({ openRows: [row(10, ["ready"])] }));
   assert.equal(postDaysTable({ audit: clear, day: DAY, repo: "a/b" }), "posted");
   assert.equal(record().length, 1);
   assert.match(record()[0].body, /^### Board against reality, 2026-10-08\n\n\*\*0 disagree\*\*/);
-  assert.deepEqual(requestsOf(t, "commentOnIssue").map((request) => [request.repo, request.issue]), [["a/b", TABLE_ROW]], "posted on the record row of the tracker");
+  assert.deepEqual(requestsOf(seeded, "commentOnIssue").map((request) => [request.repo, request.issue]), [["a/b", TABLE_ROW]], "posted on the record row of the tracker");
   assert.equal(postDaysTable({ audit: clear, day: DAY, repo: "a/b" }), "already-posted");
   assert.equal(record().length, 1, "the second tick of the day posts nothing");
   assert.equal(postDaysTable({ audit: clear, day: "2026-10-09", repo: "a/b" }), "posted");
@@ -531,10 +531,10 @@ test("the poster: a table is posted once per edition day -- count first, `0 disa
 });
 
 test("the poster asks the record by the day's own heading, and posts nothing it could not decide on", () => {
-  const t = tracker("a/b");
-  held(t.world, Number(TABLE_ROW), ["meta"]);
+  const seeded = tracker("a/b");
+  held(seeded.world, Number(TABLE_ROW), ["meta"]);
   postDaysTable({ audit: boardTruthAudit(facts({})), day: DAY, repo: "a/b" });
-  assert.deepEqual(requestsOf(t, "headedCommentIdsText").map(({ repo, row: asked, since, heading }) => ({ repo, row: asked, since, heading })),
+  assert.deepEqual(requestsOf(seeded, "headedCommentIdsText").map(({ repo, row: asked, since, heading }) => ({ repo, row: asked, since, heading })),
     [{ repo: "a/b", row: TABLE_ROW, since: "2026-10-07T00:00:00Z", heading: "### Board against reality, 2026-10-08" }], "one page of the record from the day before, by the day's heading");
   const quiet = tracker("a/b");
   assert.equal(postDaysTable({ audit: null, day: DAY, repo: "a/b" }), "no-audit");
@@ -556,7 +556,7 @@ test("the tick posts through boardTruthNow once, a failed post never stops the t
   assert.deepEqual(posts, ["2026-10-09"], "the day is London's: 23:30 UTC on 8 October is already the 9th in BST");
   assert.equal(audit.findings.length, 0);
   const said: any[] = [];
-  const failing = boardTruthNow({ openRowsRead: [tickRow(13, [])], waitFacts: null, now: NOW }, wire({ post: () => { throw new Error("HTTP 502\nbody"); }, log: (l: string) => said.push(l) }));
+  const failing = boardTruthNow({ openRowsRead: [tickRow(13, [])], waitFacts: null, now: NOW }, wire({ post: () => { throw new Error("HTTP 502\nbody"); }, log: (message: string) => said.push(message) }));
   assert.equal(failing.findings.length, 1, "the audit is returned all the same");
   assert.match(said.join(""), /not posted \(HTTP 502\); the next tick asks again/);
   const gate = workGateSource();
@@ -617,10 +617,10 @@ test("(5) a parked row read without its blockedBy edges is UNREAD, never agreein
 });
 
 test("the standalone read asks for blockedBy, so the seventh question is read there too", () => {
-  const t = tracker("a/b");
-  held(t.world, 3449, ["parked", "lane:any"], { body: "lifts once the aged-backlog order is settled", blockedBy: [] });
+  const seeded = tracker("a/b");
+  held(seeded.world, 3449, ["parked", "lane:any"], { body: "lifts once the aged-backlog order is settled", blockedBy: [] });
   const read = readBoardFacts("a/b", { agents: () => [] });
-  const open = requestsOf(t, "rowsListedIn").find((request) => request.state === "open");
+  const open = requestsOf(seeded, "rowsListedIn").find((request) => request.state === "open");
   assert.ok(/(^|,)blockedBy(,|$)/.test(open.fields), `the open rows are asked for blockedBy: ${open.fields}`);
   assert.deepEqual(boardTruthAudit({ ...read, closedRows: [], mergedPrs: [], liveSessions: [], waitFacts: { items: {} } }).findings.filter((f) => f.question === QUESTIONS.PARKED_BARE).map((f) => f.number), [3449],
     "and the edges it came back with are read: a parked row with none is a finding, not an unread question");
@@ -638,15 +638,15 @@ const twoTrackers = (rowsOf: Record<string, any[]>, refuse = ([] as string[])) =
 };
 /** The fake code host with each tracker's open rows (`rowsOf` maps a repository to them: the home tracker's are the world's, another's are held in its repository), and a repository in `refuse` refusing every read. */
 function trackersHolding(rowsOf: Record<string, any[]>, refuse: string[] = []): Tracker {
-  const t = tracker("a/home");
+  const seeded = tracker("a/home");
   for (const [repo, rows] of Object.entries(rowsOf)) {
-    for (const r of rows) {
-      const made = fakeRow(t.world, r.number, { title: r.title, body: r.body, labels: r.labels, state: r.state, createdAt: "2026-10-01T00:00:00Z" });
-      if (repo === "a/home") t.world.rows.set(r.number, made); else t.world.foreignRows.set(`${repo}#${r.number}`, made);
+    for (const listed of rows) {
+      const made = fakeRow(seeded.world, listed.number, { title: listed.title, body: listed.body, labels: listed.labels, state: listed.state, createdAt: "2026-10-01T00:00:00Z" });
+      if (repo === "a/home") seeded.world.rows.set(listed.number, made); else seeded.world.foreignRows.set(`${repo}#${listed.number}`, made);
     }
   }
-  for (const repo of refuse) t.world.reports.board.refusals.set(repo, new Error(`HTTP 502 from ${repo}`));
-  return t;
+  for (const repo of refuse) seeded.world.reports.board.refusals.set(repo, new Error(`HTTP 502 from ${repo}`));
+  return seeded;
 }
 /** The fake code host in place, serving the tracker `repo`, with the clock at `NOW`; `watched.calls` is every operation of its rows that was called, with the request. */
 function tracker(repo = "a/b") {
@@ -666,9 +666,9 @@ test("#4080 CONTROL: with ONE declared tracker the table is the one it always pr
     + "| #10 | closing-pr-merged | state (open) | merged PR #900 says `Closes #10` | product-manager |\n"
     + "| #12 | wait-already-true | `Waiting-for: closed #50` line | the condition is already true, so the row waits on nothing | product-manager |\n"
     + "| #13 | state-label | labels | carries none of ready, in-progress, backlog, parked, epic, blocked | product-manager |");
-  const t = trackersHolding({ "a/home": [row(10, ["ready"])], "a/org": [row(7, [])] });
+  const seeded = trackersHolding({ "a/home": [row(10, ["ready"])], "a/org": [row(7, [])] });
   readBoardFacts("a/home", { agents: () => [], trackers: [HOME_TRACKER] });
-  assert.deepEqual([...new Set(t.calls.map((call) => call.request.repo ?? call.request.scope))], ["a/home"]);
+  assert.deepEqual([...new Set(seeded.calls.map((call) => call.request.repo ?? call.request.scope))], ["a/home"]);
 });
 
 test("#4080: a row that exists ONLY in the second tracker is audited, and the table names it `agent-org#7`", () => {
@@ -728,10 +728,10 @@ test("#881 (1) POSITIVE CONTROL: a SPIKE child and a docs-Region child, each wit
   assert.deepEqual(found.map((f) => [f.number, f.field]), [[900, "`Chairman-ruling:` line on #901"], [900, "`Chairman-ruling:` line on #902"]]);
   assert.match(found[0].detail, /closed #901 "SPIKE: does the outcome hold" is a spike with no chairman ruling on it, and epic #900 has all of its children closed/);
   assert.match(found[1].detail, /is a docs row with no chairman ruling/);
-  for (const f of found) {
-    assert.equal(f.route, "product-manager", "the audit does not post to the chairman itself");
-    assert.match(f.detail, /BRIEF for the chairman: epic #900's outcome may have closed by being redefined/);
-    assert.match(f.detail, /What is happening: .*The ask: .*Why only him: /);
+  for (const finding of found) {
+    assert.equal(finding.route, "product-manager", "the audit does not post to the chairman itself");
+    assert.match(finding.detail, /BRIEF for the chairman: epic #900's outcome may have closed by being redefined/);
+    assert.match(finding.detail, /What is happening: .*The ask: .*Why only him: /);
   }
   assert.match(boardTruthTable(boardTruthAudit(childFacts881([SPIKE_881])), DAY), /\| #900 \| outcome-closed-by-non-build-row \| `Chairman-ruling:` line on #901 \|/);
 });
@@ -769,8 +769,8 @@ test("#881 (5) an epic not asked is not judged, and a failed read is UNREAD, nev
 });
 
 const readEpics881 = (children: any[], authors: Record<string, string> = {}, openRows: any[] = [EPIC_881]) => {
-  const t = epicTracker881(children, authors);
-  return { t, epicChildren: readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows, waitFacts: { items: {} } }).epicChildren };
+  const seeded = epicTracker881(children, authors);
+  return { seeded, epicChildren: readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows, waitFacts: { items: {} } }).epicChildren };
 };
 /**
  * The fake code host with EPIC_881 and its children held as rows: the epic names `children` as its sub-issues, each in the repository `scopeOf` gives it (`a/b` when it gives none), and a comment is held on the row it
@@ -778,16 +778,16 @@ const readEpics881 = (children: any[], authors: Record<string, string> = {}, ope
  * asked for are recorded (`scopes`): a child read through the port of ANOTHER repository is not found, as the real port's is not. `refused` are the children the port cannot return (it answers `null` for them).
  */
 function epicTracker881(children: any[], authors: Record<string, string> = {}, scopeOf: Record<number, string> = {}, refused: number[] = []) {
-  const t = tracker("a/b");
-  held(t.world, EPIC_881.number, ["epic", "out-of-release", "lane:any"], { title: EPIC_881.title, body: EPIC_881.body });
-  for (const child of children) held(t.world, child.number, [], { title: child.title, body: child.body, state: "CLOSED", closedAt: "2026-10-07T00:00:00Z" });
+  const seeded = tracker("a/b");
+  held(seeded.world, EPIC_881.number, ["epic", "out-of-release", "lane:any"], { title: EPIC_881.title, body: EPIC_881.body });
+  for (const child of children) held(seeded.world, child.number, [], { title: child.title, body: child.body, state: "CLOSED", closedAt: "2026-10-07T00:00:00Z" });
   for (const [id, login] of Object.entries(authors)) {
-    const home = t.world.rows.get(Number(id) / 10) ?? t.world.rows.get(EPIC_881.number)!;
+    const home = seeded.world.rows.get(Number(id) / 10) ?? seeded.world.rows.get(EPIC_881.number)!;
     home.comments.push({ id: Number(id), body: "the ruling", createdAt: "2026-10-07T00:00:00Z", author: login });
   }
   const scopes: string[] = [];
-  const adapter = t.host.rows!.ticketAdapter;
-  t.host.rows!.ticketAdapter = (request) => {
+  const adapter = seeded.host.rows!.ticketAdapter;
+  seeded.host.rows!.ticketAdapter = (request) => {
     scopes.push(request.scope);
     const base = adapter(request);
     return { ...base, readItem(ref) {
@@ -797,22 +797,22 @@ function epicTracker881(children: any[], authors: Record<string, string> = {}, s
       return { ...item, relations: { ...item.relations, children: children.map((c) => ({ tracker: "github" as const, scope: scopeOf[c.number] ?? "a/b", id: c.number })) } };
     } };
   };
-  return { ...t, scopes };
+  return { ...seeded, scopes };
 }
 
 test("#881 (6) the reader: a ruling is verified by its comment's author, and a build row's ruling line is never read", () => {
   const buildRuled = { ...BUILD_881, body: `Chairman-ruling: ${COMMENT_881(903)}\n\n${BUILD_881.body}` };
-  const { t, epicChildren } = readEpics881([{ ...SPIKE_881, body: `Chairman-ruling: ${COMMENT_881(901)}` }, DOCS_881, buildRuled], { "9010": "DanBeckDev" });
+  const { seeded, epicChildren } = readEpics881([{ ...SPIKE_881, body: `Chairman-ruling: ${COMMENT_881(901)}` }, DOCS_881, buildRuled], { "9010": "DanBeckDev" });
   assert.deepEqual(epicChildren?.byEpic[900].map((c) => c.number), [901, 902, 903]);
   assert.deepEqual(epicChildren?.rulings, { [COMMENT_881(901)]: "DanBeckDev" });
-  assert.deepEqual(requestsOf(t, "commentAuthorOf").map(({ repo, id }) => [repo, id]), [["a/b", "9010"]], "the one comment a non-build child names is asked, and the build row's is not");
+  assert.deepEqual(requestsOf(seeded, "commentAuthorOf").map(({ repo, id }) => [repo, id]), [["a/b", "9010"]], "the one comment a non-build child names is asked, and the build row's is not");
   assert.deepEqual(outcomesOf881(childFacts881(epicChildren?.byEpic[900] ?? [], epicChildren?.rulings ?? {})).map((f) => f.field), ["`Chairman-ruling:` line on #902"]);
 });
 
 test("#881 (7) the reader asks only an all-closed open epic, and a refused or cut-short read is null (UNREAD), never an empty list", () => {
   const open = readEpics881([], {}, [row(905, ["epic"], { subIssuesSummary: { total: 3, completed: 2 } })]);
   assert.deepEqual(open.epicChildren, { byEpic: {}, rulings: {} });
-  assert.deepEqual(open.t.calls.filter((c) => c.op === "ticketAdapter").map((c) => c.request.scope), ["a/b"], "an epic with an open child is not read: only the port is made");
+  assert.deepEqual(open.seeded.calls.filter((c) => c.op === "ticketAdapter").map((c) => c.request.scope), ["a/b"], "an epic with an open child is not read: only the port is made");
   const refused = epicTracker881([]);
   const readItem = refused.host.rows!.ticketAdapter;
   refused.host.rows!.ticketAdapter = (request) => ({ ...readItem(request), readItem() { throw new Error("HTTP 502"); } });
@@ -830,11 +830,11 @@ test("#881 (7) the reader asks only an all-closed open epic, and a refused or cu
 const boardOf1564 = () => readBoardFacts("a/b", { agents: () => ORG_SEATS, now: NOW, trackers: [HOME_TRACKER], openRows: [EPIC_881], waitFacts: { items: {} } });
 
 test("#1564 (1) POSITIVE CONTROL: an all-closed epic in a/b whose children are in a/c is read, and each child is asked of a/c", () => {
-  const t = epicTracker881([SPIKE_881, DOCS_881], {}, { 901: "a/c", 902: "a/c" });
+  const seeded = epicTracker881([SPIKE_881, DOCS_881], {}, { 901: "a/c", 902: "a/c" });
   const board = boardOf1564();
   assert.ok(board.epicChildren !== null, "a child in another repository is read, not UNREAD");
   assert.deepEqual(board.epicChildren?.byEpic[900].map((c) => c.number), [901, 902]);
-  assert.deepEqual(t.scopes.filter((scope) => scope === "a/c"), ["a/c", "a/c"], "each child is asked of its own repository");
+  assert.deepEqual(seeded.scopes.filter((scope) => scope === "a/c"), ["a/c", "a/c"], "each child is asked of its own repository");
   const audit = boardTruthAudit(board);
   assert.deepEqual(audit.findings.filter((f) => f.question === CHILD_QUESTIONS.OUTCOME_CLOSED).map((f) => f.field), ["`Chairman-ruling:` line on #901", "`Chairman-ruling:` line on #902"]);
   assert.ok(!audit.unread.some((u) => u.startsWith(CHILD_QUESTIONS.OUTCOME_CLOSED)), "the question is asked, so it is not unread");
@@ -852,9 +852,9 @@ test("#1564 (2) NEGATIVE CONTROL: a child whose read is refused still leaves the
 });
 
 test("#1564 (3) NEGATIVE CONTROL: children all in the epic's own repository are read as before, and nothing is named", () => {
-  const t = epicTracker881([SPIKE_881, DOCS_881]);
+  const seeded = epicTracker881([SPIKE_881, DOCS_881]);
   const board = boardOf1564();
   assert.deepEqual(board.epicChildren?.byEpic[900].map((c) => c.number), [901, 902]);
   assert.equal(board.epicChildrenWhy, undefined);
-  assert.ok(t.scopes.every((scope) => scope === "a/b"), "a child in a/b is asked of a/b");
+  assert.ok(seeded.scopes.every((scope) => scope === "a/b"), "a child in a/b is asked of a/b");
 });

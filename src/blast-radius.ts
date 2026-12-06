@@ -171,9 +171,9 @@ function expandedFiles(entries: string[], treeFiles: BlastReads["treeFiles"]): {
  */
 function overlappingRows(mine: string[], rows: OpenRow[]): OpenRow[] {
   return rows
-    .filter((row) => (row.labels ?? []).some((l) => COMPETING_STATES.includes(l.name)))
+    .filter((row) => (row.labels ?? []).some((label) => COMPETING_STATES.includes(label.name)))
     .filter((row) => {
-      const labels = (row.labels ?? []).filter((l) => l.name === NO_CODE_LEFT_LABEL).concat({ name: CLAIM_LABEL });
+      const labels = (row.labels ?? []).filter((label) => label.name === NO_CODE_LEFT_LABEL).concat({ name: CLAIM_LABEL });
       const held = claimedRegionsOf([{ ...row, labels }]) ?? [];
       return held.some((region) => region.files.some((theirs) => mine.some((entry) => entriesMeet(entry, theirs))));
     });
@@ -181,8 +181,8 @@ function overlappingRows(mine: string[], rows: OpenRow[]): OpenRow[] {
 
 /** Do two declared entries meet: the same repository key, and one path equal to or covering the other (B4's `sharedRegionEntries` rule). */
 function entriesMeet(mine: string, theirs: string): boolean {
-  const [x, y] = [splitRegionEntry(mine), splitRegionEntry(theirs)];
-  return x.key === y.key && (regionCovers(x.path, y.path) || regionCovers(y.path, x.path));
+  const [mineRegion, theirsRegion] = [splitRegionEntry(mine), splitRegionEntry(theirs)];
+  return mineRegion.key === theirsRegion.key && (regionCovers(mineRegion.path, theirsRegion.path) || regionCovers(theirsRegion.path, mineRegion.path));
 }
 
 /** The open pull requests with a changed file the Region covers, leaving out one that closes a row already counted (one piece of work, once). */

@@ -68,11 +68,11 @@ export function spentIn(said: Readonly<{ text: string; at: number; }>): SpentAll
  *  @param writtenAt epoch ms
  */
 export function limitResetAt(text: string, writtenAt: number): number | null {
-  const m = LIMIT_MESSAGE.exec(String(text).replace(PANE_LEAD, "").trim());
-  if (!m) return null;
-  const [, monthName, dayOfMonth, hour12, minute = "0", meridiem, timeZone] = m;
-  if (Number(hour12) < 1 || Number(hour12) > 12) return null;
-  const hour = (Number(hour12) % 12) + (meridiem === "pm" ? 12 : 0);
+  const match = LIMIT_MESSAGE.exec(String(text).replace(PANE_LEAD, "").trim());
+  if (!match) return null;
+  const [, monthName, dayOfMonth, clockHour, minute = "0", meridiem, timeZone] = match;
+  if (Number(clockHour) < 1 || Number(clockHour) > 12) return null;
+  const hour = (Number(clockHour) % 12) + (meridiem === "pm" ? 12 : 0);
   try {
     const today = dateInZone(writtenAt, timeZone);
     const at = (date: object) => zonedInstant({ ...today, ...date, hour, minute: Number(minute) }, timeZone);

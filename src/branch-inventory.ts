@@ -62,9 +62,9 @@ export function renderInventory(facts: any) {
     const commits = rows.reduce((n: number, r: any) => n + r.ahead, 0);
     lines.push(`### ${owner} — ${rows.length} branch(es), ${commits} commit(s) on no other ref`, "",
       "| branch | commits | last commit | row | owner known from |", "|---|---|---|---|---|");
-    for (const r of [...rows].sort((a, b) => b.ahead - a.ahead)) {
-      lines.push(`| \`${r.branch}\` | ${r.ahead} | \`${r.lastCommit.sha}\` ${r.lastCommit.at} `
-        + `| ${r.rowState} | ${r.source} |`);
+    for (const row of [...rows].sort((a, b) => b.ahead - a.ahead)) {
+      lines.push(`| \`${row.branch}\` | ${row.ahead} | \`${row.lastCommit.sha}\` ${row.lastCommit.at} `
+        + `| ${row.rowState} | ${row.source} |`);
     }
     lines.push("");
   }
@@ -80,10 +80,10 @@ export function renderInventory(facts: any) {
  */
 export function groupByOwner(facts: ReturnType<typeof branchFacts>[]) {
   const groups = new Map();
-  for (const f of facts) {
-    const key = f.owner ?? "UNKNOWN -- nobody is recorded as owning this";
+  for (const fact of facts) {
+    const key = fact.owner ?? "UNKNOWN -- nobody is recorded as owning this";
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(f);
+    groups.get(key).push(fact);
   }
   // RANK BY SOURCE, NOT BY SIZE ALONE. A group's rank is the best evidence any of its branches carries:
   // an owner who can answer outranks a retired role, and a retired role outranks nobody at all. Within a
@@ -158,7 +158,7 @@ export function ownerOfBranch({ branch, row, timeline = [] }: {
 
 /** The `session:<name>` label on a row, or null. A row may carry none -- that is a fact, not an error. */
 export function sessionFromLabels(labels: string[] = []) {
-  const found = labels.find((l) => l.startsWith(SESSION_PREFIX));
+  const found = labels.find((label) => label.startsWith(SESSION_PREFIX));
   return found === undefined ? null : found.slice(SESSION_PREFIX.length);
 }
 
@@ -188,6 +188,6 @@ export function sessionFromTimeline(timeline: { event: string; label?: { name: s
 
 /** A trailing `-<digits>` is the row the branch was cut for. `null` when the name carries none. */
 export function rowNumberFromBranch(branch: string) {
-  const m = /-(\d+)$/.exec(branch);
-  return m === null ? null : Number(m[1]);
+  const match = /-(\d+)$/.exec(branch);
+  return match === null ? null : Number(match[1]);
 }

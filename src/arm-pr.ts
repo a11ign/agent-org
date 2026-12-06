@@ -196,11 +196,11 @@ export function familyMember(name: string, families: readonly SpareFamily[] = SP
     const found = name.startsWith(prefix) ? /^(?:([a-z0-9-]+)-)?([1-9]\d*)$/.exec(name.slice(prefix.length)) : null;
     if (found === null) continue;
     const key = found[1] ?? "";
-    const n = Number(found[2]);
-    const isMalformed = !Number.isSafeInteger(n) || (key === "" && n < from) || /-\d+$/.test(key);
+    const seatNumber = Number(found[2]);
+    const isMalformed = !Number.isSafeInteger(seatNumber) || (key === "" && seatNumber < from) || /-\d+$/.test(key);
     if (isMalformed) continue;
     if (key !== "" && !keys().includes(key)) continue;
-    return { key, number: n };
+    return { key, number: seatNumber };
   }
   return null;
 }
@@ -846,7 +846,7 @@ function labelAfterArm({ number, repo, prBody, run, error }: {
     // FOLLOWABLE: re-running arm-pr would re-arm a PR that is already armed, so the one step that failed is named as the
     // command to run by hand -- the convention worker-capture's #1479 uses for pr-open's exit 3.
     const finish = wanted.labels.length > 0
-      ? ` Apply them by hand: gh pr edit ${number} --repo ${repo} ${wanted.labels.map((l) => `--add-label ${l}`).join(" ")}`
+      ? ` Apply them by hand: gh pr edit ${number} --repo ${repo} ${wanted.labels.map((label) => `--add-label ${label}`).join(" ")}`
       : "";
     error(`arm-pr: labelling failed AFTER the arm step. ${landed}. NOT applied: ${wanted.text}. `
       + `The failure: ${(cause as Error).message}.${finish}`);
@@ -922,7 +922,7 @@ export function labelArmedPr({ number, repo, prBody, run }: { number: string; re
  */
 export function unknownSessionLabels(sessionLabels: string[]): { label: string; retired: boolean; }[] {
   return sessionLabels
-    .filter((l) => !isLiveSession(l.slice(SESSION_PREFIX.length)))
+    .filter((label) => !isLiveSession(label.slice(SESSION_PREFIX.length)))
     .map((label) => ({ label, retired: RETIRED_SESSIONS.includes(label.slice(SESSION_PREFIX.length)) }));
 }
 
@@ -971,7 +971,7 @@ export function sessionLabelsForArm(rowLabelLists: string[][]): string[] {
  * @returns {string[]}
  */
 export function sessionLabelsOf(rowLabels: string[]): string[] {
-  return rowLabels.filter((l) => l.startsWith(SESSION_PREFIX));
+  return rowLabels.filter((label) => label.startsWith(SESSION_PREFIX));
 }
 
 /**

@@ -113,7 +113,7 @@ export type ProseEvidence = { rows: { author: string, createdAt: string, text?: 
 export type Finding = { question: string, number: number, field: string, detail: string, route: string, key?: string };
 
 /** @param {BoardRow} row @returns {string[]} */
-const labelsOf = (row: BoardRow): string[] => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+const labelsOf = (row: BoardRow): string[] => (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
 
 /** @param {BoardRow} row @param {string} question @param {string} field @param {string} detail @param {string} [route] @returns {Finding} */
 const finding = (row: BoardRow, question: string, field: string, detail: string, route: string = PRODUCT_MANAGER): Finding => ({ question, number: row.number, field, detail, route });
@@ -279,11 +279,11 @@ function claimantOf(row: BoardRow, { now, liveSessions }: BoardFacts): Finding[]
   const labels = labelsOf(row);
   if (!labels.includes(CLAIM_LABEL)) {
     const stray = labels.filter(CLAIM_ONLY);
-    return stray.length === 0 ? [] : [finding(row, QUESTIONS.NO_CLAIMANT, `label ${stray.map((l) => `\`${l}\``).join(", ")}`,
+    return stray.length === 0 ? [] : [finding(row, QUESTIONS.NO_CLAIMANT, `label ${stray.map((label) => `\`${label}\``).join(", ")}`,
       `${stray.join(", ")} on a row that is not \`${CLAIM_LABEL}\`: a claim's leftover`, ownerOf(row))];
   }
   if (liveSessions === null) return [];
-  const holders = labels.filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length));
+  const holders = labels.filter((label) => label.startsWith(SESSION_PREFIX)).map((label) => label.slice(SESSION_PREFIX.length));
   const recordAt = newestClaimRecord(row);
   if (holders.some((h) => liveSessions.includes(h)) || (recordAt !== null && now - recordAt < CLAIM_FRESH_MS)) return [];
   return [finding(row, QUESTIONS.NO_CLAIMANT, `label \`${CLAIM_LABEL}\``,
@@ -293,9 +293,9 @@ function claimantOf(row: BoardRow, { now, liveSessions }: BoardFacts): Finding[]
 /** The session that must act on a row the gate cannot fix with a field: its holder, else its lane owner, else `product-manager`. @param {BoardRow} row */
 function ownerOf(row: BoardRow) {
   const labels = labelsOf(row);
-  const holder = labels.find((l) => l.startsWith(SESSION_PREFIX));
+  const holder = labels.find((label) => label.startsWith(SESSION_PREFIX));
   if (holder) return holder.slice(SESSION_PREFIX.length);
-  const lane = labels.find((l) => l.startsWith(LANE_PREFIX) && l !== LANE_ANY_LABEL);
+  const lane = labels.find((label) => label.startsWith(LANE_PREFIX) && label !== LANE_ANY_LABEL);
   return lane ? lane.slice(LANE_PREFIX.length) : PRODUCT_MANAGER;
 }
 
@@ -313,7 +313,7 @@ function waitsTrue(facts: BoardFacts): Finding[] {
 
 /** @param {BoardRow} row @param {BoardFacts} facts @returns {Finding[]} */
 function waitsTrueOf(row: BoardRow, { now, waitFacts }: BoardFacts): Finding[] {
-  if (!labelsOf(row).some((l) => PARKED_STATES.includes(l))) return [];
+  if (!labelsOf(row).some((label) => PARKED_STATES.includes(label))) return [];
   const notBefore = notBeforeDate(row.body);
   const passed = notBefore !== null && Date.parse(notBeforeIso(notBefore)) <= now ? [finding(row, QUESTIONS.WAIT_TRUE, `\`Not-before: ${notBefore}\` line`, `the date has passed, so the row waits on nothing`)] : [];
   const items = waitItemOf({ ...row, labels: labelsOf(row) }, "row");
@@ -374,8 +374,8 @@ function duplicateOf(row: BoardRow, others: BoardRow[]): Finding[] {
 
 /** @param {BoardRow} row @param {BoardRow} other @returns {boolean} */
 function nearDuplicates(row: BoardRow, other: BoardRow): boolean {
-  const [a, b] = [wordsOf(row.title), wordsOf(other.title)];
-  return a.size >= DUPLICATE_MIN_WORDS && b.size >= DUPLICATE_MIN_WORDS && similarity(a, b) >= DUPLICATE_SIMILARITY && !namesDifferentRepos(row, other) && !namesDifferentFailureClasses(row, other) && !namesDifferentFlags(row, other) && !namesDifferentFunctions(row, other) && !verifiesOrVerifiedBy(row, other);
+  const [rowWords, otherWords] = [wordsOf(row.title), wordsOf(other.title)];
+  return rowWords.size >= DUPLICATE_MIN_WORDS && otherWords.size >= DUPLICATE_MIN_WORDS && similarity(rowWords, otherWords) >= DUPLICATE_SIMILARITY && !namesDifferentRepos(row, other) && !namesDifferentFailureClasses(row, other) && !namesDifferentFlags(row, other) && !namesDifferentFunctions(row, other) && !verifiesOrVerifiedBy(row, other);
 }
 
 /**
@@ -394,8 +394,8 @@ function verifiesOrVerifiedBy(row: BoardRow, other: BoardRow): boolean {
  * @param {BoardRow} row @param {BoardRow} other @returns {boolean}
  */
 function namesDifferentFunctions(row: BoardRow, other: BoardRow): boolean {
-  const [a, b] = [standsAloneFunctionOf(row.title), standsAloneFunctionOf(other.title)];
-  return a !== undefined && b !== undefined && a !== b;
+  const [rowFunction, otherFunction] = [standsAloneFunctionOf(row.title), standsAloneFunctionOf(other.title)];
+  return rowFunction !== undefined && otherFunction !== undefined && rowFunction !== otherFunction;
 }
 
 /**
@@ -405,8 +405,8 @@ function namesDifferentFunctions(row: BoardRow, other: BoardRow): boolean {
  * @param {BoardRow} row @param {BoardRow} other @returns {boolean}
  */
 function namesDifferentFlags(row: BoardRow, other: BoardRow): boolean {
-  const [a, b] = [switchRowRefOf(row.title), switchRowRefOf(other.title)];
-  return a !== undefined && b !== undefined && a !== b;
+  const [rowFlag, otherFlag] = [switchRowRefOf(row.title), switchRowRefOf(other.title)];
+  return rowFlag !== undefined && otherFlag !== undefined && rowFlag !== otherFlag;
 }
 
 /**
@@ -415,8 +415,8 @@ function namesDifferentFlags(row: BoardRow, other: BoardRow): boolean {
  * @param {BoardRow} row @param {BoardRow} other @returns {boolean}
  */
 function namesDifferentFailureClasses(row: BoardRow, other: BoardRow): boolean {
-  const [a, b] = [classRepeatIdOf(row.title), classRepeatIdOf(other.title)];
-  return a !== undefined && b !== undefined && a !== b;
+  const [rowClass, otherClass] = [classRepeatIdOf(row.title), classRepeatIdOf(other.title)];
+  return rowClass !== undefined && otherClass !== undefined && rowClass !== otherClass;
 }
 
 /**
@@ -425,14 +425,14 @@ function namesDifferentFailureClasses(row: BoardRow, other: BoardRow): boolean {
  * @param {BoardRow} row @param {BoardRow} other @returns {boolean}
  */
 export function namesDifferentRepos(row: BoardRow, other: BoardRow): boolean {
-  const [a, b] = [reposNamedBy(row.title), reposNamedBy(other.title)];
-  return a.size > 0 && b.size > 0 && (a.size !== b.size || [...a].some((name) => !b.has(name)));
+  const [rowRepos, otherRepos] = [reposNamedBy(row.title), reposNamedBy(other.title)];
+  return rowRepos.size > 0 && otherRepos.size > 0 && (rowRepos.size !== otherRepos.size || [...rowRepos].some((name) => !otherRepos.has(name)));
 }
 
-/** @param {Set<string>} a @param {Set<string>} b @returns {number} words in common over all words */
-export function similarity(a: Set<string>, b: Set<string>): number {
-  const shared = [...a].filter((w) => b.has(w)).length;
-  return shared / (a.size + b.size - shared);
+/** @param {Set<string>} left @param {Set<string>} right @returns {number} words in common over all words */
+export function similarity(left: Set<string>, right: Set<string>): number {
+  const shared = [...left].filter((w) => right.has(w)).length;
+  return shared / (left.size + right.size - shared);
 }
 
 /** @param {BoardRow} row @param {Map<number, BoardRow>} known @returns {Finding[]} */
@@ -458,7 +458,7 @@ const parkedBare = ({ openRows }: BoardFacts): BoardRow[] => openRows.filter(par
  */
 function parkedWithoutCondition(row: BoardRow): boolean {
   const labels = labelsOf(row);
-  if (!labels.includes(PARKED_LABEL) || labels.includes(NEEDS_CHAIRMAN_LABEL) || labels.some((l) => l.startsWith(ANSWER_PREFIX))) return false;
+  if (!labels.includes(PARKED_LABEL) || labels.includes(NEEDS_CHAIRMAN_LABEL) || labels.some((label) => label.startsWith(ANSWER_PREFIX))) return false;
   const item = waitItemOf({ ...row, labels }, "row");
   return notBeforeDate(row.body) === null && declaredWaitsOf(item).waits.length === 0 && item.openBlockers === 0;
 }

@@ -70,37 +70,37 @@ function host({ start = OLD, target = NEW, working = [[]], screens = {}, moveBeh
 }
 // The dialog drill: the reviewer's smoke start shows a trust prompt, so the move is reverted. The cases differ only in how the revert behaves.
 function dialogRevert(revertBehaviour: Partial<Record<Tool, "throws" | "no-effect">> = {}) {
-  const h = host({ screens: { reviewer: { opened: true, started: true, pane: TRUST } }, revertBehaviour });
-  const result = updateAgentTools({ ...h.deps, dialogOf: plainDialogOnScreen });
-  return { h, result };
+  const prompted = host({ screens: { reviewer: { opened: true, started: true, pane: TRUST } }, revertBehaviour });
+  const result = updateAgentTools({ ...prompted.deps, dialogOf: plainDialogOnScreen });
+  return { prompted, result };
 }
 
 // (1) A MOVE WHOSE SMOKE START REACHES THE PROMPT IS KEPT. Control: the same move with a dialog is case (2).
 test("a move whose smoke start reaches the prompt is kept: nothing reverted, nothing recorded, exit 0", () => {
-  const h = host();
-  const result = run(h);
+  const behind = host();
+  const result = run(behind);
   assert.equal(result.outcome, "kept");
   assert.equal(result.exitCode, 0);
-  assert.deepEqual(h.log.moves, ["codex-cli->0.162.1"], "only the tool that was behind is moved");
-  assert.deepEqual(h.log.smokes, ["reviewer", "worker"], "both products are smoke-started after the move");
-  assert.deepEqual(h.log.reverts, []);
-  assert.deepEqual(h.log.recorded, []);
-  assert.equal(h.versions["codex-cli"], "0.162.1");
+  assert.deepEqual(behind.log.moves, ["codex-cli->0.162.1"], "only the tool that was behind is moved");
+  assert.deepEqual(behind.log.smokes, ["reviewer", "worker"], "both products are smoke-started after the move");
+  assert.deepEqual(behind.log.reverts, []);
+  assert.deepEqual(behind.log.recorded, []);
+  assert.equal(behind.versions["codex-cli"], "0.162.1");
   assert.match(result.line, /moved codex-cli 0\.157\.0->0\.162\.1; smoke start ok \(reviewer ok, worker ok\), kept/);
   assert.doesNotMatch(result.line, /\n/, "one line");
 });
 
 // (2) A MOVE WHOSE SMOKE START SHOWS A DIALOG IS REVERTED AND ONE INCIDENT IS RECORDED NAMING BOTH VERSIONS. The negative control is (1): the same host with a clean screen.
 test("NEGATIVE CONTROL: a move whose smoke start shows a dialog is reverted and records ONE tool-drift-interactive-prompt incident naming both versions and the pane", () => {
-  const h = host({ screens: { reviewer: { opened: true, started: true, pane: TRUST } } });
-  const result = updateAgentTools({ ...h.deps, dialogOf: plainDialogOnScreen }, {});
+  const prompted = host({ screens: { reviewer: { opened: true, started: true, pane: TRUST } } });
+  const result = updateAgentTools({ ...prompted.deps, dialogOf: plainDialogOnScreen }, {});
   assert.equal(result.outcome, "reverted");
   assert.equal(result.exitCode, 1);
-  assert.deepEqual(h.log.reverts, ["codex-cli->0.157.0"], "what was moved is put back, and only that");
-  assert.equal(h.versions["codex-cli"], "0.157.0", "the revert took");
-  assert.equal(h.log.recorded.length, 1);
-  assert.equal(h.log.recorded[0].length, 1, "ONE incident for the one smoke that failed (the worker's passed)");
-  const [event] = h.log.recorded[0];
+  assert.deepEqual(prompted.log.reverts, ["codex-cli->0.157.0"], "what was moved is put back, and only that");
+  assert.equal(prompted.versions["codex-cli"], "0.157.0", "the revert took");
+  assert.equal(prompted.log.recorded.length, 1);
+  assert.equal(prompted.log.recorded[0].length, 1, "ONE incident for the one smoke that failed (the worker's passed)");
+  const [event] = prompted.log.recorded[0];
   assert.equal(event.classKey, TOOL_DRIFT_KIND);
   assert.match(event.ref, /codex-cli 0\.157\.0->0\.162\.1/);
   assert.match(event.ref, /codex-daemon 0\.162\.1->0\.162\.1/);
@@ -129,23 +129,23 @@ test("the incident is a real ledger line: written, parseable, and not written a 
 });
 
 test("a worker's dialog reverts the Claude tool and names Claude's versions, not Codex's", () => {
-  const h = host({ start: { ...OLD, "claude-code": "2.1.296" }, target: { ...NEW, "claude-code": "2.1.297" },
+  const claudeBehind = host({ start: { ...OLD, "claude-code": "2.1.296" }, target: { ...NEW, "claude-code": "2.1.297" },
     screens: { worker: { opened: true, started: true, pane: "Bypass permissions mode\n  1. No, exit\n  2. Yes, I accept" } } });
-  const result = updateAgentTools({ ...h.deps, dialogOf: plainDialogOnScreen });
+  const result = updateAgentTools({ ...claudeBehind.deps, dialogOf: plainDialogOnScreen });
   assert.equal(result.outcome, "reverted");
-  assert.deepEqual(h.log.reverts, ["claude-code->2.1.296", "codex-cli->0.157.0"], "every tool the run moved is put back, newest first, so the set stays one version-set");
-  assert.equal(h.log.recorded[0].length, 1);
-  assert.match(h.log.recorded[0][0].ref, /claude-code 2\.1\.296->2\.1\.297/);
-  assert.doesNotMatch(h.log.recorded[0][0].ref, /codex-cli/);
+  assert.deepEqual(claudeBehind.log.reverts, ["claude-code->2.1.296", "codex-cli->0.157.0"], "every tool the run moved is put back, newest first, so the set stays one version-set");
+  assert.equal(claudeBehind.log.recorded[0].length, 1);
+  assert.match(claudeBehind.log.recorded[0][0].ref, /claude-code 2\.1\.296->2\.1\.297/);
+  assert.doesNotMatch(claudeBehind.log.recorded[0][0].ref, /codex-cli/);
 });
 
 // (3) A TOOL ALREADY AT ITS TARGET IS NOT TOUCHED.
 test("a tool already at its target is not touched; with every tool at target nothing is moved, smoked or recorded", () => {
-  const h = host({ start: { ...NEW } });
-  const result = run(h);
+  const atTarget = host({ start: { ...NEW } });
+  const result = run(atTarget);
   assert.equal(result.outcome, "at-target");
   assert.equal(result.exitCode, 0);
-  assert.deepEqual([h.log.moves, h.log.reverts, h.log.smokes, h.log.recorded], [[], [], [], []]);
+  assert.deepEqual([atTarget.log.moves, atTarget.log.reverts, atTarget.log.smokes, atTarget.log.recorded], [[], [], [], []]);
   assert.match(result.line, /already at target, nothing moved: codex-cli 0\.162\.1, codex-daemon 0\.162\.1, claude-code 2\.1\.296/);
   // the control: ONE tool behind moves ONE tool, so "at target" is read per tool and not for the whole set
   const partial = host({ start: { ...NEW, "claude-code": "2.1.290" }, target: { ...NEW, "claude-code": "2.1.296" } });
@@ -155,13 +155,13 @@ test("a tool already at its target is not touched; with every tool at target not
 
 // (4) A FAILURE TO REVERT IS REPORTED BY NAME, NOT AS SUCCESS.
 test("a revert that throws is reported by tool name and is not success; the incident is still recorded", () => {
-  const { h, result } = dialogRevert({ "codex-cli": "throws" });
+  const { prompted, result } = dialogRevert({ "codex-cli": "throws" });
   assert.equal(result.outcome, "revert-failed");
   assert.equal(result.exitCode, 1);
   assert.match(result.line, /REVERT FAILED, host left half-moved: codex-cli \(no release directory for 0\.157\.0\)/);
   assert.doesNotMatch(result.line, /read back ok/);
-  assert.equal(h.versions["codex-cli"], "0.162.1", "the host really is half-moved, and the line says so");
-  assert.equal(h.log.recorded[0].length, 1);
+  assert.equal(prompted.versions["codex-cli"], "0.162.1", "the host really is half-moved, and the line says so");
+  assert.equal(prompted.log.recorded[0].length, 1);
 });
 
 test("a revert that reports success but leaves the new version is caught by the read-back and named", () => {
@@ -172,20 +172,20 @@ test("a revert that reports success but leaves the new version is caught by the 
 
 // (5) THE COMMAND REFUSES TO RUN WHILE A SEAT THAT RUNS A TOOL TO BE MOVED IS MID-TURN UNLESS TOLD WHICH SESSIONS TO LET FINISH (#665: a seat of the other product is not held).
 test("a seat mid-turn that runs the tool being moved refuses at once, names it and the tools it holds for, and moves nothing", () => {
-  const h = host({ working: [["reviewer-agent-org-601"]] });
-  const result = run(h);
+  const refusing = host({ working: [["reviewer-agent-org-601"]] });
+  const result = run(refusing);
   assert.equal(result.outcome, "busy");
   assert.equal(result.exitCode, 1);
   assert.match(result.line, /REFUSED: reviewer-agent-org-601 \(runs codex, held for codex-cli\) is mid-turn and was not named in --let-finish; nothing was moved/);
-  assert.deepEqual([h.log.moves, h.log.smokes, h.log.sleeps], [[], [], []]);
+  assert.deepEqual([refusing.log.moves, refusing.log.smokes, refusing.log.sleeps], [[], [], []]);
 });
 
 test("a seat named in --let-finish is WAITED FOR, then the move proceeds; the control is the same seat unnamed (above)", () => {
-  const h = host({ working: [["reviewer-4799"], ["reviewer-4799"], []] });
-  const result = run(h, { letFinish: ["reviewer-4799"], waitMs: 10 * 60_000, pollMs: 30_000 });
+  const waiting = host({ working: [["reviewer-4799"], ["reviewer-4799"], []] });
+  const result = run(waiting, { letFinish: ["reviewer-4799"], waitMs: 10 * 60_000, pollMs: 30_000 });
   assert.equal(result.outcome, "kept");
-  assert.deepEqual(h.log.sleeps, [30_000, 30_000], "it polled until the seat finished");
-  assert.deepEqual(h.log.moves, ["codex-cli->0.162.1"]);
+  assert.deepEqual(waiting.log.sleeps, [30_000, 30_000], "it polled until the seat finished");
+  assert.deepEqual(waiting.log.moves, ["codex-cli->0.162.1"]);
 });
 
 test("a named seat that never finishes refuses after the bound, and a second, unnamed seat refuses at once", () => {
@@ -218,17 +218,17 @@ const CLAUDE_ONLY = { start: OLD, target: { ...OLD, "claude-code": "2.1.297" } }
 const BOTH = { start: OLD, target: { ...NEW, "claude-code": "2.1.297" } } as const;
 // One seat mid-turn while the move runs: the host it ran on, and the result.
 function seatRun(move: typeof CODEX_ONLY | typeof CLAUDE_ONLY, seat: string) {
-  const h = host({ ...move, working: [[seat]] });
-  return { h, result: run(h) };
+  const seated = host({ ...move, working: [[seat]] });
+  return { seated, result: run(seated) };
 }
 
 test("#665: only codex-cli to move and Claude seats mid-turn gives NO refusal, no wait, and the seat is not named", () => {
   for (const seat of ["worker-agent-org-665", "worker-1", "ceo", "orchestrator", "product-manager"]) {
-    const h = host({ ...CODEX_ONLY, working: [[seat]] });
-    const result = run(h);
+    const codexMoving = host({ ...CODEX_ONLY, working: [[seat]] });
+    const result = run(codexMoving);
     assert.equal(result.outcome, "kept", seat);
-    assert.deepEqual(h.log.moves, ["codex-cli->0.162.1"], seat);
-    assert.deepEqual(h.log.sleeps, [], `${seat} is not waited for`);
+    assert.deepEqual(codexMoving.log.moves, ["codex-cli->0.162.1"], seat);
+    assert.deepEqual(codexMoving.log.sleeps, [], `${seat} is not waited for`);
     assert.doesNotMatch(result.line, new RegExp(seat));
   }
   const control = run(host({ ...CODEX_ONLY, working: [["reviewer-1"]] }));
@@ -237,10 +237,10 @@ test("#665: only codex-cli to move and Claude seats mid-turn gives NO refusal, n
 
 test("#665: only claude-code to move and a reviewer mid-turn gives no refusal; the control is a worker, which is held", () => {
   for (const seat of ["reviewer-1", "reviewer-agent-org-601", "reviewer"]) {
-    const { h, result } = seatRun(CLAUDE_ONLY, seat);
+    const { seated, result } = seatRun(CLAUDE_ONLY, seat);
     assert.equal(result.outcome, "kept", seat);
-    assert.deepEqual(h.log.moves, ["claude-code->2.1.297"], seat);
-    assert.deepEqual(h.log.sleeps, []);
+    assert.deepEqual(seated.log.moves, ["claude-code->2.1.297"], seat);
+    assert.deepEqual(seated.log.sleeps, []);
   }
   const control = run(host({ ...CLAUDE_ONLY, working: [["worker-agent-org-665"]] }));
   assert.equal(control.outcome, "busy");
@@ -264,20 +264,20 @@ test("#665: both products moving, either seat mid-turn refuses naming that seat,
 test("#665: a seat whose label matches neither rule is held for every tool being moved, whichever product moves, and says so", () => {
   for (const [name, move, tools] of [["codex", CODEX_ONLY, "codex-cli"], ["claude", CLAUDE_ONLY, "claude-code"], ["both", BOTH, "codex-cli, claude-code"]] as const) {
     for (const seat of ["mystery-seat", "smoke-reviewer-m1abc", "reviewerx"]) {
-      const h = host({ ...move, working: [[seat]] });
-      const result = run(h);
+      const unknownSeat = host({ ...move, working: [[seat]] });
+      const result = run(unknownSeat);
       assert.equal(result.outcome, "busy", `${name}: ${seat}`);
       assert.match(result.line, new RegExp(`REFUSED: ${seat} \\(product unknown, so held for ${tools}\\) is mid-turn`));
-      assert.deepEqual(h.log.moves, []);
+      assert.deepEqual(unknownSeat.log.moves, []);
     }
   }
 });
 
 test("#665: a seat outside the hold set is not waited for while a named seat inside it is", () => {
-  const h = host({ ...CODEX_ONLY, working: [["reviewer-1", "worker-1"], ["worker-1"]] });
-  const result = run(h, { letFinish: ["reviewer-1"], waitMs: 10 * 60_000, pollMs: 30_000 });
+  const mixed = host({ ...CODEX_ONLY, working: [["reviewer-1", "worker-1"], ["worker-1"]] });
+  const result = run(mixed, { letFinish: ["reviewer-1"], waitMs: 10 * 60_000, pollMs: 30_000 });
   assert.equal(result.outcome, "kept");
-  assert.deepEqual(h.log.sleeps, [30_000], "one poll, for the reviewer; the worker never kept it waiting");
+  assert.deepEqual(mixed.log.sleeps, [30_000], "one poll, for the reviewer; the worker never kept it waiting");
   const still = host({ ...CODEX_ONLY, working: [["reviewer-1", "worker-1"]] });
   const bounded = run(still, { letFinish: ["reviewer-1"], waitMs: 60_000, pollMs: 30_000 });
   assert.equal(bounded.outcome, "busy");
@@ -300,36 +300,36 @@ test("#665: productOfSeat is the one label-to-product rule, and a label matching
 
 // The roads the row does not name but a wrong revert would strand reviewers on.
 test("an installer that exits 0 and leaves the old version is a failed move: reverted, no smoke, and no prompt-drift incident", () => {
-  const h = host({ moveBehaviour: { "codex-cli": "no-effect" } });
-  const result = run(h);
+  const noEffect = host({ moveBehaviour: { "codex-cli": "no-effect" } });
+  const result = run(noEffect);
   assert.equal(result.outcome, "move-failed");
   assert.match(result.line, /codex-cli reads 0\.157\.0, not 0\.162\.1 after the installer said it was done/);
 });
 
 test("an install that did not take runs no smoke and records no interactive-prompt drift", () => {
-  const h = host({ moveBehaviour: { "codex-cli": "no-effect" } });
-  run(h);
-  assert.deepEqual(h.log.smokes, []);
-  assert.deepEqual(h.log.recorded, [], "an install that did not take is not an interactive-prompt drift");
+  const noEffect = host({ moveBehaviour: { "codex-cli": "no-effect" } });
+  run(noEffect);
+  assert.deepEqual(noEffect.log.smokes, []);
+  assert.deepEqual(noEffect.log.recorded, [], "an install that did not take is not an interactive-prompt drift");
 });
 
 test("an installer that throws stops the run, reverts what was touched (the failing tool included) and names it", () => {
-  const h = host({ start: { ...OLD, "claude-code": "2.1.290" }, target: { ...NEW, "claude-code": "2.1.296" }, moveBehaviour: { "codex-daemon": "throws" }, revertBehaviour: {} });
-  h.versions["codex-daemon"] = "0.161.0";
-  const result = updateAgentTools({ ...h.deps, targets: () => ({ ...NEW, "claude-code": "2.1.296" }) });
+  const daemonFails = host({ start: { ...OLD, "claude-code": "2.1.290" }, target: { ...NEW, "claude-code": "2.1.296" }, moveBehaviour: { "codex-daemon": "throws" }, revertBehaviour: {} });
+  daemonFails.versions["codex-daemon"] = "0.161.0";
+  const result = updateAgentTools({ ...daemonFails.deps, targets: () => ({ ...NEW, "claude-code": "2.1.296" }) });
   assert.equal(result.outcome, "move-failed");
-  assert.deepEqual(h.log.moves, ["codex-cli->0.162.1", "codex-daemon->0.162.1"], "claude-code was never reached");
-  assert.deepEqual(h.log.reverts, ["codex-daemon->0.161.0", "codex-cli->0.157.0"]);
+  assert.deepEqual(daemonFails.log.moves, ["codex-cli->0.162.1", "codex-daemon->0.162.1"], "claude-code was never reached");
+  assert.deepEqual(daemonFails.log.reverts, ["codex-daemon->0.161.0", "codex-cli->0.157.0"]);
   assert.match(result.line, /codex-daemon did not install 0\.162\.1 \(codex-daemon installer exited 1\)/);
 });
 
 test("a smoke that could not be RUN is UNPROVEN: kept, exit non-zero, never reverted on a reading nobody made", () => {
-  const h = host({ screens: { reviewer: { opened: false, why: "herdr is not running" } } });
-  const { outcome, exitCode, line } = run(h);
+  const unopened = host({ screens: { reviewer: { opened: false, why: "herdr is not running" } } });
+  const { outcome, exitCode, line } = run(unopened);
   assert.equal(outcome, "unproven");
   assert.equal(exitCode, 1);
-  assert.deepEqual(h.log.reverts, []);
-  assert.deepEqual(h.log.recorded, []);
+  assert.deepEqual(unopened.log.reverts, []);
+  assert.deepEqual(unopened.log.recorded, []);
   assert.match(line, /smoke start NOT PROVEN/);
   assert.match(line, /no scratch pane could be opened \(herdr is not running\)/);
   const throws = host();
@@ -345,26 +345,26 @@ test("a target that cannot be read, or a tool that cannot be read, is named and 
   assert.deepEqual(noTarget.log.moves, []);
   const unreadable = host();
   unreadable.deps.installed = () => { throw new Error("codex-daemon: daemon is not running"); };
-  const b = run(unreadable);
-  assert.match(b.line, /NOT READ: codex-daemon: daemon is not running; nothing was moved/);
+  const refusal = run(unreadable);
+  assert.match(refusal.line, /NOT READ: codex-daemon: daemon is not running; nothing was moved/);
 });
 
 test("--check reads and plans and moves nothing, and does not switch the daemon's loop off", () => {
-  const h = host();
+  const planned = host();
   let switched = false;
-  h.deps.pinDaemon = () => { switched = true; return "switched off"; };
-  const result = run(h, { check: true });
+  planned.deps.pinDaemon = () => { switched = true; return "switched off"; };
+  const result = run(planned, { check: true });
   assert.equal(result.outcome, "check");
   assert.equal(result.exitCode, 0);
   assert.equal(switched, false);
   assert.match(result.line, /would move codex-cli 0\.157\.0->0\.162\.1/);
-  assert.deepEqual([h.log.moves, h.log.smokes, h.log.sleeps], [[], [], []]);
+  assert.deepEqual([planned.log.moves, planned.log.smokes, planned.log.sleeps], [[], [], []]);
 });
 
 test("a loop that cannot be switched off is said on the line and is not 'at target' success", () => {
-  const h = host({ start: { ...NEW } });
-  h.deps.pinDaemon = () => { throw new Error("EACCES: settings.json"); };
-  const { outcome, exitCode, line } = run(h);
+  const atTarget = host({ start: { ...NEW } });
+  atTarget.deps.pinDaemon = () => { throw new Error("EACCES: settings.json"); };
+  const { outcome, exitCode, line } = run(atTarget);
   assert.equal(outcome, "at-target");
   assert.equal(exitCode, 1);
   assert.match(line, /NOT SWITCHED OFF \(EACCES: settings\.json\): the daemon can still move itself/);
@@ -456,7 +456,7 @@ test("hostSeams.targets: Codex's is the newer of the two updater files with the 
 
 test("hostSeams.smoke closes the scratch workspace on every road, and reports a start that never became ready with the screen", () => {
   const calls: string[][] = [];
-  const answers = (startFails: boolean, readFails = false) => (args: string[]): string => {
+  const answers = ({ startFails = false, readFails = false }: { startFails?: boolean; readFails?: boolean }) => (args: string[]): string => {
     calls.push(args);
     const verb = args.slice(2, 4).join(" ");
     if (verb === "workspace create") return JSON.stringify({ result: { workspace: { workspace_id: "w9" }, root_pane: { pane_id: "p9" } } });
@@ -466,7 +466,7 @@ test("hostSeams.smoke closes the scratch workspace on every road, and reports a 
   };
   for (const [startFails, readFails] of [[false, false], [true, false], [false, true]] as const) {
     calls.length = 0;
-    const raw = hostSeams({ home: "/nonexistent", herdr: answers(startFails, readFails) }).smoke("worker", ["--model", "x"]);
+    const raw = hostSeams({ home: "/nonexistent", herdr: answers({ startFails, readFails }) }).smoke("worker", ["--model", "x"]);
     assert.ok(raw.opened);
     assert.equal(raw.opened && raw.started, !startFails);
     assert.equal(raw.opened && raw.pane, readFails ? null : TRUST);

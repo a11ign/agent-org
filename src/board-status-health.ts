@@ -123,8 +123,8 @@ export function statusContradictions(items: BoardItem[], { done = RESTING_STATUS
  */
 export function statusCensus(items: BoardItem[]): string {
   const byPair = new Map();
-  for (const i of items) {
-    const key = `${i.status ?? "(none)"} / ${i.state}`;
+  for (const item of items) {
+    const key = `${item.status ?? "(none)"} / ${item.state}`;
     byPair.set(key, (byPair.get(key) ?? 0) + 1);
   }
   const rows = [...byPair.entries()].sort((a, b) => b[1] - a[1])

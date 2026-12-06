@@ -48,7 +48,7 @@ const rerunFileIn = (dir: string) => join(dir, CI_RERUN_LEDGER_FILE);
 /** A classifier that must not be reached (a rerun asks no provider) or, with `reached`, one that says so and answers the rule's own class. */
 const classifier = (reached: string[] = []) => () => {
   reached.push("classify");
-  return Promise.resolve({ klass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
+  return Promise.resolve({ failureClass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
 };
 const tick = (world: ReturnType<typeof host>, dir: string, enabled: boolean, reached: string[] = []) =>
   withCiFailureClass([ORDER], { host: {}, ledgerPath: ledgerIn(dir), gh: world.gh, now: NOW, classify: classifier(reached) as never, rerunFlags: { enabled } });

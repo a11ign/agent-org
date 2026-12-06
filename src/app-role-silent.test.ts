@@ -135,7 +135,7 @@ test("#790 tick: a declared role that made calls and none as its app is FILED on
   ledgerFiles(root, { workers: [line(ago(MIN), WORKER_LOGIN)], leads: [line(ago(MIN), "app:managers", { workspace: "w6" })] });
   const filed: { logPath: string; events: unknown; now: number }[] = [];
   const said: string[] = [];
-  const silent = tickAppRoleSilent({ host: hostOf(root, ["workers", "managers"]), now: NOW, logPath: "/ledger/failure-ledger", err: (l) => said.push(l),
+  const silent = tickAppRoleSilent({ host: hostOf(root, ["workers", "managers"]), now: NOW, logPath: "/ledger/failure-ledger", err: (message) => said.push(message),
     record: ((tick: { logPath: string; events: unknown; now: number }) => { filed.push(tick); return { appended: 1, skipped: 0, refused: null }; }) as never });
   assert.deepEqual(names(silent), ["workers"], "workers is silent; managers made an app call, so it is not");
   assert.deepEqual(filed, [{ logPath: "/ledger/failure-ledger", events: [{ classKey: APP_ROLE_SILENT, ref: "workers@never" }], now: NOW }]);
@@ -154,10 +154,10 @@ test("#790 tick: a ledger that does not exist is no call, one that cannot be rea
   const host = hostOf(root, ["workers"]);
   const record = (() => { throw new Error("nothing was seen, so nothing is filed"); }) as never;
   const said: string[] = [];
-  assert.deepEqual(tickAppRoleSilent({ host, now: NOW, record, err: (l) => said.push(l) }), [], "no file: a role that made no call");
+  assert.deepEqual(tickAppRoleSilent({ host, now: NOW, record, err: (message) => said.push(message) }), [], "no file: a role that made no call");
   assert.equal(said.length, 0);
   const denied = (() => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); }) as never;
-  assert.deepEqual(tickAppRoleSilent({ host, now: NOW, read: denied, record, err: (l) => said.push(l) }), []);
+  assert.deepEqual(tickAppRoleSilent({ host, now: NOW, read: denied, record, err: (message) => said.push(message) }), []);
   assert.match(said.join(""), /could not read .*workers\/gh\/gh-calls\.tsv: EACCES/);
 });
 
@@ -170,7 +170,7 @@ const reportOf = (workerLines: string[]) => {
   const root = tmpDir("app-role-silent-mint-reason-");
   ledgerFiles(root, { workers: workerLines });
   const said: string[] = [];
-  const silent = tickAppRoleSilent({ host: hostOf(root, ["workers"]), now: NOW, logPath: "/ledger/failure-ledger", err: (l) => said.push(l),
+  const silent = tickAppRoleSilent({ host: hostOf(root, ["workers"]), now: NOW, logPath: "/ledger/failure-ledger", err: (message) => said.push(message),
     record: (() => ({ appended: 1, skipped: 0, refused: null })) as never });
   return { silent, said: said.join("") };
 };
@@ -224,42 +224,42 @@ const armOf = (text: string, role: string) => new RegExp(`^    ${role}\\) app_id
 const rolesLine = (text: string) => /^APP_ROLES=.*$/m.exec(text)?.[0];
 
 test("#790 POSITIVE: a wrapper that lacks `scheduler)` while host.json declares it is re-rendered, and that file only", () => {
-  const h = installed([]);
-  assert.equal(armOf(h.text(), "scheduler"), false, "the control: the installed wrapper has no scheduler arm");
-  const written = rerenderGhWrapper({ host: h.host(["scheduler"]) });
-  assert.equal(written, h.target);
-  assert.equal(armOf(h.text(), "scheduler"), true);
-  assert.equal(h.text(), wrapperText(h.host(["scheduler"])), "byte-identical to what `host:install` renders for this file");
-  assert.equal(statSync(h.target).mode & 0o777, 0o755);
-  assert.deepEqual(readdirSync(join(h.root, "bin")).sort(), ["claude", "gh"], "no temp file left, and no other file written");
-  assert.equal(h.untouched(), true, "every other owned file is as it was");
+  const scratch = installed([]);
+  assert.equal(armOf(scratch.text(), "scheduler"), false, "the control: the installed wrapper has no scheduler arm");
+  const written = rerenderGhWrapper({ host: scratch.host(["scheduler"]) });
+  assert.equal(written, scratch.target);
+  assert.equal(armOf(scratch.text(), "scheduler"), true);
+  assert.equal(scratch.text(), wrapperText(scratch.host(["scheduler"])), "byte-identical to what `host:install` renders for this file");
+  assert.equal(statSync(scratch.target).mode & 0o777, 0o755);
+  assert.deepEqual(readdirSync(join(scratch.root, "bin")).sort(), ["claude", "gh"], "no temp file left, and no other file written");
+  assert.equal(scratch.untouched(), true, "every other owned file is as it was");
 });
 
 test("#790 NEGATIVE: a wrapper whose values already match the declaration is not written at all", () => {
-  const h = installed(["scheduler", "workers"]);
-  const before = h.text();
+  const scratch = installed(["scheduler", "workers"]);
+  const before = scratch.text();
   const noWrite = (() => { throw new Error("a matching wrapper must not be written"); }) as never;
-  assert.equal(rerenderGhWrapper({ host: h.host(["scheduler", "workers"]), write: noWrite, rename: noWrite }), null);
-  assert.equal(h.text(), before);
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["scheduler", "workers"]), write: noWrite, rename: noWrite }), null);
+  assert.equal(scratch.text(), before);
 });
 
 test("#790 NEGATIVE: a wrapper that differs in a line that is not identity is left for `host:install`, and only an identity difference is mended", () => {
-  const h = installed(["workers"]);
-  writeFileSync(h.target, `${h.text()}# hand-edited\n`);
-  const edited = h.text();
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers"]) }), null, "identity matches, so this tick does not race to overwrite it");
-  assert.equal(h.text(), edited);
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers", "managers"]) }), h.target, "but a declared role it lacks is mended, and the hand edit goes with the rewrite, as with host:install");
-  assert.doesNotMatch(h.text(), /# hand-edited/);
+  const scratch = installed(["workers"]);
+  writeFileSync(scratch.target, `${scratch.text()}# hand-edited\n`);
+  const edited = scratch.text();
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers"]) }), null, "identity matches, so this tick does not race to overwrite it");
+  assert.equal(scratch.text(), edited);
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers", "managers"]) }), scratch.target, "but a declared role it lacks is mended, and the hand edit goes with the rewrite, as with host:install");
+  assert.doesNotMatch(scratch.text(), /# hand-edited/);
 });
 
 test("A11-160: a wrapper whose identity agrees but whose programs are where an older tool kept them is re-rendered by the tick, and one that declares no App is not", () => {
-  const h = installed(["workers"]);
-  const old = h.text().replace(/\/plugins\/github\/app-token\.ts/, "/src/app-token.ts").replace(/\/plugins\/github\/author-flag\.ts/, "/src/gh-author-fallback.ts");
-  assert.notEqual(old, h.text(), "the control: the copy names the old programs");
-  writeFileSync(h.target, old);
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers"]) }), h.target, "the minter the copy runs is gone, so every mint would fail until somebody re-ran the installer");
-  assert.equal(h.text(), wrapperText(h.host(["workers"])));
+  const scratch = installed(["workers"]);
+  const old = scratch.text().replace(/\/plugins\/github\/app-token\.ts/, "/src/app-token.ts").replace(/\/plugins\/github\/author-flag\.ts/, "/src/gh-author-fallback.ts");
+  assert.notEqual(old, scratch.text(), "the control: the copy names the old programs");
+  writeFileSync(scratch.target, old);
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers"]) }), scratch.target, "the minter the copy runs is gone, so every mint would fail until somebody re-ran the installer");
+  assert.equal(scratch.text(), wrapperText(scratch.host(["workers"])));
   const none = installed([]);
   const oldNone = none.text().replace(/\/plugins\/github\/app-token\.ts/, "/src/app-token.ts");
   writeFileSync(none.target, oldNone);
@@ -267,47 +267,47 @@ test("A11-160: a wrapper whose identity agrees but whose programs are where an o
 });
 
 test("#790 + A11-84: SWITCHING A ROLE TO `user-accounts` AND BACK: the tick REFUSES to drop the app, and `host:install --allow-no-apps` takes the switch (the scratch host.json is the test's, never the live one)", () => {
-  const h = installed(["workers"]);
-  const seen: string[] = [`declared workers: ${rolesLine(h.text())}`];
+  const scratch = installed(["workers"]);
+  const seen: string[] = [`declared workers: ${rolesLine(scratch.text())}`];
   // A11-84: the downgrade is refused by the tick, which names the way past it, and writes nothing.
-  assert.throws(() => rerenderGhWrapper({ host: h.host([]) }), /names no App role and the installed one names workers.*--allow-no-apps/);
-  assert.equal(armOf(h.text(), "workers"), true, "the refused tick left the app in place");
-  hostIdentityInstall({ host: h.host([]), allowNoApps: true, out: () => {}, scriptDir: join(h.root, "bin"), workersDir: join(h.root, "workers"), leadsDir: join(h.root, "leads") });
-  seen.push(`switched to user-accounts by host:install --allow-no-apps: ${rolesLine(h.text())}`);
-  assert.equal(armOf(h.text(), "workers"), false, "the arm is gone: the app is no longer used");
-  assert.equal(rerenderGhWrapper({ host: h.host([]) }), null, "and a second tick changes nothing");
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers"]) }), h.target);
-  seen.push(`switched back to github-apps: ${rolesLine(h.text())}`);
-  assert.equal(armOf(h.text(), "workers"), true);
+  assert.throws(() => rerenderGhWrapper({ host: scratch.host([]) }), /names no App role and the installed one names workers.*--allow-no-apps/);
+  assert.equal(armOf(scratch.text(), "workers"), true, "the refused tick left the app in place");
+  hostIdentityInstall({ host: scratch.host([]), allowNoApps: true, out: () => {}, scriptDir: join(scratch.root, "bin"), workersDir: join(scratch.root, "workers"), leadsDir: join(scratch.root, "leads") });
+  seen.push(`switched to user-accounts by host:install --allow-no-apps: ${rolesLine(scratch.text())}`);
+  assert.equal(armOf(scratch.text(), "workers"), false, "the arm is gone: the app is no longer used");
+  assert.equal(rerenderGhWrapper({ host: scratch.host([]) }), null, "and a second tick changes nothing");
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers"]) }), scratch.target);
+  seen.push(`switched back to github-apps: ${rolesLine(scratch.text())}`);
+  assert.equal(armOf(scratch.text(), "workers"), true);
   // The live reading the row asks for, quoted in the output of the test itself.
   console.log(`#790 re-render, scratch host.json:\n  ${seen.join("\n  ")}`);
 });
 
 test("#790 NOT WRITTEN: no wrapper installed, an unreadable shipped copy, and a pre-#4900 wrapper on a host that declares no app", () => {
-  const h = installed([]);
+  const scratch = installed([]);
   const noWrite = (() => { throw new Error("must not write"); }) as never;
   const missing = tmpDir("app-role-silent-790-nowrapper-");
   assert.equal(rerenderGhWrapper({ host: hostOf(missing, ["workers"]), write: noWrite, rename: noWrite }), null);
   assert.equal(existsSync(join(missing, "bin", "gh")), false, "a tick does not create the file every agent's PATH resolves");
   const unreadable = githubWrapper(() => { throw new Error("ENOENT: the plugin's shipped copy"); });
-  const before = h.text();
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers"]), wrapper: unreadable, write: noWrite, rename: noWrite }), null);
-  assert.equal(h.text(), before, "an empty gh on every PATH is worse than a stale one");
-  writeFileSync(h.target, "#!/bin/sh\nexec /usr/bin/gh \"$@\"\n");
-  assert.equal(wrapperIdentity(h.text()), null);
-  assert.equal(rerenderGhWrapper({ host: h.host([]), write: noWrite, rename: noWrite }), null, "no block and no app declared behave the same");
-  assert.equal(rerenderGhWrapper({ host: h.host(["workers"]) }), h.target, "but with an app declared the old copy is mended");
+  const before = scratch.text();
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers"]), wrapper: unreadable, write: noWrite, rename: noWrite }), null);
+  assert.equal(scratch.text(), before, "an empty gh on every PATH is worse than a stale one");
+  writeFileSync(scratch.target, "#!/bin/sh\nexec /usr/bin/gh \"$@\"\n");
+  assert.equal(wrapperIdentity(scratch.text()), null);
+  assert.equal(rerenderGhWrapper({ host: scratch.host([]), write: noWrite, rename: noWrite }), null, "no block and no app declared behave the same");
+  assert.equal(rerenderGhWrapper({ host: scratch.host(["workers"]) }), scratch.target, "but with an app declared the old copy is mended");
 });
 
 test("#790 tick: the re-render is a NOTE, and a template that will not render is said and never thrown into the gate's read", () => {
-  const h = installed([]);
+  const scratch = installed([]);
   const said: string[] = [];
-  const notes = tickRerenderGhWrapper({ host: h.host(["managers"]), err: (l) => said.push(l) });
-  assert.deepEqual(notes.map((n) => [n.unit, n.problem]), [[h.target, "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json"]]);
+  const notes = tickRerenderGhWrapper({ host: scratch.host(["managers"]), err: (message) => said.push(message) });
+  assert.deepEqual(notes.map((n) => [n.unit, n.problem]), [[scratch.target, "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json"]]);
   assert.match(said.join(""), /^re-rendered .*\/bin\/gh/);
-  assert.deepEqual(tickRerenderGhWrapper({ host: h.host(["managers"]), err: (l) => said.push(l) }), [], "the next tick has nothing to say");
+  assert.deepEqual(tickRerenderGhWrapper({ host: scratch.host(["managers"]), err: (message) => said.push(message) }), [], "the next tick has nothing to say");
   const broken = githubWrapper(() => "#!/bin/sh\n@@noSuchValue@@\n");
   said.length = 0;
-  assert.deepEqual(tickRerenderGhWrapper({ host: h.host(["workers"]), wrapper: broken, err: (l) => said.push(l) }), []);
+  assert.deepEqual(tickRerenderGhWrapper({ host: scratch.host(["workers"]), wrapper: broken, err: (message) => said.push(message) }), []);
   assert.match(said.join(""), /could not re-render the gh wrapper: .*noSuchValue/);
 });

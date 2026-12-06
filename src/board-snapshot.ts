@@ -255,10 +255,10 @@ export function fetchReadyIssueNumbers({ run = defaultRun, limit = 500 }: { run?
       + `${READY_LABEL} issues -- indistinguishable from a truncated result, refusing to check the `
       + `snapshot's Status coverage against a partial population. Raise the limit.`);
   }
-  return parsed.map((entry: unknown, i: number) => {
+  return parsed.map((entry: unknown, position: number) => {
     const number = (entry as { number?: unknown })?.number;
     if (typeof number !== "number") {
-      throw new Error(`board-snapshot: ${READY_LABEL}-issue list entry ${i} has no number -- refusing `
+      throw new Error(`board-snapshot: ${READY_LABEL}-issue list entry ${position} has no number -- refusing `
         + `to guess. Got: ${JSON.stringify(entry).slice(0, 300)}`);
     }
     return number;
@@ -439,10 +439,10 @@ export function readyRowsMissingStatus(items: BoardItem[], readyIssueNumbers: nu
     items.filter((i) => i.number !== null).map((i) => [i.number, i.status]));
   const absentFromItems: number[] = [];
   const boardedWithoutStatus: number[] = [];
-  for (const n of readyIssueNumbers) {
-    if (n === excludeIssueNumber) continue;
-    if (!statusByNumber.has(n)) absentFromItems.push(n);
-    else if ((statusByNumber.get(n) ?? null) === null) boardedWithoutStatus.push(n);
+  for (const issueNumber of readyIssueNumbers) {
+    if (issueNumber === excludeIssueNumber) continue;
+    if (!statusByNumber.has(issueNumber)) absentFromItems.push(issueNumber);
+    else if ((statusByNumber.get(issueNumber) ?? null) === null) boardedWithoutStatus.push(issueNumber);
   }
   return { absentFromItems, boardedWithoutStatus };
 }
@@ -606,27 +606,27 @@ function parsePage(raw: string): {
     throw new Error(`board-snapshot: gh's response did not have the shape data.organization.projectV2.items -- `
       + `refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
   }
-  const items = itemsNode.nodes.map((node: unknown, i: number) => {
-    const n = (node as any);
-    if (typeof n?.id !== "string") {
-      throw new Error(`board-snapshot: item ${i} has no id -- refusing to guess. `
+  const items = itemsNode.nodes.map((node: unknown, index: number) => {
+    const item = (node as any);
+    if (typeof item?.id !== "string") {
+      throw new Error(`board-snapshot: item ${index} has no id -- refusing to guess. `
         + `Got: ${JSON.stringify(node).slice(0, 300)}`);
     }
-    const statusValue = Array.isArray(n.fieldValues?.nodes)
-      ? n.fieldValues.nodes.find((v: any) => v?.field?.name === "Status")
+    const statusValue = Array.isArray(item.fieldValues?.nodes)
+      ? item.fieldValues.nodes.find((v: any) => v?.field?.name === "Status")
       : undefined;
     return {
-      itemId: n.id,
+      itemId: item.id,
       // A draft item (no linked issue) carries `content: null` -- recorded with `number: null` rather
       // than dropped, because a snapshot that silently drops rows is exactly the defect this file exists
       // to prevent.
-      number: typeof n.content?.number === "number" ? n.content.number : null,
-      title: typeof n.content?.title === "string" ? n.content.title : null,
+      number: typeof item.content?.number === "number" ? item.content.number : null,
+      title: typeof item.content?.title === "string" ? item.content.title : null,
       status: typeof statusValue?.name === "string" ? statusValue.name : null,
       // #1219: null for a draft item, which has no issue and therefore no state. NOT defaulted to
       // "OPEN" -- a draft and an open issue are different things, and `statusContradictions`
       // classifies an unknown state as neither offender rather than guessing.
-      state: typeof n.content?.state === "string" ? n.content.state : null,
+      state: typeof item.content?.state === "string" ? item.content.state : null,
     };
   });
   return {

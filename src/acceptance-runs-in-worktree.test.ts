@@ -121,16 +121,16 @@ test("REFUTATION: what is not a leading cd into this repository's primary checko
 });
 
 test("rewriteLeadingCd is a pure function of the command and the two checkouts", () => {
-  const p = "/r/agent-org";
-  const w = "/r/wt-1";
-  assert.equal(rewriteLeadingCd("cd /r/agent-org && node --test a.ts", p, w)?.command, "cd . && node --test a.ts");
-  assert.equal(rewriteLeadingCd("cd /r/agent-org/ && x", p, w)?.command, "cd . && x");
-  assert.equal(rewriteLeadingCd("  cd '/r/agent-org/src' && x", p, w)?.command, "  cd './src' && x");
-  assert.equal(rewriteLeadingCd("bash -c 'cd /r/agent-org && x'", p, w)?.command, "bash -c 'cd . && x'");
-  assert.equal(rewriteLeadingCd("cd /r/agent-org-2 && x", p, w), null);
-  assert.equal(rewriteLeadingCd("cd /r && x", p, w), null);
-  assert.equal(rewriteLeadingCd("x && cd /r/agent-org && y", p, w), null);
-  assert.equal(rewriteLeadingCd("cd /r/agent-org && x", p, p), null);
+  const primaryRoot = "/r/agent-org";
+  const worktreeRoot = "/r/wt-1";
+  assert.equal(rewriteLeadingCd("cd /r/agent-org && node --test a.ts", primaryRoot, worktreeRoot)?.command, "cd . && node --test a.ts");
+  assert.equal(rewriteLeadingCd("cd /r/agent-org/ && x", primaryRoot, worktreeRoot)?.command, "cd . && x");
+  assert.equal(rewriteLeadingCd("  cd '/r/agent-org/src' && x", primaryRoot, worktreeRoot)?.command, "  cd './src' && x");
+  assert.equal(rewriteLeadingCd("bash -c 'cd /r/agent-org && x'", primaryRoot, worktreeRoot)?.command, "bash -c 'cd . && x'");
+  assert.equal(rewriteLeadingCd("cd /r/agent-org-2 && x", primaryRoot, worktreeRoot), null);
+  assert.equal(rewriteLeadingCd("cd /r && x", primaryRoot, worktreeRoot), null);
+  assert.equal(rewriteLeadingCd("x && cd /r/agent-org && y", primaryRoot, worktreeRoot), null);
+  assert.equal(rewriteLeadingCd("cd /r/agent-org && x", primaryRoot, primaryRoot), null);
 });
 
 test("the file check before the run looks a named test file up in the worktree, where the command will run", () => {

@@ -98,7 +98,7 @@ const PLAIN_DIALOGS: readonly { name: string, any: RegExp[] }[] = [
   { name: "a permission or onboarding dialog", any: [/bypass permissions mode[\s\S]*(?:accept|yes)/i, /choose the text style|select (?:a )?(?:login|theme)|let'?s get started/i] },
 ];
 
-const oneLine = (text: string, max = 200): string => text.split("\n").map((l) => l.trim()).filter((l) => l !== "").slice(-3).join(" | ").replace(/[\t\r]/g, " ").slice(0, max);
+const oneLine = (text: string, max = 200): string => text.split("\n").map((line) => line.trim()).filter((line) => line !== "").slice(-3).join(" | ").replace(/[\t\r]/g, " ").slice(0, max);
 
 const failed = (smoke: SmokeResult): boolean => smoke.status === "dialog" || smoke.status === "not-ready";
 const describe = (cause: unknown): string => String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
@@ -119,10 +119,10 @@ const causeOf = (cause: unknown): string => {
 };
 
 /** The newer of two `major.minor.patch` strings by number. */
-const newer = (a: string, b: string): string => {
-  const [x, y] = [a, b].map((v) => v.split(".").map((n) => Number.parseInt(n, 10) || 0));
-  for (let i = 0; i < 3; i += 1) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0) ? a : b;
-  return a;
+const newer = (first: string, second: string): string => {
+  const [firstParts, secondParts] = [first, second].map((v) => v.split(".").map((n) => Number.parseInt(n, 10) || 0));
+  for (let i = 0; i < 3; i += 1) if ((firstParts[i] ?? 0) !== (secondParts[i] ?? 0)) return (firstParts[i] ?? 0) > (secondParts[i] ?? 0) ? first : second;
+  return first;
 };
 const versionOfRelease = (name: string): string => name.replace(/-(?:x86_64|aarch64|arm64)[\w-]*$/, "");
 
@@ -145,8 +145,8 @@ async function main() {
 async function liveDeps(argv: string[]): Promise<Deps> {
   const seams = hostSeams();
   const worker = await import("./worker-profile.ts");
-  const wake_0 = await import("./wake/seat-reset.ts");
-const wake_1 = await import("./wake.ts");
+  const seatResetModule = await import("./wake/seat-reset.ts");
+const wakeModule = await import("./wake.ts");
   // THE LAUNCH ARGUMENTS ARE A REAL SEAT'S: the first cause whose profile is this product's, `ready-row-unclaimed` first for the worker (the headless pilot's), so a dialog the
   // posture flags raise is the dialog a spawned seat meets.
   const argsFor = (product: "codex" | "claude"): string[] => {
@@ -158,7 +158,7 @@ const wake_1 = await import("./wake.ts");
     if ("refusal" in profile) throw new Error(profile.refusal);
     return worker.agentArgs(profile);
   };
-  const ledger = join(dirname(wake_0.ledgerPathFrom(argv)), FAILURE_LEDGER_FILE);
+  const ledger = join(dirname(seatResetModule.ledgerPathFrom(argv)), FAILURE_LEDGER_FILE);
   return {
     installed: seams.installed,
     targets: () => seams.targets(flagValue(argv, "claude") ?? undefined),
@@ -170,7 +170,7 @@ const wake_1 = await import("./wake.ts");
     smoke: (kind) => {
       try { return seams.smoke(kind, argsFor(SMOKES.find((s) => s.kind === kind)!.product)); } catch (cause) { return { opened: false, why: describe(cause) }; }
     },
-    dialogOf: wake_1.promptOnScreen,
+    dialogOf: wakeModule.promptOnScreen,
     record: (events) => recordFailures({ logPath: ledger, events, now: Date.now() }),
     now: Date.now,
     sleep: (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); },
@@ -543,9 +543,9 @@ function revertAndReadBack(deps: Deps, touched: readonly Tool[], before: Version
 function recordIncidents(deps: Deps, bad: SmokeResult[], plan: Plan): string {
   const { before, target } = plan;
   const day = new Date(deps.now()).toISOString().slice(0, 10);
-  const events: FailureEvent[] = bad.map((s) => {
-    const entry = SMOKES.find((x) => x.kind === s.kind)!;
-    return { classKey: TOOL_DRIFT_KIND, ref: `${day} ${s.kind} smoke ${s.status}: ${pairs(entry.tools, before, target)} | pane: ${s.pane || s.detail}`.replace(/[\t\r\n]+/g, " ") };
+  const events: FailureEvent[] = bad.map((smoke) => {
+    const entry = SMOKES.find((x) => x.kind === smoke.kind)!;
+    return { classKey: TOOL_DRIFT_KIND, ref: `${day} ${smoke.kind} smoke ${smoke.status}: ${pairs(entry.tools, before, target)} | pane: ${smoke.pane || smoke.detail}`.replace(/[\t\r\n]+/g, " ") };
   });
   const recorded = events.length === 0 ? null : deps.record(events);
   return recorded === null ? "" : recorded.refused === null ? ` ${events.length} ${TOOL_DRIFT_KIND} incident${events.length === 1 ? "" : "s"} recorded.` : ` INCIDENT NOT RECORDED (${recorded.refused}).`;

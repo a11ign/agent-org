@@ -36,8 +36,8 @@ const stepNamed = (w: Workflow, prefix: string): Step => stepsOf(w).find((s) => 
 const isWholeTree = (step: Step): boolean => WHOLE_TREE_STEPS.some((prefix) => (step.name ?? "").startsWith(prefix));
 
 /** What is wrong with the matrix: it must number the shards 1 to n, n of at least two, with fail-fast off so one red shard does not cancel the rest. */
-function matrixProblems(w: Workflow): string[] {
-  const strategy = w.jobs.suite?.strategy;
+function matrixProblems(workflow: Workflow): string[] {
+  const strategy = workflow.jobs.suite?.strategy;
   const shards = strategy?.matrix?.shard;
   const problems: string[] = [];
   if (!Array.isArray(shards) || shards.length < 2 || !shards.every((value, index) => value === index + 1)) problems.push(`the shard matrix is not 1 to n: ${JSON.stringify(shards)}`);
@@ -46,12 +46,12 @@ function matrixProblems(w: Workflow): string[] {
 }
 
 /** What is wrong with where each step runs: a whole-tree step on shard 1 only, every other step (the tests above all) on every shard. */
-function placementProblems(w: Workflow): string[] {
+function placementProblems(workflow: Workflow): string[] {
   const problems: string[] = [];
   for (const prefix of WHOLE_TREE_STEPS) {
-    if (!stepsOf(w).some((s) => (s.name ?? "").startsWith(prefix))) problems.push(`no step named "${prefix}..."`);
+    if (!stepsOf(workflow).some((s) => (s.name ?? "").startsWith(prefix))) problems.push(`no step named "${prefix}..."`);
   }
-  for (const step of stepsOf(w)) {
+  for (const step of stepsOf(workflow)) {
     const name = step.name ?? step.uses ?? "(unnamed)";
     const condition = step.if ?? "";
     if (isWholeTree(step) && !condition.includes(ONLY_SHARD_ONE)) problems.push(`"${name}" runs on every shard, not on shard 1 only`);
@@ -61,21 +61,21 @@ function placementProblems(w: Workflow): string[] {
 }
 
 /** What is wrong with the test step and what each shard keeps: its own `--shard`, its own build cache and its own trace artifact. */
-function shardStateProblems(w: Workflow): string[] {
+function shardStateProblems(workflow: Workflow): string[] {
   const problems: string[] = [];
-  const tests = stepNamed(w, TEST_STEP);
+  const tests = stepNamed(workflow, TEST_STEP);
   if (!/--shard "\$SHARD\/\$SHARDS"/.test(tests.run ?? "")) problems.push(`the test step does not run its own shard: ${JSON.stringify(tests.run)}`);
   if (tests.env?.SHARD !== "${{ matrix.shard }}" || tests.env?.SHARDS !== "${{ strategy.job-total }}") problems.push(`the test step's SHARD and SHARDS are not the matrix's: ${JSON.stringify(tests.env)}`);
-  const cacheKey = String(stepsOf(w).find((s) => (s.uses ?? "").startsWith("actions/cache@"))?.with?.key ?? "");
+  const cacheKey = String(stepsOf(workflow).find((s) => (s.uses ?? "").startsWith("actions/cache@"))?.with?.key ?? "");
   if (!cacheKey.includes("${{ matrix.shard }}") || !cacheKey.includes("${{ strategy.job-total }}")) problems.push(`the build cache key is shared by the shards: ${cacheKey}`);
-  const artifact = String(stepsOf(w).find((s) => (s.uses ?? "").startsWith("actions/upload-artifact@"))?.with?.name ?? "");
+  const artifact = String(stepsOf(workflow).find((s) => (s.uses ?? "").startsWith("actions/upload-artifact@"))?.with?.name ?? "");
   if (!artifact.includes("${{ matrix.shard }}")) problems.push(`the trace artifact's name is shared by the shards: ${artifact}`);
   return problems;
 }
 
 /** What is wrong with `gate`: it must need `suite` and read its result, which is `success` only when every shard's is. */
-function gateProblems(w: Workflow): string[] {
-  const gate = w.jobs.gate;
+function gateProblems(workflow: Workflow): string[] {
+  const gate = workflow.jobs.gate;
   const needs = Array.isArray(gate?.needs) ? gate.needs : [gate?.needs];
   const problems: string[] = [];
   if (!needs.includes("suite")) problems.push("gate does not need suite");
@@ -111,8 +111,8 @@ test("each shard runs its own share of the files, and keeps its own build cache 
   assert.deepEqual(shardStateProblems(CI), []);
   assert.notDeepEqual(shardStateProblems(broke((w) => { stepNamed(w, TEST_STEP).run = stepNamed(w, TEST_STEP).run!.replace(` --shard "$SHARD/$SHARDS"`, ""); })), [], "every shard running every file");
   assert.notDeepEqual(shardStateProblems(broke((w) => { stepNamed(w, TEST_STEP).env!.SHARDS = "4"; })), [], "a shard count written twice");
-  assert.notDeepEqual(shardStateProblems(broke((w) => {
-    const cache = stepsOf(w).find((s) => (s.uses ?? "").startsWith("actions/cache@"))!;
+  assert.notDeepEqual(shardStateProblems(broke((workflow) => {
+    const cache = stepsOf(workflow).find((s) => (s.uses ?? "").startsWith("actions/cache@"))!;
     cache.with!.key = String(cache.with!.key).replace("shard-${{ matrix.shard }}-of-${{ strategy.job-total }}-", "");
   })), [], "one cache key for every shard");
   assert.notDeepEqual(shardStateProblems(broke((w) => { stepsOf(w).find((s) => (s.uses ?? "").startsWith("actions/upload-artifact@"))!.with!.name = "rstest-trace"; })), [], "one artifact name for every shard");

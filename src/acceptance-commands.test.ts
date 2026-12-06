@@ -224,10 +224,10 @@ test("(1502 b) an ineligible pull request has NOTHING executed: no checkout, no 
 });
 
 test("(1502 c) the verdict is the command's own, at the head named, and every unreadable state is not-run and never pass", () => {
-  const seams = (ok: boolean) => ({ ...guardedSeams().seams, report: () => ({ ok, lines: ["ACCEPTANCE: RAN node --test x", "ACCEPTANCE: FAIL exit 1"] }) });
-  const pass = orgSideAcceptanceVerdict(agentPr(), seams(true));
+  const seams = ({ ok }: { ok: boolean }) => ({ ...guardedSeams().seams, report: () => ({ ok, lines: ["ACCEPTANCE: RAN node --test x", "ACCEPTANCE: FAIL exit 1"] }) });
+  const pass = orgSideAcceptanceVerdict(agentPr(), seams({ ok: true }));
   assert.deepEqual([pass.kind, pass.head], ["pass", HEAD]);
-  const fail = orgSideAcceptanceVerdict(agentPr(), seams(false));
+  const fail = orgSideAcceptanceVerdict(agentPr(), seams({ ok: false }));
   assert.deepEqual([fail.kind, fail.head], ["fail", HEAD]);
   assert.deepEqual(fail.lines, ["ACCEPTANCE: RAN node --test x", "ACCEPTANCE: FAIL exit 1"]);
   const throws = { ...guardedSeams().seams, checkout: () => { throw new Error("the merge ref's head is 2222, not 1111\nsecond line"); } };
@@ -236,8 +236,8 @@ test("(1502 c) the verdict is the command's own, at the head named, and every un
   assert.match(noCheckout.why, /no checkout at 11111111 \(the merge ref's head is 2222/);
   assert.doesNotMatch(noCheckout.why, /second line/);
   for (const over of [{ headRefOid: undefined }, { headRefOid: "" }, { number: "x" }, { body: undefined }]) {
-    const { calls, seams: s } = guardedSeams();
-    assert.equal(orgSideAcceptanceVerdict(agentPr(over), s).kind, "not-run", JSON.stringify(over));
+    const { calls, seams: guarded } = guardedSeams();
+    assert.equal(orgSideAcceptanceVerdict(agentPr(over), guarded).kind, "not-run", JSON.stringify(over));
     assert.equal(calls.report, 0, `${JSON.stringify(over)}: nothing ran`);
   }
 });
@@ -370,7 +370,7 @@ test("(1502 h) gateUnarmedOnAcceptance: OFF by default reads and runs nothing; O
 });
 
 const ON = { [OUTSIDE_ACCEPTANCE_FLAG]: true };
-const reportOf = (ok: boolean) => ({ report: () => ({ ok, lines: ["ACCEPTANCE: RAN node --test x"] }) });
+const reportOf = ({ ok }: { ok: boolean }) => ({ report: () => ({ ok, lines: ["ACCEPTANCE: RAN node --test x"] }) });
 
 test("(1579 a) the flag is `outside.acceptance`, and only a literal true turns it on: absent, false and every other value are off", () => {
   assert.equal(OUTSIDE_ACCEPTANCE_FLAG, "outside.acceptance");
@@ -394,7 +394,7 @@ test("(1579 b) OFF the home does nothing: no checkout, no report, no release, wh
 test("(1579 c) ON is SHADOW: a failing verdict blocks nothing, and is compared with the job's by pass or fail alone", () => {
   const cases: ["pass" | "fail" | null, boolean, string][] = [["pass", true, "agree"], ["fail", false, "agree"], ["pass", false, "disagree"], ["fail", true, "disagree"], [null, true, "not-compared"]];
   for (const [job, ok, agreement] of cases) {
-    const shadow = shadowAcceptanceVerdict(agentPr(), { ...guardedSeams().seams, ...reportOf(ok), switches: ON, job });
+    const shadow = shadowAcceptanceVerdict(agentPr(), { ...guardedSeams().seams, ...reportOf({ ok }), switches: ON, job });
     assert.ok(shadow.on);
     assert.equal(shadow.blocks, false, "a shadow verdict holds nothing, even a fail");
     assert.equal(shadow.agreement, agreement, `${job} vs ${ok}`);
