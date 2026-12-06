@@ -69,10 +69,10 @@ const COMMANDS: Record<string, string[]> = {
   [CONTEXT_ACTION.KEPT]: [], [CONTEXT_ACTION.COMPACTED]: ["/compact"], [CONTEXT_ACTION.CLEARED]: ["/clear"] };
 
 function viaDeliver(scenario: Scenario) {
-  const recorded = recorder();
+  const recording = recorder();
   const clock = clockWith(LEAD, scenario.ago);
-  const got = deliver([order(LEAD)], agents([LEAD]), ROSTER, { run: recorded.run, sleep: noSettle, contextRoot: rootFor(scenario), clock });
-  return { recorded, clock, got, typedOrder: recorded.typed().at(-1) ?? "" };
+  const got = deliver([order(LEAD)], agents([LEAD]), ROSTER, { run: recording.run, sleep: noSettle, contextRoot: rootFor(scenario), clock });
+  return { recording, clock, got, typedOrder: recording.typed().at(-1) ?? "" };
 }
 
 /** A clock at {@link NOW} whose record says `label`'s previous order landed `agoMs` earlier (`null`: none on record). */
@@ -97,18 +97,18 @@ function recorder(refuse: string[] = []) {
     commands: () => calls.filter((c) => c[2] === "agent" && c[3] === "prompt" && String(c[5]).startsWith("/")).map((c) => String(c[5])) };
 }
 function viaClearThenPrompt(scenario: Scenario) {
-  const recorded = recorder();
+  const recording = recorder();
   const clock = clockWith(LEAD, scenario.ago);
-  const report = clearThenPrompt(recorded.run, LEAD, "Your PR has a refusal to answer.", { sleep: noSettle, contextRoot: rootFor(scenario), clock });
-  return { recorded, clock, report, typedOrder: recorded.typed().at(-1) ?? "" };
+  const report = clearThenPrompt(recording.run, LEAD, "Your PR has a refusal to answer.", { sleep: noSettle, contextRoot: rootFor(scenario), clock });
+  return { recording, clock, report, typedOrder: recording.typed().at(-1) ?? "" };
 }
 
 for (const scenario of SCENARIOS) {
   test(`#3440 deliver ${scenario.name}: ${scenario.action}, and the order is typed in the matching shape`, () => {
-    const { recorded, clock, got, typedOrder } = viaDeliver(scenario);
+    const { recording, clock, got, typedOrder } = viaDeliver(scenario);
     assert.deepEqual(got.refused, []);
-    assert.deepEqual(recorded.commands(), COMMANDS[scenario.action], `the window commands sent before the order: ${JSON.stringify(recorded.typed())}`);
-    assert.equal(recorded.typed().length, COMMANDS[scenario.action].length + 1, "and the order WAS typed, so a short list is not an empty run");
+    assert.deepEqual(recording.commands(), COMMANDS[scenario.action], `the window commands sent before the order: ${JSON.stringify(recording.typed())}`);
+    assert.equal(recording.typed().length, COMMANDS[scenario.action].length + 1, "and the order WAS typed, so a short list is not an empty run");
     // THE PROPERTY (done-when 5): never a first-contact order into a kept window, never a follow-up into a cleared one.
     assert.match(typedOrder, scenario.action === CONTEXT_ACTION.CLEARED ? FIRST_CONTACT : FOLLOW_UP);
     assert.doesNotMatch(typedOrder, scenario.action === CONTEXT_ACTION.CLEARED ? FOLLOW_UP : FIRST_CONTACT);
@@ -119,8 +119,8 @@ for (const scenario of SCENARIOS) {
     const delivered = viaDeliver(scenario);
     const clearThenPrompted = viaClearThenPrompt(scenario);
     assert.equal(clearThenPrompted.report, null);
-    assert.deepEqual(clearThenPrompted.recorded.commands(), delivered.recorded.commands(), "the same commands before the order, from either caller");
-    assert.equal(clearThenPrompted.recorded.typed().length, delivered.recorded.typed().length);
+    assert.deepEqual(clearThenPrompted.recording.commands(), delivered.recording.commands(), "the same commands before the order, from either caller");
+    assert.equal(clearThenPrompted.recording.typed().length, delivered.recording.typed().length);
     assert.equal(FOLLOW_UP.test(clearThenPrompted.typedOrder), FOLLOW_UP.test(delivered.typedOrder), "and the same shape");
     assert.equal(promptWithContext(recorder().run, LEAD, "x", { sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) }).action,
       scenario.action, "and prepareContext's own word for it");
@@ -136,23 +136,23 @@ test("#3440 a kept lead's follow-up says its earlier readings are stale; a clear
 
 test("#3440 (3) a refused /compact is reported and the order still goes (mirrors #2483 and #2688)", () => {
   const scenario = SCENARIOS[2];
-  const recorded = recorder(["/compact"]);
+  const recording = recorder(["/compact"]);
   const got = deliver([order(LEAD)], agents([LEAD]), ROSTER,
-    { run: recorded.run, sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
+    { run: recording.run, sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
   assert.deepEqual(got.refused, [], "one order, one status: delivered, so not also UNDELIVERED (#3546)");
   assert.equal(got.sent.length, 1, `reported on the delivered line: ${JSON.stringify(got)}`);
   assert.match(got.sent[0], /\[.*\/compact refused/);
-  assert.equal(recorded.typed().at(-1)?.startsWith(`${LEAD}: [order:wake:${LEAD}:`), true, "and the order was typed after the refused /compact");
-  const recordedForClear = recorder(["/compact"]);
-  const report = clearThenPrompt(recordedForClear.run, LEAD, "x", { sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
+  assert.equal(recording.typed().at(-1)?.startsWith(`${LEAD}: [order:wake:${LEAD}:`), true, "and the order was typed after the refused /compact");
+  const recordingForClear = recorder(["/compact"]);
+  const report = clearThenPrompt(recordingForClear.run, LEAD, "x", { sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
   assert.match(String(report), /compact/);
-  assert.equal(recordedForClear.typed().length, 2, "clearThenPrompt too: /compact was attempted and the order went");
+  assert.equal(recordingForClear.typed().length, 2, "clearThenPrompt too: /compact was attempted and the order went");
 });
 
 test("#3440 a prompt that was refused records no time: the next order cannot be kept on an order that never landed", () => {
-  const recorded = recorder(["Your PR has a refusal to answer."]);
+  const recording = recorder(["Your PR has a refusal to answer."]);
   const clock = clockWith(LEAD, 10 * MINUTE);
-  const report = clearThenPrompt(recorded.run, LEAD, "Your PR has a refusal to answer.", { sleep: noSettle, contextRoot: transcriptRootFor(LEAD, 1), clock });
+  const report = clearThenPrompt(recording.run, LEAD, "Your PR has a refusal to answer.", { sleep: noSettle, contextRoot: transcriptRootFor(LEAD, 1), clock });
   assert.match(String(report), /^prompt refused/);
   assert.deepEqual(clock.recorded, []);
 });
@@ -161,10 +161,10 @@ test("#3440 (7) the batched-wake header states what THIS delivery did, and the s
   const handoff = [{ id: `handoff/${LEAD}/0001`, session: LEAD, prompt: "the check failed", queuedAt: NOW - 60_000 },
     { id: `handoff/${LEAD}/0002`, session: LEAD, prompt: "and another", queuedAt: NOW - 30_000 }];
   const header = (scenario: Scenario) => {
-    const recorded = recorder();
+    const recording = recorder();
     deliverHandoffs(handoff, agents([LEAD]), ROSTER,
-      { run: recorded.run, now: NOW, sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
-    return recorded.typed().at(-1) ?? "";
+      { run: recording.run, now: NOW, sleep: noSettle, contextRoot: rootFor(scenario), clock: clockWith(LEAD, scenario.ago) });
+    return recording.typed().at(-1) ?? "";
   };
   assert.match(header(SCENARIOS[0]), /THIS DELIVERY KEPT YOUR CONTEXT/);
   assert.match(header(SCENARIOS[2]), /THIS DELIVERY COMPACTED YOUR CONTEXT/);
@@ -213,9 +213,9 @@ test("#3440 (8) a per-row instance never reaches the clock: it is kept whatever 
   const throwing = { now: () => { throw new Error("clock read"); }, lastOrderAt: () => { throw new Error("record read"); },
     recordOrder: () => {} };
   for (const label of ["worker-4", "reviewer-2456"]) {
-    const recorded = recorder();
-    assert.deepEqual(clearBeforeOrder(recorded.run, label, noSettle, NO_TRANSCRIPTS, undefined, throwing), { sent: false, refusal: null });
-    assert.deepEqual(recorded.calls, [], `${label}: nothing sent`);
+    const recording = recorder();
+    assert.deepEqual(clearBeforeOrder(recording.run, label, noSettle, NO_TRANSCRIPTS, undefined, throwing), { sent: false, refusal: null });
+    assert.deepEqual(recording.calls, [], `${label}: nothing sent`);
   }
   // the positive control: the SAME throwing clock does reach a standing lead, so the clock is the thing being avoided.
   assert.throws(() => clearBeforeOrder(recorder().run, LEAD, noSettle, NO_TRANSCRIPTS, undefined, throwing), /record read/);
@@ -226,19 +226,19 @@ test("#3440 a persistent seat never reaches the clock either: the fact is read f
   writeFileSync(sessions, JSON.stringify({ live: [{ name: "liaison", role: "liaison", persistent: true }, { name: "ceo", role: "ceo" }] }));
   const throwing = { now: () => { throw new Error("clock read"); }, lastOrderAt: () => { throw new Error("record read"); }, recordOrder: () => {} };
   assert.equal(keepsContext("liaison", sessions), true);
-  const recorded = recorder();
-  assert.deepEqual(prepareContext(recorded.run, "liaison", { sleep: noSettle, contextRoot: NO_TRANSCRIPTS, sessions, clock: throwing }),
+  const recording = recorder();
+  assert.deepEqual(prepareContext(recording.run, "liaison", { sleep: noSettle, contextRoot: NO_TRANSCRIPTS, sessions, clock: throwing }),
     { action: CONTEXT_ACTION.KEPT, refusal: null });
-  assert.deepEqual(recorded.calls, []);
+  assert.deepEqual(recording.calls, []);
   const big = recorder();
   assert.equal(prepareContext(big.run, "liaison", { sleep: noSettle, sessions, clock: throwing,
     contextRoot: transcriptRootFor("liaison", COMPACT_THRESHOLD_TOKENS + 1) }).action, CONTEXT_ACTION.COMPACTED, "and it still compacts over #2688's threshold");
 });
 
 test("#3440 without a clock nothing is known, so every standing seat is cleared exactly as before", () => {
-  const recorded = recorder();
-  assert.deepEqual(clearBeforeOrder(recorded.run, LEAD, noSettle, transcriptRootFor(LEAD, 1)), { sent: true, refusal: null });
-  assert.deepEqual(recorded.commands(), ["/clear"]);
+  const recording = recorder();
+  assert.deepEqual(clearBeforeOrder(recording.run, LEAD, noSettle, transcriptRootFor(LEAD, 1)), { sent: true, refusal: null });
+  assert.deepEqual(recording.commands(), ["/clear"]);
 });
 
 test("#3440 orderClockIn: the record round-trips, and absent or garbage is cannot-tell, never recent", () => {

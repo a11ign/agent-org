@@ -4379,7 +4379,7 @@ const DECLARED_HISTORY_POPULATION: Declaration[] = [
  */
 function historyChargedTests(packagingDir: string, { memo = createClosureMemo(), carried = () => undefined }: {
   memo?: ReturnType<typeof createClosureMemo>, carried?: (file: string) => boolean | undefined } = {}): string[] {
-  return readdirSync(packagingDir).filter((f) => f.endsWith(".test.ts"))
+  return readdirSync(packagingDir).filter((file) => file.endsWith(".test.ts"))
     .filter((file) => {
       const known = carried(file);
       if (known !== undefined) return known;
@@ -5594,7 +5594,7 @@ test("#2791: readReadyRows asks for `body`, so the gate reads the same field the
 // ---- #2823: THE REPO-WIDE CLOSES CONDITION IS A GATE CAUSE ----
 
 const CLOSES_NOW = Date.parse("2026-09-30T13:00:00Z");
-/** An open PR declaring `Closes #<n+1000>`; `resolved` is what GitHub answered (`null` = the field was not read). */
+/** An open PR declaring `Closes #<prNumber + 1000>`; `resolved` is what GitHub answered (`null` = the field was not read). */
 function closesPr(prNumber: number, resolved: number[] | null, body = `Closes #${prNumber + 1000}`) {
   return { ...draft(prNumber, GREEN), body, createdAt: "2026-09-30T10:00:00Z",
     ...(resolved === null ? {} : { closingIssuesReferences: resolved.map((number) => ({ number })) }) };
