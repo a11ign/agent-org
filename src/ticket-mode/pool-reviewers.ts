@@ -44,7 +44,7 @@ import { decisionsOf, hasDecisionsSection, unsupportedClaims } from "./ticket-de
 import { isPlanUnreadable, planDecisions, planStepSection } from "./pool-ticket-text.ts";
 import { escalationList } from "./escalation.ts";
 import { heldBy, recordRefusedRereview } from "./pool-standoff.ts";
-import { isRereviewComment } from "./standoff-words.ts";
+import { isRereviewComment, asksNothingOfReviewer } from "./standoff-words.ts";
 import { carryEqualPatchApproval } from "./pool-equal-patch.ts";
 import type { Reply, Review } from "../plugins/contracts/code-host.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerDialog, ReviewerRef, ReviewerReply } from "../plugins/contracts/reviewer.ts";
@@ -687,11 +687,11 @@ function planChangeSince(ctx: PoolContext, look: Look | undefined, held: Entry |
 
 /**
  * The lines of the ticket's decisions that changed since `look` (A11-250): for a pull request a run holds, the decisions its ticket states now, against the decisions the head's last start was briefed with. Empty when no run holds the pull request
- * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only.
+ * (no ticket is known), or the look is older than decisions were kept and so does not know them: such a head is re-reviewed by a reply or the body only. The deciding agent's decision to uphold the review is no change the reviewer is asked about: the worker answers the review (A11-553).
  */
 function decisionsChangeSince(look: Look | undefined, held: Entry | undefined): ReviewBodyLine[] {
   if (look?.decisions === undefined || held === undefined) return [];
-  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "");
+  return changedLines(look.decisions, decisionsOf(held.ticket.description) ?? "").filter(({ text }) => !asksNothingOfReviewer(text));
 }
 
 /**

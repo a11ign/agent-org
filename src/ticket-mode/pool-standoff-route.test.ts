@@ -47,14 +47,24 @@ test("A11-290: a reply that says the plan cannot be met, or quotes a decision, g
   }
 });
 
-test("A11-290: with no planner on the machine a disputed decision goes to the worker, and a stand-off is routed once for each head", async () => {
+test("A11-553: with no planner on the machine a disputed decision goes to the deciding agent, and a stand-off is routed once for each head", async () => {
   const { pool, entry, fixture } = await openStandoff("Plan cannot be met: the limit.");
+  fixture.store.set({ ...fixture.store.get(), paused: true });
   await pool.watchFeedback();
-  assert.equal(entry().standoff?.stage, "worker");
+  assert.equal(entry().standoff?.stage, "planner", "the deciding agent runs on every machine, whether or not tickets.planner is set");
+  assert.equal(entry().phase, "queued");
   // The worker's round ended with no change at the head: the stand-off is done, and is not routed again.
   fixture.store.set({ ...fixture.store.get(), entries: [{ ...entry(), phase: "finished", standoff: { ...entry().standoff!, stage: "done" } }] });
   await pool.watchFeedback();
   assert.equal(entry().phase, "finished");
+  await settled();
+});
+
+test("A11-553: a reply that disputes no decision goes to the worker on a machine with no planner, as it does with one", async () => {
+  const { pool, entry, fixture } = await openStandoff("Fixed in the description: the measurement is redone.");
+  fixture.store.set({ ...fixture.store.get(), paused: true });
+  await pool.watchFeedback();
+  assert.equal(entry().standoff?.stage, "worker");
   await settled();
 });
 
@@ -75,7 +85,7 @@ test("A11-290: a re-review that stays not convinced after the ticket's Decisions
   await settled();
 });
 
-test("A11-290: a re-review summoned by a reply alone, and one after Decisions changed on a machine with no planner, are not sent to the planner", async () => {
+test("A11-290: a re-review summoned by a reply alone is not sent to the deciding agent, and one after Decisions changed on a machine with no planner is (A11-553)", async () => {
   const reply = await openStandoff("Fixed in the description.", { tickets: PLANNER });
   assert.equal(reply.entry().standoff?.decisions, null);
   await reply.pool.watchFeedback();
@@ -85,8 +95,9 @@ test("A11-290: a re-review summoned by a reply alone, and one after Decisions ch
   await bare.decide(CHANGED);
   await bare.refuseRereview();
   clock.ms += MINUTE;
+  bare.fixture.store.set({ ...bare.fixture.store.get(), paused: true });
   await bare.pool.watchFeedback();
-  assert.equal(bare.entry().standoff?.stage, "worker", "there is no planner to ask");
+  assert.equal(bare.entry().standoff?.stage, "planner", "the deciding agent runs whether or not the machine has a planner");
   await settled();
 });
 

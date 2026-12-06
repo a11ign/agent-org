@@ -44,6 +44,7 @@ import { holdStarts, observeWriter, releaseStarts, writerResumed, writerWaiting 
 import { openPulls, type PullHead } from "./board-view/view-types-and-filters.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
 import { reviewerLines } from "./pool-reviewers.ts";
+import { prepareStandoff } from "./pool-deciding.ts";
 import { startStandoffRound } from "./pool-standoff.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
@@ -217,6 +218,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
       entry = afterMerge;
     }
     if (isWatched(entry)) {
+      await prepareStandoff(ctx, entry);
       const lines = [feedbackSince(readable, entry.finishedAt ?? 0, ctx.baseMerges), checks.feedback, removals.feedback, removals.conflict, ...reviewer, ...unanswered]
         .filter((line): line is string => line !== null);
       // A re-review that stayed not convinced at an unchanged head is routed to the planner or the worker, once for each head (A11-290), when no other round is due: feedback of another kind is answered first, and the stand-off is still open when that round ends.
