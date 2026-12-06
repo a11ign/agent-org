@@ -39,14 +39,14 @@ const [minted] = rowCallCountOrders([{ row: 4242, session: "worker-4242", calls:
 const ORDER: ServeOrder = { session: minted.session, cause: minted.cause, causeKey: minted.causeKey, subject: minted.subject, discriminator: minted.discriminator, prompt: minted.prompt };
 
 test("POSITIVE CONTROL: the question holds the order, the default and the allowed answers", () => {
-  const q = cls.buildQuestion(ORDER, portOf(itemOf()));
-  assert.equal(q.default, "one-unit");
-  assert.equal(q.default, DEFAULT_ANSWER);
-  assert.deepEqual([...q.allowed], ["one-unit", "split", "escalate"]);
+  const question = cls.buildQuestion(ORDER, portOf(itemOf()));
+  assert.equal(question.default, "one-unit");
+  assert.equal(question.default, DEFAULT_ANSWER);
+  assert.deepEqual([...question.allowed], ["one-unit", "split", "escalate"]);
   assert.deepEqual([...cls.allowed], [...ALLOWED]);
-  assert.match(q.text, /4242 is claimed/);
-  assert.match(q.text, /143 calls/);
-  assert.ok(q.allowed.includes(q.default), "the default is an allowed answer");
+  assert.match(question.text, /4242 is claimed/);
+  assert.match(question.text, /143 calls/);
+  assert.ok(question.allowed.includes(question.default), "the default is an allowed answer");
 });
 
 test("POSITIVE CONTROL: each allowed answer yields exactly its declared actions", () => {
@@ -141,11 +141,11 @@ test("POSITIVE CONTROL: a low-confidence pick answers Sonnet, and so does a pick
 
 test("the tier question names the count when it is at or past the named threshold, and only then", () => {
   const at = { ...ORDER, prompt: `1 claimed row(s): #4242 (worker-4242, ${CALLS_FOR_LARGER_TIER} calls).` };
-  const q = cls.tierQuestion?.(at, portOf(itemOf()));
-  assert.ok(q);
-  assert.equal(q.default, "haiku");
-  assert.deepEqual([...q.allowed], ["haiku", "sonnet"]);
-  assert.match(q.text, new RegExp(`${CALLS_FOR_LARGER_TIER} calls`));
+  const question = cls.tierQuestion?.(at, portOf(itemOf()));
+  assert.ok(question);
+  assert.equal(question.default, "haiku");
+  assert.deepEqual([...question.allowed], ["haiku", "sonnet"]);
+  assert.match(question.text, new RegExp(`${CALLS_FOR_LARGER_TIER} calls`));
   assert.doesNotMatch(cls.tierQuestion!(ORDER, portOf(itemOf())).text, /at 143 calls/);
 });
 

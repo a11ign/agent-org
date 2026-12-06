@@ -33,10 +33,10 @@ function stub(res: ExecResult | (() => Promise<ExecResult>)) {
 }
 
 test("POSITIVE CONTROL: a well-formed result is a decision with its usage, and argv carries every flag with the prefix and not the dynamic part", async () => {
-  const s = stub({ exitCode: 0, stdout: result() });
-  const got = await runDecision(INPUT, s.deps);
+  const execStub = stub({ exitCode: 0, stdout: result() });
+  const got = await runDecision(INPUT, execStub.deps);
   assert.deepEqual(got, { ok: true, decision: { answer: "hold", reason: "r" }, runId: "run-1", usage: { cacheReadTokens: 22264, cacheCreationTokens: 110, costUsd: 0.0048 } });
-  const { argv, options } = s.calls[0];
+  const { argv, options } = execStub.calls[0];
   const at = (flag: string) => argv[argv.indexOf(flag) + 1];
   assert.equal(at("--model"), "sonnet");
   assert.equal(at("--append-system-prompt"), BRIEF.prefix);
@@ -86,18 +86,18 @@ test("NEGATIVE CONTROL: a budget stop is over-budget", async () => {
 
 test("NEGATIVE CONTROL: a missing or non-positive cap is refused before exec is called", async () => {
   for (const caps of [{ maxTurns: 0 }, { maxTurns: -1 }, { maxTurns: undefined }, { maxBudgetUsd: 0 }, { maxBudgetUsd: Number.NaN }, { maxBudgetUsd: undefined }]) {
-    const s = stub({ exitCode: 0, stdout: result() });
-    const got = await runDecision({ ...INPUT, ...caps } as DecisionRunInput, s.deps);
+    const execStub = stub({ exitCode: 0, stdout: result() });
+    const got = await runDecision({ ...INPUT, ...caps } as DecisionRunInput, execStub.deps);
     assert.deepEqual(got, { ok: false, reason: "over-budget" }, JSON.stringify(caps));
-    assert.equal(s.calls.length, 0, "exec must not be called");
+    assert.equal(execStub.calls.length, 0, "exec must not be called");
   }
   assert.throws(() => decisionRunArgv({ ...INPUT, maxTurns: 0 }));
 });
 
 test("a failure is never retried: exec is called once", async () => {
-  const s = stub({ exitCode: 1, stdout: "" });
-  await runDecision(INPUT, s.deps);
-  assert.equal(s.calls.length, 1);
+  const execStub = stub({ exitCode: 1, stdout: "" });
+  await runDecision(INPUT, execStub.deps);
+  assert.equal(execStub.calls.length, 1);
 });
 
 test("checkAgainstSchema: the enum check is not vacuous", () => {

@@ -658,13 +658,13 @@ function systemdWords(text: string): string[] {
   const words = [];
   let word = null;
   let quote = null;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (c === "\\" && i + 1 < text.length) { word = (word ?? "") + escapedCharacter(text[++i]); continue; }
-    if (quote !== null) { if (c === quote) quote = null; else word += c; continue; }
-    if (c === '"' || c === "'") { quote = c; word ??= ""; continue; }
-    if (/\s/.test(c)) { if (word !== null) words.push(word); word = null; continue; }
-    word = (word ?? "") + c;
+  for (let charIndex = 0; charIndex < text.length; charIndex++) {
+    const char = text[charIndex];
+    if (char === "\\" && charIndex + 1 < text.length) { word = (word ?? "") + escapedCharacter(text[++charIndex]); continue; }
+    if (quote !== null) { if (char === quote) quote = null; else word += char; continue; }
+    if (char === '"' || char === "'") { quote = char; word ??= ""; continue; }
+    if (/\s/.test(char)) { if (word !== null) words.push(word); word = null; continue; }
+    word = (word ?? "") + char;
   }
   if (word !== null) words.push(word);
   return words;
@@ -672,11 +672,11 @@ function systemdWords(text: string): string[] {
 
 /**
  * The single character a C-style escape stands for; anything unrecognised stands for itself.
- * @param {string} c @returns {string}
+ * @param {string} char @returns {string}
  */
-function escapedCharacter(c: string): string {
+function escapedCharacter(char: string): string {
   const named: Record<string, string> = { n: "\n", t: "\t", s: " " };
-  return named[c] ?? c;
+  return named[char] ?? char;
 }
 
 /**
@@ -833,10 +833,10 @@ function expandLeadingHome(path: string, home: string): string {
  * returning it made `host:check` charge `<WorkingDirectory>/"import('./x.ts')"` as a missing program for a unit whose load check exits 0.
  */
 function scriptOfNode(args: string[]): string | undefined {
-  for (let i = 0; i < args.length; i += 1) {
-    if (INLINE_CODE_OPTIONS.has(args[i]) || /^--(?:eval|print)=/.test(args[i])) return undefined;
-    if (args[i] === "--import") i += 1;
-    else if (!args[i].startsWith("-")) return args[i];
+  for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+    if (INLINE_CODE_OPTIONS.has(args[argIndex]) || /^--(?:eval|print)=/.test(args[argIndex])) return undefined;
+    if (args[argIndex] === "--import") argIndex += 1;
+    else if (!args[argIndex].startsWith("-")) return args[argIndex];
   }
   return undefined;
 }

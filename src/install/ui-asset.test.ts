@@ -24,14 +24,14 @@ const serve = (root: string): Promise<ReleaseServer> => startReleaseServer(join(
 const from = (server: ReleaseServer): UiSource => ({ releases: () => server.url, exec: execFileSync });
 
 /** A temporary root, the stand-in for GitHub, and a version folder named `name` that does (or not) declare a UI build. */
-async function setUp(name: string, shipsUiBuild = true) {
+async function setUp(name: string, { shipsUiBuild = true }: { shipsUiBuild?: boolean } = {}) {
   const root = tmpDir("ui-asset-");
   const server = await serve(root);
-  return { root, server, folder: versionFolder(root, name, shipsUiBuild) };
+  return { root, server, folder: versionFolder(root, name, { shipsUiBuild }) };
 }
 
 /** A version folder as `buildVersion` has it: a `package.json` that declares a UI build or not. */
-function versionFolder(root: string, name: string, shipsUiBuild: boolean): string {
+function versionFolder(root: string, name: string, { shipsUiBuild }: { shipsUiBuild: boolean }): string {
   const folder = join(root, "versions", name);
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", ...(shipsUiBuild ? { agentOrg: { shipsUiBuild: true } } : {}) })}\n`);
@@ -45,10 +45,10 @@ test("the asset's name is the one scripts/ui-asset.ts packs and release.yml uplo
 
 test("a release declares its UI build with agentOrg.shipsUiBuild, and nothing else says so", () => {
   const root = tmpDir("ui-asset-");
-  assert.equal(declaresUiBuild(versionFolder(root, "v0.1.0", true)), true);
-  assert.equal(declaresUiBuild(versionFolder(root, "v0.2.0", false)), false, "a release before the marker");
+  assert.equal(declaresUiBuild(versionFolder(root, "v0.1.0", { shipsUiBuild: true })), true);
+  assert.equal(declaresUiBuild(versionFolder(root, "v0.2.0", { shipsUiBuild: false })), false, "a release before the marker");
   assert.equal(declaresUiBuild(join(root, "versions", "none")), false, "no package.json");
-  const folder = versionFolder(root, "v0.3.0", false);
+  const folder = versionFolder(root, "v0.3.0", { shipsUiBuild: false });
   mkdirSync(join(folder, "ui"));
   writeFileSync(join(folder, "package.json"), JSON.stringify({ agentOrg: { shipsUiBuild: "yes" } }));
   assert.equal(declaresUiBuild(folder), false, "a release that holds ui/ but does not declare a build (the tags between the UI's scaffold and the marker)");
@@ -101,7 +101,7 @@ test("a declared release with its asset gets ui-build/ unpacked whole, and the d
 });
 
 test("a release that declares no build asks for nothing: no request, no ui-build", async () => {
-  const { server, folder } = await setUp("v0.2.0", false);
+  const { server, folder } = await setUp("v0.2.0", { shipsUiBuild: false });
   assert.deepEqual(ensureUiBuild({ folder, name: "v0.2.0", source: from(server) }), { state: "ok" });
   assert.deepEqual(server.requests(), []);
   assert.equal(existsSync(join(folder, "ui-build")), false);
@@ -185,7 +185,7 @@ test("a checksum file that holds no digest is a mismatch, and so is a tarball ch
 
 test("a server error, and no server at all, fail naming the status or curl's own words", () => {
   const root = tmpDir("ui-asset-");
-  const folder = versionFolder(root, "v0.5.0", true);
+  const folder = versionFolder(root, "v0.5.0", { shipsUiBuild: true });
   const failing: UiSource = { releases: () => "http://127.0.0.1:1/dl", exec: execFileSync };
   const refused = ensureUiBuild({ folder, name: "v0.5.0", source: failing });
   assert.equal(refused.state, "failed");
@@ -213,7 +213,7 @@ test("a tarball with no index.html is refused even when its checksum is right", 
 
 test("a repository that is not on GitHub, with no override, fails and names AGENT_ORG_RELEASES_URL", () => {
   const root = tmpDir("ui-asset-");
-  const folder = versionFolder(root, "v0.5.0", true);
+  const folder = versionFolder(root, "v0.5.0", { shipsUiBuild: true });
   const step = ensureUiBuild({ folder, name: "v0.5.0", source: { releases: () => null, exec: () => { throw new Error("no request is made"); } } });
   assert.equal(step.state, "failed");
   assert.match(step.state === "failed" ? step.reason : "", /^UI build download failed: .*AGENT_ORG_RELEASES_URL/);
@@ -281,7 +281,7 @@ test("A11-266: current does not move to a release that declares a UI build and h
   const root = tmpDir("ui-asset-");
   const tool = join(root, "tool");
   for (const [name, ships] of [["v0.4.0", false], ["v0.5.0", true]] as const) {
-    const folder = versionFolder(tool, name, ships);
+    const folder = versionFolder(tool, name, { shipsUiBuild: ships });
     mkdirSync(join(folder, "src"), { recursive: true });
     writeFileSync(join(folder, "src", "bin.ts"), "");
   }
@@ -297,7 +297,7 @@ test("A11-266: current does not move to a release that declares a UI build and h
 test("A11-266: the main channel's folder, which has no Release to fetch from, may become current without a build", () => {
   const root = tmpDir("ui-asset-");
   const tool = join(root, "tool");
-  const folder = versionFolder(tool, "main-1a2b3c4d", true);
+  const folder = versionFolder(tool, "main-1a2b3c4d", { shipsUiBuild: true });
   mkdirSync(join(folder, "src"), { recursive: true });
   writeFileSync(join(folder, "src", "bin.ts"), "");
   swapCurrent(tool, "main-1a2b3c4d");

@@ -58,59 +58,59 @@ function hostFixture() {
 }
 
 test("A11-354: a release that ships a changed unit is installed unattended: the unit matches the release, the old copy is kept, the change is said, and the timer is restarted", () => {
-  const f = hostFixture();
-  const stale = f.release(SERVICE).replace(/^Description=.*$/m, "Description=a11ign: the 2026-10-17 copy of the janitor");
-  assert.notEqual(stale, f.release(SERVICE), "POSITIVE CONTROL: the host's copy differs from the release's");
-  writeFileSync(join(f.installedDir, SERVICE), stale);
-  writeFileSync(join(f.installedDir, TIMER), f.release(TIMER));
+  const staged = hostFixture();
+  const stale = staged.release(SERVICE).replace(/^Description=.*$/m, "Description=a11ign: the 2026-10-17 copy of the janitor");
+  assert.notEqual(stale, staged.release(SERVICE), "POSITIVE CONTROL: the host's copy differs from the release's");
+  writeFileSync(join(staged.installedDir, SERVICE), stale);
+  writeFileSync(join(staged.installedDir, TIMER), staged.release(TIMER));
 
-  f.upkeep();
+  staged.upkeep();
 
-  assert.equal(readFileSync(join(f.installedDir, SERVICE), "utf8"), f.release(SERVICE), "the installed unit is the release's");
-  const kept = f.installedNames().filter((name) => name.startsWith(`${SERVICE}.bak-`));
+  assert.equal(readFileSync(join(staged.installedDir, SERVICE), "utf8"), staged.release(SERVICE), "the installed unit is the release's");
+  const kept = staged.installedNames().filter((name) => name.startsWith(`${SERVICE}.bak-`));
   assert.equal(kept.length, 1, "the copy it replaced is kept beside the new one");
-  assert.equal(readFileSync(join(f.installedDir, kept[0]), "utf8"), stale, "and it is the copy that was there");
-  assert.deepEqual(f.installedNames().filter((name) => name.startsWith(`${TIMER}.bak-`)), [], "the timer was current: nothing of it is kept");
-  assert.ok(f.said.some((line) => line.includes("- Description=a11ign: the 2026-10-17 copy of the janitor")), "the line that went is logged");
-  assert.ok(f.said.some((line) => /\+ Description=a11ign: remove old test fixtures and day-old entries/.test(line)), "and the line that came");
-  assert.deepEqual(f.calls, [["daemon-reload"]], "the manager reads the unit, and nothing is enabled or started: the service has no timer-side change to restart");
+  assert.equal(readFileSync(join(staged.installedDir, kept[0]), "utf8"), stale, "and it is the copy that was there");
+  assert.deepEqual(staged.installedNames().filter((name) => name.startsWith(`${TIMER}.bak-`)), [], "the timer was current: nothing of it is kept");
+  assert.ok(staged.said.some((line) => line.includes("- Description=a11ign: the 2026-10-17 copy of the janitor")), "the line that went is logged");
+  assert.ok(staged.said.some((line) => /\+ Description=a11ign: remove old test fixtures and day-old entries/.test(line)), "and the line that came");
+  assert.deepEqual(staged.calls, [["daemon-reload"]], "the manager reads the unit, and nothing is enabled or started: the service has no timer-side change to restart");
 });
 
 test("A11-354: a changed timer is restarted, an installed timer is never enabled, and a pass over a host that is current writes nothing and runs no systemctl", () => {
-  const f = hostFixture();
-  writeFileSync(join(f.installedDir, SERVICE), f.release(SERVICE));
-  writeFileSync(join(f.installedDir, TIMER), f.release(TIMER).replace("OnUnitInactiveSec=1min", "OnUnitInactiveSec=10min"));
+  const staged = hostFixture();
+  writeFileSync(join(staged.installedDir, SERVICE), staged.release(SERVICE));
+  writeFileSync(join(staged.installedDir, TIMER), staged.release(TIMER).replace("OnUnitInactiveSec=1min", "OnUnitInactiveSec=10min"));
 
-  f.upkeep();
-  assert.equal(readFileSync(join(f.installedDir, TIMER), "utf8"), f.release(TIMER));
-  assert.deepEqual(f.calls, [["daemon-reload"], ["try-restart", TIMER]], "the timer that ran the old schedule runs the new one; `disabled` is somebody's decision and `enable` is not run");
+  staged.upkeep();
+  assert.equal(readFileSync(join(staged.installedDir, TIMER), "utf8"), staged.release(TIMER));
+  assert.deepEqual(staged.calls, [["daemon-reload"], ["try-restart", TIMER]], "the timer that ran the old schedule runs the new one; `disabled` is somebody's decision and `enable` is not run");
 
-  f.calls.length = 0;
-  f.said.length = 0;
-  const before = f.installedNames();
-  f.upkeep();
-  assert.deepEqual([f.calls, f.said, f.installedNames()], [[], [], before], "a second pass finds nothing to do: no systemctl, no line, no file");
+  staged.calls.length = 0;
+  staged.said.length = 0;
+  const before = staged.installedNames();
+  staged.upkeep();
+  assert.deepEqual([staged.calls, staged.said, staged.installedNames()], [[], [], before], "a second pass finds nothing to do: no systemctl, no line, no file");
 });
 
 test("A11-354: a unit that was not installed before is enabled and started, and a unit nothing ships any more is left for the person", () => {
-  const f = hostFixture();
-  writeFileSync(join(f.installedDir, "a11ign-retired.timer"), "[Timer]\n");
+  const staged = hostFixture();
+  writeFileSync(join(staged.installedDir, "a11ign-retired.timer"), "[Timer]\n");
 
-  f.upkeep();
+  staged.upkeep();
 
-  assert.deepEqual([f.release(SERVICE), f.release(TIMER)], [SERVICE, TIMER].map((unit) => readFileSync(join(f.installedDir, unit), "utf8")), "both units of the release are installed");
-  assert.deepEqual(f.calls.filter((call) => call[0] === "enable"), [["enable", "--now", TIMER]], "the new timer is the one enabled");
-  assert.ok(existsSync(join(f.installedDir, "a11ign-retired.timer")), "the orphan is still there");
-  assert.deepEqual(f.calls.filter((call) => call[0] === "disable"), [], "and was not disabled");
+  assert.deepEqual([staged.release(SERVICE), staged.release(TIMER)], [SERVICE, TIMER].map((unit) => readFileSync(join(staged.installedDir, unit), "utf8")), "both units of the release are installed");
+  assert.deepEqual(staged.calls.filter((call) => call[0] === "enable"), [["enable", "--now", TIMER]], "the new timer is the one enabled");
+  assert.ok(existsSync(join(staged.installedDir, "a11ign-retired.timer")), "the orphan is still there");
+  assert.deepEqual(staged.calls.filter((call) => call[0] === "disable"), [], "and was not disabled");
 });
 
 test("A11-354: a person's `host:install` keeps a replaced unit beside the new copy too, and still removes an orphan", () => {
-  const f = hostFixture();
-  writeFileSync(join(f.installedDir, SERVICE), "[Service]\nExecStart=/bin/false\n");
-  writeFileSync(join(f.installedDir, "a11ign-retired.timer"), "[Timer]\n");
-  f.install({ git: () => "a11ign-retired.timer" });
-  assert.equal(readFileSync(join(f.installedDir, SERVICE), "utf8"), f.release(SERVICE));
-  assert.equal(f.installedNames().filter((name) => name.startsWith(`${SERVICE}.bak-`)).length, 1);
+  const staged = hostFixture();
+  writeFileSync(join(staged.installedDir, SERVICE), "[Service]\nExecStart=/bin/false\n");
+  writeFileSync(join(staged.installedDir, "a11ign-retired.timer"), "[Timer]\n");
+  staged.install({ git: () => "a11ign-retired.timer" });
+  assert.equal(readFileSync(join(staged.installedDir, SERVICE), "utf8"), staged.release(SERVICE));
+  assert.equal(staged.installedNames().filter((name) => name.startsWith(`${SERVICE}.bak-`)).length, 1);
 });
 
 // --- the identity files: the launcher and the workers README
@@ -131,40 +131,40 @@ function identityFixture() {
 }
 
 test("A11-354: a launcher and a workers README edited by hand are replaced by the release's, kept beside the new copy, and the diff is said", () => {
-  const f = identityFixture();
+  const identityRig = identityFixture();
   const edited = "#!/bin/sh\n# edited by hand on the host\nexec node \"/home/agent/repos/agent-org/src/bin.ts\" \"$@\"\n";
-  writeFileSync(f.launcher, edited);
-  writeFileSync(f.readme, "# workers\nthe 2026-10-17 README\n");
+  writeFileSync(identityRig.launcher, edited);
+  writeFileSync(identityRig.readme, "# workers\nthe 2026-10-17 README\n");
 
-  const written = f.install({ onlyChanged: true });
+  const written = identityRig.install({ onlyChanged: true });
 
-  assert.ok(written.includes(f.launcher) && written.includes(f.readme), "both are rewritten");
-  assert.equal(readFileSync(f.launcher, "utf8"), shippedScriptText("agent-org", { host: { ...hostWith(), tool: f.where.host.tool, home: f.where.host.home, binDir: f.where.host.binDir } as never, env: {} }), "the launcher is the release's");
-  assert.deepEqual(f.kept(f.launcher).map((name) => readFileSync(join(f.launcher, "..", name), "utf8")), [edited], "the hand-edited launcher is kept beside it");
-  assert.deepEqual(f.kept(f.readme).map((name) => readFileSync(join(f.readme, "..", name), "utf8")), ["# workers\nthe 2026-10-17 README\n"], "and so is the README");
-  assert.ok(f.said.some((line) => line.includes(f.launcher) && line.includes("- # edited by hand on the host")), "the line the host copy had is logged");
-  assert.ok(f.said.some((line) => line.includes(f.readme) && line.includes("- the 2026-10-17 README")), "for the README too");
+  assert.ok(written.includes(identityRig.launcher) && written.includes(identityRig.readme), "both are rewritten");
+  assert.equal(readFileSync(identityRig.launcher, "utf8"), shippedScriptText("agent-org", { host: { ...hostWith(), tool: identityRig.where.host.tool, home: identityRig.where.host.home, binDir: identityRig.where.host.binDir } as never, env: {} }), "the launcher is the release's");
+  assert.deepEqual(identityRig.kept(identityRig.launcher).map((name) => readFileSync(join(identityRig.launcher, "..", name), "utf8")), [edited], "the hand-edited launcher is kept beside it");
+  assert.deepEqual(identityRig.kept(identityRig.readme).map((name) => readFileSync(join(identityRig.readme, "..", name), "utf8")), ["# workers\nthe 2026-10-17 README\n"], "and so is the README");
+  assert.ok(identityRig.said.some((line) => line.includes(identityRig.launcher) && line.includes("- # edited by hand on the host")), "the line the host copy had is logged");
+  assert.ok(identityRig.said.some((line) => line.includes(identityRig.readme) && line.includes("- the 2026-10-17 README")), "for the README too");
 });
 
 test("A11-354: a copy of the same text is not kept twice, and a file that is already current is not written", () => {
-  const f = identityFixture();
+  const identityRig = identityFixture();
   const edited = "#!/bin/sh\n# edited by hand\n";
-  writeFileSync(f.launcher, edited);
-  f.install({ onlyChanged: true });
-  writeFileSync(f.launcher, edited);
-  f.install({ onlyChanged: true });
-  assert.equal(f.kept(f.launcher).length, 1, "the same edit twice leaves one copy");
+  writeFileSync(identityRig.launcher, edited);
+  identityRig.install({ onlyChanged: true });
+  writeFileSync(identityRig.launcher, edited);
+  identityRig.install({ onlyChanged: true });
+  assert.equal(identityRig.kept(identityRig.launcher).length, 1, "the same edit twice leaves one copy");
 
-  f.said.length = 0;
-  assert.deepEqual(f.install({ onlyChanged: true }), [], "with every file current an unattended pass writes none");
-  assert.deepEqual(f.said, [], "and says nothing");
-  assert.ok(f.install().includes(f.launcher), "NEGATIVE CONTROL: a person's install without `onlyChanged` still rewrites a current file");
+  identityRig.said.length = 0;
+  assert.deepEqual(identityRig.install({ onlyChanged: true }), [], "with every file current an unattended pass writes none");
+  assert.deepEqual(identityRig.said, [], "and says nothing");
+  assert.ok(identityRig.install().includes(identityRig.launcher), "NEGATIVE CONTROL: a person's install without `onlyChanged` still rewrites a current file");
 });
 
 // --- host-install-pending
 
 /** A host whose `tool` is a checkout that is not there, with or without the installed tool's `current` link under its home. */
-function pendingFixture(installedTool: boolean) {
+function pendingFixture({ installedTool }: { installedTool: boolean }) {
   const home = realpathSync(tmpDir("pending-354-"));
   if (installedTool) {
     mkdirSync(join(home, ".agent-org/tool/current/src"), { recursive: true });
@@ -178,9 +178,9 @@ function pendingFixture(installedTool: boolean) {
 }
 
 test("A11-354: a host that runs the installed tool never asks the stale tool checkout whether an install is pending", () => {
-  const withTool = pendingFixture(true);
+  const withTool = pendingFixture({ installedTool: true });
   assert.deepEqual([withTool.findings, withTool.asked], [[], []], "no finding, and git is not asked about /stale/checkout");
-  assert.ok(pendingFixture(false).asked.length > 0, "NEGATIVE CONTROL: a host that runs the checkout still asks it, so the silence above is the installed tool's doing");
+  assert.ok(pendingFixture({ installedTool: false }).asked.length > 0, "NEGATIVE CONTROL: a host that runs the checkout still asks it, so the silence above is the installed tool's doing");
 });
 
 // --- the steps are independent
@@ -206,116 +206,116 @@ function shipsUnits(description: string): Record<string, string> {
 }
 
 test("A11-354: after an update to a release that ships a changed user unit, the installed unit matches the release, and the old copy is kept", () => {
-  const f = updateFixture({ states: {} });
-  const installedDir = join(f.home, ".config/systemd/user");
+  const rig = updateFixture({ states: {} });
+  const installedDir = join(rig.home, ".config/systemd/user");
   const host = hostWith();
   const manager: string[][] = [];
   /** What `update` runs after it: the unattended install, reading the units from the release `current` names at the moment it runs. */
   const hostInstall = () => {
     const out: string[] = [];
-    const shippedDir = join(f.tool, "current", "host");
+    const shippedDir = join(rig.tool, "current", "host");
     hostUnitsUpkeep({ shippedDir, installedDir, host, units: UNITS, projectUnitsDir: null, declaredKeys: new Set<string>(), git: () => "",
       systemctl: (args: string[]) => { manager.push(args); return ""; }, out: (line: string) => { out.push(line); } } as never);
     return { said: out.join("").split("\n").filter((line) => line !== ""), failed: [] };
   };
-  const rendered = (unit: string) => shippedUnitText(unit, { shippedDir: join(f.tool, "current", "host"), host, units: UNITS, projectUnitsDir: null }) ?? "";
+  const rendered = (unit: string) => shippedUnitText(unit, { shippedDir: join(rig.tool, "current", "host"), host, units: UNITS, projectUnitsDir: null }) ?? "";
   const onDisk = (unit: string) => readFileSync(join(installedDir, unit), "utf8");
 
-  f.release("0.1.0", "a fix", { files: shipsUnits("a11ign: the janitor of 0.1.0") });
-  update({ version: "v0.1.0", channel: "release" }, f.deps({ hostInstall }));
+  rig.release("0.1.0", "a fix", { files: shipsUnits("a11ign: the janitor of 0.1.0") });
+  update({ version: "v0.1.0", channel: "release" }, rig.deps({ hostInstall }));
   const first = rendered(SERVICE);
   assert.equal(onDisk(SERVICE), first, "the first release's unit is installed");
   assert.deepEqual(manager.filter((call) => call[0] === "enable"), [["enable", "--now", TIMER]], "and its timer, which was not installed before, is started");
 
-  f.runFromVersion("v0.1.0");
-  f.release("0.2.0", "the janitor changes", { files: shipsUnits("a11ign: the janitor of 0.2.0") });
-  f.said.length = 0;
+  rig.runFromVersion("v0.1.0");
+  rig.release("0.2.0", "the janitor changes", { files: shipsUnits("a11ign: the janitor of 0.2.0") });
+  rig.said.length = 0;
   manager.length = 0;
-  assert.equal(update({ version: undefined, channel: "release" }, f.deps({ hostInstall })), true);
+  assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ hostInstall })), true);
 
-  assert.equal(currentVersionName(f.tool), "v0.2.0");
+  assert.equal(currentVersionName(rig.tool), "v0.2.0");
   assert.notEqual(rendered(SERVICE), first, "POSITIVE CONTROL: the release ships a unit that is not the one on the host");
   assert.equal(onDisk(SERVICE), rendered(SERVICE), "after the update the installed unit matches the release");
   assert.equal(readdirSync(installedDir).filter((name) => name.startsWith(`${SERVICE}.bak-`)).map((name) => readFileSync(join(installedDir, name), "utf8")).join(), first, "the unit it replaced is kept beside it");
-  assert.ok(f.said.includes(`agent-org update: installed ${SERVICE}`), f.said.join("\n"));
+  assert.ok(rig.said.includes(`agent-org update: installed ${SERVICE}`), rig.said.join("\n"));
   assert.deepEqual(manager, [["daemon-reload"]], "the manager reads the new unit; the timer was current, so it is not restarted, and nothing is enabled");
 
-  f.said.length = 0;
+  rig.said.length = 0;
   manager.length = 0;
-  assert.equal(update({ version: undefined, channel: "release" }, f.deps({ hostInstall })), false, "nothing is newer");
+  assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ hostInstall })), false, "nothing is newer");
   assert.deepEqual(manager, [], "and the install that follows it writes nothing and runs no systemctl");
-  assert.deepEqual(f.said.filter((line) => line.includes("installed")), []);
+  assert.deepEqual(rig.said.filter((line) => line.includes("installed")), []);
 });
 
 test("A11-354: the install runs after the move, when nothing is newer, and when the build failed, and each time from the release that is current", () => {
-  const f = updateFixture({ states: {} });
+  const rig = updateFixture({ states: {} });
   const currents: Array<string | null> = [];
-  const hostInstall = () => { currents.push(currentVersionName(f.tool)); return { said: [], failed: [] }; };
-  f.release("0.1.0");
-  update({ version: "v0.1.0", channel: "release" }, f.deps({ hostInstall }));
-  f.runFromVersion("v0.1.0");
-  update({ version: undefined, channel: "release" }, f.deps({ hostInstall }));
-  f.release("0.2.0");
-  f.state.failBuild = true;
-  assert.throws(() => update({ version: undefined, channel: "release" }, f.deps({ hostInstall })), /building it failed/);
-  f.state.failBuild = false;
-  update({ version: undefined, channel: "release" }, f.deps({ hostInstall }));
+  const hostInstall = () => { currents.push(currentVersionName(rig.tool)); return { said: [], failed: [] }; };
+  rig.release("0.1.0");
+  update({ version: "v0.1.0", channel: "release" }, rig.deps({ hostInstall }));
+  rig.runFromVersion("v0.1.0");
+  update({ version: undefined, channel: "release" }, rig.deps({ hostInstall }));
+  rig.release("0.2.0");
+  rig.state.failBuild = true;
+  assert.throws(() => update({ version: undefined, channel: "release" }, rig.deps({ hostInstall })), /building it failed/);
+  rig.state.failBuild = false;
+  update({ version: undefined, channel: "release" }, rig.deps({ hostInstall }));
   assert.deepEqual(currents, ["v0.1.0", "v0.1.0", "v0.1.0", "v0.2.0"], "after the first install, with nothing newer, after a build that failed (the host keeps what is current), and after the move");
 });
 
 test("A11-354: what the install said is the update's log, and a failure is an error line that fails neither the move nor the update", () => {
-  const f = updateFixture({ states: {} });
-  f.release("0.1.0");
+  const rig = updateFixture({ states: {} });
+  rig.release("0.1.0");
   const hostInstall = () => ({ said: [`installed ${SERVICE}`], failed: ["COULD NOT INSTALL the reviewers' door: install-reviewer-bin: source is missing"] });
-  assert.equal(update({ version: "v0.1.0", channel: "release" }, f.deps({ hostInstall })), true);
-  assert.ok(f.said.includes(`agent-org update: installed ${SERVICE}`));
-  assert.deepEqual(f.errors, ["agent-org update: COULD NOT INSTALL the reviewers' door: install-reviewer-bin: source is missing"]);
-  assert.equal(currentVersionName(f.tool), "v0.1.0", "the tool moved");
+  assert.equal(update({ version: "v0.1.0", channel: "release" }, rig.deps({ hostInstall })), true);
+  assert.ok(rig.said.includes(`agent-org update: installed ${SERVICE}`));
+  assert.deepEqual(rig.errors, ["agent-org update: COULD NOT INSTALL the reviewers' door: install-reviewer-bin: source is missing"]);
+  assert.equal(currentVersionName(rig.tool), "v0.1.0", "the tool moved");
 });
 
 // --- what a review of the first version found
 
 test("A11-354: a manager that fails after the files were written puts them back, so the next pass writes them again and tries again", () => {
-  const f = hostFixture();
-  const stale = f.release(SERVICE).replace(/^Description=.*$/m, "Description=a11ign: the old janitor");
-  writeFileSync(join(f.installedDir, SERVICE), stale);
+  const staged = hostFixture();
+  const stale = staged.release(SERVICE).replace(/^Description=.*$/m, "Description=a11ign: the old janitor");
+  writeFileSync(join(staged.installedDir, SERVICE), stale);
   const failing = (args: string[]) => { if (args[0] === "daemon-reload") throw new Error("Failed to connect to bus"); return ""; };
-  assert.throws(() => f.upkeep({ systemctl: failing }), /Failed to connect to bus/);
-  assert.equal(readFileSync(join(f.installedDir, SERVICE), "utf8"), stale, "the unit that was replaced is back");
-  assert.equal(existsSync(join(f.installedDir, TIMER)), false, "and the unit that was not there is gone again");
+  assert.throws(() => staged.upkeep({ systemctl: failing }), /Failed to connect to bus/);
+  assert.equal(readFileSync(join(staged.installedDir, SERVICE), "utf8"), stale, "the unit that was replaced is back");
+  assert.equal(existsSync(join(staged.installedDir, TIMER)), false, "and the unit that was not there is gone again");
 
-  f.upkeep();
-  assert.equal(readFileSync(join(f.installedDir, SERVICE), "utf8"), f.release(SERVICE), "the next pass installs the release's");
-  assert.deepEqual(f.calls.filter((call) => call[0] === "enable"), [["enable", "--now", TIMER]], "and starts the timer, which the failed pass never did");
+  staged.upkeep();
+  assert.equal(readFileSync(join(staged.installedDir, SERVICE), "utf8"), staged.release(SERVICE), "the next pass installs the release's");
+  assert.deepEqual(staged.calls.filter((call) => call[0] === "enable"), [["enable", "--now", TIMER]], "and starts the timer, which the failed pass never did");
 });
 
 test("A11-354: a masked unit (a link to /dev/null) is left alone, and not rewritten through the link", () => {
-  const f = hostFixture();
-  symlinkSync("/dev/null", join(f.installedDir, SERVICE));
-  f.upkeep();
-  assert.equal(readlinkSync(join(f.installedDir, SERVICE)), "/dev/null", "still masked");
-  assert.equal(f.said.some((line) => line.includes(`installed ${SERVICE}`)), false, "and it was not written to, which would have been a write to /dev/null");
-  assert.ok(f.said.some((line) => line.includes(`installed ${TIMER}`)), "POSITIVE CONTROL: the unit beside it was installed");
+  const staged = hostFixture();
+  symlinkSync("/dev/null", join(staged.installedDir, SERVICE));
+  staged.upkeep();
+  assert.equal(readlinkSync(join(staged.installedDir, SERVICE)), "/dev/null", "still masked");
+  assert.equal(staged.said.some((line) => line.includes(`installed ${SERVICE}`)), false, "and it was not written to, which would have been a write to /dev/null");
+  assert.ok(staged.said.some((line) => line.includes(`installed ${TIMER}`)), "POSITIVE CONTROL: the unit beside it was installed");
 });
 
 test("A11-354: a copy the install kept is not an installed unit to `host:check`", () => {
-  const f = hostFixture();
+  const staged = hostFixture();
   const withoutProgram = "[Service]\nWorkingDirectory=/nowhere/tree\nExecStart=%h/.local/bin/node src/gone.ts\n";
-  const findingsFor = () => missingUnitPrograms({ shippedDir: join(f.root, "host"), installedDir: f.installedDir, host: hostWith(), units: UNITS, projectUnitsDir: null, declaredKeys: new Set<string>(), home: f.root } as never);
-  writeFileSync(join(f.installedDir, "a11ign-gone.service"), withoutProgram);
+  const findingsFor = () => missingUnitPrograms({ shippedDir: join(staged.root, "host"), installedDir: staged.installedDir, host: hostWith(), units: UNITS, projectUnitsDir: null, declaredKeys: new Set<string>(), home: staged.root } as never);
+  writeFileSync(join(staged.installedDir, "a11ign-gone.service"), withoutProgram);
   assert.ok(findingsFor().some((finding) => finding.unit === "a11ign-gone.service"), "POSITIVE CONTROL: the same text under a unit's name is a finding");
-  rmSync(join(f.installedDir, "a11ign-gone.service"));
-  writeFileSync(join(f.installedDir, "a11ign-gone.service.bak-20261027T211509Z"), withoutProgram);
+  rmSync(join(staged.installedDir, "a11ign-gone.service"));
+  writeFileSync(join(staged.installedDir, "a11ign-gone.service.bak-20261027T211509Z"), withoutProgram);
   assert.deepEqual(findingsFor(), [], "under the kept copy's name it is not");
 });
 
 test("A11-354: a refused gh wrapper does not keep the launcher and the README from being installed, and the refusal is still raised", () => {
-  const f = identityFixture();
+  const identityRig = identityFixture();
   const fake = createFakeCodeHost().wrapper as NonNullable<ReturnType<typeof createFakeCodeHost>["wrapper"]>;
   const unreadable = { ...fake, file: (inputs: Parameters<typeof fake.file>[0]) => ({ ...fake.file(inputs), expected: null }) };
-  assert.throws(() => f.install({ onlyChanged: true, wrapper: unreadable }), /gh: the shipped copy could not be read|cannot install gh/);
-  assert.ok(existsSync(f.launcher) && existsSync(f.readme), "the files after it were written");
-  rmSync(f.launcher);
-  assert.throws(() => f.install({ wrapper: unreadable }), /cannot install gh/, "NEGATIVE CONTROL: a person's install stops at the refusal, as it always did");
-  assert.equal(existsSync(f.launcher), false, "and wrote nothing after it");
+  assert.throws(() => identityRig.install({ onlyChanged: true, wrapper: unreadable }), /gh: the shipped copy could not be read|cannot install gh/);
+  assert.ok(existsSync(identityRig.launcher) && existsSync(identityRig.readme), "the files after it were written");
+  rmSync(identityRig.launcher);
+  assert.throws(() => identityRig.install({ wrapper: unreadable }), /cannot install gh/, "NEGATIVE CONTROL: a person's install stops at the refusal, as it always did");
+  assert.equal(existsSync(identityRig.launcher), false, "and wrote nothing after it");
 });

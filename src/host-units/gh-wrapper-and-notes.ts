@@ -34,8 +34,8 @@ export function hostNotes(): Finding[] {
  */
 export function windowEndNotes(deps: Parameters<typeof unitState>[1] = {}): Finding[] {
   return shippedUnitNames(deps).filter((unit) => unit.endsWith(".timer")).map((unit) => unitState(unit, deps))
-    .filter(endedOnPurpose).map((s) => ({ unit: s.unit, problem: "EXPECTED DISABLED -- ITS WINDOW ENDED",
-      detail: `its window record holds a \`stop\` row (${s.windowEnded?.cause}, ${s.windowEnded?.ticks} ticks, ${s.windowEnded?.at}) `
+    .filter(endedOnPurpose).map((state) => ({ unit: state.unit, problem: "EXPECTED DISABLED -- ITS WINDOW ENDED",
+      detail: `its window record holds a \`stop\` row (${state.windowEnded?.cause}, ${state.windowEnded?.ticks} ticks, ${state.windowEnded?.at}) `
         + "and no marker newer than it, so `disabled` is where it was meant to end. Not a failure: `host:install` skips it "
         + "(`SKIPPED -- its window ended`), and it is armed again by `shadow-window.ts --arm`, after which this note goes and `NOT ENABLED` returns if it is still off." }));
 }
@@ -50,7 +50,7 @@ export function windowEndNotes(deps: Parameters<typeof unitState>[1] = {}): Find
  * @returns {string[]} the paths it wrote
  */
 export function hostIdentityInstall({ mkdir = mkdirSync, write = writeFileSync, chmod = chmodSync,
-  rename = renameSync, out = (l) => process.stdout.write(l), allowNoApps = false, onlyChanged = false, ...where }: Parameters<typeof ownedIdentityFiles>[0] & {
+  rename = renameSync, out = (line) => process.stdout.write(line), allowNoApps = false, onlyChanged = false, ...where }: Parameters<typeof ownedIdentityFiles>[0] & {
         mkdir?: typeof mkdirSync; write?: typeof writeFileSync;
         chmod?: typeof chmodSync; rename?: typeof renameSync; out?: (line: string) => void; allowNoApps?: boolean; onlyChanged?: boolean;
     } = {}): string[] {
@@ -121,7 +121,7 @@ export function writeGhWrapper({ target, mode, text, host, allowNoApps = false, 
  * @param {Parameters<typeof ghWrapperDivergence>[0] & { err?: (line: string) => void }} [deps]
  * @returns {{ divergence: string | null, rerendered: string | null, refused: string | null, mints: { role: string, failure: string | null }[] }}
  */
-export function startupGhWrapper({ err = (l) => process.stderr.write(l), ...deps }: Parameters<typeof ghWrapperDivergence>[0] & { err?: (line: string) => void } = {}) {
+export function startupGhWrapper({ err = (line) => process.stderr.write(line), ...deps }: Parameters<typeof ghWrapperDivergence>[0] & { err?: (line: string) => void } = {}) {
   const wrapper = wrapperOf(deps);
   if (wrapper === null) return { divergence: null, rerendered: null, refused: null, mints: [] };
   const host = deps.host ?? homeHostConfig();
@@ -186,7 +186,7 @@ function appRolesOf(host: Readonly<HostConfig>): GithubRole[] {
  * fills) is said as a note and never thrown, because the gate reads this process and an exception here would make every tick report the host as unaskable.
  * @param {Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void }} [deps] @returns {Finding[]}
  */
-export function tickRerenderGhWrapper({ err = (l) => process.stderr.write(l), ...deps }: Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void; } = {}): Finding[] {
+export function tickRerenderGhWrapper({ err = (line) => process.stderr.write(line), ...deps }: Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void; } = {}): Finding[] {
   try {
     const target = rerenderGhWrapper(deps);
     if (target === null) return [];
@@ -416,7 +416,7 @@ export function reviewerDoorState(deps: Parameters<typeof reviewerDoorPath>[0] &
  * @returns {string | null} the path it installed, or null when the code host ships no door or the door was already current and `onlyChanged` was given
  */
 export function reviewerDoorInstall(deps: Parameters<typeof reviewerDoorPath>[0] & { run?: (file: string, args: string[]) => string; out?: (line: string) => void; onlyChanged?: boolean; read?: typeof readFileSync; } = {}): string | null {
-  const { run = (file, args) => execFileSync("bash", [file, ...args], { encoding: "utf8" }), out = (l) => process.stdout.write(l), onlyChanged = false, read = readFileSync } = deps;
+  const { run = (file, args) => execFileSync("bash", [file, ...args], { encoding: "utf8" }), out = (line) => process.stdout.write(line), onlyChanged = false, read = readFileSync } = deps;
   const door = verdictDoor();
   if (door === undefined) return null;
   const target = reviewerDoorPath(deps);
@@ -513,9 +513,9 @@ function readTail(path: string): string {
  */
 export function lastModelIn(text: string): string | null {
   const lines = text.split("\n");
-  for (let i = lines.length - 1; i >= 0; i--) {
+  for (let lineIndex = lines.length - 1; lineIndex >= 0; lineIndex--) {
     try {
-      const model = JSON.parse(lines[i])?.message?.model;
+      const model = JSON.parse(lines[lineIndex])?.message?.model;
       if (typeof model === "string" && model !== "<synthetic>") return model;
     } catch {
       // The first line of a tail can start mid-record, and a line being written may be cut short: neither is a model.
