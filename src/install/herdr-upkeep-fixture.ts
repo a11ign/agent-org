@@ -39,8 +39,13 @@ export const webUi = (id: string, ref: string | null, at: Readonly<{ commit?: st
 /** The text of `plugins.json` holding the web UI under its old id, asked for at `ref` and resolved to `commit`. */
 export const pluginsJson = (ref: string | null, commit = PINNED_COMMIT): string => JSON.stringify([webUi(OLD_ID, ref, { commit })]);
 
-/** `herdr integration status` as herdr 0.9.3 prints it, with `claude`, `codex` and `opencode` the states of the three agents; the opencode line's path is the one measured on the box 2026-12-06. */
-export const statusText = (claude: string, codex: string, opencode = "current (v13)"): string => `pi: not installed (/h/.pi/herdr-agent-state.ts)\nclaude: ${claude} (/h/.claude/hooks/herdr-agent-state.sh)\ncodex: ${codex} (/h/.codex/herdr-agent-state.sh)\nopencode: ${opencode} (/h/.config/opencode/plugins/herdr-agent-state.js)\n`;
+/** `herdr integration status` as herdr 0.9.3 prints it, with `claude`, `codex` and `opencode` the states of the three agents; the opencode line's path is the one measured on the box 2026-12-06. A herdr build that PREDATES OpenCode prints no opencode line at all: `unlisted` names the agents whose line herdr omits (PR review, 2026-12-06). */
+export const statusText = (claude: string, codex: string, opencode = "current (v13)", unlisted: readonly string[] = []): string =>
+  [["pi", "not installed (/h/.pi/herdr-agent-state.ts)"], ["claude", `${claude} (/h/.claude/hooks/herdr-agent-state.sh)`],
+    ["codex", `${codex} (/h/.codex/herdr-agent-state.sh)`], ["opencode", `${opencode} (/h/.config/opencode/plugins/herdr-agent-state.js)`]]
+    .filter(([name]) => !unlisted.includes(name))
+    .map(([name, line]) => `${name}: ${line}`)
+    .join("\n") + "\n";
 
 /** What `herdr plugin install` prints: several lines on stdout, and a warning on stderr. */
 export const INSTALL_STDOUT = ["building devswha/herdr-web-ui", "bun install", "installed devswha.ovis"];
@@ -53,6 +58,8 @@ export const INSTALL_STDOUT = ["building devswha/herdr-web-ui", "bun install", "
 export type Start = {
   claude?: string; codex?: string; opencode?: string; ref?: string | null; installed?: boolean; remote?: string; terminal?: ServiceState; bun?: string | null; newest?: HerdrNewest; fail?: string[]; unchanged?: boolean;
   extraPlugins?: object[]; plugins?: object[]; rename?: boolean; lingers?: boolean; last?: HerdrStatusFile; restartFails?: boolean; unbuilt?: string[]; buildFails?: boolean;
+  /** Agents whose line `herdr integration status` does not print at all: a herdr build that predates them (PR review, 2026-12-06). */
+  unlisted?: string[];
 };
 
 /** What a world holds now: herdr's integrations, the web UI's ref, `plugins.json`'s entries, and the build folders missing from the root. */
@@ -100,7 +107,7 @@ class HerdrWorld {
   /** What herdr answers `args` with, changing the world as herdr would. */
   private answer(args: readonly string[]): RunResult {
     const [noun, verb, name] = args;
-    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex, this.state.opencode), stderr: "" };
+    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex, this.state.opencode, this.start.unlisted), stderr: "" };
     if (noun === "integration" && verb === "install") return this.installIntegration(name as HerdrIntegration);
     if (noun === "plugin" && verb === "install") return this.installPlugin(args[args.indexOf("--ref") + 1]);
     if (noun === "plugin" && verb === "uninstall") return this.uninstallPlugin(name);

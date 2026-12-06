@@ -174,7 +174,7 @@ export function windowCeiling(model: string): number {
 export function haikuTierProfile(row: { number: number; labels: readonly string[]; body: string }, { switchPath = HAIKU_TIER_SWITCH_PATH, log = () => {} }: { switchPath?: string; log?: (line: string) => void } = {}): TierProfile | null {
   if (!row.labels.includes(HAIKU_TIER_LABEL)) return null;
   const switched = readHaikuSwitch(switchPath);
-  const reason = switched.enabled ? whyNotHaiku(row) : switched.reason;
+  const reason = switched.enabled ? whyLoweringRefused(row) : switched.reason;
   if (reason !== null) {
     log(`worker-profile: #${row.number} is ${HAIKU_TIER_LABEL} but gets the ordinary profile: ${reason}`);
     return null;
@@ -183,8 +183,13 @@ export function haikuTierProfile(row: { number: number; labels: readonly string[
     why: `${HAIKU_TIER_LABEL} trial (${homeProjectDeclaration().tracker[0].repo}#4382): a mechanical row with a command Acceptance, in about 30,000 tokens of working room` };
 }
 
-/** Why a labelled row still gets the ordinary profile, or `null` when nothing refuses it. */
-function whyNotHaiku(row: { labels: readonly string[]; body: string }): string | null {
+/**
+ * Why a labelled row is refused the lowering its label asks for, or `null` when nothing refuses it. THE ONE RULE, in the chairman's words for the Haiku trial: a lowering "lowers cost,
+ * never what a row is allowed to touch" -- so a label no tier may override, a Region that touches CI, and a row with no Acceptance command to verify the result with refuse it. SHARED by
+ * the Haiku trial ({@link haikuTierProfile}) and the `agent:` label ({@link agentTierProfile}), and it matters MORE for an agent: an OpenCode worker is started with `--auto` and approves
+ * every permission itself (PR review, 2026-12-06), so a `needs-chairman` row handed to one is a rule broken by a less trusted product, not only by a cheaper one.
+ */
+function whyLoweringRefused(row: { labels: readonly string[]; body: string }): string | null {
   const refusing = TIER_REFUSING_LABELS.find((label) => row.labels.includes(label));
   if (refusing !== undefined) return `the row carries ${refusing}`;
   if ((extractRegionSection(row.body) ?? "").includes(".github/workflows/")) return "its Region names .github/workflows/";
@@ -232,11 +237,14 @@ export const AGENT_KINDS = Object.freeze(["opencode", "codex"] as const);
 
 /**
  * An opencode model as `opencode models` prints it: `provider/model`, optionally `provider/model#variant`
- * (v2.4.5, measured 2026-12-06; the host lists e.g. `ai-server/qwen4-35b-a3b`). A claude alias fails this
- * shape -- the same trap this file's history records for codex reviewers: a table that named only a model
- * would hand an opencode worker an alias its CLI cannot resolve.
+ * (v2.4.5, measured 2026-12-06; the host lists e.g. `ai-server/qwen4-35b-a3b`). The model half may hold
+ * further slashes, colons, dots and underscores, because `opencode models` prints ids like
+ * `openrouter/anthropic/claude-sonnet-4` and `ollama/qwen3:32b` as they are (PR review, 2026-12-06: the
+ * first shape of this pattern rejected both, and a refused label quietly starts a claude worker). A claude
+ * alias fails this shape -- no slash -- which is the same trap this file's history records for codex
+ * reviewers: a table that named only a model would hand an opencode worker an alias its CLI cannot resolve.
  */
-const OPENCODE_MODEL_SHAPE = /^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9._-]+(#[\w.-]+)?$/;
+const OPENCODE_MODEL_SHAPE = /^[A-Za-z0-9][\w.-]*\/[^\s#]+(#[\w.-]+)?$/;
 
 /** Why `model` cannot be a {@link kind} worker's, or `null` when it can. Shared by {@link profileFor} and {@link agentTierProfile}. */
 export function modelRefusal(kind: "claude" | "codex" | "opencode", model: string): string | null {
@@ -248,13 +256,26 @@ export function modelRefusal(kind: "claude" | "codex" | "opencode", model: strin
 
 /**
  * The effort an `agent:<kind>` row starts with: the ordinary workers' own when the kind accepts it (`codex`
- * does -- `high` today), else the kind's one vocabulary entry (`opencode`'s `none`: thinking is the model's,
- * see {@link OPENCODE_EFFORTS}). Read from the ordinary profile, never typed a second time, as {@link HAIKU_EFFORT} does.
+ * does -- `high` today), else the kind's highest, SAID through `log` (`opencode`'s vocabulary is the one
+ * entry `none` -- thinking is the model's, see {@link OPENCODE_EFFORTS} -- and needs no substitution and no line).
+ * Read from the ordinary profile, never typed a second time, as {@link HAIKU_EFFORT} does.
+ *
+ * THE SUBSTITUTE IS THE HIGHEST THE KIND ACCEPTS, NEVER THE CHEAPEST, and the line says so (PR review,
+ * 2026-12-06): `allowed[0]` is `minimal` for codex, so if the ordinary effort ever moves to `xhigh` or
+ * `max` -- both in {@link CLAUDE_EFFORTS}, neither in codex's -- every `agent:codex` row would have
+ * started at the floor in silence. The highest allowed effort IS the highest at or below the requested one
+ * for every value this can be reached with: the only {@link CLAUDE_EFFORTS} entries outside codex's
+ * vocabulary sit ABOVE its `high`, so "at or below xhigh" in codex's ladder is `high`.
  */
-function agentEffortFor(kind: "codex" | "opencode"): string {
+function agentEffortFor(kind: "codex" | "opencode", log: (line: string) => void): string {
   const allowed = EFFORTS[kind] as readonly string[];
+  if (allowed.length === 1) return allowed[0];
   const ordinary = profileFor(ORDINARY_WORKER_CAUSE);
-  return !("refusal" in ordinary) && allowed.includes(ordinary.effort) ? ordinary.effort : allowed[0];
+  if ("refusal" in ordinary) return allowed[allowed.length - 1];
+  if (allowed.includes(ordinary.effort)) return ordinary.effort;
+  const highest = allowed[allowed.length - 1];
+  log(`worker-profile: the ordinary effort "${ordinary.effort}" is not one of ${allowed.join(", ")} for a ${kind} worker; the kind's highest, "${highest}", is used`);
+  return highest;
 }
 
 /**
@@ -286,8 +307,14 @@ export function agentTierProfile(row: { number: number; labels: readonly string[
   const bad = modelRefusal(agentKind, model);
   if (bad !== null) return refuse(bad);
   if (row.labels.includes(HAIKU_TIER_LABEL)) return refuse(`the row also carries ${HAIKU_TIER_LABEL}: an agent label and a cost tier is a contradiction a person must resolve`);
-  return { kind: agentKind, model, effort: agentEffortFor(agentKind), autocompactWindow: clampWindow(model, AUTOCOMPACT_WINDOW_TOKENS),
-    why: `the row carries ${label}${agentKind === "opencode" ? "; the model is what the row expects its host's opencode config to serve" : ""}` };
+  // The same refusals the Haiku trial applies (PR review, 2026-12-06): a tier lowers cost, never what a
+  // row is allowed to touch -- and an agent worker is the LESS trusted product, an OpenCode one started
+  // with `--auto` approving every permission itself, so a `needs-chairman` or CI-touching row given to one
+  // breaks the rule harder than a cheap claude tier would.
+  const lowering = whyLoweringRefused(row);
+  if (lowering !== null) return refuse(lowering);
+  return { kind: agentKind, model, effort: agentEffortFor(agentKind, log), autocompactWindow: clampWindow(model, AUTOCOMPACT_WINDOW_TOKENS),
+    why: `the row carries ${label}${agentKind === "opencode" ? `; the worker runs its host's opencode DEFAULT model -- the TUI takes no measured --model flag -- and this is the model the row expects that default to be` : ""}` };
 }
 
 // #2750 (chairman's 2026-09-28 token-cost reading, ceo's ruling): FIVE MORE TOOLS a per-row Claude
@@ -423,6 +450,16 @@ export function profileFor(cause: string, override: { model?: string; effort?: s
 
 export type HeadlessCaps = { maxTurns: number, maxBudgetUsd: number };
 
+/**
+ * What a spawn hands an agent's arguments beside the profile: the headless caps (#4075), and
+ * `claimedWorktree` -- the claimed row tree a codex worker's pane starts in, which is what marks it as an
+ * ENGINEER that commits, pushes and opens pull requests rather than a reviewer that reads (PR review,
+ * 2026-12-06). A reviewer is given none and keeps the bytes it runs today, byte for byte; see
+ * {@link agentArgs}'s codex branch for the measured posture an engineer gets, and why it is not the
+ * sandbox the review suggested. A claude worker has no sandbox flag to set and ignores it.
+ */
+export type AgentLaunch = { headless?: HeadlessCaps; claimedWorktree?: string };
+
 function main() {
   refuseUnknownFlags(["--cause", "--model", "--effort"], {
     entry: import.meta.url, command: "node packages/agent-org/src/worker-profile.ts",
@@ -466,18 +503,37 @@ function main() {
  * @param {{ headless?: HeadlessCaps }} [launch]
  * @returns {string[]}
  */
-export function agentArgs(profile: { kind: string; model: string; effort: string; autocompactWindow?: number; }, launch: { headless?: HeadlessCaps; } = {}): string[] {
+export function agentArgs(profile: { kind: string; model: string; effort: string; autocompactWindow?: number; }, launch: AgentLaunch = {}): string[] {
   if (launch.headless) return headlessClaudeArgs(profile, launch.headless);
   if (profile.kind === "codex") {
     // NOT `--dangerously-bypass-approvals-and-sandbox`, which was the first spelling here and is wrong.
     // That flag drops the SANDBOX as well as the prompts, and this host deliberately runs
     // `sandbox_mode = "workspace-write"`. What a spawned worker needs is "never stop to ask", which is
     // `approval_policy = "never"` -- already this box's own setting, passed explicitly so a spawned
-    // worker does not depend on a config file it did not write. The sandbox stays.
-    return ["-m", profile.model,
+    // worker does not depend on a config file it did not write. The sandbox stays -- FOR THE REVIEWER.
+    const neverAsk = ["-m", profile.model,
       "-c", `model_reasoning_effort="${profile.effort}"`,
-      "-c", 'approval_policy="never"',
-      "-c", 'sandbox_mode="workspace-write"'];
+      "-c", 'approval_policy="never"'];
+    // THE ENGINEER POSTURE, and only when a spawn claims a tree for it (PR review, 2026-12-06). Those
+    // arguments were written for the READ-ONLY reviewer, and MEASURED the same day with codex-cli
+    // 0.163.0 on this box, a codex ENGINEER cannot do its job under `workspace-write` in ANY
+    // configuration: `git add`/`git commit` die with `Unable to create .../index.lock: Operation not
+    // permitted` -- in a claimed LINKED worktree whose gitdir lives in the primary checkout, AND in a
+    // full clone whose `.git` is inside the workspace root -- while the network is denied by default
+    // too, so `gh pr create` could not run either. The two grants the review asked for were measured
+    // and are NOT enough: `writable_roots` over the primary's `.git` admits non-exclusive writes there
+    // but still refuses the lock's exclusive create (both the `codex sandbox` harness and a real
+    // `codex exec` session), and this box's `~/.codex/config.toml` sets neither key. `danger-full-access`
+    // is the measured posture that commits in a linked worktree AND reaches the network (api.github.com
+    // answered 200), and it is the codex spelling of the claude engineer's own `--dangerously-skip-
+    // permissions` below: the same throwaway pane on the agent host, against a checkout the org owns,
+    // bounded by the repository's own guards rather than by a sandbox that cannot do the job. A REVIEWER
+    // is given no claimed tree and keeps its workspace-write bytes byte for byte: it reads, it never
+    // commits, and it runs today. FOLLOW-UP: if a codex release makes `workspace-write` admit git's
+    // lock creation again, the sandboxed engineer posture returns here with the measurement that
+    // re-admits it.
+    if (launch.claimedWorktree === undefined) return [...neverAsk, "-c", 'sandbox_mode="workspace-write"'];
+    return [...neverAsk, "-c", 'sandbox_mode="danger-full-access"'];
   }
   if (profile.kind === "opencode") {
     // `--auto` IS THE OPENCODE HALF OF "NEVER STOP TO ASK", and it is the ONLY flag passed, on purpose.

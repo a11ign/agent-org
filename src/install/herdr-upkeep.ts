@@ -200,7 +200,12 @@ function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
     lines.failed.push(`could not read \`herdr integration status\` (${read.why}), so herdr's claude, codex and opencode integrations were not checked`);
     return;
   }
-  for (const before of read.states.filter(({ state }) => state !== "current")) reinstallIntegration(deps, lines, before);
+  for (const before of read.states.filter(({ state }) => state !== "current")) {
+    // An integration this herdr build predates is `doctor`'s warning, never a reinstall here: the install cannot teach a herdr that does not know the name, and a failed retry every ten
+    // minutes is the noise `unknownToHerdr`'s comment exists to avoid (PR review, 2026-12-06).
+    if (unknownToHerdr(before)) continue;
+    reinstallIntegration(deps, lines, before);
+  }
 }
 
 /** The integrations as herdr says them now, or why `herdr integration status` could not be read. */
@@ -228,6 +233,19 @@ function stateOf(name: HerdrIntegration, said: string | undefined): IntegrationS
   const state = match[1] as "current" | "outdated";
   return { name, state, detail: match[2] === undefined ? state : `${state} ${match[2]}` };
 }
+
+/**
+ * Integrations a herdr BUILD may not know at all (PR review, 2026-12-06): `opencode`'s integration is newer than claude's and codex's, and herdr lists every agent it knows -- `current`,
+ * `outdated` or `not installed` -- so a herdr build that prints no `opencode:` line PREDATES OpenCode support, and `herdr integration install opencode` cannot teach a herdr that does not
+ * know the name. For those, unlisted is SAID and never FAILED or RETRIED: upgrading herdr is the fix, and a herdr upgrade is a person's step (this module never runs `herdr update`, and a
+ * failed reinstall every ten minutes on a frozen fleet is the noise that rule exists to avoid). claude and codex are never on this list: a herdr that does not list those is broken, and
+ * the idempotent install is the repair for that.
+ */
+const MAY_PREDATE_OPENCODE: readonly HerdrIntegration[] = ["opencode"];
+
+/** Whether `state` is an integration this herdr build may predate: unlisted, and a name a herdr build can predate. */
+export const unknownToHerdr = (state: IntegrationState): boolean =>
+  MAY_PREDATE_OPENCODE.includes(state.name) && state.state === "missing" && state.detail === "not listed by herdr";
 
 function reinstallIntegration(deps: HerdrUpkeepDeps, lines: Lines, before: IntegrationState): void {
   const command = integrationInstallCommand(before.name);

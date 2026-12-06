@@ -73,6 +73,18 @@ test("A11-184: auto-update installs a missing codex integration and an outdated 
   assert.deepEqual(quiet.restarts, []);
 });
 
+test("A11-184: a herdr build that prints NO opencode line is left alone by the upkeep -- the install cannot teach a herdr that does not know the name, and doctor owns the warning (PR review, 2026-12-06)", () => {
+  const preOpenCode = world({ unlisted: ["opencode"] });
+  const { said, failed } = preOpenCode.run();
+  assert.deepEqual(said, [], "nothing is reinstalled and nothing is said: the quiet ten-minute run stays quiet on a herdr that predates OpenCode");
+  assert.deepEqual(failed, [], "unlisted is not a failure the upkeep retries: a failed reinstall every ten minutes is the noise `unknownToHerdr` exists to avoid");
+  assert.ok(!preOpenCode.calls.some((call) => call.includes("integration install")), `no install is attempted: ${preOpenCode.calls.join(", ")}`);
+  // The control: the SAME world with herdr LISTING opencode outdated does reinstall it -- the skip is the missing line, not the agent.
+  const listed = world({ opencode: "outdated (v12 < v13)" });
+  listed.run();
+  assert.ok(listed.calls.includes("integration install opencode"));
+});
+
 test("A11-184: an integration that fails to install, or installs and is still not current, is a failure naming the command; a status that cannot be read stops the integrations only", () => {
   const refused = world({ claude: "outdated (v8 < v10)", fail: ["integration install claude"] });
   assert.deepEqual(refused.run().failed, ["herdr's claude integration is outdated (v8 < v10), and `herdr integration install claude` failed: herdr: integration install claude refused"]);

@@ -269,7 +269,8 @@ export function spawnWorker(order: { session: string; causeKey: string; cause?: 
   // #832: A ONE-SHOT RUN IS STARTED ON THE ENGINEER PILOT'S PROFILE (`ready-row-unclaimed`: sonnet/high, the row's `Tier: sonnet`). Its own cause is a spawn address and not a gate cause,
   // so `cause-declaration.ts` (not this row's file) declares no profile for it, and a declaration there would also make the gate expect to emit it.
   const profileCause = isOneShotOrder(order) || isCeoOneShotOrder(order) ? SPAWN_CAUSES[0] : String(order.cause);
-  const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier);
+  // The claimed tree marks a codex worker as an engineer that commits and pushes, not a reviewer that reads (PR review, 2026-12-06); a claude worker ignores it, and a spawn with no claim passes none.
+  const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier, claimed?.worktree);
   if ("refusal" in invocation) return { refusal: unwound(invocation.refusal, pane.workspace) };
   try {
     run(invocation.args);
@@ -432,8 +433,9 @@ export function spawnableRole(order: { session: string; causeKey: string; cause?
  * @param pane an existing pane at an interactive shell prompt
  *
  * @param [tier] the Haiku profile of a `tier:haiku` row (a11ign/a11ign#4382), which replaces the cause's profile; the cause must still HAVE one
+ * @param [claimedWorktree] the claimed row tree this spawn's pane starts in ({@link ClaimedRow}), which marks a codex worker as an ENGINEER that commits, pushes and opens pull requests rather than a reviewer that reads -- see {@link AgentLaunch}; a claude worker ignores it and a caller with no claim passes nothing
  */
-export function spawnInvocation(order: { cause: string; }, name: string, pane: string, override: { model?: string; effort?: string; } = {}, tier: TierProfile | null = null): { args: string[]; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; } {
+export function spawnInvocation(order: { cause: string; }, name: string, pane: string, override: { model?: string; effort?: string; } = {}, tier: TierProfile | null = null, claimedWorktree?: string): { args: string[]; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; } {
   const base = profileFor(order.cause, override);
   if ("refusal" in base) return { refusal: `cannot choose a worker for this order: ${base.refusal}` };
   const profile = tier ?? base;
@@ -442,7 +444,7 @@ export function spawnInvocation(order: { cause: string; }, name: string, pane: s
     // `--` separates herdr's own flags from the agent's, so everything after it reaches `claude`.
     // THE KIND COMES FROM THE PROFILE. The reviewers are codex and the engineers are claude; a
     // hardcoded "claude" here would start the wrong product for half the org's causes.
-    args: agentStartArgs(name, profile.kind, pane, agentArgs(profile)),
+    args: agentStartArgs(name, profile.kind, pane, agentArgs(profile, claimedWorktree === undefined ? {} : { claimedWorktree })),
   };
 }
 
