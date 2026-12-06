@@ -117,6 +117,19 @@ test("A11-554: a second pass files nothing, and nor does one a day later while t
   assert.equal(board.filed().length, 1);
 });
 
+test("A11-554: the ledger alone stops a second filing when the tracker's search cannot find the first, and lets the item be filed again once 7 days have passed", async () => {
+  const board = boardOf({ over: () => ({ search: async () => [] }) });
+  board.signal(workflowSignal());
+  await seenThenAfter(board, 7);
+  await board.pass();
+  board.advance(6 * DAY);
+  await board.pass();
+  assert.equal(board.filed().length, 1, "inside the 7 days");
+  board.advance(DAY);
+  await board.pass();
+  assert.equal(board.filed().length, 2, "after them, with the item still standing");
+});
+
 test("A11-554: an item that cleared and came back starts its hours again", async () => {
   const board = boardOf();
   board.signal(workflowSignal());

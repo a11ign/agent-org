@@ -39,6 +39,9 @@ type Filing = Readonly<{ title: string; description: string; who: string; decisi
 /** What {@link FilingPass.fileUnlessCovered} is asked: the id, the text a search looks for, the filing, and what is done with a ticket that covers it. */
 type Ask = Readonly<{ id: string; text: string; filing: Filing; onCovered: (key: string) => Promise<void> }>;
 
+/** What a search says of a target: a ticket covers it, none does, or the tracker could not be asked, which is an unknown and files nothing. */
+type Covering = Readonly<{ state: "covered"; key: string } | { state: "clear" } | { state: "unknown" }>;
+
 /** The boards whose pass is running now: a refresh that starts while the last one's pass is still filing leaves it to finish, rather than file a second time beside it. */
 const running = new WeakSet<PoolContext>();
 /** The lines each board has said, so a failure that lasts is said once, not at every refresh. */
@@ -230,31 +233,31 @@ class FilingPass {
    */
   private async fileUnlessCovered(ask: Ask): Promise<string | null> {
     const covering = await this.coveredBy(ask.text);
-    if (covering === undefined) return null;
-    if (covering !== null) return ask.onCovered(covering).then(() => null);
-    return this.fileFor(ask.id, ask.filing);
+    if (covering.state === "covered") return ask.onCovered(covering.key).then(() => null);
+    return covering.state === "clear" ? this.fileFor(ask.id, ask.filing) : null;
   }
 
   /**
-   * The key of a ticket covering `text`, null when none does, or undefined (said) when the tracker could not be asked: an unknown, which files nothing.
+   * What the tracker says of `text`: a ticket that covers it, none, or (said) that it could not be asked.
    * @param text the target or title
    */
-  private async coveredBy(text: string): Promise<string | null | undefined> {
+  private async coveredBy(text: string): Promise<Covering> {
     try {
-      return await this.coveringTicket(text);
+      const key = await this.coveringTicket(text);
+      return key === null ? { state: "clear" } : { state: "covered", key };
     } catch (err) {
       return this.searchFailed(text, err);
     }
   }
 
   /**
-   * Say that `text` could not be searched for, and answer undefined: nothing is filed for it this pass.
+   * Say that `text` could not be searched for, and answer that it is unknown: nothing is filed for it this pass.
    * @param text the target or title
    * @param err what the tracker answered
    */
-  private searchFailed(text: string, err: unknown): undefined {
+  private searchFailed(text: string, err: unknown): Covering {
     this.say(`board filing: the tracker could not be searched for ${JSON.stringify(text)}, so nothing is filed for it this pass: ${messageOf(err)}`);
-    return undefined;
+    return { state: "unknown" };
   }
 
   /**
