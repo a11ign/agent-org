@@ -19,7 +19,7 @@ const REPO = "a11ign/agent-org";
 type Fixture = { number: number; haiku: boolean; closedAt: number; efforts?: (string | undefined)[]; rejections?: number };
 
 const closedRow = (row: Fixture) => ({ number: row.number, haiku: row.haiku, closedAt: row.closedAt, pr: { repo: REPO, number: row.number } });
-const fixtureRows = (haiku: boolean, count: number, tweak: (i: number) => Partial<Fixture> = () => ({})): Fixture[] =>
+const fixtureRows = ({ haiku }: { haiku: boolean }, count: number, tweak: (i: number) => Partial<Fixture> = () => ({})): Fixture[] =>
   Array.from({ length: count }, (_, i) => ({ number: (haiku ? 1000 : 2000) + i, haiku, closedAt: T0 + (i + 1) * HOUR, ...tweak(i) }));
 
 function reading(all: Fixture[], options = { withEffort: true }, now = T0 + 100 * HOUR) {
@@ -45,8 +45,8 @@ function eventsOf(row: Fixture, { withEffort = true } = {}): Record<string, unkn
 const haikuBlock = (lines: string[]) => lines.slice(lines.indexOf("tier:haiku rows:"), lines.indexOf("other rows closed in the same window:"));
 
 test("three Haiku rows, two at low and one at high, print as two effort groups with the right counts", () => {
-  const haiku = fixtureRows(true, 3, (i) => ({ efforts: i < 2 ? ["low", "low"] : ["high", "high"] }));
-  const { lines, measured } = reading([...haiku, ...fixtureRows(false, 2)]);
+  const haiku = fixtureRows({ haiku: true }, 3, (i) => ({ efforts: i < 2 ? ["low", "low"] : ["high", "high"] }));
+  const { lines, measured } = reading([...haiku, ...fixtureRows({ haiku: false }, 2)]);
   assert.deepEqual(measured.filter((m) => m.haiku).map((m) => m.effort), ["low", "low", "high"]);
   const block = haikuBlock(lines);
   const groups = block.filter((line) => /^ {2}at \S+: /.test(line));
@@ -62,12 +62,12 @@ test("three Haiku rows, two at low and one at high, print as two effort groups w
 
 test("a row whose turns disagree prints mixed; a row whose turns name none prints unknown and is not counted as low (negative control)", () => {
   const haiku = [
-    ...fixtureRows(true, 1, () => ({ efforts: ["low", "low"] })),
+    ...fixtureRows({ haiku: true }, 1, () => ({ efforts: ["low", "low"] })),
     { number: 1500, haiku: true, closedAt: T0 + 2 * HOUR, efforts: ["low", "high"] },
     { number: 1501, haiku: true, closedAt: T0 + 3 * HOUR, efforts: [undefined, undefined] },
     { number: 1502, haiku: true, closedAt: T0 + 4 * HOUR, efforts: [] },
   ] satisfies Fixture[];
-  const { lines, measured } = reading([...haiku, ...fixtureRows(false, 1)]);
+  const { lines, measured } = reading([...haiku, ...fixtureRows({ haiku: false }, 1)]);
   const byNumber = Object.fromEntries(measured.map((m) => [m.number, m.effort]));
   assert.equal(byNumber[1000], "low");
   assert.equal(byNumber[1500], "mixed");
@@ -84,9 +84,9 @@ test("a row whose turns disagree prints mixed; a row whose turns name none print
 });
 
 test("the stop rule's verdicts on the same input are identical with the effort on the turns and with it taken off", () => {
-  const baseline = [...fixtureRows(true, MIN_RATE_ROWS, (i) => ({ efforts: i % 2 === 0 ? ["low"] : ["high"] })), ...fixtureRows(false, MIN_RATE_ROWS)];
+  const baseline = [...fixtureRows({ haiku: true }, MIN_RATE_ROWS, (i) => ({ efforts: i % 2 === 0 ? ["low"] : ["high"] })), ...fixtureRows({ haiku: false }, MIN_RATE_ROWS)];
   // (a) trips on 4 of 8 reworked Haiku rows; a baseline that trips nothing is read beside it.
-  const reworked = [...fixtureRows(true, MIN_RATE_ROWS, (i) => ({ rejections: i < 4 ? 1 : 0, efforts: i < 4 ? ["low"] : ["high"] })), ...fixtureRows(false, MIN_RATE_ROWS)];
+  const reworked = [...fixtureRows({ haiku: true }, MIN_RATE_ROWS, (i) => ({ rejections: i < 4 ? 1 : 0, efforts: i < 4 ? ["low"] : ["high"] })), ...fixtureRows({ haiku: false }, MIN_RATE_ROWS)];
   for (const [name, input, tripped] of [["baseline", baseline, []], ["reworked", reworked, ["a"]]] as const) {
     const withEffort = reading(input);
     const without = reading(input, { withEffort: false });

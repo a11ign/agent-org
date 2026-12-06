@@ -96,29 +96,29 @@ test("A11-84 REFUSAL 1: an empty table while host.json declares github-apps role
 });
 
 test("A11-84 REFUSAL 2, THE INCIDENT REPLAY: a wrapper naming four roles, on a host that declares none, is refused and its bytes are left as they were", () => {
-  const h = installed(["scheduler", "workers", "managers", "reviewer"]);
-  const before = h.text();
+  const installedWrapper = installed(["scheduler", "workers", "managers", "reviewer"]);
+  const before = installedWrapper.text();
   assert.deepEqual(wrapperRoles(before), ["scheduler", "workers", "managers", "reviewer"], "the control: the installed wrapper names four roles");
-  assert.throws(() => rerenderGhWrapper({ host: h.host([]), ...noWrites }),
+  assert.throws(() => rerenderGhWrapper({ host: installedWrapper.host([]), ...noWrites }),
     /names no App role and the installed one names scheduler, workers, managers, reviewer.*`host:install --allow-no-apps`/);
-  assert.equal(h.text(), before, "the installed bytes are as they were");
+  assert.equal(installedWrapper.text(), before, "the installed bytes are as they were");
 });
 
 test("A11-84 REFUSAL 2 IS THE TICK'S TOO, AS A NOTE: the tick never passes `allowNoApps`, so a downgrade is said and not written", () => {
-  const h = installed(["workers"]);
-  const before = h.text();
+  const installedWrapper = installed(["workers"]);
+  const before = installedWrapper.text();
   const said: string[] = [];
-  assert.deepEqual(tickRerenderGhWrapper({ host: h.host([]), err: (line) => said.push(line) }), [], "no finding for a refused write");
+  assert.deepEqual(tickRerenderGhWrapper({ host: installedWrapper.host([]), err: (line) => said.push(line) }), [], "no finding for a refused write");
   assert.match(said.join(""), /^could not re-render the gh wrapper: .*names no App role and the installed one names workers/);
-  assert.equal(h.text(), before);
+  assert.equal(installedWrapper.text(), before);
 });
 
 test("A11-84 DOWNGRADE, ASKED FOR: `host:install --allow-no-apps` writes the no-app wrapper for a host that really dropped its Apps, and without it the same call throws", () => {
-  const h = installed(["workers"]);
-  assert.throws(() => hostIdentityInstall({ host: h.host([]), ...dirsOf(h.root) }), /--allow-no-apps/);
-  assert.deepEqual(wrapperRoles(h.text()), ["workers"], "the refused install wrote nothing");
-  hostIdentityInstall({ host: h.host([]), allowNoApps: true, ...dirsOf(h.root) });
-  assert.deepEqual(wrapperRoles(h.text()), [], "with the flag, the table is empty, as the host declares");
+  const installedWrapper = installed(["workers"]);
+  assert.throws(() => hostIdentityInstall({ host: installedWrapper.host([]), ...dirsOf(installedWrapper.root) }), /--allow-no-apps/);
+  assert.deepEqual(wrapperRoles(installedWrapper.text()), ["workers"], "the refused install wrote nothing");
+  hostIdentityInstall({ host: installedWrapper.host([]), allowNoApps: true, ...dirsOf(installedWrapper.root) });
+  assert.deepEqual(wrapperRoles(installedWrapper.text()), [], "with the flag, the table is empty, as the host declares");
 });
 
 test("A11-84 REFUSAL 3: in production, a wrapper whose minter runs from /tmp is refused, as a scratch checkout's; a path elsewhere is the control", () => {
@@ -169,14 +169,14 @@ test("A11-84 TRIPWIRE: under a test run, the real home's bin directory is refuse
 });
 
 test("A11-84: the detector says what is wrong with the installed wrapper, and nothing when it is the one host.json declares", () => {
-  const h = installed(["workers"]);
-  assert.equal(ghWrapperDivergence({ host: h.host(["workers"]) }), null, "POSITIVE: the matching wrapper");
-  writeFileSync(h.target, rendered(h.root, []));
-  assert.match(ghWrapperDivergence({ host: h.host(["workers"]) }) ?? "", /names no App role, but host\.json declares workers, so no App token is minted for any of them/);
-  writeFileSync(h.target, `${rendered(h.root, ["workers"])}# hand-edited\n`);
-  assert.match(ghWrapperDivergence({ host: h.host(["workers"]) }) ?? "", /is not the wrapper this repository renders from host\.json, though its App roles agree/);
-  rmSync(h.target);
-  assert.match(ghWrapperDivergence({ host: h.host(["workers"]) }) ?? "", /there is no gh wrapper at/);
+  const installedWrapper = installed(["workers"]);
+  assert.equal(ghWrapperDivergence({ host: installedWrapper.host(["workers"]) }), null, "POSITIVE: the matching wrapper");
+  writeFileSync(installedWrapper.target, rendered(installedWrapper.root, []));
+  assert.match(ghWrapperDivergence({ host: installedWrapper.host(["workers"]) }) ?? "", /names no App role, but host\.json declares workers, so no App token is minted for any of them/);
+  writeFileSync(installedWrapper.target, `${rendered(installedWrapper.root, ["workers"])}# hand-edited\n`);
+  assert.match(ghWrapperDivergence({ host: installedWrapper.host(["workers"]) }) ?? "", /is not the wrapper this repository renders from host\.json, though its App roles agree/);
+  rmSync(installedWrapper.target);
+  assert.match(ghWrapperDivergence({ host: installedWrapper.host(["workers"]) }) ?? "", /there is no gh wrapper at/);
 });
 
 test("A11-84: `wrapperRoles` reads the role table of a rendered wrapper, empty as [], and text with no table as null", () => {
@@ -211,47 +211,47 @@ test("A11-84: `mintFailure` runs the wrapper's own minter with the declared app 
 // --- the instance's start-up
 
 test("A11-84 START-UP: a diverged wrapper is said LOUDLY and re-rendered through the one writer, and a role that mints is said nothing", () => {
-  const h = installed([]);
+  const installedWrapper = installed([]);
   const said: string[] = [];
-  const reading = startupGhWrapper({ host: h.host(["workers"]), err: (line) => said.push(line), run: ok });
+  const reading = startupGhWrapper({ host: installedWrapper.host(["workers"]), err: (line) => said.push(line), run: ok });
   assert.match(said[0], /^ERROR gh wrapper: .*names no App role, but host\.json declares workers/);
-  assert.match(said[1], new RegExp(`^re-rendered ${h.target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} from host\\.json`));
-  assert.equal(reading.rerendered, h.target);
-  assert.deepEqual(wrapperRoles(h.text()), ["workers"], "the wrapper now names what host.json declares");
+  assert.match(said[1], new RegExp(`^re-rendered ${installedWrapper.target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} from host\\.json`));
+  assert.equal(reading.rerendered, installedWrapper.target);
+  assert.deepEqual(wrapperRoles(installedWrapper.text()), ["workers"], "the wrapper now names what host.json declares");
   assert.equal(said.length, 2, "a role that mints is not said");
 });
 
 test("A11-84 START-UP: a re-render the guard REFUSES is logged and returned, and the instance is not stopped: the check returns", () => {
-  const h = installed(["scheduler", "workers"]);
-  const before = h.text();
+  const installedWrapper = installed(["scheduler", "workers"]);
+  const before = installedWrapper.text();
   const said: string[] = [];
-  const reading = startupGhWrapper({ host: h.host([]), err: (line) => said.push(line), run: ok });
+  const reading = startupGhWrapper({ host: installedWrapper.host([]), err: (line) => said.push(line), run: ok });
   assert.equal(reading.rerendered, null);
   assert.match(reading.refused ?? "", /names no App role and the installed one names scheduler, workers/);
   assert.match(said.join(""), /ERROR gh wrapper NOT re-rendered: .*The instance starts anyway/);
-  assert.equal(h.text(), before, "the installed bytes are as they were");
+  assert.equal(installedWrapper.text(), before, "the installed bytes are as they were");
 });
 
 test("A11-84 START-UP: a role whose mint fails is logged with its reason on every start, and a wrapper that is right is not re-rendered", () => {
-  const h = installed(["workers"]);
+  const installedWrapper = installed(["workers"]);
   const said: string[] = [];
   const failing: MintRun = () => ({ status: 2, stdout: "", stderr: "could not read the key /scratch/workers.pem" });
-  const first = startupGhWrapper({ host: h.host(["workers"]), err: (line) => said.push(line), run: failing });
+  const first = startupGhWrapper({ host: installedWrapper.host(["workers"]), err: (line) => said.push(line), run: failing });
   assert.equal(first.divergence, null, "the matching wrapper is not re-rendered");
   assert.equal(first.rerendered, null);
   assert.match(said.join(""), /^ERROR app role workers: its token mint failed: could not read the key \/scratch\/workers\.pem\n$/);
   said.length = 0;
-  startupGhWrapper({ host: h.host(["workers"]), err: (line) => said.push(line), run: failing });
+  startupGhWrapper({ host: installedWrapper.host(["workers"]), err: (line) => said.push(line), run: failing });
   assert.match(said.join(""), /ERROR app role workers/, "said again on the next start");
   said.length = 0;
-  startupGhWrapper({ host: h.host(["workers"]), err: (line) => said.push(line), run: ok });
+  startupGhWrapper({ host: installedWrapper.host(["workers"]), err: (line) => said.push(line), run: ok });
   assert.equal(said.join(""), "", "and silent once it mints");
 });
 
 test("A11-84 START-UP: the mint probe takes the run it is given, and makes one mint per declared role", () => {
-  const h = installed(["workers"]);
+  const installedWrapper = installed(["workers"]);
   const calls: string[] = [];
-  startupGhWrapper({ host: h.host(["workers"]), err: () => {}, run: (script) => { calls.push(script); return ok(script, "workers", {}); } });
+  startupGhWrapper({ host: installedWrapper.host(["workers"]), err: () => {}, run: (script) => { calls.push(script); return ok(script, "workers", {}); } });
   assert.equal(calls.length, 1, "one mint for the one declared role");
 });
 

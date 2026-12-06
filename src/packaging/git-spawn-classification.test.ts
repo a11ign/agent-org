@@ -335,12 +335,12 @@ function firstArgument(text: string, start: number): string {
   let depth = 0;
   let end = start;
   for (; end < text.length; end++) {
-    const c = text[end];
-    if (c === "(" || c === "[" || c === "{") depth++;
-    else if (c === ")" || c === "]" || c === "}") {
+    const char = text[end];
+    if (char === "(" || char === "[" || char === "{") depth++;
+    else if (char === ")" || char === "]" || char === "}") {
       if (depth === 0) break;
       depth--;
-    } else if (c === "," && depth === 0) break;
+    } else if (char === "," && depth === 0) break;
   }
   return text.slice(start, end).trim();
 }

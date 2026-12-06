@@ -84,11 +84,11 @@ const READ_THROUGH_OWN_FLAG = [
   { name: "orgHealth.boardTruthPairKey", flag: BOARD_TRUTH_PAIR_FLAG, message: "orgHealth.boardTruthPairKey is switched by the command, which `boardTruthPairOffers` then reads (agent-org#1670)" },
 ];
 
-testEach("(1) the other registered flags are switched on and read through their own readers' flag name", READ_THROUGH_OWN_FLAG, (c) => {
+testEach("(1) the other registered flags are switched on and read through their own readers' flag name", READ_THROUGH_OWN_FLAG, (testCase) => {
   const dir = tmpDir("machinery-flag-switch-");
   for (const name of [REENQUEUE_INFRA_FLAG, CHAIN_WAIT_FLAG, CLOSED_UNDER_HALF_FLAG, AUTO_UNPARK_FLAG, QUEUE_ENTRY_NO_RUN_FLAG, RECHECK_FLAG, OPEN_PR_HOLD_FLAG, REFUSE_ASKING_ANNOUNCEMENTS_FLAG, ROW_REVIEW_SKILL_FLAG, SAME_HEAD_REFAIL_FLAG, CHAIRMAN_REFUSAL_FLAG, OWNERLESS_ASK_FLAG, REFUSE_AUTHOR_FALLBACK_FLAG, VERDICT_DELIVERY_FLAG, SESSION_PR_OUTSIDE_FLAG, BOARD_TRUTH_PAIR_FLAG]) assert.equal(run(dir, ["on", name, `--session=${SESSION}`]).code, 0);
   const state = JSON.parse(readFileSync(join(dir, CANARY_STATE_FILE), "utf8")) as CanaryState;
-  assert.equal(machineryFlagOn(state, c.flag), true, c.message);
+  assert.equal(machineryFlagOn(state, testCase.flag), true, testCase.message);
 });
 
 test("(1) the registry is the nineteen flags a module reads", () => {

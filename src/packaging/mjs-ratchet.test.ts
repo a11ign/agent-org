@@ -67,9 +67,9 @@ function scratchTree({ files, baseline }: { files: string[]; baseline: Baseline 
 
 const listing = (files: string[]): Baseline => ({ files: files.map((path) => basename(path)).sort(), exceptions: [] });
 
-test("the tool's real tree passes against the committed baseline", (t) => {
+test("the tool's real tree passes against the committed baseline", (testContext) => {
   const result = checkMjsRatchet({ from: JUDGED });
-  t.diagnostic(result.message);
+  testContext.diagnostic(result.message);
   assert.ok(result.ok, result.message);
 });
 

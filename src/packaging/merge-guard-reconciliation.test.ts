@@ -75,18 +75,18 @@ const AFTER_RESOLUTION = "2026-09-07T02:20:00.000Z";
 testEach("reconciliation of a READY verdict with its real outcome", [
   { name: "THE DISAGREEMENT CASE: guard said READY, the platform actually refused it", prNumber: 165, realOutcome: "REFUSED", agreement: "DISAGREED", codeMessage: "reconciling successfully is not the same as the two answers agreeing" },
   { name: "THE AGREEMENT CASE, stated explicitly — not merely the absence of a disagreement", prNumber: 100, realOutcome: "ACCEPTED", agreement: "AGREED" },
-] as const, (c) => {
+] as const, (testCase) => {
   const result = reconcile({
-    prNumber: c.prNumber,
+    prNumber: testCase.prNumber,
     recordedVerdict: { code: 0, reasonKinds: [], at: BEFORE_RESOLUTION },
-    realOutcome: c.realOutcome,
+    realOutcome: testCase.realOutcome,
     resolvedAt: RESOLVED_AT,
   });
-  assert.equal(result.code, 0, c.codeMessage);
+  assert.equal(result.code, 0, testCase.codeMessage);
   const record = recordOf(result);
   assert.equal(record.guardVerdict, "READY");
-  assert.equal(record.realOutcome, c.realOutcome);
-  assert.equal(record.agreement, c.agreement);
+  assert.equal(record.realOutcome, testCase.realOutcome);
+  assert.equal(record.agreement, testCase.agreement);
 });
 
 test("a REFUSED verdict followed by a real refusal is ALSO an agreement", () => {

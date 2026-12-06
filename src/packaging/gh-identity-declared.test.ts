@@ -483,9 +483,9 @@ function wrapperSandbox() {
   writeFileSync(join(leadsDir, "workspaces.txt"), "w6\n");
   // The environment is built from NOTHING, never from `process.env`: the test runner may itself run in a workspace or under a config dir.
   const run = (env: Record<string, string>) => {
-    const r = spawnSync("sh", [WRAPPER_FILE, "api", "user"], { encoding: "utf8", env: {
+    const result = spawnSync("sh", [WRAPPER_FILE, "api", "user"], { encoding: "utf8", env: {
       PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, A11Y_WORKERS_DIR: workersDir, A11Y_LEADS_DIR: leadsDir, A11Y_GH_LEDGER: ledger, ...env } });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, reached: existsSync(marker), ledgerWritten: existsSync(ledger) };
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, reached: existsSync(marker), ledgerWritten: existsSync(ledger) };
   };
   return { root, workersDir, leadsDir, run };
 }
@@ -493,27 +493,27 @@ function wrapperSandbox() {
 test("#3642: with no HERDR_WORKSPACE_ID and no GH_CONFIG_DIR the wrapper REFUSES, runs nothing, names both bot dirs and writes no ledger line", () => {
   const { root, workersDir, leadsDir, run } = wrapperSandbox();
   try {
-    const r = run({});
-    assert.notEqual(r.status, 0, "a refusal is a non-zero exit");
-    assert.notEqual(r.status, STUB_STATUS, "and it is the wrapper's own, not the stub's");
-    assert.equal(r.reached, false, "gh-real never ran: this is the whole point, the call would have been the human's");
-    assert.equal(r.stdout, "", "nothing on stdout for a caller to parse as an answer");
-    assert.match(r.stderr, /no workspace id and no GH_CONFIG_DIR/);
-    assert.ok(r.stderr.includes(`${workersDir}/gh`), "names the workers dir");
-    assert.ok(r.stderr.includes(`${leadsDir}/gh`), "names the leads dir");
-    assert.match(r.stderr, /export GH_CONFIG_DIR=/, "and says what to do about it");
-    assert.equal(r.stderr.trimEnd().split("\n").length, 1, "ONE line: `git push` shows its credential helper's stderr and a caller reads it there");
-    assert.equal(r.ledgerWritten, false, "a refusal that ran no call writes no ledger line");
+    const result = run({});
+    assert.notEqual(result.status, 0, "a refusal is a non-zero exit");
+    assert.notEqual(result.status, STUB_STATUS, "and it is the wrapper's own, not the stub's");
+    assert.equal(result.reached, false, "gh-real never ran: this is the whole point, the call would have been the human's");
+    assert.equal(result.stdout, "", "nothing on stdout for a caller to parse as an answer");
+    assert.match(result.stderr, /no workspace id and no GH_CONFIG_DIR/);
+    assert.ok(result.stderr.includes(`${workersDir}/gh`), "names the workers dir");
+    assert.ok(result.stderr.includes(`${leadsDir}/gh`), "names the leads dir");
+    assert.match(result.stderr, /export GH_CONFIG_DIR=/, "and says what to do about it");
+    assert.equal(result.stderr.trimEnd().split("\n").length, 1, "ONE line: `git push` shows its credential helper's stderr and a caller reads it there");
+    assert.equal(result.ledgerWritten, false, "a refusal that ran no call writes no ledger line");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("#3642: an EMPTY HERDR_WORKSPACE_ID and an EMPTY GH_CONFIG_DIR are unset to the wrapper, so they refuse too", () => {
   const { root, run } = wrapperSandbox();
   try {
-    const r = run({ HERDR_WORKSPACE_ID: "", GH_CONFIG_DIR: "" });
-    assert.notEqual(r.status, 0);
-    assert.equal(r.reached, false);
-    assert.match(r.stderr, /no workspace id and no GH_CONFIG_DIR/);
+    const result = run({ HERDR_WORKSPACE_ID: "", GH_CONFIG_DIR: "" });
+    assert.notEqual(result.status, 0);
+    assert.equal(result.reached, false);
+    assert.match(result.stderr, /no workspace id and no GH_CONFIG_DIR/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -527,11 +527,11 @@ test("#3642: the routes that name an account are UNCHANGED -- an explicit GH_CON
       ["a workspace on the leads list", { HERDR_WORKSPACE_ID: "w6" }, `${leadsDir}/gh`],
     ];
     for (const [what, env, config] of cases) {
-      const r = run(env);
-      assert.equal(r.reached, true, `${what}: the stub ran`);
-      assert.equal(r.status, STUB_STATUS, `${what}: gh-real's own status is the wrapper's`);
-      assert.equal(r.stdout.trim(), `CONFIG=<${config}>`, what);
-      assert.doesNotMatch(r.stderr, /no workspace id and no GH_CONFIG_DIR/, what);
+      const result = run(env);
+      assert.equal(result.reached, true, `${what}: the stub ran`);
+      assert.equal(result.status, STUB_STATUS, `${what}: gh-real's own status is the wrapper's`);
+      assert.equal(result.stdout.trim(), `CONFIG=<${config}>`, what);
+      assert.doesNotMatch(result.stderr, /no workspace id and no GH_CONFIG_DIR/, what);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

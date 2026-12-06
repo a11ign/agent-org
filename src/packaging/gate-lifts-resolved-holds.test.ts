@@ -46,7 +46,7 @@ function heldPr(labels: string[], waits: string[], extra: Record<string, unknown
 function lift(raw: Record<string, unknown>, facts: Record<string, Fact>, { kind = "pr", ok = true }: { kind?: "pr" | "row"; ok?: boolean } = {}) {
   const asked: [number, string][] = [];
   const said: string[] = [];
-  const remaining = liftResolvedHolds(staleOf(raw, facts, kind), { now: NOW, release: (n: number, s: string) => { asked.push([n, s]); return ok; }, log: (l: string) => said.push(l) });
+  const remaining = liftResolvedHolds(staleOf(raw, facts, kind), { now: NOW, release: (n: number, s: string) => { asked.push([n, s]); return ok; }, log: (line: string) => said.push(line) });
   return { asked, said, remaining };
 }
 

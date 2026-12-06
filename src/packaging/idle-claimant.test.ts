@@ -175,9 +175,9 @@ test("#2999 a partial listing neither starts nor resets the idle clock", () => {
 });
 
 test("#2999 the nudge is the claim-stalled cause under the claim-stalled key, and the order spells the fields", () => {
-  const f = facts();
-  const reading1 = claimReading(f, ctx());
-  const [order] = claimStalledOrders([{ facts: f, reading: reading1 }] as never, NOW);
+  const holder = facts();
+  const reading1 = claimReading(holder, ctx());
+  const [order] = claimStalledOrders([{ facts: holder, reading: reading1 }] as never, NOW);
   assert.equal(order.cause, "claim-stalled");
   assert.equal(order.causeKey, nudgeKey("worker-9", 2999, NOW), "ONE key spelling, so the ledger's delivery and the release find it");
   assert.match(order.prompt, /Not-before: YYYY-MM-DDTHH:MM:SSZ/);
@@ -231,10 +231,10 @@ const declare = (state: string) => ({ kind: "excused", state, why: "its pull req
 const onPr = (pr: object, over: object = {}) => facts({ openPrs: 1, ownPrs: [pr], claimedAt: ago(500), ...over });
 
 test("#743 (1) POSITIVE CONTROL: an idle holder on a RED pull request that declared `waiting-review` is nudged, naming the failing check; the SAME holder green is still excused", () => {
-  const f = onPr(redPr(), { declared: declare("waiting-review") });
-  const red = claimReading(f, ctx({ idleSince: ago(11) }));
+  const holder = onPr(redPr(), { declared: declare("waiting-review") });
+  const red = claimReading(holder, ctx({ idleSince: ago(11) }));
   assert.deepEqual([red.kind, (red as { idle?: boolean }).idle], ["nudge", true]);
-  const [order] = claimStalledOrders([{ facts: f, reading: red }] as never, NOW);
+  const [order] = claimStalledOrders([{ facts: holder, reading: red }] as never, NOW);
   assert.match(order.prompt, /ITS PULL REQUEST IS RED: #2968 \(`gate`\)/);
   assert.match(order.prompt, /FIX THE RED CHECK NOW/);
   assert.match(order.prompt, /NUDGE 1 OF 3/);
@@ -325,15 +325,15 @@ test("#743 (2) a holder with NO pull request is not counted: the same remembered
 });
 
 test("#743 (2) the THIRD unanswered nudge releases a holder with a pull request open, and the second does not -- the pull request is left as it is", () => {
-  const f = onPr(redPr());
+  const holder = onPr(redPr());
   const told = (count?: number) => ({ nudgedAt: ago(100), deliveredAt: ago(90), idle: true, ...(count === undefined ? {} : { count }) });
-  const first = claimReading(f, ctx({ nudge: told() })) as { kind: string; count?: number; unanswered?: number; idleMs: number };
+  const first = claimReading(holder, ctx({ nudge: told() })) as { kind: string; count?: number; unanswered?: number; idleMs: number };
   assert.deepEqual([first.kind, first.count, first.unanswered], ["nudge", 2, ago(100)], "one unanswered nudge: the second is sent, and carries the first");
-  const second = claimReading(f, ctx({ nudge: told(2) })) as typeof first;
+  const second = claimReading(holder, ctx({ nudge: told(2) })) as typeof first;
   assert.deepEqual([second.kind, second.count, second.unanswered], ["nudge", 3, ago(100)], "TWO unanswered: the third is sent, NOT a release");
-  const third = claimReading(f, ctx({ nudge: told(MAX_UNANSWERED_NUDGES) })) as { kind: string; why: string; count: number; openPrs?: number[]; nudgedAt: number; idleSince: number };
+  const third = claimReading(holder, ctx({ nudge: told(MAX_UNANSWERED_NUDGES) })) as { kind: string; why: string; count: number; openPrs?: number[]; nudgedAt: number; idleSince: number };
   assert.deepEqual([third.kind, third.why, third.count, third.openPrs, third.nudgedAt, third.idleSince], ["release", "stalled", 3, undefined, ago(100), ago(50)]);
-  const [release] = claimStalledOrders([{ facts: f, reading: third }] as never, NOW) as { prompt: string; release: Record<string, unknown> }[];
+  const [release] = claimStalledOrders([{ facts: holder, reading: third }] as never, NOW) as { prompt: string; release: Record<string, unknown> }[];
   assert.deepEqual([release.release.why, release.release.nudges, release.release.answer, release.release.openPrs], ["stalled", 3, undefined, undefined],
     "the SAME path as the no-PR release: no `answer`, so the row goes back to `ready`; and no `openPrs`, so the pull request is not what the performer holds the row for");
   assert.match(release.prompt, /3 nudges went unanswered/);
@@ -341,14 +341,14 @@ test("#743 (2) the THIRD unanswered nudge releases a holder with a pull request 
 });
 
 test("#743 (2) CONTROLS: an undelivered nudge, one delivered inside the period, and a holder back at work are not unanswered", () => {
-  const f = onPr(redPr());
-  const at = (over: object) => claimReading(f, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true, count: 3, ...over } }));
+  const holder = onPr(redPr());
+  const at = (over: object) => claimReading(holder, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true, count: 3, ...over } }));
   assert.equal(at({ deliveredAt: null }).kind, "nudged", "never delivered: the holder was not told, so nothing is unanswered");
   assert.equal(at({ deliveredAt: ago(5) }).kind, "nudged", "delivered 5 minutes ago: not yet a full idle period after it");
   assert.equal(at({}).kind, "release", "and the same nudge delivered 90 minutes ago, idle since, is the third unanswered");
-  const working = claimReading(f, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true, count: 3 }, agents: listing("working") }));
+  const working = claimReading(holder, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true, count: 3 }, agents: listing("working") }));
   assert.equal(working.kind, "nudged", "a nudge wakes its holder: `working` is read as still inside the nudge, the count is kept and nothing is released on a working holder");
-  assert.deepEqual(nextStallState({}, [{ facts: f, reading: working }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: ago(100), idle: true, nudges: 3 } });
+  assert.deepEqual(nextStallState({}, [{ facts: holder, reading: working }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: ago(100), idle: true, nudges: 3 } });
 });
 
 test("#743 (2) a nudge ANSWERED by a commit, a push, a new pull request or a new claim resets the count; a comment or a changed file does not", () => {
@@ -356,13 +356,13 @@ test("#743 (2) a nudge ANSWERED by a commit, a push, a new pull request or a new
   const reading = (f: Parameters<typeof claimReading>[0], over: object = {}) => claimReading(f, ctx({ nudge: told, ...over }));
   const stalled = reading(onPr(redPr()));
   assert.equal(stalled.kind, "release", "the unanswered third, as above: the control for every reset below");
-  for (const [what, f] of [
+  for (const [what, holder] of [
     ["a commit", onPr(redPr(), { commit: () => ago(20) })],
     ["a push", onPr(redPr(), { push: () => ago(20) })],
     ["a pull request opened", onPr(redPr(RED, { createdAt: new Date(ago(20)).toISOString() }))],
     ["a new claim", onPr(redPr(), { claimedAt: ago(20) })],
   ] as const) {
-    const again = reading(f) as { kind: string; count?: number; unanswered?: number };
+    const again = reading(holder) as { kind: string; count?: number; unanswered?: number };
     assert.deepEqual([what, again.kind, again.count, again.unanswered], [what, "nudge", undefined, undefined], `${what}: a FIRST reading again, numbered 1`);
   }
   assert.equal(reading(onPr(redPr(), { commit: () => ago(20) }), { agents: listing("working") }).kind, "pr-owned", "back at work after the commit: the memory is dropped");
@@ -372,20 +372,20 @@ test("#743 (2) a nudge ANSWERED by a commit, a push, a new pull request or a new
 });
 
 test("#743 (2) the count is kept in the memory (absent for the first), rides the order, and files one failure event per unanswered nudge", () => {
-  const f = onPr(redPr());
-  const first = claimReading(f, ctx({ idleSince: ago(50) }));
-  assert.deepEqual(nextStallState({}, [{ facts: f, reading: first }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: NOW, idle: true } }, "the first nudge writes what it always wrote");
-  const second = claimReading(f, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true } }));
-  assert.deepEqual(nextStallState({}, [{ facts: f, reading: second }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: NOW, idle: true, nudges: 2 } });
-  const [order] = claimStalledOrders([{ facts: f, reading: second }] as never, NOW);
+  const holder = onPr(redPr());
+  const first = claimReading(holder, ctx({ idleSince: ago(50) }));
+  assert.deepEqual(nextStallState({}, [{ facts: holder, reading: first }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: NOW, idle: true } }, "the first nudge writes what it always wrote");
+  const second = claimReading(holder, ctx({ nudge: { nudgedAt: ago(100), deliveredAt: ago(90), idle: true } }));
+  assert.deepEqual(nextStallState({}, [{ facts: holder, reading: second }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: NOW, idle: true, nudges: 2 } });
+  const [order] = claimStalledOrders([{ facts: holder, reading: second }] as never, NOW);
   assert.equal(order.causeKey, nudgeKey("worker-9", 2999, NOW), "a NEW key: the previous nudge's delivery must not read as this one's");
   assert.notEqual(order.causeKey, nudgeKey("worker-9", 2999, ago(100)));
   assert.match(order.prompt, /NUDGE 2 OF 3/);
-  assert.deepEqual(stalledNudgeEvents([{ facts: f, reading: second }] as never, NOW).map((e) => e.ref), [`worker-9/#2999/${ago(100)}`], "the nudge it superseded was unanswered");
-  assert.deepEqual(stalledNudgeEvents([{ facts: f, reading: first }] as never, NOW), [], "CONTROL: a first nudge is the guard working, not an event (#4826)");
-  const released = claimReading(f, ctx({ nudge: { nudgedAt: ago(40), deliveredAt: ago(30), idle: true, count: 3 } }));
+  assert.deepEqual(stalledNudgeEvents([{ facts: holder, reading: second }] as never, NOW).map((e) => e.ref), [`worker-9/#2999/${ago(100)}`], "the nudge it superseded was unanswered");
+  assert.deepEqual(stalledNudgeEvents([{ facts: holder, reading: first }] as never, NOW), [], "CONTROL: a first nudge is the guard working, not an event (#4826)");
+  const released = claimReading(holder, ctx({ nudge: { nudgedAt: ago(40), deliveredAt: ago(30), idle: true, count: 3 } }));
   assert.equal(released.kind, "release");
-  assert.deepEqual(nextStallState({}, [{ facts: f, reading: released }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: ago(40), idle: true, nudges: 3, idleSince: ago(50) } },
+  assert.deepEqual(nextStallState({}, [{ facts: holder, reading: released }] as never, NOW), { 2999: { session: "worker-9", nudgedAt: ago(40), idle: true, nudges: 3, idleSince: ago(50) } },
     "a release not yet performed keeps what it needs to be read as a release again next tick");
 });
 

@@ -87,11 +87,11 @@ const host = () => {
 };
 
 /** Writes `fixture` past the bound, makes one more call so the trim drops the older half, and returns what the trim kept and dropped. */
-function trimmed(h: ReturnType<typeof host>, fixture: string[]) {
+function trimmed(sandbox: ReturnType<typeof host>, fixture: string[]) {
   const fixtureText = `${fixture.join("\n")}\n`;
-  writeFileSync(h.ledger, fixtureText);
-  const { status } = h.call("2026-10-13T21:00:00Z", "pr", "list");
-  const kept = readFileSync(h.ledger, "utf8");
+  writeFileSync(sandbox.ledger, fixtureText);
+  const { status } = sandbox.call("2026-10-13T21:00:00Z", "pr", "list");
+  const kept = readFileSync(sandbox.ledger, "utf8");
   const appended = kept.slice(kept.lastIndexOf("\n", kept.length - 2) + 1);
   const keptFixture = kept.slice(0, kept.length - appended.length);
   const dropped = fixtureText.slice(0, fixtureText.length - keptFixture.length);
@@ -99,35 +99,35 @@ function trimmed(h: ReturnType<typeof host>, fixture: string[]) {
 }
 
 test("#4148: a rollup written as the trim drops lines keeps every hour: the ledger plus the rollup count every call made", () => {
-  const h = host();
+  const sandbox = host();
   const hours = ["2026-10-08T13", "2026-10-08T14", "2026-10-08T15"];
   let written = 0;
   for (const hour of hours) {
-    for (let i = 0; i < 6; i += 1) {
-      const r = h.call(`${hour}:0${i}:00Z`, "api", "graphql", "-f", "query=query{viewer{login}}"); // costed: 3 points read
-      assert.equal(r.status, 0);
+    for (let minute = 0; minute < 6; minute += 1) {
+      const result = sandbox.call(`${hour}:0${minute}:00Z`, "api", "graphql", "-f", "query=query{viewer{login}}"); // costed: 3 points read
+      assert.equal(result.status, 0);
       written += 1;
-      const r2 = h.call(`${hour}:1${i}:00Z`, "pr", "list"); // uncosted graphql?: 1 point floor
+      const r2 = sandbox.call(`${hour}:1${minute}:00Z`, "pr", "list"); // uncosted graphql?: 1 point floor
       assert.equal(r2.status, 0);
       written += 1;
     }
   }
-  const kept = parseLedger(readFileSync(h.ledger, "utf8"));
+  const kept = parseLedger(readFileSync(sandbox.ledger, "utf8"));
   assert.ok(kept.length < written, `POSITIVE CONTROL: the trim must have dropped lines (${kept.length} kept of ${written}), or this proves nothing`);
-  assert.ok(existsSync(rollupPathOf(h.ledger)), "the trim wrote a rollup beside the ledger");
-  const rows = perHour(kept, parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8")), { account: WORKERS });
+  assert.ok(existsSync(rollupPathOf(sandbox.ledger)), "the trim wrote a rollup beside the ledger");
+  const rows = perHour(kept, parseRollup(readFileSync(rollupPathOf(sandbox.ledger), "utf8")), { account: WORKERS });
   const total = rows.reduce((sum, r) => sum + r.calls, 0);
   assert.equal(total, written, "every call is in exactly one of the two files");
   for (const hour of hours) {
     const row = rows.find((r) => r.hour === hour);
     assert.deepEqual(row && { calls: row.calls, read: row.read, floor: row.floor }, { calls: 12, read: 6 * COST, floor: 6 * COST + 6 }, `${hour}: the reading survived the trim`);
   }
-  const lines = readFileSync(rollupPathOf(h.ledger), "utf8").split("\n").filter(Boolean);
-  assert.equal(new Set(lines.map((l) => l.split("\t").slice(0, 3).join("\t"))).size, lines.length, "merged on every trim: one row per hour, account and resource, never one per trim");
+  const lines = readFileSync(rollupPathOf(sandbox.ledger), "utf8").split("\n").filter(Boolean);
+  assert.equal(new Set(lines.map((ledgerLine) => ledgerLine.split("\t").slice(0, 3).join("\t"))).size, lines.length, "merged on every trim: one row per hour, account and resource, never one per trim");
 });
 
 test("#1482: the rollup a trim writes holds what `settle` makes of the dropped lines: counter-less lines are shared out, not left at the floor", () => {
-  const h = host();
+  const sandbox = host();
   const R1 = 1791925000;
   const R2 = 1791928600;
   const pool: Record<number, number> = { [R1]: 100, [R2]: 500 };
@@ -136,43 +136,43 @@ test("#1482: the rollup a trim writes holds what `settle` makes of the dropped l
   const counted = (time: string, used: number, reset: number, cost = "") =>
     [time, WORKERS, "graphql", cost, "0", "api graphql", "-", "/usr/bin/node /x/src/work-gate.ts", "-", "-", String(used), String(reset)].join("\t");
   const fixture: string[] = [];
-  for (let i = 0; i < 40; i += 1) {
-    const time = `2026-10-13T20:${String(i).padStart(2, "0")}:00Z`;
-    if (i % 3 === 2) {
+  for (let minute = 0; minute < 40; minute += 1) {
+    const time = `2026-10-13T20:${String(minute).padStart(2, "0")}:00Z`;
+    if (minute % 3 === 2) {
       pool[R1] += 1;
       fixture.push(line(time, { resource: "graphql?", command: "pr list" }));
       continue;
     }
-    const reset = i % 4 === 0 ? R2 : R1;
+    const reset = minute % 4 === 0 ? R2 : R1;
     pool[reset] += 2;
-    fixture.push(counted(time, pool[reset], reset, i % 7 === 0 ? String(COST) : ""));
+    fixture.push(counted(time, pool[reset], reset, minute % 7 === 0 ? String(COST) : ""));
   }
   // the fixture is past the bound, so this call's line is appended and the trim drops the older half of the file
-  const { status, fixtureText, keptFixture, dropped } = trimmed(h, fixture);
+  const { status, fixtureText, keptFixture, dropped } = trimmed(sandbox, fixture);
   assert.equal(status, 0);
   assert.ok(fixtureText.endsWith(keptFixture), "POSITIVE CONTROL: what the trim kept is the newest lines of the fixture, whole");
   assert.ok(dropped.split("\n").filter(Boolean).length >= 20, "POSITIVE CONTROL: the trim dropped the older lines");
   const shared = settle(parseLedger(dropped)).filter((e) => e.settled === "shared").length;
   assert.ok(shared > 0, "POSITIVE CONTROL: some counter-less lines sit between two readings of one window in the dropped half");
-  const actual = perHour([], parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8")), { account: WORKERS, resource: "graphql" });
+  const actual = perHour([], parseRollup(readFileSync(rollupPathOf(sandbox.ledger), "utf8")), { account: WORKERS, resource: "graphql" });
   const expected = perHour(parseLedger(dropped), [], { account: WORKERS, resource: "graphql" });
   assert.deepEqual(actual, expected, "the rollup is what `settle` makes of the same lines, hour by hour, read and floor alike");
 });
 
 test("agent-org#1420: the rollup a trim writes keeps the hour's counter movement, so a trimmed hour is not read as its floor", () => {
-  const h = host();
+  const sandbox = host();
   const RESET = 1791925000;
   // every response said its own cost (1) while the pool's counter moved 10 per call: the floor of the hour is its calls, the movement is what the pool spent
   const fixtureText = `${Array.from({ length: 40 }, (_, i) => [`2026-10-13T20:${String(i).padStart(2, "0")}:00Z`, WORKERS, "graphql", "1", "0", "api graphql", "-",
     "/usr/bin/node /x/src/work-gate.ts", "-", "-", String(100 + i * 10), String(RESET)].join("\t")).join("\n")}\n`;
-  writeFileSync(h.ledger, fixtureText);
-  assert.equal(h.call("2026-10-13T21:00:00Z", "pr", "list").status, 0);
-  const kept = readFileSync(h.ledger, "utf8");
+  writeFileSync(sandbox.ledger, fixtureText);
+  assert.equal(sandbox.call("2026-10-13T21:00:00Z", "pr", "list").status, 0);
+  const kept = readFileSync(sandbox.ledger, "utf8");
   const keptFixture = kept.slice(0, kept.length - kept.slice(kept.lastIndexOf("\n", kept.length - 2) + 1).length);
   const dropped = fixtureText.slice(0, fixtureText.length - keptFixture.length);
   const droppedLines = dropped.split("\n").filter(Boolean);
   assert.ok(droppedLines.length >= 20 && fixtureText.endsWith(keptFixture), "POSITIVE CONTROL: the trim dropped the older lines and kept the newest, whole");
-  const rows = parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8"));
+  const rows = parseRollup(readFileSync(rollupPathOf(sandbox.ledger), "utf8"));
   // the first dropped line is the window's baseline, so the movement is the counter's rise from it to the last dropped line
   const MOVED = (droppedLines.length - 1) * 10;
   assert.equal(rows.reduce((sum, r) => sum + (r.moved ?? 0), 0), MOVED, "the rollup carries the counter's movement over the dropped hour");
@@ -190,10 +190,10 @@ test("#4148: the CLI prints the per-hour reading from a ledger and its rollup", 
   writeFileSync(ledger, `${line("2026-10-08T14:00:00Z")}\n`);
   writeFileSync(rollupPathOf(ledger), `2026-10-08T13\t${WORKERS}\tgraphql\t2026\t0\t2026\n`);
   const cli = fileURLToPath(new URL("../gh-ledger.ts", import.meta.url));
-  const r = spawnSync(process.execPath, [cli, ledger, "--per-hour", "--account", WORKERS, "--resource", "graphql"], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^2026-10-08T13Z +2026 calls +0 points read +2026 floor points$/m, "the 13:00Z baseline is reproduced from the rollup");
-  assert.match(r.stdout, /^2026-10-08T14Z +1 calls/m);
+  const result = spawnSync(process.execPath, [cli, ledger, "--per-hour", "--account", WORKERS, "--resource", "graphql"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^2026-10-08T13Z +2026 calls +0 points read +2026 floor points$/m, "the 13:00Z baseline is reproduced from the rollup");
+  assert.match(result.stdout, /^2026-10-08T14Z +1 calls/m);
 });
 
 const NOW = Date.parse("2026-10-08T15:30:00Z");
@@ -234,9 +234,9 @@ test("#4148: api-pool-low names its spender, and says UNREADABLE rather than not
 // cost only when the query asked for `rateLimit { cost }`, and `gh pr list` and `gh issue view` build their own; the counter in the response head is the pool's own.
 
 test("agent-org#1395: through the wrapper, an hour the responses never costed is accounted for by the pool's counter, within 10%", () => {
-  const h = host();
+  const sandbox = host();
   const bare = '{"data":{"viewer":{"login":"x"}}}'; // a query that did not ask for rateLimit { cost }: the case of every line in the measured hour
-  h.extra.STUB_BODY = bare;
+  sandbox.extra.STUB_BODY = bare;
   // the counter after each call, as the pool reported it: [used after, the call]. The `pr list` is asked without `-i` and carries no counter; the 7 points the counter
   // moves over `pr list` + `api graphql` are the two of them together (an inference, said as one), and 15 -> 16 is a plain point.
   const script: [string | null, string[]][] = [
@@ -246,11 +246,11 @@ test("agent-org#1395: through the wrapper, an hour the responses never costed is
     ["15", ["api", "graphql"]],           // 7 more, between a `pr list` and this call: shared, 4 and 3
     ["16", ["api", "graphql"]],           // 1
   ];
-  script.forEach(([used, args], i) => {
-    if (used === null) delete h.extra.STUB_USED; else h.extra.STUB_USED = used;
-    assert.equal(h.call(`2026-10-13T20:0${i}:00Z`, ...args).status, 0);
+  script.forEach(([used, args], minute) => {
+    if (used === null) delete sandbox.extra.STUB_USED; else sandbox.extra.STUB_USED = used;
+    assert.equal(sandbox.call(`2026-10-13T20:0${minute}:00Z`, ...args).status, 0);
   });
-  const text = readFileSync(h.ledger, "utf8");
+  const text = readFileSync(sandbox.ledger, "utf8");
   const entries = parseLedger(text);
   assert.equal(entries.length, 5, "POSITIVE CONTROL: every call wrote a line");
   assert.deepEqual(entries.map((e) => e.used), [1, 8, undefined, 15, 16], "the wrapper wrote the counter the head carried, and none where it asked for none");
@@ -262,7 +262,7 @@ test("agent-org#1395: through the wrapper, an hour the responses never costed is
   assert.equal(settled?.total, POOL_USED, "and here, with every movement placed on a call, exactly");
   assert.deepEqual(settled?.counted, { read: 8, shared: 7, floor: 1, unplaced: 0 }, "7 + 1 read off the counter; 7 shared between the `pr list` and the call that closed the gap; the baseline stays a floor point");
   // THE CONTROL: the same five calls with the counter cut off the lines read as they did, one point each
-  const floor = topSpender(parseLedger(text.split("\n").filter(Boolean).map((l) => l.split("\t").slice(0, 10).join("\t")).join("\n")), { account: WORKERS, now });
+  const floor = topSpender(parseLedger(text.split("\n").filter(Boolean).map((ledgerLine) => ledgerLine.split("\t").slice(0, 10).join("\t")).join("\n")), { account: WORKERS, now });
   assert.equal(floor?.total, 5, "CONTROL: without the counter the ledger says 5 of the pool's 16, which is the defect");
   const [hour] = perHour(entries, [], { account: WORKERS, resource: "graphql" });
   assert.deepEqual({ calls: hour.calls, read: hour.read, floor: hour.floor }, { calls: 5, read: 8, floor: 16 }, "--per-hour reads the same: 8 read, and 16 in all with the 7 shared and the baseline");
@@ -288,10 +288,10 @@ test("agent-org#1395: the scheduler App's token is handed out by `plugins/github
   // wrapper; any other file that reads the cache file or mints one holds a token whose calls no ledger line is written for. The pool's counter (above) shows such spend as `unplaced`.
   const root = fileURLToPath(new URL("../..", import.meta.url));
   // a walk of the tree, not `git grep`: a file nobody has added yet is a holder too, and this file spawns nothing that would need GIT_* scrubbed
-  const sources = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((d) => {
-    const rel = `${dir}/${d.name}`;
-    if (d.isDirectory()) return d.name === "node_modules" || d.name === "fixtures" ? [] : sources(rel);
-    return /\.(ts|mjs|js|sh)$/.test(d.name) && !d.name.endsWith(".test.ts") ? [rel] : [];
+  const sources = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
+    const rel = `${dir}/${entry.name}`;
+    if (entry.isDirectory()) return entry.name === "node_modules" || entry.name === "fixtures" ? [] : sources(rel);
+    return /\.(ts|mjs|js|sh)$/.test(entry.name) && !entry.name.endsWith(".test.ts") ? [rel] : [];
   });
   const MINTS = /mintInstallationToken|tokenPath\(|parseTokenFile|appToken\(/;
   // THE MINTER AND THE WRAPPER ARE THE GITHUB PLUGIN'S (A11-160). Core's one reader of the cache is wake's refresh (`app-token-cache.ts`, which reads the expiry and never the token), until the reviewer's identity moves in with it.
@@ -303,7 +303,7 @@ test("agent-org#1395: the scheduler App's token is handed out by `plugins/github
 });
 
 test("#1482: the trim's rollup settles the reviewer's ordering too: a `pr list` between two readings of A is shared out when B's baseline comes between them", () => {
-  const h = host();
+  const sandbox = host();
   const R1 = 1791925000;
   const R2 = 1791928600;
   const pool: Record<number, number> = { [R1]: 104, [R2]: 500 };
@@ -314,24 +314,24 @@ test("#1482: the trim's rollup settles the reviewer's ordering too: a `pr list` 
   // the head of the ledger is the ordering the review named: A's baseline (100), a `pr list`, B's baseline (500), then A's second reading (104). A is 4 points
   // up across the `pr list`, so the list is shared out; B's baseline between them does not take it. Then a run of further calls, so the trim drops the head.
   const fixture: string[] = [counted(at(0), 100, R1), prList(at(30)), counted(at(45), 500, R2), counted(at(60), 104, R1)];
-  for (let k = 1; k <= 25; k += 1) {
-    const time = at(60 + 5 * k);
-    if (k % 3 === 0) {
+  for (let step = 1; step <= 25; step += 1) {
+    const time = at(60 + 5 * step);
+    if (step % 3 === 0) {
       pool[R1] += 1;
       fixture.push(prList(time));
       continue;
     }
-    const reset = k % 4 === 0 ? R2 : R1;
+    const reset = step % 4 === 0 ? R2 : R1;
     pool[reset] += 2;
     fixture.push(counted(time, pool[reset], reset));
   }
   // the fixture is past the bound, so this call's line is appended and the trim drops the older half of the file
-  const { status, fixtureText, keptFixture, dropped } = trimmed(h, fixture);
+  const { status, fixtureText, keptFixture, dropped } = trimmed(sandbox, fixture);
   assert.equal(status, 0);
   assert.ok(fixtureText.endsWith(keptFixture), "POSITIVE CONTROL: what the trim kept is the newest lines of the fixture, whole");
   assert.ok(dropped.startsWith(fixture[0]), "POSITIVE CONTROL: the reviewer's ordering is at the head of the dropped half");
   assert.ok(dropped.includes(fixture[3]), "POSITIVE CONTROL: A's second reading is in the dropped half");
-  const actual = perHour([], parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8")), { account: WORKERS, resource: "graphql" });
+  const actual = perHour([], parseRollup(readFileSync(rollupPathOf(sandbox.ledger), "utf8")), { account: WORKERS, resource: "graphql" });
   const expected = perHour(parseLedger(dropped), [], { account: WORKERS, resource: "graphql" });
   assert.deepEqual(actual, expected, "the rollup is what `settle` makes of the same lines, hour by hour, read and floor alike");
 });

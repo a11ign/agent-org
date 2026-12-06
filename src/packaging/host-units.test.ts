@@ -243,12 +243,12 @@ test("#1863: bypassPermissions is the only posture that is NOT a finding", () =>
 });
 
 test("#1863: auto mode is the finding, and the message says WHY it strands a session", () => {
-  const [f] = permissionModeDrift(settings('{"permissions":{"defaultMode":"acceptEdits"}}'));
-  assert.equal(f.problem, "ORG IS IN AUTO MODE");
-  assert.match(f.detail, /acceptEdits/, "it names the mode it found rather than only the one it wants");
-  assert.match(f.detail, /cannot ask either/,
+  const [finding] = permissionModeDrift(settings('{"permissions":{"defaultMode":"acceptEdits"}}'));
+  assert.equal(finding.problem, "ORG IS IN AUTO MODE");
+  assert.match(finding.detail, /acceptEdits/, "it names the mode it found rather than only the one it wants");
+  assert.match(finding.detail, /cannot ask either/,
     "the compounding half: AskUserQuestion is removed, so the session stops with NO signal at all");
-  assert.match(f.detail, /does not survive herdr resuming/,
+  assert.match(finding.detail, /does not survive herdr resuming/,
     "and it says why the launch flag is not the remedy, or the next reader adds the flag again");
 });
 
@@ -281,11 +281,11 @@ test("#2783: a host with the declared entry is clean, and MORE effort than decla
 
 test("#2783: a MISSING entry is the finding, and it names the model, the value to add and that it cannot fix", () => {
   // The 2026-09-29 state before the chairman's hand edit: entries for the OLD models only.
-  const [f] = modelEffortDrift(withEffort({ "claude-sonnet-5": { effortLevel: "high" } }));
-  assert.equal(f.problem, "EFFORT NOT SET FOR claude-sonnet-5-5");
-  assert.match(f.detail, /has no entry/);
-  assert.match(f.detail, /"claude-sonnet-5-5": \{ "effortLevel": "high" \}/, "the line to add, not only the complaint");
-  assert.match(f.detail, /cannot fix/, "it says it only checks");
+  const [finding] = modelEffortDrift(withEffort({ "claude-sonnet-5": { effortLevel: "high" } }));
+  assert.equal(finding.problem, "EFFORT NOT SET FOR claude-sonnet-5-5");
+  assert.match(finding.detail, /has no entry/);
+  assert.match(finding.detail, /"claude-sonnet-5-5": \{ "effortLevel": "high" \}/, "the line to add, not only the complaint");
+  assert.match(finding.detail, /cannot fix/, "it says it only checks");
 });
 
 test("#2783: a LOWER or unrecognised effort is a finding, and a file with no modelSettings at all is a missing one", () => {
@@ -306,9 +306,9 @@ test("#2783: an absent or unparseable file is permissionModeDrift's finding and 
 
 test("#2783: the declaration is tied to PROFILES -- every claude alias the org runs is declared, at the highest effort asked", () => {
   const asked = new Map<string, number>();
-  for (const p of Object.values(PROFILES) as { kind: string, model: string, effort: string }[]) {
-    if (p.kind !== "claude") continue;
-    asked.set(p.model, Math.max(asked.get(p.model) ?? -1, CLAUDE_EFFORTS.indexOf(p.effort)));
+  for (const profile of Object.values(PROFILES) as { kind: string, model: string, effort: string }[]) {
+    if (profile.kind !== "claude") continue;
+    asked.set(profile.model, Math.max(asked.get(profile.model) ?? -1, CLAUDE_EFFORTS.indexOf(profile.effort)));
   }
   assert.ok(asked.size > 0, "the population is not empty: PROFILES has claude causes");
   for (const [alias, rank] of asked) {
@@ -439,13 +439,13 @@ testEach("agent-org#795: a worker on a model NEITHER the org nor the router name
   { name: "the org's model", check: (detail: string) => assert.match(detail, /the org declares `claude-sonnet-5-5`/, "and the org's model") },
   { name: "the router's Haiku", check: (detail: string) => assert.match(detail, new RegExp(`may also be on \`${HAIKU_MODEL_ID}\``), "and that the router's Haiku is not what it is reporting") },
   { name: "the in-place remedy", check: (detail: string) => assert.match(detail, /\/model <alias>/, "and keeps the in-place remedy") },
-], (c) => {
+], (testCase) => {
   const projectsDir = sessionsDir({ "-x/o.jsonl": `${answered("claude-sonnet-5")}\n` });
   try {
     for (const name of ["worker-agent-org-791", "worker-4918"]) {
       const drift = sessionModelDrift({ sessions: [{ name, cwd: "/x", sessionId: "o" }], projectsDir, seatModels: rosterSeats({}), rowLabels: () => ["in-progress"], ...keys });
       assert.deepEqual(drift.map((d) => d.unit), [`session ${name}`]);
-      c.check(drift[0].detail);
+      testCase.check(drift[0].detail);
     }
   } finally { rmSync(projectsDir, { recursive: true, force: true }); }
 });
@@ -482,7 +482,7 @@ testEach("#4762: a seat on the model its roster entry declares is clean; one on 
   { name: "the declared model", check: (detail: string) => assert.match(detail, new RegExp(`/model ${HAIKU_MODEL_ID}`), "the remedy names the DECLARED model") },
   { name: "no bare placeholder", check: (detail: string) => assert.doesNotMatch(detail, /\/model (<alias>|sonnet)/, "and never Sonnet or a bare placeholder") },
   { name: "not the org's table", check: (detail: string) => assert.doesNotMatch(detail, /the org declares/, "the org's table is not the source for this seat") },
-], (c) => {
+], (testCase) => {
   const projectsDir = sessionsDir({
     "-x/lh.jsonl": `${answered(HAIKU_MODEL_ID)}\n`,
     "-x/ls.jsonl": `${answered("claude-sonnet-5-5")}\n`,
@@ -493,7 +493,7 @@ testEach("#4762: a seat on the model its roster entry declares is clean; one on 
     assert.deepEqual(onHaiku, [], "POSITIVE CONTROL: the declared model, which is NOT the org's Sonnet, raises nothing");
     const onSonnet = sessionModelDrift({ sessions: [{ name: "scribe", cwd: "/x", sessionId: "ls" }], projectsDir, seatModels });
     assert.deepEqual(onSonnet.map((d) => d.unit), ["session scribe"]);
-    c.check(onSonnet[0].detail);
+    testCase.check(onSonnet[0].detail);
   } finally { rmSync(projectsDir, { recursive: true, force: true }); }
 });
 
@@ -573,13 +573,13 @@ test("#2783: liveClaudeSessions takes herdr's listing, drops codex, and answers 
 test("#1863: UNREADABLE is its own verdict -- unknown is not the same as wrong", () => {
   // Reporting broken JSON as "auto mode" would send a reader to change a key in a file that will not
   // load whatever they put in it.
-  const [f] = permissionModeDrift(settings("{ this is not json"));
-  assert.equal(f.problem, "UNREADABLE");
-  assert.match(f.detail, /UNKNOWN rather than wrong/);
+  const [finding] = permissionModeDrift(settings("{ this is not json"));
+  assert.equal(finding.problem, "UNREADABLE");
+  assert.match(finding.detail, /UNKNOWN rather than wrong/);
   // AND THE PARSER'S OWN MESSAGE SURVIVES. Without this a mutant that drops the cause passed: "the file
   // is unparseable" sends a reader to look at 40 lines of JSON, where the position the parser names
   // sends them to the character. Losing a cause is this repository's most-repaid mistake.
-  assert.match(f.detail, /at position \d+/,
+  assert.match(finding.detail, /at position \d+/,
     "the JSON parser's own complaint reaches the reader, not just the verdict that it failed. Matched on "
     + "`at position <n>`, which ONLY the parser produces -- my first attempt matched /JSON/ and passed "
     + "against the static words \"Fix the JSON first\", so the mutant that dropped the cause survived");
@@ -734,10 +734,10 @@ testEach("#1951: a unit the repository RETIRED is ORPHANED, and the message says
   { name: "the remedy", check: (f: Finding) => assert.match(f.detail, /pnpm run host:install` removes it/,
     "and for a unit a commit deliberately deleted, the remedy IS the remedy") },
   { name: "the deletion is the intent", check: (f: Finding) => assert.notEqual(f.removesUnit, true, "this is the branch where deleting it is the intent") },
-], (c) => {
-  const [f] = orphanedUnits(dirs(["a11ign-work-tick.timer"],
+], (testCase) => {
+  const [finding] = orphanedUnits(dirs(["a11ign-work-tick.timer"],
     ["a11ign-work-tick.timer", "a11ign-fleet-gated-nightly.timer"], RETIRED_HERE));
-  c.check(f);
+  testCase.check(finding);
 });
 
 // --- #1993: "not shipped" has two causes and the check used to know only one
@@ -756,20 +756,20 @@ testEach("#1993: a unit NO COMMIT HERE EVER SHIPPED is not a retirement, and mus
     "the one remedy this report has is the wrong one here, and saying so is the whole fix") },
   { name: "both exits", check: (f: Finding) => assert.match(f.detail, /ship it under packages\/agent-org\/host\/ or\s+confirm it is dead/,
     "a refusal nobody can follow is a refusal nobody acts on: both exits are named") },
-], (c) => {
-  const [f] = orphanedUnits(dirs([], ["a11ign-board-report.timer"], NEVER_SHIPPED_HERE));
-  c.check(f);
+], (testCase) => {
+  const [finding] = orphanedUnits(dirs([], ["a11ign-board-report.timer"], NEVER_SHIPPED_HERE));
+  testCase.check(finding);
 });
 
 test("#1993: a history it CANNOT read is UNKNOWN, and falls to the careful branch rather than the tidy one", () => {
   // A `git` that cannot answer -- no pack, a stub path, a checkout without the history -- would
   // otherwise land in whichever branch the `catch` picked. If it picked RETIRED, the check would
   // recommend deleting a live unit for a second, quieter reason.
-  const [f] = orphanedUnits(dirs([], ["a11ign-board-report.timer"],
+  const [finding] = orphanedUnits(dirs([], ["a11ign-board-report.timer"],
     (() => { throw new Error("fatal: not a git repository"); }) as never));
-  assert.equal(f.problem, "ORPHANED -- HISTORY UNREADABLE");
-  assert.equal(f.removesUnit, true);
-  assert.match(f.detail, /whether it was ever ours is UNKNOWN/,
+  assert.equal(finding.problem, "ORPHANED -- HISTORY UNREADABLE");
+  assert.equal(finding.removesUnit, true);
+  assert.match(finding.detail, /whether it was ever ours is UNKNOWN/,
     "NOT ASKED and ALL CLEAR must not read the same, which is this repository's most-repeated defect");
 });
 
@@ -828,21 +828,21 @@ const SHIPPED_ON_A_REF = (sha = "d77e47a29d77e47a29d77e47a29d77e47a29d77e") => (
 };
 
 test("#2013: a unit added by a commit on an unmerged ref is SHIPPED, not a hand-installed mystery", () => {
-  const [f] = orphanedUnits(dirs([], ["a11ign-worktree-prune.service"], SHIPPED_ON_A_REF()));
-  assert.equal(f.problem, "ORPHANED -- SHIPPED ON AN UNMERGED REF d77e47a29d77",
+  const [finding] = orphanedUnits(dirs([], ["a11ign-worktree-prune.service"], SHIPPED_ON_A_REF()));
+  assert.equal(finding.problem, "ORPHANED -- SHIPPED ON AN UNMERGED REF d77e47a29d77",
     "the sha is IN the one-line problem: a reader with three findings needs to know which ref to go to "
     + "without reading three details");
-  assert.doesNotMatch(f.detail, /NO COMMIT ON ANY REF HERE EVER SHIPPED IT/);
-  assert.doesNotMatch(f.detail, /nobody here knows about/,
+  assert.doesNotMatch(finding.detail, /NO COMMIT ON ANY REF HERE EVER SHIPPED IT/);
+  assert.doesNotMatch(finding.detail, /nobody here knows about/,
     "THE DONE-WHEN: the finding must stop telling the reader the remedy would delete something the "
     + "repository has never seen, when the repository has a commit that ships it");
-  assert.match(f.detail, /it is\s+about to be ours/);
-  assert.match(f.detail, /The remedy here is to MERGE/,
+  assert.match(finding.detail, /it is\s+about to be ours/);
+  assert.match(finding.detail, /The remedy here is to MERGE/,
     "the remedy is INVERTED, not reworded -- merge the ref, rather than read a journal and decide "
     + "whether it is dead");
-  assert.match(f.detail, /git branch -a --contains d77e47a29d77/,
+  assert.match(finding.detail, /git branch -a --contains d77e47a29d77/,
     "and names the command that turns a sha into the ref carrying it, or `merge that` has no object");
-  assert.notEqual(f.removesUnit, true,
+  assert.notEqual(finding.removesUnit, true,
     "`removesUnit` prints `this repository has no record of ever shipping it` on the REMEDY LINE, which "
     + "is the same overstatement one seam out -- sharing the flag would have moved it, not fixed it");
 });
@@ -1041,16 +1041,16 @@ testEach("#1974 NEGATIVE CONTROL: an undeclared gh-spawning unit IS a finding, a
   { name: "the entry point", check: (f: Finding) => assert.match(f.detail, /work-tick\.ts/, "it names the entry point, not just the unit") },
   { name: "the line to add", check: (f: Finding) => assert.match(f.detail, /Environment=GH_CONFIG_DIR=/,
     "and the line to add -- a refusal nobody can follow is a refusal nobody acts on") },
-], (c) => {
+], (testCase) => {
   // The assertion above is an emptiness assertion, so this is where it is shown capable of failing.
   // Stub directories, so the finding is produced by the rule rather than by the repository's own state.
   const unit = "[Service]\nExecStart=/usr/bin/node packages/agent-org/src/work-tick.ts\n";
-  const [f] = identityDrift({
+  const [finding] = identityDrift({
     shippedDir: "/shipped",
     readDir: (() => ["a11ign-spends.service"]) as never,
     read: ((p: string) => (String(p).startsWith("/shipped") ? unit : "execFileSync(\"gh\", [])")) as never,
   });
-  c.check(f);
+  testCase.check(finding);
 });
 
 test("#1974 NEGATIVE CONTROL: the SAME unit with the declaration line is not a finding", () => {
@@ -1146,12 +1146,12 @@ test("#1974: a STALE whose diff is an identity the HOST has and the repo lacks i
   const state = staleWithIdentity();
   assert.deepEqual(state.identityRevert, ["Environment=GH_CONFIG_DIR=/home/agent/workers/gh"],
     "the line itself survives to the message -- a reader has to be able to paste it back");
-  const [f] = unitDrift([state]);
-  assert.equal(f.problem, "STALE -- REINSTALLING WOULD REVERT AN IDENTITY",
+  const [finding] = unitDrift([state]);
+  assert.equal(finding.problem, "STALE -- REINSTALLING WOULD REVERT AN IDENTITY",
     "its own problem word, not a detail on the ordinary STALE: a reader scanning for urgency reads these");
-  assert.equal(f.revertsIdentity, true);
-  assert.match(f.detail, /would DELETE that line/);
-  assert.match(f.detail, /host\/ FIRST/, "and says what to do instead of the remedy");
+  assert.equal(finding.revertsIdentity, true);
+  assert.match(finding.detail, /would DELETE that line/);
+  assert.match(finding.detail, /host\/ FIRST/, "and says what to do instead of the remedy");
 });
 
 test("#1974: the DIRECTION matters -- repo-has/host-lacks is the drift the remedy FIXES", () => {
@@ -1162,8 +1162,8 @@ test("#1974: the DIRECTION matters -- repo-has/host-lacks is the drift the remed
       : "[Service]\n")) as never,
   });
   assert.deepEqual(state.identityRevert, []);
-  const [f] = unitDrift([state]);
-  assert.equal(f.problem, "STALE",
+  const [finding] = unitDrift([state]);
+  assert.equal(finding.problem, "STALE",
     "this is exactly what `host:install` is for; shouting here would train a reader to ignore the shout");
 });
 
@@ -1224,10 +1224,10 @@ test("#1993: a unit whose ExecStart is an unshipped script must still DECLARE it
   });
   const [spending] = unitsSpendingGh(stub(opaque));
   assert.equal(spending.opaque, true, "the reach was NOT RULED OUT rather than READ, and the field says so");
-  const [f] = identityDrift(stub(opaque));
-  assert.equal(f.problem, "NO IDENTITY DECLARED");
-  assert.match(f.detail, /board-report-dispatch\.sh/, "it names the command, not just the unit");
-  assert.match(f.detail, /UNKNOWN rather than no/,
+  const [finding] = identityDrift(stub(opaque));
+  assert.equal(finding.problem, "NO IDENTITY DECLARED");
+  assert.match(finding.detail, /board-report-dispatch\.sh/, "it names the command, not just the unit");
+  assert.match(finding.detail, /UNKNOWN rather than no/,
     "and says WHY it is charged -- a reader who thinks the check read the script will go looking for a "
     + "`gh` in it and conclude the check is broken");
   assert.deepEqual(identityDrift(stub(`${opaque}Environment=GH_CONFIG_DIR=/home/agent/workers/gh\n`)), [],
@@ -2121,7 +2121,7 @@ const RWX_R_X_R_X = 0o755;
 const LEADS_LIST_TEXT = leadsListText();
 
 /** The ids on a list file's own lines: not comments, not blanks. */
-const listedIds = (text: string) => text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
+const listedIds = (text: string) => text.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
 
 /**
  * A stub `gh-real` that says which config it was started with and leaves a marker: THE POSITIVE CONTROL for
@@ -2145,10 +2145,10 @@ const wrapperHost = ({ workers = true, leads = true, list = true } = {}) => {
   // `gh.leadsWorkspaces`, the same renderer `host:install` writes `~/leads/workspaces.txt` with.
   if (list) writeFileSync(join(leadsDir, "workspaces.txt"), LEADS_LIST_TEXT);
   const run = (env: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: {
+    const result = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: {
       PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, A11Y_WORKERS_DIR: workersDir,
       A11Y_LEADS_DIR: leadsDir, ...env } });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, reached: existsSync(marker),
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr, reached: existsSync(marker),
       reachedWith: existsSync(marker) ? readFileSync(marker, "utf8").trim() : null };
   };
   return { root, workersDir, leadsDir, run };
@@ -2159,11 +2159,11 @@ test("#2332: an agent workspace that is NOT on the leads list gets the workers a
   const { root, workersDir, run } = wrapperHost();
   try {
     for (const id of ["w3", "w9", "wD", "w-unknown"]) {
-      const r = run({ HERDR_WORKSPACE_ID: id }, "api", "user");
-      assert.match(r.stdout, new RegExp(`CONFIG=<${workersDir}/gh>`), `${id} must be routed to the workers account`);
+      const result = run({ HERDR_WORKSPACE_ID: id }, "api", "user");
+      assert.match(result.stdout, new RegExp(`CONFIG=<${workersDir}/gh>`), `${id} must be routed to the workers account`);
       // #4899: a plain `api <path>` GET is asked with `-i` (the wrapper reads the ETag off the header block and cuts the block off again), so the caller's arguments arrive with it.
-      assert.equal(r.reachedWith, "reached api -i user", "the stub PROVES it ran, with the caller's arguments");
-      assert.equal(r.status, STUB_EXIT, "and gh-real's own exit status is the wrapper's");
+      assert.equal(result.reachedWith, "reached api -i user", "the stub PROVES it ran, with the caller's arguments");
+      assert.equal(result.status, STUB_EXIT, "and gh-real's own exit status is the wrapper's");
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -2172,11 +2172,11 @@ test("#2332: the three decision-holders get the LEADS account -- an explicit con
   const { root, leadsDir, run } = wrapperHost();
   try {
     for (const id of ["w6", "w2", "w5"]) {
-      const r = run({ HERDR_WORKSPACE_ID: id });
-      assert.match(r.stdout, new RegExp(`CONFIG=<${leadsDir}/gh>`), `${id} is on the leads list, so it acts as a11ign-ai-leads`);
-      assert.doesNotMatch(r.stdout, /CONFIG=<UNSET>/,
+      const result = run({ HERDR_WORKSPACE_ID: id });
+      assert.match(result.stdout, new RegExp(`CONFIG=<${leadsDir}/gh>`), `${id} is on the leads list, so it acts as a11ign-ai-leads`);
+      assert.doesNotMatch(result.stdout, /CONFIG=<UNSET>/,
         "UNSET is what the human account looks like from here, and no agent workspace may be it");
-      assert.ok(r.reached, "POSITIVE CONTROL: the stub ran, so the config it printed is the one it was started with");
+      assert.ok(result.reached, "POSITIVE CONTROL: the stub ran, so the config it printed is the one it was started with");
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -2185,8 +2185,8 @@ test("#2332: an explicit GH_CONFIG_DIR is passed through UNCHANGED, whatever the
   const { root, run } = wrapperHost();
   try {
     for (const id of ["w9", "w6"]) {
-      const r = run({ HERDR_WORKSPACE_ID: id, GH_CONFIG_DIR: "/somewhere/else" });
-      assert.match(r.stdout, /CONFIG=<\/somewhere\/else>/, `${id}: a unit or a spawn that DECLARES its account wins`);
+      const result = run({ HERDR_WORKSPACE_ID: id, GH_CONFIG_DIR: "/somewhere/else" });
+      assert.match(result.stdout, /CONFIG=<\/somewhere\/else>/, `${id}: a unit or a spawn that DECLARES its account wins`);
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
@@ -2194,11 +2194,11 @@ test("#2332: an explicit GH_CONFIG_DIR is passed through UNCHANGED, whatever the
 test("#3642: a shell with NO workspace id and NO GH_CONFIG_DIR is refused, never left alone as the human (it was, until #3642)", () => {
   const { root, run } = wrapperHost();
   try {
-    const r = run({});
-    assert.equal(r.reached, false, "gh-real never ran, so nothing acted as the human");
-    assert.notEqual(r.status, 0);
-    assert.doesNotMatch(r.stdout, /CONFIG=<UNSET>/, "UNSET is the human account from here");
-    assert.match(r.stderr, /no workspace id and no GH_CONFIG_DIR/);
+    const result = run({});
+    assert.equal(result.reached, false, "gh-real never ran, so nothing acted as the human");
+    assert.notEqual(result.status, 0);
+    assert.doesNotMatch(result.stdout, /CONFIG=<UNSET>/, "UNSET is the human account from here");
+    assert.match(result.stderr, /no workspace id and no GH_CONFIG_DIR/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -2207,10 +2207,10 @@ testEach("#2332: an agent workspace whose account is MISSING refuses and never r
   { name: "the refusal", check: (r: WrapperRun) => assert.match(r.stderr, /must not act as the human account/) },
   { name: "not the human's login", check: (r: WrapperRun) => assert.equal(r.reached, false, "the whole point: it does NOT fall through to the human's login") },
   { name: "no output", check: (r: WrapperRun) => assert.equal(r.stdout, "") },
-], (c) => {
+], (testCase) => {
   const noWorkers = wrapperHost({ workers: false });
   try {
-    c.check(noWorkers.run({ HERDR_WORKSPACE_ID: "w9" }, "api", "user"));
+    testCase.check(noWorkers.run({ HERDR_WORKSPACE_ID: "w9" }, "api", "user"));
   } finally { rmSync(noWorkers.root, { recursive: true, force: true }); }
 });
 
@@ -2329,7 +2329,7 @@ test("#2332: an unreadable shipped copy is a finding and an install REFUSES, nev
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-const helperFile = (lines: string[]) => `[credential "https://github.com"]\n${lines.map((l) => `\thelper = ${l}\n`).join("")}`;
+const helperFile = (lines: string[]) => `[credential "https://github.com"]\n${lines.map((line) => `\thelper = ${line}\n`).join("")}`;
 
 test("#2332: `host:check` reports DIVERGED for the global gitconfig when the github.com helper is not the wrapper", () => {
   const { root, where } = identityDeps();
@@ -2541,11 +2541,11 @@ test("#2332: nothing shipped declares the person's account", () => {
 test("#2332 NEGATIVE CONTROL: a unit that declares the person's config IS a finding, however it spells the home", () => {
   for (const dir of ["/home/agent/.config/gh", "/home/agent/.config/gh/", "%h/.config/gh", "$HOME/.config/gh",
     "~/.config/gh", ""]) {
-    const [f, ...rest] = identityDrift(oneUnit(`[Service]\nExecStart=/usr/bin/true\nEnvironment=GH_CONFIG_DIR=${dir}\n`));
+    const [finding, ...rest] = identityDrift(oneUnit(`[Service]\nExecStart=/usr/bin/true\nEnvironment=GH_CONFIG_DIR=${dir}\n`));
     assert.deepEqual(rest, [], `${JSON.stringify(dir)}: one finding`);
-    assert.equal(f?.problem, "DECLARES THE HUMAN ACCOUNT", `${JSON.stringify(dir)} is the person`);
-    assert.equal(f?.unit, "a11ign-x.service");
-    assert.match(f.detail, /HUMAN_ACCOUNT_ALLOWED/, "and says how a ruled exception is recorded");
+    assert.equal(finding?.problem, "DECLARES THE HUMAN ACCOUNT", `${JSON.stringify(dir)} is the person`);
+    assert.equal(finding?.unit, "a11ign-x.service");
+    assert.match(finding.detail, /HUMAN_ACCOUNT_ALLOWED/, "and says how a ruled exception is recorded");
   }
   // ...EVEN IF IT SPAWNS NOTHING: the unit above runs `/usr/bin/true`, so the check reads the declaration.
   for (const dir of ["/home/agent/workers/gh", "/home/agent/leads/gh"]) {
@@ -2578,10 +2578,10 @@ test("#2332 (review): systemd's OTHER `Environment=` spellings declare the perso
     `Environment=GH_CONFIG_DIR="${human}"`, `Environment='GH_CONFIG_DIR=${human}'`,
     `Environment="PATH=/a b" "GH_CONFIG_DIR=${human}" X=1`, `Environment=PATH=/usr/bin \\\n  GH_CONFIG_DIR=${human}`,
     `Environment = GH_CONFIG_DIR=${human}`, `   Environment=GH_CONFIG_DIR=${human}`]) {
-    const [f, ...rest] = identityDrift(oneUnit(`[Service]\nExecStart=/usr/bin/true\n${line}\n`));
+    const [finding, ...rest] = identityDrift(oneUnit(`[Service]\nExecStart=/usr/bin/true\n${line}\n`));
     assert.deepEqual(rest, [], `${JSON.stringify(line)}: one finding`);
-    assert.equal(f?.problem, "DECLARES THE HUMAN ACCOUNT", `${JSON.stringify(line)} is the person`);
-    assert.match(f.detail, new RegExp(`GH_CONFIG_DIR=${human.replaceAll("/", "\\/")}`), "and names the value it read");
+    assert.equal(finding?.problem, "DECLARES THE HUMAN ACCOUNT", `${JSON.stringify(line)} is the person`);
+    assert.match(finding.detail, new RegExp(`GH_CONFIG_DIR=${human.replaceAll("/", "\\/")}`), "and names the value it read");
   }
 });
 
@@ -2591,8 +2591,8 @@ test("#2332 (review): those spellings are also DECLARATIONS -- a gh-reaching uni
   for (const line of ['Environment="GH_CONFIG_DIR=/home/agent/leads/gh"', "Environment=PATH=/usr/bin GH_CONFIG_DIR=/home/agent/workers/gh"]) {
     assert.deepEqual(identityDrift(oneUnit(`[Service]\nExecStart=/home/agent/.local/bin/opaque.sh\n${line}\n`)), [],
       `${line}: an org account, declared`);
-    const [u] = unitsSpendingGh(oneUnit(`[Service]\nExecStart=/home/agent/.local/bin/opaque.sh\n${line}\n`));
-    assert.equal(u?.declared, true, `${line} counts as a declaration`);
+    const [unit] = unitsSpendingGh(oneUnit(`[Service]\nExecStart=/home/agent/.local/bin/opaque.sh\n${line}\n`));
+    assert.equal(unit?.declared, true, `${line} counts as a declaration`);
   }
   // CONTROL: the parser does not invent one from a lookalike, a comment, or a value of another variable.
   for (const line of ["Environment=NOT_GH_CONFIG_DIR=/home/agent/.config/gh", "# Environment=GH_CONFIG_DIR=/home/agent/.config/gh",
@@ -2632,14 +2632,14 @@ test("#3643: a shipped unit that declares no GH_CONFIG_DIR is a finding EVEN WHE
   const silent = oneUnit("[Service]\nType=oneshot\n");
   // THE CASE IS WHAT IT SAYS IT IS: reach analysis finds nothing, so the finding below is the new rule's doing and not the old one's.
   assert.deepEqual(unitsSpendingGh(silent), [], "the unit reaches no gh spawn and starts no command at all");
-  const [f, ...rest] = identityDrift(silent);
+  const [finding, ...rest] = identityDrift(silent);
   assert.deepEqual(rest, [], "one finding");
-  assert.equal(f?.problem, "NO IDENTITY DECLARED");
-  assert.equal(f?.unit, "a11ign-x.service");
-  assert.match(f.detail, /reaches no `gh` spawn/, "and says why it is a finding anyway");
-  assert.match(f.detail, /\/home\/agent\/workers\/gh/, "the remedy names the workers dir");
-  assert.match(f.detail, /\/home\/agent\/leads\/gh/, "and the leads dir");
-  assert.match(f.detail, /pnpm run host:install/, "and the command that lands the unit");
+  assert.equal(finding?.problem, "NO IDENTITY DECLARED");
+  assert.equal(finding?.unit, "a11ign-x.service");
+  assert.match(finding.detail, /reaches no `gh` spawn/, "and says why it is a finding anyway");
+  assert.match(finding.detail, /\/home\/agent\/workers\/gh/, "the remedy names the workers dir");
+  assert.match(finding.detail, /\/home\/agent\/leads\/gh/, "and the leads dir");
+  assert.match(finding.detail, /pnpm run host:install/, "and the command that lands the unit");
   // CONTROL: the same unit WITH the declaration reads clean, so the finding above is the missing line and nothing else.
   assert.deepEqual(identityDrift(oneUnit("[Service]\nType=oneshot\nEnvironment=GH_CONFIG_DIR=/home/agent/workers/gh\n")), []);
   // A unit that DOES reach a spawn is still ONE finding and keeps its own reason, not a second one for the same missing line.
@@ -2666,22 +2666,22 @@ const hostsYml = (user: string) => `github.com:\n    users:\n        ${user}:\n 
 test("#3643: a human login in ~/.config/gh is a finding, however the person is named", () => {
   for (const user of ["DanBeckDev", "somebody-renamed"]) {
     const { host, dirs } = ghHost({ person: hostsYml(user), workers: hostsYml("a11ign-ai-workers"), leads: hostsYml("a11ign-ai-leads") });
-    const [f, ...rest] = humanLoginOnHost({ host });
+    const [finding, ...rest] = humanLoginOnHost({ host });
     assert.deepEqual(rest, [], `${user}: one finding`);
-    assert.equal(f?.problem, HUMAN_LOGIN_ON_HOST);
-    assert.equal(f?.unit, dirs.person);
-    assert.equal(f?.manualFix, true, "`host:install` writes no line of it");
-    assert.match(f.detail, new RegExp(`\`${user}\``), "and names the login it read");
-    assert.match(f.detail, /\/workers\/gh/);
-    assert.match(f.detail, /\/leads\/gh/);
+    assert.equal(finding?.problem, HUMAN_LOGIN_ON_HOST);
+    assert.equal(finding?.unit, dirs.person);
+    assert.equal(finding?.manualFix, true, "`host:install` writes no line of it");
+    assert.match(finding.detail, new RegExp(`\`${user}\``), "and names the login it read");
+    assert.match(finding.detail, /\/workers\/gh/);
+    assert.match(finding.detail, /\/leads\/gh/);
   }
   // THE OLD, SINGLE-ACCOUNT LAYOUT (no `users:` block) is read too.
   assert.equal(humanLoginOnHost(ghHost({ person: "github.com:\n    user: DanBeckDev\n    oauth_token: x\n" })).length, 1);
   // A multi-account file names only the person, and the token under a login is not a login.
   const mixed = ghHost({ person: "github.com:\n    users:\n        workers-bot:\n            oauth_token: x\n        DanBeckDev:\n            oauth_token: y\n    user: workers-bot\n" });
-  const [m] = humanLoginOnHost(mixed);
-  assert.match(m.detail, /`DanBeckDev`/);
-  assert.doesNotMatch(m.detail, /workers-bot|oauth_token/);
+  const [mixedFinding] = humanLoginOnHost(mixed);
+  assert.match(mixedFinding.detail, /`DanBeckDev`/);
+  assert.doesNotMatch(mixedFinding.detail, /workers-bot|oauth_token/);
 });
 
 test("#3643 CONTROLS: a bot login passes, a missing ~/.config/gh passes, an empty one passes", () => {
@@ -2695,14 +2695,14 @@ test("#3643 CONTROLS: a bot login passes, a missing ~/.config/gh passes, an empt
 test("#3643: an UNREADABLE ~/.config/gh is a finding that says it does not know, and an unreadable bot config says the bot logins are incomplete", () => {
   const { host, dirs } = ghHost({ person: null });
   mkdirSync(join(dirs.person, "hosts.yml"), { recursive: true }); // a directory where the file should be: EISDIR, not ENOENT
-  const [f, ...rest] = humanLoginOnHost({ host });
+  const [finding, ...rest] = humanLoginOnHost({ host });
   assert.deepEqual(rest, []);
-  assert.equal(f?.problem, "HOST GH LOGIN UNREADABLE");
-  assert.match(f.detail, /UNKNOWN rather than no/, "it is never read as clean");
+  assert.equal(finding?.problem, "HOST GH LOGIN UNREADABLE");
+  assert.match(finding.detail, /UNKNOWN rather than no/, "it is never read as clean");
   const noBots = ghHost({ person: hostsYml("DanBeckDev"), workers: null });
-  const [g] = humanLoginOnHost(noBots);
-  assert.equal(g?.problem, HUMAN_LOGIN_ON_HOST);
-  assert.match(g.detail, /could not be read, so the bot logins are incomplete/);
+  const [noBotsFinding] = humanLoginOnHost(noBots);
+  assert.equal(noBotsFinding?.problem, HUMAN_LOGIN_ON_HOST);
+  assert.match(noBotsFinding.detail, /could not be read, so the bot logins are incomplete/);
 });
 
 test("#3643: `host:check` REFUSES a human login on the host -- the check is wired in", () => {
@@ -2972,9 +2972,9 @@ test("#2971: the cross product -- (stop | no stop | stop then re-armed) x (enabl
     { name: "stop row, enabled", record: `${STOP_ROW}\n`, marker: null, enabled: "enabled", problem: undefined },
     { name: "stop row then a LATER marker, enabled", record: `${STOP_ROW}\n`, marker: REARMED, enabled: "enabled", problem: undefined },
   ] as const;
-  for (const c of cases) {
-    const found = unitDrift([unitState(WINDOW_TIMER, windowHost(c))]).map((f) => f.problem);
-    assert.deepEqual(found, c.problem === undefined ? [] : [c.problem], c.name);
+  for (const testCase of cases) {
+    const found = unitDrift([unitState(WINDOW_TIMER, windowHost(testCase))]).map((f) => f.problem);
+    assert.deepEqual(found, testCase.problem === undefined ? [] : [testCase.problem], testCase.name);
   }
 });
 
@@ -3000,7 +3000,7 @@ const installOver = (host: { record: string | null; marker: string | null; enabl
     return ["is-enabled", "is-active"].includes(args[0]) ? base.systemctl(args) : "";
   };
   hostUnitsInstall({ ...base, systemctl: systemctl as never, declaredKeys: WITHOUT_MESSAGING, write: (() => undefined) as never,
-    mkdir: (() => undefined) as never, out: (l: string) => { lines.push(l); } } as never);
+    mkdir: (() => undefined) as never, out: (line: string) => { lines.push(line); } } as never);
   return { enables: calls.filter((c) => c[0] === "enable"), lines };
 };
 const enablesWindowTimer = (enables: string[][]) => enables.some((c) => c[2] === WINDOW_TIMER);
@@ -3008,11 +3008,11 @@ const enablesWindowTimer = (enables: string[][]) => enables.some((c) => c[2] ===
 test("#3484: a disabled timer with a `stop` row gets NO enable and is SKIPPED with the cause; the same install without the row DOES enable it", () => {
   const ended = installOver({ record: `${TICK_ROW}\n${STOP_ROW}\n`, marker: null, enabled: "disabled" });
   assert.equal(enablesWindowTimer(ended.enables), false, "the ended window is not restarted");
-  assert.ok(ended.lines.some((l) => l.startsWith(`SKIPPED ${WINDOW_TIMER} -- its window ended (cancelled-by-chairman-ruling, 355 ticks, 2026-10-02T06:52:12.000Z)`)), ended.lines.join(""));
+  assert.ok(ended.lines.some((line) => line.startsWith(`SKIPPED ${WINDOW_TIMER} -- its window ended (cancelled-by-chairman-ruling, 355 ticks, 2026-10-02T06:52:12.000Z)`)), ended.lines.join(""));
   assert.ok(ended.enables.length > 0, "CONTROL: it skips ONE timer and still enables the others");
   const control = installOver({ record: TICK_ROW, marker: null, enabled: "disabled" });
   assert.equal(enablesWindowTimer(control.enables), true, "POSITIVE CONTROL: no stop row, the same timer is enabled --now");
-  assert.ok(!control.lines.some((l) => l.startsWith("SKIPPED")), "and nothing is reported skipped");
+  assert.ok(!control.lines.some((line) => line.startsWith("SKIPPED")), "and nothing is reported skipped");
   assert.equal(control.enables.length, ended.enables.length + 1, "the skip declines exactly one timer");
 });
 
@@ -3197,9 +3197,9 @@ testEach("#3515: installed as the tool, the trace pages' service runs publish.ts
   { name: "the host's declaration", check: (installed: string) => assert.match(installed, /^Environment=AGENT_ORG_HOST=\/project\/\.agent-org\/host\.json$/m) },
   { name: "the script", check: (installed: string) => assert.match(installed, /^ExecStart=%h\/\.local\/bin\/node src\/trace\/publish\.ts$/m) },
   { name: "the workers account", check: (installed: string) => assert.match(installed, /^Environment=GH_CONFIG_DIR=\/w\/gh$/m, "it spends the workers account, never the person's") },
-], (c) => {
+], (testCase) => {
   assert.match(renderedUnit("trace-publish.service.in"), /^ExecStart=%h\/\.local\/bin\/node packages\/agent-org\/src\/trace\/publish\.ts$/m, "POSITIVE CONTROL: the shipped form is the one the tool form rewrites");
-  c.check(installedAsTool("trace-publish.service.in"));
+  testCase.check(installedAsTool("trace-publish.service.in"));
 });
 
 // a11ign/agent-org#498: the trace store's own clock. What the row asks pinned: the account it declares, the compile cache, and a five-minute `OnUnitActiveSec`.
@@ -3285,9 +3285,9 @@ testEach("a11ign#4879: installed as the tool, the daily confidence reading runs 
   { name: "the program", check: (installed: string) => assert.match(installed, /^ExecStart=%h\/\.local\/bin\/node src\/decision-confidence-post\.ts$/m) },
   { name: "named once", check: (installed: string) => assert.equal(installed.match(/^Environment=AGENT_ORG_HOST=/gm)?.length, 1, "named once") },
   { name: "the host the template was rendered for", check: (installed: string) => assert.equal(hostVariableAsRun([installed]), "/p/.agent-org/host.json", "and it is the declaration of the host the template was rendered for") },
-], (c) => {
+], (testCase) => {
   assert.match(renderedUnit("confidence-post.service.in"), /^ExecStart=%h\/\.local\/bin\/node packages\/agent-org\/src\/decision-confidence-post\.ts$/m, "POSITIVE CONTROL: the shipped form is the one the tool form rewrites");
-  c.check(installedAsTool("confidence-post.service.in"));
+  testCase.check(installedAsTool("confidence-post.service.in"));
 });
 
 test("#4071: the OTel receiver's unit is listed where this guard looks -- classified as the tool's, long-running with no timer, installed as the tool runs it", () => {
@@ -3310,9 +3310,9 @@ testEach("#4071: installed as the tool, the OTel receiver's unit runs its progra
   { name: "runs from the tool", check: (installed: string) => assert.match(installed, /^WorkingDirectory=\/tool$/m) },
   { name: "the program", check: (installed: string) => assert.match(installed, /^ExecStart=%h\/\.local\/bin\/node src\/trace\/otel-receiver\.ts$/m) },
   { name: "no address", check: (installed: string) => assert.doesNotMatch(installed, /--host|0\.0\.0\.0/, "no address is configurable from the unit") },
-], (c) => {
+], (testCase) => {
   assert.match(renderedUnit("otel-receiver.service.in"), /^ExecStart=%h\/\.local\/bin\/node packages\/agent-org\/src\/trace\/otel-receiver\.ts$/m, "POSITIVE CONTROL: the shipped form is the one the tool form rewrites");
-  c.check(installedAsTool("otel-receiver.service.in"));
+  testCase.check(installedAsTool("otel-receiver.service.in"));
 });
 
 // --- #3702: A CLONE `host.json` DECLARES MUST BE ONE THE REVIEWER'S CODEX TRUSTS
@@ -3326,13 +3326,13 @@ const CLONES = { "agent-org": "/r/agent-org", toolchain: "/r/toolchain" };
 test("#3702: a declared clone with no trusted table is a finding naming the clone, and the remedy edits nothing", () => {
   const host = cloneHost(CLONES);
   const readCodexConfig = () => trustingEvery(["/r/agent-org", "/r/other"]);
-  const [f, ...rest] = codexTrustDrift({ host, readCodexConfig });
+  const [finding, ...rest] = codexTrustDrift({ host, readCodexConfig });
   assert.deepEqual(rest, [], "only the clone without an entry");
-  assert.equal(f?.unit, "/r/toolchain");
-  assert.equal(f.problem, "CLONE NOT TRUSTED BY CODEX");
-  assert.equal(f.manualFix, true, "the grant is a ruling, so `host:install` is not offered as the fix");
-  assert.match(f.detail, /\[projects\."\/r\/toolchain"\]/, "it names the exact table to add");
-  assert.match(f.detail, /edits nothing/);
+  assert.equal(finding?.unit, "/r/toolchain");
+  assert.equal(finding.problem, "CLONE NOT TRUSTED BY CODEX");
+  assert.equal(finding.manualFix, true, "the grant is a ruling, so `host:install` is not offered as the fix");
+  assert.match(finding.detail, /\[projects\."\/r\/toolchain"\]/, "it names the exact table to add");
+  assert.match(finding.detail, /edits nothing/);
   // CONTROL (the other direction): once the table is there, the finding stops.
   assert.deepEqual(codexTrustDrift({ host, readCodexConfig: () => trustingEvery(["/r/agent-org", "/r/toolchain"]) }), []);
 });

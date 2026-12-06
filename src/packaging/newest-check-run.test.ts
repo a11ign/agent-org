@@ -74,32 +74,32 @@ const gate = (conclusion: string, startedAt: string, completedAt: string, run?: 
   name: "gate", conclusion, startedAt, completedAt,
   ...(run ? { detailsUrl: `https://github.com/a11ign/a11ign/actions/runs/${run}/job/1` } : {}),
 });
-const PR_1617 = [
+const CANCELLED_NEWEST = [
   gate("CANCELLED", "2026-09-14T14:49:33Z", "2026-09-14T14:49:32Z", 34858134371),
   gate("SUCCESS", "2026-09-14T14:51:37Z", "2026-09-14T14:51:42Z", 34858130620),
 ];
-const PR_1605 = [
+const SUCCESS_NEWEST = [
   gate("CANCELLED", "2026-09-14T14:22:34Z", "2026-09-14T14:22:33Z", 34855015256),
   gate("SUCCESS", "2026-09-14T14:26:18Z", "2026-09-14T14:26:21Z", 34855153052),
 ];
 
 test("newestConclusion: #1617's cancelled gate is newest -- its workflow run is newer -- in either order", () => {
-  assert.equal(newestConclusion(PR_1617, "gate"), "cancelled");
-  assert.equal(newestConclusion([...PR_1617].reverse(), "gate"), "cancelled");
+  assert.equal(newestConclusion(CANCELLED_NEWEST, "gate"), "cancelled");
+  assert.equal(newestConclusion([...CANCELLED_NEWEST].reverse(), "gate"), "cancelled");
 });
 
 test("newestConclusion: #1605's success, in the later workflow run, stays newest", () => {
-  assert.equal(newestConclusion(PR_1605, "gate"), SUCCESS);
-  assert.equal(newestConclusion([...PR_1605].reverse(), "gate"), SUCCESS);
+  assert.equal(newestConclusion(SUCCESS_NEWEST, "gate"), SUCCESS);
+  assert.equal(newestConclusion([...SUCCESS_NEWEST].reverse(), "gate"), SUCCESS);
 });
 
 test("newestConclusion: entries with no run id are ordered by time alone, so #1617 reads as it did before #1623", () => {
-  const withoutIds = PR_1617.map(({ detailsUrl, ...rest }) => { void detailsUrl; return rest; });
+  const withoutIds = CANCELLED_NEWEST.map(({ detailsUrl, ...rest }) => { void detailsUrl; return rest; });
   assert.equal(newestConclusion(withoutIds, "gate"), SUCCESS);
 });
 
 test("newestRun: a MIXED pair (one run id, one not) and a pair in the SAME run fall back to time", () => {
-  const [withId, withSecondId] = PR_1617;
+  const [withId, withSecondId] = CANCELLED_NEWEST;
   const { detailsUrl, ...noId } = withSecondId;
   void detailsUrl;
   assert.equal(newestRun([withId, noId], "gate")?.conclusion, "SUCCESS", "mixed: the later completion wins");
