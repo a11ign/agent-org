@@ -230,3 +230,21 @@ test("10. `closesNoneOwnRow`: the line, the reason and the branch together, neve
   assert.equal(own("Closes: none -- a11ign#560 waits\n"), null, "an owner alone is no repository");
   assert.equal(closesNoneOwnRow({ body: "Closes: none -- #560 waits\n", headRefName: BRANCH, prRepo: "a11ign/a11ign", rowsRepo: REPO }), null, "a bare number is the PR's own repository's, not the tracker's");
 });
+
+test("11. A11-539: `planClosesNone` reads a reason whose number is a PULL REQUEST as `pull-request`, asked only once the row read found none; neither an issue nor a pull request stays unreadable", () => {
+  const pr = { prMergedAt: MERGED, prBody: "Closes: none -- the bump in #560 is not a row\n", headRefName: BRANCH, prRepo: REPO, rowsRepo: REPO };
+  const asked: number[] = [];
+  const asksOf = (n: number): number => asked.push(n);
+  const isPull = (n: number) => asksOf(n) > 0;
+  const isNotPull = (n: number) => asksOf(n) < 0;
+  const found = planClosesNone(pr, () => ({ number: 560, state: "OPEN", labels: ["in-progress"], reopenedAt: null }), isPull);
+  assert.equal(found.kind, "plan", "a number that reads as a row is a row");
+  assert.deepEqual(asked, [], "the pull-request read is not made for a number that read as a row");
+  const pull = planClosesNone(pr, () => null, isPull);
+  assert.deepEqual(pull, { kind: "pull-request", number: 560, reason: pull.kind === "pull-request" ? pull.reason : "" });
+  assert.deepEqual(asked, [560]);
+  const neither = planClosesNone(pr, () => null, isNotPull);
+  assert.equal(neither.kind === "plan" ? neither.unreadable.join() : neither.kind, "560");
+  const noAsker = planClosesNone(pr, () => null);
+  assert.equal(noAsker.kind === "plan" ? noAsker.unreadable.join() : noAsker.kind, "560", "with no reader a null row is unreadable, as before");
+});
