@@ -120,7 +120,7 @@ function inProcess<T>(setup: { env: Record<string, string> }, run: () => T): T {
 }
 
 /** `refuseUnknownFlags` exits the process on refusal: capture the exit code and stderr instead of dying. */
-function refusal(module: Module, known: string[], argv: string[], entryMatches: boolean) {
+function refusal(module: Module, known: string[], argv: string[], { entryMatches }: { entryMatches: boolean }) {
   const realExit = process.exit;
   const realError = console.error;
   const lines: string[] = [];
@@ -261,9 +261,9 @@ const PROBE_TABLES: Record<string, () => Probes> = {
     unknownFlags: ARGVS.map((argv) => (m: Module) => call(m, "unknownFlags", argv, KNOWN)),
     didYouMean: ["--lst", "--rolee", "--zzzzzzzzzz", "--verbos", "--listxxxx", "--listxxxxx"].map((flag) => (m: Module) => call(m, "didYouMean", flag, KNOWN)),
     refuseUnknownFlags: [
-      ...ARGVS.map((argv) => (m: Module) => refusal(m, KNOWN, argv, true)),
-      (m) => refusal(m, KNOWN, ["--bogus"], false),
-      (m) => refusal(m, [], ["--bogus"], true),
+      ...ARGVS.map((argv) => (m: Module) => refusal(m, KNOWN, argv, { entryMatches: true })),
+      (m) => refusal(m, KNOWN, ["--bogus"], { entryMatches: false }),
+      (m) => refusal(m, [], ["--bogus"], { entryMatches: true }),
       (m) => call(m, "refuseUnknownFlags", KNOWN, { entry: "", argv: [] }),
     ],
   }),
@@ -510,10 +510,10 @@ for (const stem of STEMS.filter((name) => name in PROBE_TABLES)) {
 test("the fixtures are observable: the comparisons do not pass on two silent or empty answers", async () => {
   const ctx = fixtures();
   const flags = await toolchainModule("cli-flags");
-  const refused = refusal(flags, KNOWN, ["--lst"], true);
+  const refused = refusal(flags, KNOWN, ["--lst"], { entryMatches: true });
   assert.equal(refused.exitCode, 2, "the toolchain's refusal must exit 2 for the refusal probes to compare anything");
   assert.match(refused.lines.join("\n"), /did you mean --list/);
-  assert.equal(refusal(flags, KNOWN, ["--lst"], false).exitCode, "no exit");
+  assert.equal(refusal(flags, KNOWN, ["--lst"], { entryMatches: false }).exitCode, "no exit");
 
   const git = await toolchainModule("git-env");
   assert.ok(!Object.keys(inProcess({ env: { GIT_DIR: "/x", KEEP: "1" } }, () => call(git, "sandboxGitEnv") as Record<string, string>)).includes("GIT_DIR"));

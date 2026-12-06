@@ -145,12 +145,12 @@ testEach("#470 CONTROL: the body `Closes: #5, #6` with row 5 blocked by open #7 
     row5Blockers: [6, 7],
     message: /closing row #5 is blocked by open #7\. Declared order/,
   },
-], (c) => {
-  worldOf({ 5: c.row5Blockers.map((number): Blocker => [number, "OPEN"]), 6: UNBLOCKED });
+], (scenario) => {
+  worldOf({ 5: scenario.row5Blockers.map((number): Blocker => [number, "OPEN"]), 6: UNBLOCKED });
   const verdict = armPr.blockerVerdict({ repo: REPO, prBody: "Closes: #5, #6" });
   assert.equal(verdict.kind, "open-blocker");
   assert.deepEqual(blockedBy(verdict), [7]);
-  assert.match(why(verdict), c.message);
+  assert.match(why(verdict), scenario.message);
   assert.doesNotMatch(why(verdict), /#6/);
 });
 
@@ -201,7 +201,7 @@ function driveArm({ rows, comments = [], refuse, body = BODY }: Fixture) {
   if (refuse !== undefined) world.failures.set(refuse, new Error(refuse === "commentOnPull" ? "HTTP 403" : "HTTP 502"));
   const said: string[] = [];
   const code = runArmPr({ argv: ["--pr=3507", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const,
-    log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes: { lanes: [] } });
+    log: (line: string) => said.push(line), error: (line: string) => said.push(line), lanes: { lanes: [] } });
   return { code, said: said.join("\n"), merged: pull.armed, commented: pull.comments.slice(comments.length) };
 }
 
@@ -251,7 +251,7 @@ test("#3544 (3) arm-pr: a refused read of the edges arms nothing and exits CANNO
   world.failures.set("openBlockersOfRow", new Error("HTTP 502"));
   const pull = fakePull(world, 3507, { body: BODY, author: "worker-1" });
   const said: string[] = [];
-  const code = runArmPr({ argv: ["--pr=3507", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const, log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes: { lanes: [] } });
+  const code = runArmPr({ argv: ["--pr=3507", `--repo=${REPO}`], env: {}, sleep: () => "ok" as const, log: (line: string) => said.push(line), error: (line: string) => said.push(line), lanes: { lanes: [] } });
   assert.equal(pull.armed, false);
   assert.equal(code, EXIT.CANNOT_ASK);
   assert.match(said.join("\n"), /could not read closing row #3422's blocked-by edges: HTTP 502/);

@@ -53,8 +53,8 @@ const CI_READS = ["headOfChange", "checkRunsOfHead", "workflowRunsOf", "jobsOfRu
  * Lab#81 on the fake code host's world, its rows WATCHED, for one `crossRepoRedVerdict`. `calls` are the operations of the code host's rows the verdict asked, with the request each was given;
  * a read that cannot be made is the world's (`LabOptions`: an `Error` for a log, `refuse` for an operation).
  */
-function ask(w: LabOptions = {}, prBody: string | null = BODY, repo = LAB) {
-  const { host } = labWorld({ prLog: LAB81_LEG_LOG, ...w });
+function ask(options: LabOptions = {}, prBody: string | null = BODY, repo = LAB) {
+  const { host } = labWorld({ prLog: LAB81_LEG_LOG, ...options });
   const watched = watchedRows(host);
   substituteCodeHost(watched.host);
   return { calls: watched.calls, verdict: crossRepoRedVerdict({ number: 81, repo, prBody, run: NO_RUN, codeRepositories: DECLARED }) };
@@ -202,8 +202,8 @@ test("#992 (3) every read that cannot be made is `cannot-ask` -- a read that THR
     "a page of check runs that was not read": { prLeg: null, totalCount: 250 },
   };
   assert.ok(Object.keys(unreadable).length >= 11, "the cases exist, so the loop below cannot pass by being empty");
-  for (const [name, w] of Object.entries(unreadable)) {
-    const { verdict } = ask(w);
+  for (const [name, options] of Object.entries(unreadable)) {
+    const { verdict } = ask(options);
     assert.equal(verdict.kind, "cannot-ask", `${name}: ${why(verdict)}`);
     assert.ok(why(verdict).length > 20, name);
   }
@@ -221,9 +221,9 @@ test("#992 the project declares the lab as a code repository with a cross-repo l
 
 // --- the two doors (A11-160, step 5: on the fake code host's world; the sweep as a real process is the plugin's end-to-end test) ---
 
-function driveArm(w: LabOptions = {}) {
-  const seeded = w.comments ?? [];
-  const { pull } = labWorld({ prLog: LAB81_LEG_LOG, ...w, body: w.body ?? BODY });
+function driveArm(options: LabOptions = {}) {
+  const seeded = options.comments ?? [];
+  const { pull } = labWorld({ prLog: LAB81_LEG_LOG, ...options, body: options.body ?? BODY });
   const said: string[] = [];
   const code = runArmPr({ argv: ["--pr=81", `--repo=${LAB}`], env: {}, sleep: () => "ok" as const,
     log: (line: string) => said.push(line), error: (line: string) => said.push(line), lanes: { lanes: [] } });
@@ -278,16 +278,16 @@ test("#992 (5) arm-pr: the refusal is COMMENTED once -- its marker holds the fil
 });
 
 test("#992 (5) the sweep's `refusalBeforeArming` refuses the SAME pull request, and clears it when the ticket is declared", () => {
-  const ask2 = (w: LabOptions, refuseChecks = false) => {
-    const { world } = labWorld({ prLog: LAB81_LEG_LOG, ...w });
+  const ask2 = (options: LabOptions, { refuseChecks = false }: { refuseChecks?: boolean } = {}) => {
+    const { world } = labWorld({ prLog: LAB81_LEG_LOG, ...options });
     if (refuseChecks) world.ci.checks.set(PR_HEAD, new Error("HTTP 502"));
-    return refusalBeforeArming({ number: "81", repo: LAB, author: "worker-1", prBody: w.body ?? BODY });
+    return refusalBeforeArming({ number: "81", repo: LAB, author: "worker-1", prBody: options.body ?? BODY });
   };
   const refused = ask2({});
   assert.equal(refused.kind, "cross-repo-red");
   assert.deepEqual(filesOf(refused), FILES);
   assert.equal(ask2({ body: DECLARED_BODY }).kind, "clear");
-  assert.equal(ask2({}, true).kind, "cannot-ask");
+  assert.equal(ask2({}, { refuseChecks: true }).kind, "cannot-ask");
   const { host } = labWorld({ prLog: LAB81_LEG_LOG });
   const checkRunReads: string[] = [];
   const checkRuns = host.rows!.checkRunsOfHead;

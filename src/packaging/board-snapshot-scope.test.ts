@@ -315,9 +315,9 @@ test("#1275: one scoped snapshot of several issues names them all, in the file a
 // move built the way the entry points build them -- scopedStatusOf for the Status, and withScopedSnapshot around the
 // mutation as moveProjectStatus does (#1275) -- and counts every request and every mutation. Counts, not floors.
 
-function settleCounted(n: number, facts: Parameters<typeof board>[1], { lookup = true } = {}) {
-  const { fake, context, counter } = scopedRun([n], facts);
-  const outcome = settleClosedStatus(n, { moveStatus: moveThroughScope(context, counter), log: () => {},
+function settleCounted(rowNumber: number, facts: Parameters<typeof board>[1], { lookup = true } = {}) {
+  const { fake, context, counter } = scopedRun([rowNumber], facts);
+  const outcome = settleClosedStatus(rowNumber, { moveStatus: moveThroughScope(context, counter), log: () => {},
     ...(lookup ? { currentStatus: (issue: number) => scopedStatusOf(issue, context) } : {}) });
   return { requests: fake.reads(), mutations: counter.count(), outcome };
 }
@@ -375,12 +375,12 @@ function contextOf(request: (args: string[]) => string, overrides: { at?: Date; 
 
 /** A move shaped like moveProjectStatus: the mutation inside withScopedSnapshot, a throw reported as a refusal. */
 function moveThroughScope(context: ReturnType<typeof contextOf>, counter: MutationCounter) {
-  return (n: number, status: string) => {
+  return (rowNumber: number, status: string) => {
     try {
-      withScopedSnapshot(() => counter.record(), [n], context);
+      withScopedSnapshot(() => counter.record(), [rowNumber], context);
       return { moved: true as const };
     } catch (error) {
-      return { moved: false as const, notOnBoard: false, reason: `could not move #${n}'s Status to "${status}" -- ${(error as Error).message}` };
+      return { moved: false as const, notOnBoard: false, reason: `could not move #${rowNumber}'s Status to "${status}" -- ${(error as Error).message}` };
     }
   };
 }
@@ -452,9 +452,9 @@ test("#1425 DONE-WHEN 2, measured: 7 rows against an unreadable Project make ONE
 test("#1425: the MOVE's own scoped read honours the record too -- 7 moves with no lookup make ONE request", () => {
   const { fake, context } = scopedRun(SEVEN_ROWS, unreadableProject);
   let mutations = 0;
-  const messages = SEVEN_ROWS.map((n) => {
+  const messages = SEVEN_ROWS.map((rowNumber) => {
     try {
-      withScopedSnapshot(() => { mutations += 1; }, [n], context);
+      withScopedSnapshot(() => { mutations += 1; }, [rowNumber], context);
       return "mutated";
     } catch (error) {
       return (error as Error).message;

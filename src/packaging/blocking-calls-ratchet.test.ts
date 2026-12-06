@@ -151,9 +151,9 @@ test("the baseline says only what is true: every listed file and every named com
   assert.deepEqual(baseline.files, baseline.files.toSorted(), "the files are sorted, so two pull requests that each drop one merge without a conflict");
 });
 
-test("ACCEPTANCE: the baseline only shrinks: it lists no file its base or the first baseline did not", (t) => {
+test("ACCEPTANCE: the baseline only shrinks: it lists no file its base or the first baseline did not", (context) => {
   const { grown, judged } = growthAgainstBase(ROOT);
-  t.diagnostic(`${BASELINE_FILE} judged ${judged}`);
+  context.diagnostic(`${BASELINE_FILE} judged ${judged}`);
   assert.deepEqual(grown, [], `${BASELINE_FILE} grew: make the call asynchronous instead of listing the file`);
   assert.deepEqual(grownFrom(baselineIn(ROOT).files, FIRST_BASELINE), [], "a file the first baseline did not list is refused wherever no base can be read too");
   // On CI the checkout is whole (`fetch-depth: 0`), so the base is there to read; a reading against the first baseline only would be a weaker check wearing this one's name.

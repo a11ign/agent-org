@@ -45,10 +45,10 @@ function fakeGitHub(subjects: Subject[], { refuse = "", ignoreLabelSearch = fals
   const host = createFakeCodeHost();
   const { rowsWorld: world } = host;
   world.labelsCreated.push(...new Set(subjects.flatMap((s) => s.labels)));
-  for (const s of subjects) {
-    if (s.kind === "issue") world.rows.set(s.number, fakeRow(world, s.number, { title: `t${s.number}`, state: s.state === "OPEN" ? "OPEN" : "CLOSED", labels: s.labels }));
-    else world.pulls.set(s.number, { number: s.number, title: `t${s.number}`, body: "", headRefName: `pr-${s.number}`, labels: s.labels, isDraft: false, armed: false, merged: s.state === "MERGED",
-      mergedAt: s.state === "MERGED" ? "2026-10-01T00:00:00Z" : null, closedAt: s.state === "CLOSED" ? "2026-10-01T00:00:00Z" : null, createdAt: "2026-09-01T00:00:00Z", comments: [] });
+  for (const subject of subjects) {
+    if (subject.kind === "issue") world.rows.set(subject.number, fakeRow(world, subject.number, { title: `t${subject.number}`, state: subject.state === "OPEN" ? "OPEN" : "CLOSED", labels: subject.labels }));
+    else world.pulls.set(subject.number, { number: subject.number, title: `t${subject.number}`, body: "", headRefName: `pr-${subject.number}`, labels: subject.labels, isDraft: false, armed: false, merged: subject.state === "MERGED",
+      mergedAt: subject.state === "MERGED" ? "2026-10-01T00:00:00Z" : null, closedAt: subject.state === "CLOSED" ? "2026-10-01T00:00:00Z" : null, createdAt: "2026-09-01T00:00:00Z", comments: [] });
   }
   world.gate.closedRowsUnfiltered = ignoreLabelSearch;
   if (refuse === "label") world.failures.set("labelNamesWithPrefix", new Error("HTTP 502 on label list"));

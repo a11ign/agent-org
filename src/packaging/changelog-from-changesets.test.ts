@@ -48,10 +48,10 @@ function releaseTree(config: Record<string, unknown>): string {
   writeFileSync(join(dir, ".changeset/config.json"), `${JSON.stringify(config)}\n`);
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", `Release v${LAST_TAG_VERSION}`);
-  changesetSummaries().forEach((summary, i) => {
-    writeFileSync(join(dir, ".changeset", `change-${i + 1}.md`), changesetFile(summary, i === 0 ? "minor" : "patch"));
+  changesetSummaries().forEach((summary, index) => {
+    writeFileSync(join(dir, ".changeset", `change-${index + 1}.md`), changesetFile(summary, index === 0 ? "minor" : "patch"));
     git(dir, "add", "-A");
-    git(dir, "commit", "-q", "-m", `change ${i + 1}`);
+    git(dir, "commit", "-q", "-m", `change ${index + 1}`);
   });
   return dir;
 }

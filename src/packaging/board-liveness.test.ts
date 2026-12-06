@@ -64,24 +64,24 @@ const NO_SUMMARIES = () => false;
 const ALL_SUMMARIES = () => true;
 
 test("an edition from today reads ALIVE", () => {
-  const v = livenessVerdict({ lastDay: "2026-09-20", now: NOW, hasSummary: ALL_SUMMARIES });
-  assert.equal(v.code, EXIT.ALIVE);
+  const verdict = livenessVerdict({ lastDay: "2026-09-20", now: NOW, hasSummary: ALL_SUMMARIES });
+  assert.equal(verdict.code, EXIT.ALIVE);
 });
 
 test("a single missed day is not a finding — the gate refusing once is the pipeline working", () => {
   // The anti-noise half. Without it, "it fires" would mean "it fires on any gap", and a check that fires
   // on correct behaviour is one somebody disables rather than reads.
-  const v = livenessVerdict({ lastDay: "2026-09-19", now: NOW, hasSummary: ALL_SUMMARIES });
-  assert.equal(v.code, EXIT.ALIVE, "one day without an edition must not accuse the schedule");
+  const verdict = livenessVerdict({ lastDay: "2026-09-19", now: NOW, hasSummary: ALL_SUMMARIES });
+  assert.equal(verdict.code, EXIT.ALIVE, "one day without an edition must not accuse the schedule");
 });
 
 test("STOPPED: a week of missed editions WITH summaries written accuses the schedule, and names the fix", () => {
-  const v = livenessVerdict({ lastDay: "2026-09-13", now: NOW, hasSummary: ALL_SUMMARIES });
-  assert.equal(v.code, EXIT.STOPPED);
-  assert.match(v.detail, /disabled after 60 days/,
+  const verdict = livenessVerdict({ lastDay: "2026-09-13", now: NOW, hasSummary: ALL_SUMMARIES });
+  assert.equal(verdict.code, EXIT.STOPPED);
+  assert.match(verdict.detail, /disabled after 60 days/,
     "the detail must name the actual mechanism -- a scheduled workflow GitHub disabled for inactivity -- "
     + "because 'the editions stopped' sends a reader to the script and the cause is not in the script");
-  assert.match(v.detail, /gh workflow enable board-report\.yml/,
+  assert.match(verdict.detail, /gh workflow enable board-report\.yml/,
     "and it must carry the command that fixes it: a diagnosis with no next command is where an "
     + "investigation stops");
 });
@@ -89,17 +89,17 @@ test("STOPPED: a week of missed editions WITH summaries written accuses the sche
 test("NOT stopped: the same week of missed editions with NO summaries is the gate working, not a fault", () => {
   // THE DISTINCTION THE WHOLE CHECK TURNS ON. Identical absence, opposite verdicts, because the cause is
   // different and the two need opposite responses -- 'write the summary' against 'the schedule is dead'.
-  const v = livenessVerdict({ lastDay: "2026-09-13", now: NOW, hasSummary: NO_SUMMARIES });
-  assert.equal(v.code, EXIT.ALIVE,
+  const verdict = livenessVerdict({ lastDay: "2026-09-13", now: NOW, hasSummary: NO_SUMMARIES });
+  assert.equal(verdict.code, EXIT.ALIVE,
     "no summary means the 08:00 job refused by design; accusing the schedule here would report a working "
     + "gate as a broken one");
-  assert.match(v.detail, /the missing thing is the summary/);
+  assert.match(verdict.detail, /the missing thing is the summary/);
 });
 
 test("never published at all is stated as its own state, not folded into 'stopped since'", () => {
-  const v = livenessVerdict({ lastDay: null, now: NOW, hasSummary: ALL_SUMMARIES });
-  assert.equal(v.code, EXIT.STOPPED);
-  assert.match(v.headline, /NO board edition has ever been published/,
+  const verdict = livenessVerdict({ lastDay: null, now: NOW, hasSummary: ALL_SUMMARIES });
+  assert.equal(verdict.code, EXIT.STOPPED);
+  assert.match(verdict.headline, /NO board edition has ever been published/,
     "a pipeline nobody has run and one that has died need different first moves, so they must not print "
     + "the same sentence");
 });

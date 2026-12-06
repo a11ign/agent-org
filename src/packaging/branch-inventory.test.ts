@@ -178,9 +178,9 @@ test("#623: the reconciliation is a returned value, not a sentence somebody chec
   assert.deepEqual(reconcile(start, start).drift, { candidates: 0, noOpenPR: 0, merged: 0, unmerged: 0 });
 
   const later = { candidates: 206, noOpenPR: 203, merged: 111, unmerged: 92 };
-  const r = reconcile(start, later);
-  assert.equal(r.endBalanced, true);
-  assert.deepEqual(r.drift, { candidates: 2, noOpenPR: 1, merged: 2, unmerged: -1 },
+  const reconciliation = reconcile(start, later);
+  assert.equal(reconciliation.endBalanced, true);
+  assert.deepEqual(reconciliation.drift, { candidates: 2, noOpenPR: 1, merged: 2, unmerged: -1 },
     "branches land and are created during a sweep; what must not happen is a total that moved quietly");
 
   assert.equal(reconcile(start, { candidates: 206, noOpenPR: 203, merged: 111, unmerged: 90 }).endBalanced,

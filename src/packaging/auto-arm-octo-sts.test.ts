@@ -43,7 +43,7 @@ function mints(policy: typeof POLICY, claims: { sub: string; job_workflow_ref: s
 }
 
 test("a11ign/a11ign#4199: the policy grants pull-request write, contents write and workflows write, and nothing else (A11-203 added `workflows: write`)", () => {
-  const permissions = withoutComments(policyText).split("permissions:")[1]!.split("\n").map((l) => l.trim()).filter(Boolean);
+  const permissions = withoutComments(policyText).split("permissions:")[1]!.split("\n").map((line) => line.trim()).filter(Boolean);
   assert.deepEqual(permissions, ["pull_requests: write", "contents: write", "workflows: write"]);
 });
 
@@ -94,13 +94,13 @@ testEach("a11ign/a11ign#4199: only arm-approved mints, for this identity; a pull
   { name: "no pull_request_target trigger", source: "code", expect: "doesNotMatch", pattern: /pull_request_target/, message: "GitHub refuses to start pull_request_target here (2026-12-04): a job on it never runs" },
   { name: "the pull_request trigger", source: "text", expect: "match", pattern: /^on:\n {2}pull_request:/m, message: "pull-request events reach relay" },
   { name: "every job that mints is arm-approved (or an outside job on a11ign's scope)", source: "mintingJobs", expect: "match", pattern: /^(arm-approved|outside-sweep|outside-stalled)(,(arm-approved|outside-sweep|outside-stalled))*$/, message: "a job on a pull-request event runs the branch's copy and must not mint" },
-] as const, (c) => {
+] as const, (expectation) => {
   const text = read(".github/workflows/auto-arm.yml");
   const code = withoutComments(text);
   const jobs = [...code.split(/^jobs:\n/m)[1]!.matchAll(/^ {2}([a-z-]+):\n/gm)].map((m) => m[1]!);
   const mintingJobs = jobs.filter((name) => jobBlock(code, name).includes("uses: octo-sts/action@")).join(",");
   const sources = { text, code, mintingJobs };
-  assert[c.expect](sources[c.source], c.pattern, c.message);
+  assert[expectation.expect](sources[expectation.source], expectation.pattern, expectation.message);
 });
 
 test("a11ign/a11ign#4199: the minting jobs hold the OIDC request and no write, and nothing reads a stored token or falls back to github.token", () => {
@@ -141,8 +141,8 @@ testEach("a11ign/a11ign#4969: the review jobs hold the grants and the guards the
   { name: "a newer event cancels the relay it supersedes", source: "relay", expect: "match", pattern: / {4}concurrency:\n {6}group: auto-arm-relay-\$\{\{ github\.event\.pull_request\.number \}\}\n {6}cancel-in-progress: true\n/, message: "one relay per pull request, the newest" },
   { name: "relay dispatches main's copy", source: "relay", expect: "match", pattern: /gh workflow run auto-arm\.yml .*--ref main/ },
   { name: "arm-approved runs only on main's dispatch", source: "approved", expect: "match", pattern: /github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/main'/ },
-] as const, (c) => {
+] as const, (expectation) => {
   const code = withoutComments(read(".github/workflows/auto-arm.yml"));
   const sources = { relay: jobBlock(code, "relay"), approved: jobBlock(code, "arm-approved") };
-  assert[c.expect](sources[c.source], c.pattern, c.message);
+  assert[expectation.expect](sources[expectation.source], expectation.pattern, expectation.message);
 });

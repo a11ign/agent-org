@@ -89,7 +89,7 @@ test("#540 acceptanceReport: a DUPLICATE Refutation: fails the job even though R
   const body = 'Acceptance: node -e "process.exit(0)"\n\nRefutation: node a.mjs\n\ntext\n\nRefutation: node b.mjs';
   const report = acceptanceReport(body, () => 0);
   assert.equal(report.ok, false);
-  assert.ok(report.lines.some((l) => l.startsWith("REFUTATION: DUPLICATE")));
+  assert.ok(report.lines.some((line) => line.startsWith("REFUTATION: DUPLICATE")));
 });
 
 test("#540 acceptanceReport: a DUPLICATE Refutation: still reports the Acceptance: result, "
@@ -99,7 +99,7 @@ test("#540 acceptanceReport: a DUPLICATE Refutation: still reports the Acceptanc
   // asserting about the capability gate instead of about Refutation:'s ambiguity, which is its subject.
   const body = 'Acceptance: node -e "process.exit(0)"\n\nRefutation: node a.mjs\n\ntext\n\nRefutation: node b.mjs';
   const report = acceptanceReport(body, () => 0);
-  assert.ok(report.lines.some((l) => l.startsWith("ACCEPTANCE: RAN")),
+  assert.ok(report.lines.some((line) => line.startsWith("ACCEPTANCE: RAN")),
     "the valid Acceptance: section must still run and report, independent of Refutation:'s ambiguity");
 });
 

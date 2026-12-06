@@ -39,14 +39,14 @@ function readersOf(worlds: Record<string, World>) {
     // GitHub's compare of `base...head` over a LINEAR history: `ahead` when base is in head's history, and the commits head has that base lacks.
     range: (repository: Any, { base, head }: { base: string; head: string }) => {
       const history = world(repository).history;
-      const [b, h] = [history.indexOf(base), history.indexOf(head)];
-      if (b < 0 || h < 0) return null;
-      return { status: b < h ? "ahead" : b === h ? "identical" : "behind", commits: b < h ? history.slice(b + 1, h + 1) : [] };
+      const [baseIndex, headIndex] = [history.indexOf(base), history.indexOf(head)];
+      if (baseIndex < 0 || headIndex < 0) return null;
+      return { status: baseIndex < headIndex ? "ahead" : baseIndex === headIndex ? "identical" : "behind", commits: baseIndex < headIndex ? history.slice(baseIndex + 1, headIndex + 1) : [] };
     },
   };
 }
 
-const release = (id: string, publishedAt: string, commit: string, deprecated = false) => ({ id, publishedAt: at(publishedAt), commit, deprecated });
+const release = (id: string, publishedAt: string, commit: string, { deprecated = false }: { deprecated?: boolean } = {}) => ({ id, publishedAt: at(publishedAt), commit, deprecated });
 const pr = (number: number, mergedAt: string, mergeCommit: string, ...paths: string[]) => ({ number, mergedAt: at(mergedAt), mergeCommit, paths });
 
 const WIDGETS = { repo: "acme/widgets", release: { kind: "npm", package: "widgets" }, releasablePaths: ["src/"] };
@@ -61,7 +61,7 @@ const FRESH = { repo: "acme/fresh", release: { kind: "tag" }, releasablePaths: [
 const WIDGETS_WORLD: World = {
   history: ["m1", "m2", "m8", "m3", "m5", "m6", "m7", "m4"],
   releases: [
-    release("1.0.0", "09-25T18:00", "m2", true), // DEPRECATED
+    release("1.0.0", "09-25T18:00", "m2", { deprecated: true }), // DEPRECATED
     release("1.0.1", "09-28T12:00", "m3"), // followed 21h later by 1.0.2, which closes #20
     release("1.0.2", "09-29T09:00", "m5"),
     release("0.9.9", "09-30T12:00", "m3"), // the backport: published after m6 merged, and does NOT contain it

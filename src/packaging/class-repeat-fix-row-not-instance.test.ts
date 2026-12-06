@@ -46,7 +46,7 @@ test("the class row is filed with no `class:` label (CONTROL: it is still a defe
   const [group] = groupsOf(factOf([real(10, 5 * MINUTE), real(11, MINUTE)]));
   const argv = classRowArgv(group);
   const labels = argv.flatMap((a, i) => (argv[i - 1] === "--label" ? [a] : []));
-  assert.deepEqual(labels.filter((l) => l.startsWith("class:")), [], "the label marks an occurrence and this row is the fix");
+  assert.deepEqual(labels.filter((label) => label.startsWith("class:")), [], "the label marks an occurrence and this row is the fix");
   assert.equal(argv[argv.indexOf("--kind") + 1], "defect", "control: the argv is still the class row's");
   assert.equal(argv[argv.indexOf("--milestone") + 1], CLASS_ROW_MILESTONE, "control: and still in its milestone");
 });
