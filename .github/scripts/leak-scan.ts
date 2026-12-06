@@ -37,10 +37,15 @@ function isExempt(file: string, value: string): boolean {
 }
 
 /** Matches in `text` collapsed, so a hard-wrapped line cannot hide one. */
-function leaksIn(text: string): Array<{ name: string; value: string }> {
+function leaksIn(text: string): Array<{ name: string; value: string; hint?: string }> {
   const collapsed = text.replace(/\s+/g, " ");
-  return GENERIC_LEAK_PATTERNS.flatMap(({ name, pattern }) =>
-    [...collapsed.matchAll(new RegExp(pattern.source, "g"))].map((match) => ({ name, value: match[0] })));
+  return GENERIC_LEAK_PATTERNS.flatMap(({ name, pattern, hint }) =>
+    [...collapsed.matchAll(new RegExp(pattern.source, "g"))].map((match) => ({ name, value: match[0], hint })));
+}
+
+/** The refusal line for one leak: the pattern's own advice, when it has one, follows the value. */
+function refusalLine(file: string, { name, value, hint }: { name: string; value: string; hint?: string }): string {
+  return `LEAK: ${file}: ${name}: ${value}${hint === undefined ? "" : ` -- ${hint}`}`;
 }
 
 export function scan(root: string): { scanned: number; leaks: string[] } {
@@ -50,8 +55,8 @@ export function scan(root: string): { scanned: number; leaks: string[] } {
     const text = readFileSync(join(root, file), "utf8");
     if (text.includes("\0")) continue;
     scanned += 1;
-    for (const { name, value } of leaksIn(text)) {
-      if (!isExempt(file, value)) leaks.push(`LEAK: ${file}: ${name}: ${value}`);
+    for (const leak of leaksIn(text)) {
+      if (!isExempt(file, leak.value)) leaks.push(refusalLine(file, leak));
     }
   }
   return { scanned, leaks };
