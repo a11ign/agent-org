@@ -150,7 +150,7 @@ test("A11-272: a run let go before its first reading is queued behind every tick
 
 test("A11-272: on a machine with no planner, a cycle of blockers alone stays queued, is named once as one a person must break, and is told again when it clears and forms again", async () => {
   const run = blockersOnly();
-  run.setBlockers(true);
+  run.blockEachOther();
   await run.pool.tick();
   await run.pool.tick();
   assert.deepEqual([run.entry(WAITER).phase, run.entry(BLOCKER).phase], ["queued", "queued"], "nothing is changed");
@@ -160,17 +160,17 @@ test("A11-272: on a machine with no planner, a cycle of blockers alone stays que
   assert.deepEqual(Object.keys(run.told()), ["NBF-1,NBF-2"]);
   await run.restart({}).tick();
   assert.equal(run.source.comments.length, 1, "a pool that reads the record from disk does not tell a cycle that is still there again");
-  run.setBlockers(false);
+  run.clearBlockers();
   await run.pool.tick();
   assert.deepEqual(Object.keys(run.told()), [], "the record forgets a cycle that is gone");
-  run.setBlockers(true);
+  run.blockEachOther();
   await run.pool.tick();
   assert.equal(run.source.comments.length, 2, "told again");
 });
 
 /** The pool finds the cycle and starts the planner's round on NBF-1, whose agent herdr then lists as working. */
 async function roundStarted(run: ReturnType<typeof blockersOnly>): Promise<void> {
-  run.setBlockers(true);
+  run.blockEachOther();
   await run.pool.tick();
   await flush();
   run.status.set(herdrName(WAITER), "working");
@@ -184,9 +184,11 @@ function blockersOnly({ max = 0, tickets = {} }: Readonly<{ max?: number; ticket
   const source = createFakeTracker([fakeTicket(WAITER), fakeTicket(BLOCKER)]);
   const made = poolFixture({ keys: [WAITER, BLOCKER], source, max, tickets });
   const blocker = (key: string) => [{ key, state: "unstarted", status: "Todo", pulls: {} }];
-  const setBlockers = (on: boolean) => made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((entry) => ({ ...entry, blockersReadAt: 100, blockers: on ? blocker(entry.ticket.key === WAITER ? BLOCKER : WAITER) : [] })) });
+  const readBlockers = (blockersOf: (key: string) => ReturnType<typeof blocker>) => made.store.set({ ...made.store.get(), entries: made.store.get().entries.map((entry) => ({ ...entry, blockersReadAt: 100, blockers: blockersOf(entry.ticket.key) })) });
+  const blockEachOther = () => readBlockers((key) => blocker(key === WAITER ? BLOCKER : WAITER));
+  const clearBlockers = () => readBlockers(() => []);
   const told = () => JSON.parse(readFileSync(join(made.settings.stateDir, "tickets", "wait-cycles.json"), "utf8")).told as Record<string, unknown>;
-  return { ...made, source, setBlockers, told };
+  return { ...made, source, blockEachOther, clearBlockers, told };
 }
 
 /** The planner's round on NBF-1 ends `planned`, having written `decision` beside its outcome. */

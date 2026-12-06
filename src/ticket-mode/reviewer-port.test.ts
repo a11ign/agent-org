@@ -101,11 +101,11 @@ function setup(github: ReturnType<typeof ghFor>, port: ReviewerPort, tickets: Re
   let queue: Queue = resumeQueue(enqueue(emptyQueue(1), [ticket("NBF-1")], { model: "sonnet", effort: "high" }, 0, null));
   const store = { get: () => queue, set: (next: Queue) => { queue = next; } };
   const status = new Map<string, string>();
-  const h = herdr(status);
-  const pool = createSettledPool(store, { settings, source, codeHost: github.codeHost, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: h.run, hostFile: "/work/.agent-org/host.json", now: () => 100, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
+  const fakeHerdr = herdr(status);
+  const pool = createSettledPool(store, { settings, source, codeHost: github.codeHost, hook: { node: "/node", bin: "/tool/src/bin.ts" }, herdr: fakeHerdr.run, hostFile: "/work/.agent-org/host.json", now: () => 100, load: () => ({ load: 1, cores: 14 }), transcriptsRoot: join(root, "transcripts"), wait: async () => {},
     pluginRecord: join(root, "no-plugin-record.json"), reviewer: reviewerOver(port) });
   const entry = (key: string) => queue.entries.find((e) => e.ticket.key === key)!;
-  return { settings, pool, status, h, entry, root };
+  return { settings, pool, status, fakeHerdr, entry, root };
 }
 
 /** A herdr that opens workspaces and starts agents, and lists each label in `status` as a workspace. */
@@ -166,18 +166,18 @@ test("a not-convinced verdict resumes the same worker for a round with the revie
     const reviewer = fakePort();
     const gh = ghFor({ head: "h1", reviews });
     const made = await readyPrRun(gh, reviewer.port);
-    made.h.calls.length = 0;
+    made.fakeHerdr.calls.length = 0;
     await made.pool.watchFeedback();
     await roundStarted();
     const run = made.entry("NBF-1");
     if (!resumes) {
       assert.equal(run.phase, "finished", `${verdict}: no round starts`);
-      assert.equal(made.h.calls.some((args) => args.includes("start")), false, `${verdict}: no worker starts`);
+      assert.equal(made.fakeHerdr.calls.some((args) => args.includes("start")), false, `${verdict}: no worker starts`);
       continue;
     }
     assert.deepEqual([run.phase, run.rounds], ["running", 1]);
     assert.equal(run.feedback, `${REVIEWER_LOGIN} requested changes on ${PR_URL} at h1: fix what its review found, then push.`);
-    const start = made.h.calls.find((args) => args.includes("start"))!;
+    const start = made.fakeHerdr.calls.find((args) => args.includes("start"))!;
     const tail = start.slice(start.indexOf("--") + 1);
     assert.deepEqual(tail.slice(tail.indexOf("--resume"), tail.indexOf("--resume") + 2), ["--resume", "session-t-nbf-1"], "the same worker's session");
     assert.match(readFileSync(join(ticketDir(made.settings, "NBF-1"), "brief.md"), "utf8"), /feedback round for NBF-1/);

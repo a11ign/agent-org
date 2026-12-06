@@ -122,6 +122,6 @@ function followed(entry: Entry, declared: PullDeclared, pull: string): Entry {
 
 /** Whether two `partial` declarations name different steps of the plan: no step at all on both is the same, and different words for the same step are too (A11-181). PURE. */
 function namesOtherStep(outcome: string, pull: string): boolean {
-  const [a, b] = [stepNamed(outcome), stepNamed(pull)];
-  return a === null || b === null ? a !== b : a.step !== b.step || a.of !== b.of;
+  const [fromOutcome, fromPull] = [stepNamed(outcome), stepNamed(pull)];
+  return fromOutcome === null || fromPull === null ? fromOutcome !== fromPull : fromOutcome.step !== fromPull.step || fromOutcome.of !== fromPull.of;
 }

@@ -142,7 +142,7 @@ function scorer({ reply = (): ExecResult => answered(LOW), dir = tmpDir("readine
 }
 
 /** `POST /api/readiness` for `keys` over `readiness`, with the page's copies `tickets`. */
-function post(readiness: ReturnType<typeof scorer>["readiness"], tickets: readonly Ticket[], keys = tickets.map(({ key }) => key), on = true): [number, ReadinessAnswer] {
+function post(readiness: ReturnType<typeof scorer>["readiness"], tickets: readonly Ticket[], { keys = tickets.map(({ key }) => key), on = true }: { keys?: readonly string[]; on?: boolean } = {}): [number, ReadinessAnswer] {
   const answer = readinessRoute({ on, readiness, known: new Map(tickets.map((ticket) => [ticket.key, ticket])) }, "POST", "/api/readiness", { keys });
   assert.ok(answer !== undefined, "the route answers POST /api/readiness");
   return answer;
@@ -247,14 +247,14 @@ test("A11-443: a ticket with no description is scored 0 without asking the model
 
 test("A11-443: while tickets.readiness is off the route answers off and asks the model nothing", async () => {
   const { readiness, prompts } = scorer();
-  assert.deepEqual(post(readiness, [VAGUE], ["A11-1"], false), [200, { on: false, scores: {} }]);
+  assert.deepEqual(post(readiness, [VAGUE], { keys: ["A11-1"], on: false }), [200, { on: false, scores: {} }]);
   await readiness.idle();
   assert.equal(prompts.length, 0);
 });
 
 test("A11-443: a ticket the page has no copy of is left out, keys that are not a list are refused, and another route is not this one's", () => {
   const { readiness } = scorer();
-  assert.deepEqual(post(readiness, [], ["A11-9"]), [200, { on: true, scores: {} }]);
+  assert.deepEqual(post(readiness, [], { keys: ["A11-9"] }), [200, { on: true, scores: {} }]);
   assert.throws(() => readinessRoute({ on: true, readiness, known: new Map() }, "POST", "/api/readiness", { keys: "A11-1" }), /keys must be a list/);
   assert.equal(readinessRoute({ on: true, readiness, known: new Map() }, "GET", "/api/readiness", {}), undefined);
 });

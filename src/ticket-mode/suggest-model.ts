@@ -34,10 +34,10 @@ type SharedKind = Readonly<{ repo: string; labels: readonly string[] }>;
 type Group = { model: string; effort: string; label: string; passed: number; n: number };
 
 /** The better of two groups: the higher first-pass rate, then the larger sample. PURE. */
-const better = (a: Group, b: Group): Group => {
-  const byRate = a.passed * b.n - b.passed * a.n;
-  if (byRate !== 0) return byRate > 0 ? a : b;
-  return b.n > a.n ? b : a;
+const better = (first: Group, second: Group): Group => {
+  const byRate = first.passed * second.n - second.passed * first.n;
+  if (byRate !== 0) return byRate > 0 ? first : second;
+  return second.n > first.n ? second : first;
 };
 
 type SuggestOptions = Readonly<{ minSample: number }>;

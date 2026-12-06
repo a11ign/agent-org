@@ -92,10 +92,10 @@ test("the priority is among runs of one model: a run of another model keeps its 
 });
 
 test("a promoted run is returned in queue order, so a batch is still started under its first member", () => {
-  const a = queued("A11-1", { batch: "b1" });
-  const b = queued("A11-2", { batch: "b1", outcome: reviewed("https://github.com/a11ign/agent-org/pull/20") as never });
+  const lead = queued("A11-1", { batch: "b1" });
+  const promoted = queued("A11-2", { batch: "b1", outcome: reviewed("https://github.com/a11ign/agent-org/pull/20") as never });
   const above = run({ ticket: { key: "A11-3" }, outcome: reviewed("https://github.com/a11ign/agent-org/pull/21"), stackBase: stackOn("A11-2") }) as unknown as Entry;
-  assert.deepEqual(startOrder([a, b, above], 2), ["A11-1", "A11-2"], "the batch's lead is the first in the queue, not the member the stack promoted");
+  assert.deepEqual(startOrder([lead, promoted, above], 2), ["A11-1", "A11-2"], "the batch's lead is the first in the queue, not the member the stack promoted");
 });
 
 test("a queue with no stack starts in queue order, and a run stacked on by a settled run is not promoted", () => {

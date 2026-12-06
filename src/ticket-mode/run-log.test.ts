@@ -32,8 +32,8 @@ const kinds = (queue: Queue, key = "A"): string[] => logOf(queue, key).map((even
 const bodies = (queue: Queue, key = "A") => logOf(queue, key).map(({ at: _at, ...body }) => body);
 
 /** Ticket A queued at 1 on a queue of two slots, started at 2 with the worker, and finished at 3 on `outcome`. */
-function finishedA(outcome: Outcome = ready, planFirst = false): Queue {
-  const queued = enqueue(emptyQueue(2), [ticket("A")], choice, 1, planFirst ? { keys: new Set(["A"]), choice: { model: "opus", effort: "max" } } : null);
+function finishedA(outcome: Outcome = ready): Queue {
+  const queued = enqueue(emptyQueue(2), [ticket("A")], choice, 1, null);
   return finish(markRunning(markStarting(queued, "A", 2, worker), "A", "w1", "w1:p1"), "A", outcome, 3);
 }
 

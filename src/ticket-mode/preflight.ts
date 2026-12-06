@@ -86,7 +86,7 @@ export function reasonOf(run: PreflightRun, timeoutSeconds: number): string {
 
 /** The first line a command printed, with no colour and at most {@link REASON_CHARS} characters, or null when it printed nothing. */
 export function firstLine(output: string): string | null {
-  const line = output.replace(ANSI, "").split("\n").map((l) => l.trim()).find((l) => l !== "");
+  const line = output.replace(ANSI, "").split("\n").map((row) => row.trim()).find((trimmed) => trimmed !== "");
   return line === undefined ? null : line.slice(0, REASON_CHARS);
 }
 

@@ -16,10 +16,10 @@ type Tunnel = { argv: readonly string[]; stopped: boolean; drop(exit: Exit): voi
 
 const settle = async () => { for (let i = 0; i < 3; i++) await new Promise((resolve) => setImmediate(resolve)); };
 
-/** Open `r`'s tunnel, then drop it with `stderr` as ssh's last words, and let the drop be seen. */
-async function openThenDrop(r: Pick<ReturnType<typeof remotes>, "remotes" | "tunnels">, stderr: string): Promise<void> {
-  await r.remotes.reach("personal");
-  r.tunnels[0].drop({ code: 255, stderr });
+/** Open the tunnel of `harness`, then drop it with `stderr` as ssh's last words, and let the drop be seen. */
+async function openThenDrop(harness: Pick<ReturnType<typeof remotes>, "remotes" | "tunnels">, stderr: string): Promise<void> {
+  await harness.remotes.reach("personal");
+  harness.tunnels[0].drop({ code: 255, stderr });
   await settle();
 }
 
@@ -67,17 +67,17 @@ function fakeRunner({ info = { code: 0, stdout: INFO, stderr: "" } as Exit & { s
 }
 
 test("a remote is reached by reading its port, key and terminal over ssh once, then forwarding a private socket to the board and a port to its terminal", async () => {
-  const r = remotes();
-  const link = await r.remotes.reach("personal");
+  const harness = remotes();
+  const link = await harness.remotes.reach("personal");
   assert.deepEqual(link, { port: 4747, key: KEY, terminal: TERMINAL, socket: "/private/s1/board.sock", terminalLocal: 50001 });
-  assert.deepEqual(r.runs, [["ssh", ...SSH, "-o", "ClearAllForwardings=yes", "--", "agents", "agent-org ticket:remote-info"]]);
-  assert.deepEqual(r.tunnels.map((t) => t.argv), [[
+  assert.deepEqual(harness.runs, [["ssh", ...SSH, "-o", "ClearAllForwardings=yes", "--", "agents", "agent-org ticket:remote-info"]]);
+  assert.deepEqual(harness.tunnels.map((t) => t.argv), [[
     "ssh", "-N", ...SSH, "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3", "-o", "StreamLocalBindMask=0177",
     "-L", "/private/s1/board.sock:127.0.0.1:4747", "-L", "127.0.0.1:50001:127.0.0.1:7318", "--", "agents",
   ]]);
-  assert.equal(await r.remotes.reach("personal"), link, "an open tunnel is reused");
-  assert.equal(r.runs.length + r.tunnels.length, 2, "and nothing more is run");
-  const everything = [...r.runs.flat(), ...r.tunnels.flatMap((t) => t.argv), ...r.logs].join("\n");
+  assert.equal(await harness.remotes.reach("personal"), link, "an open tunnel is reused");
+  assert.equal(harness.runs.length + harness.tunnels.length, 2, "and nothing more is run");
+  const everything = [...harness.runs.flat(), ...harness.tunnels.flatMap((t) => t.argv), ...harness.logs].join("\n");
   assert.equal(everything.includes(KEY), false, "the key is never on a command line or in a log");
 });
 
@@ -102,145 +102,145 @@ test("a remote's terminal address is moved to the local forwarded port only on t
 });
 
 test("a tunnel that drops is marked down with why, and it is opened again later each time it fails", async () => {
-  const r = remotes();
-  await openThenDrop(r, "Connection to agents closed by remote host.\n");
-  assert.deepEqual(r.removed, ["/private/s1/board.sock"], "the socket's directory is removed with its tunnel");
-  assert.deepEqual(r.timers.map((t) => t.ms), [500], "A11-270: the first try again is half a second after the drop");
-  assert.match(r.logs.at(-1)!, /^ticket:ui: cannot reach personal over SSH: the tunnel dropped: .*Trying again, up to every 5 seconds$/);
-  r.timers[0].fn();
+  const harness = remotes();
+  await openThenDrop(harness, "Connection to agents closed by remote host.\n");
+  assert.deepEqual(harness.removed, ["/private/s1/board.sock"], "the socket's directory is removed with its tunnel");
+  assert.deepEqual(harness.timers.map((t) => t.ms), [500], "A11-270: the first try again is half a second after the drop");
+  assert.match(harness.logs.at(-1)!, /^ticket:ui: cannot reach personal over SSH: the tunnel dropped: .*Trying again, up to every 5 seconds$/);
+  harness.timers[0].fn();
   await settle();
-  const again = await r.remotes.reach("personal");
+  const again = await harness.remotes.reach("personal");
   assert.equal(again.socket, "/private/s2/board.sock", "a new tunnel on a new socket");
   assert.deepEqual([again.port, again.key, again.terminal], [4747, KEY, TERMINAL], "with the info it had");
-  assert.equal(r.runs.length, 1, "A11-270: the info is kept, so ticket:remote-info is not run again for the new tunnel");
-  r.tunnels[1].drop({ code: 255, stderr: "" });
+  assert.equal(harness.runs.length, 1, "A11-270: the info is kept, so ticket:remote-info is not run again for the new tunnel");
+  harness.tunnels[1].drop({ code: 255, stderr: "" });
   await settle();
-  assert.deepEqual(r.timers.map((t) => t.ms), [500, 500], "an opened tunnel starts the wait over");
+  assert.deepEqual(harness.timers.map((t) => t.ms), [500, 500], "an opened tunnel starts the wait over");
 });
 
 test("A11-270: a remote that keeps failing is tried again later each time, never more than 5 seconds apart, and logged once per run of failures", async () => {
-  const r = remotes({ info: { code: 255, stdout: "", stderr: "ssh: Could not resolve hostname agents: nodename nor servname provided\n" } });
-  await assert.rejects(r.remotes.reach("personal"), /Could not resolve hostname agents/);
-  for (let i = 0; i < 7; i++) {
-    r.timers.at(-1)!.fn();
+  const harness = remotes({ info: { code: 255, stdout: "", stderr: "ssh: Could not resolve hostname agents: nodename nor servname provided\n" } });
+  await assert.rejects(harness.remotes.reach("personal"), /Could not resolve hostname agents/);
+  for (let attempt = 0; attempt < 7; attempt++) {
+    harness.timers.at(-1)!.fn();
     await settle();
   }
-  assert.deepEqual(r.timers.map((t) => t.ms), [500, 1000, 2000, 4000, 5000, 5000, 5000, 5000]);
-  assert.equal(r.tunnels.length, 0, "no tunnel is started for a remote whose key cannot be read");
-  assert.equal(r.logs.length, 1);
+  assert.deepEqual(harness.timers.map((t) => t.ms), [500, 1000, 2000, 4000, 5000, 5000, 5000, 5000]);
+  assert.equal(harness.tunnels.length, 0, "no tunnel is started for a remote whose key cannot be read");
+  assert.equal(harness.logs.length, 1);
 });
 
 test("A11-270: a restart stops the dead tunnel and opens a new one at once, with the kept info, and the remote is never marked down", async () => {
-  const r = remotes();
-  const first = await r.remotes.reach("personal");
-  const reopened = await r.remotes.restart("personal", first.socket);
+  const harness = remotes();
+  const first = await harness.remotes.reach("personal");
+  const reopened = await harness.remotes.restart("personal", first.socket);
   await settle();
-  assert.equal(r.tunnels[0].stopped, true, "the dead tunnel is stopped");
+  assert.equal(harness.tunnels[0].stopped, true, "the dead tunnel is stopped");
   assert.equal(reopened.socket, "/private/s2/board.sock");
-  assert.equal(await r.remotes.reach("personal"), reopened, "the new tunnel is the one reached");
-  assert.equal(r.runs.length, 1, "no ticket:remote-info for the new tunnel");
-  assert.equal(r.timers.length, 0, "no wait: the stopped tunnel's end does not mark the remote down");
-  assert.equal(r.logs.some((line) => line.startsWith("ticket:ui: cannot reach")), false);
-  assert.match(r.logs.join("\n"), /ticket:ui: a request to personal over SSH failed on its tunnel: opening it again/);
+  assert.equal(await harness.remotes.reach("personal"), reopened, "the new tunnel is the one reached");
+  assert.equal(harness.runs.length, 1, "no ticket:remote-info for the new tunnel");
+  assert.equal(harness.timers.length, 0, "no wait: the stopped tunnel's end does not mark the remote down");
+  assert.equal(harness.logs.some((line) => line.startsWith("ticket:ui: cannot reach")), false);
+  assert.match(harness.logs.join("\n"), /ticket:ui: a request to personal over SSH failed on its tunnel: opening it again/);
 });
 
 test("A11-270: restarts with no answer between reuse the kept info, then read it again, then stop until a request is answered", async () => {
-  const r = remotes();
+  const harness = remotes();
   /** Restart the tunnel up now, as a request that failed on it would. */
-  const restartUp = async () => r.remotes.restart("personal", (await r.remotes.reach("personal")).socket);
-  await r.remotes.reach("personal");
+  const restartUp = async () => harness.remotes.restart("personal", (await harness.remotes.reach("personal")).socket);
+  await harness.remotes.reach("personal");
   await restartUp();
-  assert.deepEqual([r.tunnels.length, r.runs.length], [2, 1], "the first restart reuses the kept info");
+  assert.deepEqual([harness.tunnels.length, harness.runs.length], [2, 1], "the first restart reuses the kept info");
   await restartUp();
-  assert.deepEqual([r.tunnels.length, r.runs.length], [3, 2], "the second reads the info again, as the remote's port may have changed");
+  assert.deepEqual([harness.tunnels.length, harness.runs.length], [3, 2], "the second reads the info again, as the remote's port may have changed");
   const third = await restartUp();
-  assert.deepEqual([r.tunnels.length, r.runs.length], [3, 2], "the third opens nothing: a stopped instance is not restarted on every poll");
+  assert.deepEqual([harness.tunnels.length, harness.runs.length], [3, 2], "the third opens nothing: a stopped instance is not restarted on every poll");
   assert.equal(third.socket, "/private/s3/board.sock", "and the request is sent on the tunnel there is");
-  assert.equal(r.logs.filter((line) => line.includes("failed on its tunnel")).length, 2);
-  r.remotes.answered("personal", "/private/s1/board.sock");
+  assert.equal(harness.logs.filter((line) => line.includes("failed on its tunnel")).length, 2);
+  harness.remotes.answered("personal", "/private/s1/board.sock");
   await restartUp();
-  assert.equal(r.tunnels.length, 3, "an answer through a tunnel that is gone does not count");
-  r.remotes.answered("personal", third.socket);
+  assert.equal(harness.tunnels.length, 3, "an answer through a tunnel that is gone does not count");
+  harness.remotes.answered("personal", third.socket);
   await restartUp();
-  assert.deepEqual([r.tunnels.length, r.runs.length], [4, 2], "after an answer, the next restart is the first again, with the kept info");
+  assert.deepEqual([harness.tunnels.length, harness.runs.length], [4, 2], "after an answer, the next restart is the first again, with the kept info");
 });
 
 test("A11-270: a request waits at most 3 seconds for a retry it starts, then is answered the reason while the retry goes on", async () => {
   const hangs = { value: false };
   // A listening check that never answers: the open goes on as long as ssh takes to give up.
-  const r = remotes({ up: () => (hangs.value ? new Promise<boolean>(() => {}) as unknown as boolean : true) });
-  await openThenDrop(r, "Broken pipe\n");
+  const harness = remotes({ up: () => (hangs.value ? new Promise<boolean>(() => {}) as unknown as boolean : true) });
+  await openThenDrop(harness, "Broken pipe\n");
   hangs.value = true;
-  const reaching = r.remotes.reach("personal");
+  const reaching = harness.remotes.reach("personal");
   await settle();
-  const wait = r.timers.filter((t) => t.ms === 3000);
+  const wait = harness.timers.filter((t) => t.ms === 3000);
   assert.equal(wait.length, 1, "the wait is 3 seconds");
   wait[0].fn();
   await assert.rejects(reaching, /^Error: the tunnel dropped: Broken pipe$/);
-  assert.equal(r.tunnels.length, 2, "the retry was started, and goes on");
+  assert.equal(harness.tunnels.length, 2, "the retry was started, and goes on");
 });
 
 test("A11-270: a restart for a tunnel already replaced answers the new one, and restarts at once share one open", async () => {
-  const r = remotes();
-  const first = await r.remotes.reach("personal");
-  const [a, b] = await Promise.all([r.remotes.restart("personal", first.socket), r.remotes.restart("personal", first.socket)]);
-  assert.equal(a, b, "two requests that failed together open one tunnel");
-  assert.equal(await r.remotes.restart("personal", first.socket), a, "a request that failed on the old tunnel does not stop the new one");
-  assert.equal(r.tunnels.length, 2);
-  assert.equal(r.tunnels[1].stopped, false);
+  const harness = remotes();
+  const first = await harness.remotes.reach("personal");
+  const [firstRestart, secondRestart] = await Promise.all([harness.remotes.restart("personal", first.socket), harness.remotes.restart("personal", first.socket)]);
+  assert.equal(firstRestart, secondRestart, "two requests that failed together open one tunnel");
+  assert.equal(await harness.remotes.restart("personal", first.socket), firstRestart, "a request that failed on the old tunnel does not stop the new one");
+  assert.equal(harness.tunnels.length, 2);
+  assert.equal(harness.tunnels[1].stopped, false);
 });
 
 /** Remotes whose tunnels open, except while `failing.value` is set: then each ends with "Broken pipe" just as it would listen. */
 function breakable() {
   const failing = { value: false };
   let tunnelOf: () => Tunnel = () => { throw new Error("no tunnel yet"); };
-  const r = remotes({ up: () => { if (failing.value) tunnelOf().drop({ code: 255, stderr: "Broken pipe\n" }); return true; } });
-  tunnelOf = () => r.tunnels.at(-1)!;
-  return { ...r, failing };
+  const harness = remotes({ up: () => { if (failing.value) tunnelOf().drop({ code: 255, stderr: "Broken pipe\n" }); return true; } });
+  tunnelOf = () => harness.tunnels.at(-1)!;
+  return { ...harness, failing };
 }
 
 test("A11-270: a restart of a remote that is down tries now instead of at its retry, and one that cannot open is down with its reason", async () => {
-  const r = breakable();
-  const first = await r.remotes.reach("personal");
-  r.failing.value = true;
-  await assert.rejects(r.remotes.restart("personal", first.socket), /^Error: Broken pipe$/);
+  const harness = breakable();
+  const first = await harness.remotes.reach("personal");
+  harness.failing.value = true;
+  await assert.rejects(harness.remotes.restart("personal", first.socket), /^Error: Broken pipe$/);
   await settle();
-  assert.deepEqual(r.timers.map((t) => t.ms), [500]);
-  r.failing.value = false;
-  await r.remotes.restart("personal", first.socket);
-  assert.equal(r.timers[0].cancelled, true, "the waiting retry is not run as well");
+  assert.deepEqual(harness.timers.map((t) => t.ms), [500]);
+  harness.failing.value = false;
+  await harness.remotes.restart("personal", first.socket);
+  assert.equal(harness.timers[0].cancelled, true, "the waiting retry is not run as well");
 });
 
 test("A11-270: an open with the kept info that fails reads the info again on the next try, and forget drops the kept info too", async () => {
-  const r = breakable();
-  await openThenDrop(r, "Broken pipe\n");
+  const harness = breakable();
+  await openThenDrop(harness, "Broken pipe\n");
   /** Run the retry scheduled `index`th, with its tunnel failing or opening. */
-  const retry = async (index: number, failing: boolean) => {
-    r.failing.value = failing;
-    r.timers[index].fn();
+  const retry = async (index: number, { failing }: { failing: boolean }) => {
+    harness.failing.value = failing;
+    harness.timers[index].fn();
     await settle();
   };
-  await retry(0, true);
-  assert.equal(r.runs.length, 1, "the first try again used the kept info");
-  await retry(1, false);
-  assert.equal(r.runs.length, 2, "after it failed, the info is read again");
-  r.remotes.forget("personal");
-  await r.remotes.reach("personal");
-  assert.equal(r.runs.length, 3, "after forget, the info is read again");
+  await retry(0, { failing: true });
+  assert.equal(harness.runs.length, 1, "the first try again used the kept info");
+  await retry(1, { failing: false });
+  assert.equal(harness.runs.length, 2, "after it failed, the info is read again");
+  harness.remotes.forget("personal");
+  await harness.remotes.reach("personal");
+  assert.equal(harness.runs.length, 3, "after forget, the info is read again");
 });
 
 test("A11-270: a request that finds the tunnel down just after it dropped makes the retry due within 3 seconds now, and waits for it", async () => {
-  const r = remotes();
-  await openThenDrop(r, "Timeout, server agents not responding.\n");
-  const link = await r.remotes.reach("personal");
+  const harness = remotes();
+  await openThenDrop(harness, "Timeout, server agents not responding.\n");
+  const link = await harness.remotes.reach("personal");
   assert.equal(link.socket, "/private/s2/board.sock", "the retry due in 500 ms is made at once and waited for");
-  assert.equal(r.timers[0].cancelled, true);
+  assert.equal(harness.timers[0].cancelled, true);
 });
 
 test("A11-270: a request that finds the tunnel down with its retry more than 3 seconds off is answered the reason, and one 3 seconds off starts it now", async () => {
   const far = remotes({ info: { code: 255, stdout: "", stderr: "agents: Connection refused\n" } });
   await far.remotes.reach("personal").catch(() => {});
-  for (let i = 0; i < 4; i++) {
+  for (let attempt = 0; attempt < 4; attempt++) {
     far.timers.at(-1)!.fn();
     await settle();
   }
@@ -265,10 +265,10 @@ test("why a remote cannot be read is said in words a person can act on, and neve
     [{ code: 0, stdout: JSON.stringify({ port: 0, key: KEY, terminal: null }), stderr: "" }, /gave no port$/],
   ];
   for (const [info, reason] of cases) {
-    const r = remotes({ info });
-    const err = await r.remotes.reach("personal").then(() => null, (e: Error) => e);
+    const harness = remotes({ info });
+    const err = await harness.remotes.reach("personal").then(() => null, (e: Error) => e);
     assert.match(String(err?.message), reason, JSON.stringify(info));
-    assert.equal([err?.message, ...r.logs].join("\n").includes(KEY), false, "the key is in no reason and no log");
+    assert.equal([err?.message, ...harness.logs].join("\n").includes(KEY), false, "the key is in no reason and no log");
   }
 });
 
@@ -291,19 +291,19 @@ test("a tunnel that ends before it opens, or never opens, is a reason, and one t
 
 test("a listener that answers just as the tunnel ends is not taken as the tunnel", async () => {
   let tunnelOf: (() => Tunnel) | null = null;
-  const r = remotes({ up: () => { tunnelOf!().drop({ code: 255, stderr: "lost\n" }); return true; } });
-  tunnelOf = () => r.tunnels[0];
-  await assert.rejects(r.remotes.reach("personal"), /lost/);
+  const harness = remotes({ up: () => { tunnelOf!().drop({ code: 255, stderr: "lost\n" }); return true; } });
+  tunnelOf = () => harness.tunnels[0];
+  await assert.rejects(harness.remotes.reach("personal"), /lost/);
 });
 
 test("close stops every tunnel, one still opening too, cancels every retry, and nothing is opened after it", async () => {
-  const r = remotes();
-  await r.remotes.reach("personal");
-  r.remotes.close();
-  assert.equal(r.tunnels[0].stopped, true);
+  const harness = remotes();
+  await harness.remotes.reach("personal");
+  harness.remotes.close();
+  assert.equal(harness.tunnels[0].stopped, true);
   await settle();
-  assert.equal(r.timers.length, 0, "a tunnel stopped by close is not opened again");
-  await assert.rejects(r.remotes.reach("personal"), /the service is closing/);
+  assert.equal(harness.timers.length, 0, "a tunnel stopped by close is not opened again");
+  await assert.rejects(harness.remotes.reach("personal"), /the service is closing/);
   const opening = remotes({ up: false });
   const reaching = opening.remotes.reach("personal").catch((err: Error) => err);
   await settle();

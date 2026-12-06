@@ -14,10 +14,10 @@ import { askClaude, claudeArgs, RETRO_ENV, type RetroDeps, retroStatePath, retro
 const DAY = 24 * 60 * 60 * 1000;
 const NOW = Date.UTC(2026, 10, 14, 6);
 
-/** Run `n` of ticket `A11-<n>`, started `daysAgo` days back in `repos`, with one hour-long round that opened a pull request. */
-function runOf(n: number, daysAgo: number, repos: readonly string[] = ["agent-org"]): OutcomeRecord {
+/** Run `runNumber` of ticket `A11-<runNumber>`, started `daysAgo` days back in `repos`, with one hour-long round that opened a pull request. */
+function runOf(runNumber: number, daysAgo: number, repos: readonly string[] = ["agent-org"]): OutcomeRecord {
   const since = NOW - daysAgo * DAY;
-  return outcomeRecordOf({ ticket: `A11-${n}`, model: "sonnet", effort: "high", repos, labels: [], prs: [] }, { since, rounds: [{ startedAt: since, endedAt: since + 60 * 60_000, outcome: "ready-pr", tokens: {} }] });
+  return outcomeRecordOf({ ticket: `A11-${runNumber}`, model: "sonnet", effort: "high", repos, labels: [], prs: [] }, { since, rounds: [{ startedAt: since, endedAt: since + 60 * 60_000, outcome: "ready-pr", tokens: {} }] });
 }
 
 /** A round the reviewer's feedback started, `minutesIn` after run `run` began, with `reason`. */
@@ -53,13 +53,13 @@ test("A11-432: a week of agent-org runs in which three reviews flagged a missing
   ]);
   const changeset = { text: "Add a .changeset/*.md file to every change to a published package.", runs: [...flagged.map((run) => run.run), "A11-404@1"] };
   const noise = others.map((run, n) => ({ text: `lesson ${n}`, runs: [run.run, others[(n + 1) % others.length]!.run] }));
-  const b = boardWith({ records: [...flagged, ...others], runLog, reply: { lessons: [changeset, ...noise] } });
+  const harness = boardWith({ records: [...flagged, ...others], runLog, reply: { lessons: [changeset, ...noise] } });
 
-  await retroSweep(b.deps)();
+  await retroSweep(harness.deps)();
 
-  assert.equal(b.prompts.length, 1, "one model run for the one repository with something to read");
-  for (const run of flagged) assert.match(b.prompts[0]!, new RegExp(`\\[${run.run}\\] \\(round:feedback\\) Missing changeset`), "the prompt shows each flagged run's finding beside its run");
-  const lessons = readLessons(b.dir, "agent-org");
+  assert.equal(harness.prompts.length, 1, "one model run for the one repository with something to read");
+  for (const run of flagged) assert.match(harness.prompts[0]!, new RegExp(`\\[${run.run}\\] \\(round:feedback\\) Missing changeset`), "the prompt shows each flagged run's finding beside its run");
+  const lessons = readLessons(harness.dir, "agent-org");
   assert.equal(lessons.length, LESSONS_MAX, "21 proposals, 15 kept");
   const aboutChangesets = lessons.filter((each) => /changeset/i.test(each.text));
   assert.equal(aboutChangesets.length, 1);
@@ -67,11 +67,11 @@ test("A11-432: a week of agent-org runs in which three reviews flagged a missing
 });
 
 test("A11-432: a lesson nobody has re-confirmed for 30 days is gone after the daily retro, even with nothing to read; one confirmed 29 days ago stays", async () => {
-  const b = boardWith({});
-  writeLessons(b.dir, "agent-org", [lesson("old", "an old lesson", 30), lesson("recent", "a recent lesson", 29)]);
-  await retroSweep(b.deps)();
-  assert.deepEqual(readLessons(b.dir, "agent-org").map((each) => each.id), ["recent"]);
-  assert.equal(b.prompts.length, 0, "nothing to read asks no model");
+  const harness = boardWith({});
+  writeLessons(harness.dir, "agent-org", [lesson("old", "an old lesson", 30), lesson("recent", "a recent lesson", 29)]);
+  await retroSweep(harness.deps)();
+  assert.deepEqual(readLessons(harness.dir, "agent-org").map((each) => each.id), ["recent"]);
+  assert.equal(harness.prompts.length, 0, "nothing to read asks no model");
 });
 
 test("A11-432: a lesson found again keeps its text, which a person may have edited, gains the new runs and is confirmed now; one found in a single run is no lesson", () => {
@@ -90,44 +90,44 @@ test("A11-432: a lesson found again keeps its text, which a person may have edit
 
 test("A11-432: with tickets.lessons off the retro asks nothing and writes nothing", async () => {
   const run = runOf(1, 1);
-  const b = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, on: false });
-  await retroSweep(b.deps)();
-  assert.equal(b.prompts.length, 0);
-  assert.equal(existsSync(lessonsDir(b.dir)), false);
-  assert.equal(existsSync(retroStatePath(b.dir)), false);
+  const harness = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, on: false });
+  await retroSweep(harness.deps)();
+  assert.equal(harness.prompts.length, 0);
+  assert.equal(existsSync(lessonsDir(harness.dir)), false);
+  assert.equal(existsSync(retroStatePath(harness.dir)), false);
 });
 
 test("A11-432: the retro runs once a UTC day, and a day whose model run failed is not tried again until the next", async () => {
   const run = runOf(1, 1);
-  const b = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, reply: () => ({ status: 1, stdout: "", stderr: "You've hit your limit" }) });
-  const sweep = retroSweep(b.deps);
+  const harness = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, reply: () => ({ status: 1, stdout: "", stderr: "You've hit your limit" }) });
+  const sweep = retroSweep(harness.deps);
   await sweep();
   await sweep();
-  assert.equal(b.prompts.length, 1, "once today");
-  assert.deepEqual(b.said, ["the retro of agent-org got no answer it could read (exit 1): You've hit your limit"]);
-  b.at.now = NOW + DAY;
+  assert.equal(harness.prompts.length, 1, "once today");
+  assert.deepEqual(harness.said, ["the retro of agent-org got no answer it could read (exit 1): You've hit your limit"]);
+  harness.at.now = NOW + DAY;
   await sweep();
-  assert.equal(b.prompts.length, 2, "again tomorrow");
+  assert.equal(harness.prompts.length, 2, "again tomorrow");
 });
 
 test("A11-432: a lessons-retro.json that cannot be read, or names no day, stops the retro: no model is asked and the file is left as it is", async () => {
   const run = runOf(1, 1);
   for (const broken of ["{ half", "{}"]) {
-    const b = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] } });
-    mkdirSync(dirname(retroStatePath(b.dir)), { recursive: true });
-    writeFileSync(retroStatePath(b.dir), broken);
-    await assert.rejects(retroSweep(b.deps)(), (error: Error) => error.message.startsWith(`${retroStatePath(b.dir)} `), broken);
-    assert.equal(b.prompts.length, 0, broken);
-    assert.equal(readFileSync(retroStatePath(b.dir), "utf8"), broken, "not rewritten as today");
+    const harness = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] } });
+    mkdirSync(dirname(retroStatePath(harness.dir)), { recursive: true });
+    writeFileSync(retroStatePath(harness.dir), broken);
+    await assert.rejects(retroSweep(harness.deps)(), (error: Error) => error.message.startsWith(`${retroStatePath(harness.dir)} `), broken);
+    assert.equal(harness.prompts.length, 0, broken);
+    assert.equal(readFileSync(retroStatePath(harness.dir), "utf8"), broken, "not rewritten as today");
   }
 });
 
 test("A11-432: an answer that cannot be read keeps the lessons as they were, and a lessons file that cannot be read is said and left as it is", async () => {
   const run = runOf(1, 1);
-  const b = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, reply: "no JSON here" });
-  writeLessons(b.dir, "agent-org", [lesson("L1", "kept", 3)]);
-  await retroSweep(b.deps)();
-  assert.deepEqual(readLessons(b.dir, "agent-org").map((each) => each.text), ["kept"]);
+  const harness = boardWith({ records: [run], runLog: { [run.ticket]: [feedback(run, "a finding")] }, reply: "no JSON here" });
+  writeLessons(harness.dir, "agent-org", [lesson("L1", "kept", 3)]);
+  await retroSweep(harness.deps)();
+  assert.deepEqual(readLessons(harness.dir, "agent-org").map((each) => each.text), ["kept"]);
 
   const broken = boardWith({});
   mkdirSync(lessonsDir(broken.dir), { recursive: true });
@@ -195,12 +195,12 @@ test("A11-432: a question the answerer settled is read as a Needs-you cause, sin
 });
 
 test("A11-432: a stray file in the lessons folder whose name is not a repository's stops no repository's retro", async () => {
-  const b = boardWith({});
-  writeLessons(b.dir, "agent-org", [lesson("old", "an old lesson", 31)]);
-  writeFileSync(`${lessonsDir(b.dir)}/%zz.json`, "{}");
-  await retroSweep(b.deps)();
-  assert.deepEqual(readLessons(b.dir, "agent-org"), []);
-  assert.deepEqual(b.said, []);
+  const harness = boardWith({});
+  writeLessons(harness.dir, "agent-org", [lesson("old", "an old lesson", 31)]);
+  writeFileSync(`${lessonsDir(harness.dir)}/%zz.json`, "{}");
+  await retroSweep(harness.deps)();
+  assert.deepEqual(readLessons(harness.dir, "agent-org"), []);
+  assert.deepEqual(harness.said, []);
 });
 
 test("A11-432: a lesson nobody re-confirms is dropped at exactly 30 days", () => {

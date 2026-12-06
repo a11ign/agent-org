@@ -23,12 +23,12 @@ const figures = (holds: number, linear = { calls: 100, failures: 0, failuresPer1
 });
 
 /** Enrol A11-900, finish its run and close it, read once under the figure, then serve a breach and sweep. */
-async function breachAfterClose(w: ReturnType<typeof world>): Promise<void> {
-  await w.sweep();
-  await closeAndRead(w);
-  w.serve(figures(23));
-  w.advance(60_000);
-  await w.sweep();
+async function breachAfterClose(harness: ReturnType<typeof world>): Promise<void> {
+  await harness.sweep();
+  await closeAndRead(harness);
+  harness.serve(figures(23));
+  harness.advance(60_000);
+  await harness.sweep();
 }
 
 /** A sweep over a temporary state directory, the fake tracker and a queue holding `keys`' tickets; `serve` sets the figures `/api/health` serves, and `advance` moves the clock. */
@@ -56,50 +56,50 @@ function world(keys: readonly string[] = ["A11-900"], over: Parameters<typeof fa
 }
 
 /** Finish `key`'s run, close it as a person would, and sweep a minute later: the first reading of its window. */
-async function closeAndRead(w: ReturnType<typeof world>, key = "A11-900"): Promise<void> {
-  w.finishRun(key);
-  w.tracker.completeAs(key, "person");
-  w.advance(60_000);
-  await w.sweep();
+async function closeAndRead(harness: ReturnType<typeof world>, key = "A11-900"): Promise<void> {
+  harness.finishRun(key);
+  harness.tracker.completeAs(key, "person");
+  harness.advance(60_000);
+  await harness.sweep();
 }
 
 test("a ticket whose figure breaches after release is reopened once, with the readings, and queued on the default model", async () => {
-  const w = world();
-  await w.sweep();
-  assert.equal(w.watch().state, "open", "enrolled from the queue, not closed yet");
-  await closeAndRead(w);
-  assert.deepEqual([w.watch().state, w.watch().began, w.watch().reads], ["watching", 1_060_000, 1], "the first reading of the window is under 10");
-  w.serve(figures(23));
-  w.advance(60_000);
-  await w.sweep();
+  const harness = world();
+  await harness.sweep();
+  assert.equal(harness.watch().state, "open", "enrolled from the queue, not closed yet");
+  await closeAndRead(harness);
+  assert.deepEqual([harness.watch().state, harness.watch().began, harness.watch().reads], ["watching", 1_060_000, 1], "the first reading of the window is under 10");
+  harness.serve(figures(23));
+  harness.advance(60_000);
+  await harness.sweep();
 
-  assert.equal(w.tracker.ticketOf("A11-900")?.status, "In Progress", "moved out of Done, into the working state");
-  assert.deepEqual([w.watch().state, w.watch().reopens, w.watch().commented, w.watch().queued], ["reopened", 1, true, true]);
-  assert.equal(w.tracker.comments.length, 1);
-  const { text } = w.tracker.comments[0]!;
+  assert.equal(harness.tracker.ticketOf("A11-900")?.status, "In Progress", "moved out of Done, into the working state");
+  assert.deepEqual([harness.watch().state, harness.watch().reopens, harness.watch().commented, harness.watch().queued], ["reopened", 1, true, true]);
+  assert.equal(harness.tracker.comments.length, 1);
+  const { text } = harness.tracker.comments[0]!;
   assert.match(text, /^agent-org reopened this ticket/);
   assert.match(text, /Figure: synchronous holds under 10 an hour, for 7d\./);
   assert.match(text, /Reading: synchronous holds 23 an hour at 1970-01-01T00:18:40.000Z/);
   assert.match(text, /- synchronous holds 23 an hour\n/);
   assert.match(text, /- loop lag p99 40 ms\n/);
-  const entry = find(w.queue(), "A11-900");
+  const entry = find(harness.queue(), "A11-900");
   assert.deepEqual([entry?.phase, entry?.model, entry?.effort], ["queued", "opus", "max"], "queued on the saved default model and effort");
 
-  w.advance(60_000);
-  await w.sweep();
-  await w.sweep();
-  assert.deepEqual([w.tracker.comments.length, w.watch().reopens, w.queue().entries.filter(({ ticket }) => ticket.key === "A11-900").length], [1, 1, 1], "not reopened, commented or queued a second time");
+  harness.advance(60_000);
+  await harness.sweep();
+  await harness.sweep();
+  assert.deepEqual([harness.tracker.comments.length, harness.watch().reopens, harness.queue().entries.filter(({ ticket }) => ticket.key === "A11-900").length], [1, 1, 1], "not reopened, commented or queued a second time");
 });
 
 test("a tracker that cannot comment leaves the readings owed: the ticket is reopened and queued, but never recorded as commented", async () => {
-  const w = world();
-  (w.ctx as { source: unknown }).source = { ...w.tracker, comment: undefined };
-  await breachAfterClose(w);
-  await w.sweep();
+  const harness = world();
+  (harness.ctx as { source: unknown }).source = { ...harness.tracker, comment: undefined };
+  await breachAfterClose(harness);
+  await harness.sweep();
 
-  assert.deepEqual([w.watch().state, w.watch().reopens, w.watch().commented, w.watch().queued], ["reopened", 1, false, true]);
-  assert.equal(w.tracker.comments.length, 0);
-  assert.equal(find(w.queue(), "A11-900")?.phase, "queued");
+  assert.deepEqual([harness.watch().state, harness.watch().reopens, harness.watch().commented, harness.watch().queued], ["reopened", 1, false, true]);
+  assert.equal(harness.tracker.comments.length, 0);
+  assert.equal(find(harness.queue(), "A11-900")?.phase, "queued");
 });
 
 /** Records, in `key`'s run log, a pull request of the repository merged at `at`: what `merge(at)` does for each fix. */
@@ -107,102 +107,102 @@ const mergeRecorder = (w: ReturnType<typeof world>, key: string) => (at: number)
   w.store.set({ ...w.queue(), runLog: { ...w.queue().runLog, [key]: [...(w.queue().runLog?.[key] ?? []), { kind: "merged", url: "https://github.com/a11ign/agent-org/pull/1", at }] } });
 
 test("a ticket the board reopened is watched again only from a release installed after its second fix merged, not from the first fix's files", async () => {
-  const w = world();
+  const harness = world();
   const tool = toolFolder("1.0.0");
-  (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
-  const merge = mergeRecorder(w, "A11-900");
+  (harness.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
+  const merge = mergeRecorder(harness, "A11-900");
   merge(1);
-  await breachAfterClose(w);
-  await w.sweep();
-  assert.deepEqual([w.watch().reopens, w.watch().commented, w.watch().queued], [1, true, true], "reopened once, with its readings, and queued");
+  await breachAfterClose(harness);
+  await harness.sweep();
+  assert.deepEqual([harness.watch().reopens, harness.watch().commented, harness.watch().queued], [1, true, true], "reopened once, with its readings, and queued");
 
-  w.serve(figures(0));
-  merge(w.now() + 1);
-  w.advance(60_000);
-  await closeAndRead(w);
-  assert.deepEqual([w.watch().state, w.watch().began, w.watch().releaseAtFix], ["watching", undefined, "1.0.0"], "the release that ran when the second fix merged does not carry it");
+  harness.serve(figures(0));
+  merge(harness.now() + 1);
+  harness.advance(60_000);
+  await closeAndRead(harness);
+  assert.deepEqual([harness.watch().state, harness.watch().began, harness.watch().releaseAtFix], ["watching", undefined, "1.0.0"], "the release that ran when the second fix merged does not carry it");
 
   tool.release("1.0.1");
-  w.advance(60_000);
-  await w.sweep();
-  assert.equal(w.watch().began, w.now(), "the window begins once a later release is installed");
+  harness.advance(60_000);
+  await harness.sweep();
+  assert.equal(harness.watch().began, harness.now(), "the window begins once a later release is installed");
 });
 
 test("a backfilled ticket the board reopened is watched again only from a release installed after its second fix merged (A11-345)", async () => {
-  const w = world(["A11-345"], {});
+  const harness = world(["A11-345"], {});
   const tool = toolFolder("1.0.0", "A11-345");
-  (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
-  const merge = mergeRecorder(w, "A11-345");
+  (harness.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
+  const merge = mergeRecorder(harness, "A11-345");
   const outage = figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 });
-  const closeFix = () => closeAndRead(w, "A11-345");
-  const watch = () => w.watch("A11-345");
-  await w.sweep();
-  w.serve(outage);
+  const closeFix = () => closeAndRead(harness, "A11-345");
+  const watch = () => harness.watch("A11-345");
+  await harness.sweep();
+  harness.serve(outage);
   await closeFix();
   assert.deepEqual([watch().reopens, watch().queued], [1, true], "the first window began at its close, as the board's table of closed tickets does, and breached");
 
-  merge(w.now() + 1);
+  merge(harness.now() + 1);
   await closeFix();
   assert.deepEqual([watch().state, watch().began, watch().releaseAtFix], ["watching", undefined, "1.0.0"], "closed again, but the release that ran when the second fix merged does not carry it, and its hour of failures is no reading of it");
 
   tool.release("1.0.1");
-  w.serve(figures(0));
-  w.advance(60_000);
-  await w.sweep();
-  assert.equal(watch().began, w.now(), "the window begins once a later release is installed");
+  harness.serve(figures(0));
+  harness.advance(60_000);
+  await harness.sweep();
+  assert.equal(watch().began, harness.now(), "the window begins once a later release is installed");
 });
 
 test("a reopened ticket closed with no fix merged on its run log is watched from the next release after the close, not left unwatched for ever (A11-345)", async () => {
-  const w = world(["A11-345"], {});
+  const harness = world(["A11-345"], {});
   const tool = toolFolder("1.0.0", "A11-345");
-  (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
-  const watch = () => w.watch("A11-345");
-  await w.sweep();
-  w.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
-  await closeAndRead(w, "A11-345");
+  (harness.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
+  const watch = () => harness.watch("A11-345");
+  await harness.sweep();
+  harness.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
+  await closeAndRead(harness, "A11-345");
   assert.equal(watch().reopens, 1, "reopened by the board once, as the first window's breach");
 
-  w.advance(2 * 60 * 60_000);
-  await w.sweep();
+  harness.advance(2 * 60 * 60_000);
+  await harness.sweep();
   assert.equal(watch().releaseAtFix, undefined, "still at work: no release is noted while the ticket is open");
 
-  w.serve(figures(0));
-  await closeAndRead(w, "A11-345");
-  w.advance(HAND_FIX_AFTER_MS - 2 * 60_000);
-  await w.sweep();
+  harness.serve(figures(0));
+  await closeAndRead(harness, "A11-345");
+  harness.advance(HAND_FIX_AFTER_MS - 2 * 60_000);
+  await harness.sweep();
   assert.deepEqual([watch().began, watch().releaseAtFix], [undefined, undefined], "a merge may yet be recorded: the close is not taken for a fix by hand before the board has had time to see one");
 
-  w.advance(2 * 60_000);
-  await w.sweep();
+  harness.advance(2 * 60_000);
+  await harness.sweep();
   tool.release("1.0.1");
-  w.advance(60_000);
-  await w.sweep();
-  assert.deepEqual([watch().state, watch().releaseAtFix, watch().began], ["watching", "1.0.0", w.now()], "the close is taken for the fix, and the window begins once a release after it is installed");
+  harness.advance(60_000);
+  await harness.sweep();
+  assert.deepEqual([watch().state, watch().releaseAtFix, watch().began], ["watching", "1.0.0", harness.now()], "the close is taken for the fix, and the window begins once a release after it is installed");
 });
 
 async function takenForFix() {
   const closed = await closedAgainWithNoMerge();
-  await sweepAfter(closed.w, HAND_FIX_AFTER_MS);
+  await sweepAfter(closed.harness, HAND_FIX_AFTER_MS);
   return closed;
 }
 
 /** Move the clock on by `ms` and sweep. */
-async function sweepAfter(w: ReturnType<typeof world>, ms: number): Promise<void> {
-  w.advance(ms);
-  await w.sweep();
+async function sweepAfter(harness: ReturnType<typeof world>, ms: number): Promise<void> {
+  harness.advance(ms);
+  await harness.sweep();
 }
 
 /** A backfilled A11-345 the board reopened, closed again with no merge on its run log, and swept {@link HAND_FIX_AFTER_MS} after the close: its close is taken for the fix at release 1.0.0. */
 async function closedAgainWithNoMerge() {
-  const w = world(["A11-345"], {});
+  const harness = world(["A11-345"], {});
   const tool = toolFolder("1.0.0", "A11-345");
-  (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
-  await w.sweep();
-  w.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
-  await closeAndRead(w, "A11-345");
-  w.serve(figures(0));
-  await closeAndRead(w, "A11-345");
-  return { w, tool, watch: () => w.watch("A11-345") };
+  (harness.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
+  await harness.sweep();
+  harness.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
+  await closeAndRead(harness, "A11-345");
+  harness.serve(figures(0));
+  await closeAndRead(harness, "A11-345");
+  return { harness, tool, watch: () => harness.watch("A11-345") };
 }
 
 /** A tool folder installed from agent-org at `version`, holding the acceptance file of `key`'s branch, as a release that carries its first fix does. */
@@ -216,164 +216,164 @@ function toolFolder(version: string, key = "A11-900"): { root: string; release: 
 }
 
 test("a merge recorded after the close was taken for the fix is the fix: a release installed between the two does not begin the window (A11-345)", async () => {
-  const { w, tool, watch } = await takenForFix();
+  const { harness, tool, watch } = await takenForFix();
   assert.equal(watch().releaseAtFix, "1.0.0");
   tool.release("1.0.1");
-  mergeRecorder(w, "A11-345")(w.now() - 1);
-  await sweepAfter(w, 60_000);
+  mergeRecorder(harness, "A11-345")(harness.now() - 1);
+  await sweepAfter(harness, 60_000);
   assert.deepEqual([watch().releaseAtFix, watch().began], ["1.0.1", undefined], "the release that ran when the merge was seen does not carry it");
   tool.release("1.0.2");
-  await sweepAfter(w, 60_000);
-  assert.equal(watch().began, w.now());
+  await sweepAfter(harness, 60_000);
+  assert.equal(watch().began, harness.now());
 });
 
 test("a ticket put back to work after its close was taken for the fix forgets that release, and is not watched from the next close with no fix (A11-345)", async () => {
-  const { w, tool, watch } = await takenForFix();
-  await w.tracker.restoreState!("A11-345", { from: "In Progress", to: "Done" });
-  await sweepAfter(w, 60_000);
+  const { harness, tool, watch } = await takenForFix();
+  await harness.tracker.restoreState!("A11-345", { from: "In Progress", to: "Done" });
+  await sweepAfter(harness, 60_000);
   assert.deepEqual([watch().state, watch().releaseAtFix], ["open", undefined], "at work again");
   tool.release("1.0.1");
-  w.tracker.completeAs("A11-345", "person");
-  await sweepAfter(w, 60_000);
+  harness.tracker.completeAs("A11-345", "person");
+  await sweepAfter(harness, 60_000);
   assert.deepEqual([watch().began, watch().releaseAtFix], [undefined, undefined], "closed again: the 1.0.1 release says nothing of this fix");
 });
 
 test("a tracker that cannot say whether the ticket is completed does not have its close taken for a fix (A11-345)", async () => {
-  const { w } = await closedAgainWithNoMerge();
-  (w.ctx as { source: unknown }).source = { ...w.tracker, stateTypes: undefined };
-  await sweepAfter(w, HAND_FIX_AFTER_MS);
-  assert.equal(w.watch("A11-345").releaseAtFix, undefined);
+  const { harness } = await closedAgainWithNoMerge();
+  (harness.ctx as { source: unknown }).source = { ...harness.tracker, stateTypes: undefined };
+  await sweepAfter(harness, HAND_FIX_AFTER_MS);
+  assert.equal(harness.watch("A11-345").releaseAtFix, undefined);
 });
 
 test("a figure that holds is never reopened, and the window closes held", async () => {
-  const w = world();
-  w.tracker.completeAs("A11-900", "person");
-  w.serve(figures(9));
-  await w.sweep();
-  w.advance(7 * 86_400_000);
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.tracker.ticketOf("A11-900")?.status, w.tracker.comments.length], ["held", "Done", 0]);
+  const harness = world();
+  harness.tracker.completeAs("A11-900", "person");
+  harness.serve(figures(9));
+  await harness.sweep();
+  harness.advance(7 * 86_400_000);
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.tracker.ticketOf("A11-900")?.status, harness.tracker.comments.length], ["held", "Done", 0]);
 });
 
 test("the figure of the week before the fix is installed is no breach", async () => {
-  const w = world();
-  w.tracker.completeAs("A11-900", "person");
-  w.serve(figures(500));
-  const merged = { ...w.queue(), runLog: { "A11-900": [{ kind: "merged", url: "https://github.com/a11ign/agent-org/pull/1", at: 1 }] } } as unknown as Queue;
-  (w.ctx as { store: { set: (q: Queue) => void } }).store.set(merged);
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.watch().began, w.tracker.ticketOf("A11-900")?.status], ["watching", undefined, "Done"], "its pull request is in a repository whose release has had no time to install");
+  const harness = world();
+  harness.tracker.completeAs("A11-900", "person");
+  harness.serve(figures(500));
+  const merged = { ...harness.queue(), runLog: { "A11-900": [{ kind: "merged", url: "https://github.com/a11ign/agent-org/pull/1", at: 1 }] } } as unknown as Queue;
+  (harness.ctx as { store: { set: (q: Queue) => void } }).store.set(merged);
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.watch().began, harness.tracker.ticketOf("A11-900")?.status], ["watching", undefined, "Done"], "its pull request is in a repository whose release has had no time to install");
 });
 
 test("a ticket the person reopened is not reopened by the board, and is watched again at its next close", async () => {
-  const w = world();
-  w.tracker.completeAs("A11-900", "person");
-  await w.sweep();
-  await w.tracker.restoreState!("A11-900", { from: "In Progress", to: "Done" });
-  w.serve(figures(50));
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.watch().reopens, w.tracker.comments.length], ["open", 0, 0]);
-  w.tracker.completeAs("A11-900", "person");
-  await w.sweep();
-  assert.equal(w.watch().state, "reopened", "the second close, with the figure still over, is a breach of its own");
+  const harness = world();
+  harness.tracker.completeAs("A11-900", "person");
+  await harness.sweep();
+  await harness.tracker.restoreState!("A11-900", { from: "In Progress", to: "Done" });
+  harness.serve(figures(50));
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.watch().reopens, harness.tracker.comments.length], ["open", 0, 0]);
+  harness.tracker.completeAs("A11-900", "person");
+  await harness.sweep();
+  assert.equal(harness.watch().state, "reopened", "the second close, with the figure still over, is a breach of its own");
 });
 
 test("a ticket labelled board-reliability with no Figure line is listed with why, and is never reopened", async () => {
-  const w = world(["A11-901"], { description: "## Done-when\n\n* Merged.\n", labels: [{ name: "board-reliability", group: null }] });
-  w.tracker.completeAs("A11-901", "person");
-  w.serve(figures(500));
-  await w.sweep();
-  assert.deepEqual([w.watch("A11-901").spec, w.watch("A11-901").why, w.tracker.ticketOf("A11-901")?.status], [null, "its Done-when has no `Figure:` line", "Done"]);
+  const harness = world(["A11-901"], { description: "## Done-when\n\n* Merged.\n", labels: [{ name: "board-reliability", group: null }] });
+  harness.tracker.completeAs("A11-901", "person");
+  harness.serve(figures(500));
+  await harness.sweep();
+  assert.deepEqual([harness.watch("A11-901").spec, harness.watch("A11-901").why, harness.tracker.ticketOf("A11-901")?.status], [null, "its Done-when has no `Figure:` line", "Done"]);
 });
 
 test("a ticket without the label is not watched", async () => {
-  const w = world(["A11-902"], { description: DESCRIPTION, labels: [] });
-  await w.sweep();
-  assert.equal(w.watch("A11-902"), undefined);
+  const harness = world(["A11-902"], { description: DESCRIPTION, labels: [] });
+  await harness.sweep();
+  assert.equal(harness.watch("A11-902"), undefined);
 });
 
 test("A11-282 and A11-345 get their figures backwards: each is reopened now when its figure is already over", async () => {
-  const w = world(["A11-282", "A11-345"], { description: "No figure here.", labels: [] });
-  w.tracker.completeAs("A11-282", "person");
-  w.tracker.completeAs("A11-345", "person");
-  w.serve(figures(755, { calls: 300, failures: 30, failuresPer100: 10 }));
-  await w.sweep();
-  assert.deepEqual(["A11-282", "A11-345"].map((key) => [w.watch(key).state, w.tracker.ticketOf(key)?.status]), [["reopened", "In Progress"], ["reopened", "In Progress"]]);
-  assert.deepEqual(w.tracker.comments.map(({ key }) => key).sort(), ["A11-282", "A11-345"]);
+  const harness = world(["A11-282", "A11-345"], { description: "No figure here.", labels: [] });
+  harness.tracker.completeAs("A11-282", "person");
+  harness.tracker.completeAs("A11-345", "person");
+  harness.serve(figures(755, { calls: 300, failures: 30, failuresPer100: 10 }));
+  await harness.sweep();
+  assert.deepEqual(["A11-282", "A11-345"].map((key) => [harness.watch(key).state, harness.tracker.ticketOf(key)?.status]), [["reopened", "In Progress"], ["reopened", "In Progress"]]);
+  assert.deepEqual(harness.tracker.comments.map(({ key }) => key).sort(), ["A11-282", "A11-345"]);
 });
 
 test("A11-345's failure rate over fewer than 20 calls reads nothing, so it is neither a breach nor a hold", async () => {
-  const w = world(["A11-345"], { description: "", labels: [] });
-  w.tracker.completeAs("A11-345", "person");
-  w.serve(figures(0, { calls: 3, failures: 3, failuresPer100: 100 }));
-  await w.sweep();
-  w.advance(8 * 86_400_000);
-  await w.sweep();
-  assert.deepEqual([w.watch("A11-345").state, w.watch("A11-345").reads, w.tracker.ticketOf("A11-345")?.status], ["watching", 0, "Done"]);
+  const harness = world(["A11-345"], { description: "", labels: [] });
+  harness.tracker.completeAs("A11-345", "person");
+  harness.serve(figures(0, { calls: 3, failures: 3, failuresPer100: 100 }));
+  await harness.sweep();
+  harness.advance(8 * 86_400_000);
+  await harness.sweep();
+  assert.deepEqual([harness.watch("A11-345").state, harness.watch("A11-345").reads, harness.tracker.ticketOf("A11-345")?.status], ["watching", 0, "Done"]);
 });
 
 test("a board that serves no figures reads nothing; a tracker that refuses the reopen is tried again at the next refresh", async () => {
-  const w = world();
-  w.tracker.completeAs("A11-900", "person");
-  w.serve(null);
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.watch().reads], ["watching", 0]);
-  w.serve(figures(40));
-  const restore = w.tracker.restoreState!;
-  (w.tracker as { restoreState: unknown }).restoreState = async () => { throw new Error("Linear is down"); };
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.tracker.ticketOf("A11-900")?.status], ["breached", "Done"]);
-  (w.tracker as { restoreState: unknown }).restoreState = restore;
-  await w.sweep();
-  assert.deepEqual([w.watch().state, w.watch().reopens, w.tracker.ticketOf("A11-900")?.status], ["reopened", 1, "In Progress"]);
+  const harness = world();
+  harness.tracker.completeAs("A11-900", "person");
+  harness.serve(null);
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.watch().reads], ["watching", 0]);
+  harness.serve(figures(40));
+  const restore = harness.tracker.restoreState!;
+  (harness.tracker as { restoreState: unknown }).restoreState = async () => { throw new Error("Linear is down"); };
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.tracker.ticketOf("A11-900")?.status], ["breached", "Done"]);
+  (harness.tracker as { restoreState: unknown }).restoreState = restore;
+  await harness.sweep();
+  assert.deepEqual([harness.watch().state, harness.watch().reopens, harness.tracker.ticketOf("A11-900")?.status], ["reopened", 1, "In Progress"]);
 });
 
 test("two refreshes that overlap reopen a breached ticket once", async () => {
-  const w = world();
-  w.finishRun("A11-900");
-  w.tracker.completeAs("A11-900", "person");
-  w.serve(figures(40));
-  await Promise.all([w.sweep(), w.sweep()]);
-  assert.deepEqual([w.watch().reopens, w.tracker.comments.length], [1, 1]);
+  const harness = world();
+  harness.finishRun("A11-900");
+  harness.tracker.completeAs("A11-900", "person");
+  harness.serve(figures(40));
+  await Promise.all([harness.sweep(), harness.sweep()]);
+  assert.deepEqual([harness.watch().reopens, harness.tracker.comments.length], [1, 1]);
 });
 
 test("a pool given no source of the figures watches nothing and asks the tracker nothing", async () => {
-  const w = world();
-  (w.ctx as { deps: object }).deps = {};
-  w.tracker.calls.length = 0;
-  await w.sweep();
-  assert.deepEqual([w.watch(), w.tracker.calls], [undefined, []]);
+  const harness = world();
+  (harness.ctx as { deps: object }).deps = {};
+  harness.tracker.calls.length = 0;
+  await harness.sweep();
+  assert.deepEqual([harness.watch(), harness.tracker.calls], [undefined, []]);
 });
 
 test("a held watch is not asked of the tracker, and is dropped 30 days after its last reading", async () => {
-  const w = world();
-  w.serve(figures(1));
-  w.tracker.completeAs("A11-900", "person");
-  await w.sweep();
-  w.advance(7 * 86_400_000);
-  await w.sweep();
-  assert.equal(w.watch().state, "held");
-  w.tracker.calls.length = 0;
+  const harness = world();
+  harness.serve(figures(1));
+  harness.tracker.completeAs("A11-900", "person");
+  await harness.sweep();
+  harness.advance(7 * 86_400_000);
+  await harness.sweep();
+  assert.equal(harness.watch().state, "held");
+  harness.tracker.calls.length = 0;
   let asked: readonly string[] = [];
-  w.replaceStateTypes((original) => async (keys) => { asked = keys; return original(keys); });
-  w.advance(60_000);
-  await w.sweep();
+  harness.replaceStateTypes((original) => async (keys) => { asked = keys; return original(keys); });
+  harness.advance(60_000);
+  await harness.sweep();
   assert.deepEqual(asked, ["A11-282", "A11-345"], "only the backfilled tickets, which are not held");
-  w.advance(30 * 86_400_000);
-  await w.sweep();
-  assert.equal(w.watch().state, "watching", "dropped, and enrolled afresh from the queue, where its ticket is still completed");
-  assert.equal(w.watch().reads, 1);
+  harness.advance(30 * 86_400_000);
+  await harness.sweep();
+  assert.equal(harness.watch().state, "watching", "dropped, and enrolled afresh from the queue, where its ticket is still completed");
+  assert.equal(harness.watch().reads, 1);
 });
 
 test("a tracker call that never answers ends the sweep as a failure of its step, and the next sweep goes on", async () => {
-  const w = world();
-  w.tracker.completeAs("A11-900", "person");
-  const original = w.tracker.stateTypes!;
-  w.replaceStateTypes(() => () => new Promise(() => undefined));
-  await w.sweep();
-  assert.equal(w.watch().state, "open", "the states could not be read in time, so nothing moved");
-  w.replaceStateTypes(() => original);
-  w.advance(60_000);
-  await w.sweep();
-  assert.equal(w.watch().state, "watching");
+  const harness = world();
+  harness.tracker.completeAs("A11-900", "person");
+  const original = harness.tracker.stateTypes!;
+  harness.replaceStateTypes(() => () => new Promise(() => undefined));
+  await harness.sweep();
+  assert.equal(harness.watch().state, "open", "the states could not be read in time, so nothing moved");
+  harness.replaceStateTypes(() => original);
+  harness.advance(60_000);
+  await harness.sweep();
+  assert.equal(harness.watch().state, "watching");
 });

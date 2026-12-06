@@ -41,14 +41,15 @@ function seam(reads: string[] = [], fail: Partial<FileSystem> = {}): FileSystem 
   return { ...NODE_FS, readFile: (path) => { reads.push(path); return NODE_FS.readFile(path); }, ...fail };
 }
 
-const drafts = (value: boolean) => [{ key: "tickets.drafts", value }];
+const draftsOff = () => [{ key: "tickets.drafts", value: false }];
+const draftsOn = () => [{ key: "tickets.drafts", value: true }];
 
 test("a valid save writes the one value, keeps every other byte, and first copies the old file to its backup at the same mode", async () => {
   const { hostPath, options } = setup();
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit(options, "host.json", drafts(false));
+  const preview = await previewEdit(options, "host.json", draftsOff());
   assert.deepEqual(preview.changes.map(({ key, old, new: now, applies }) => ({ key, old, new: now, applies })), [{ key: "tickets.drafts", old: "true", new: "false", applies: "board" }]);
-  await saveEdit(options, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] });
+  await saveEdit(options, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] });
   assert.equal(readFileSync(hostPath, "utf8"), before.replace("\"drafts\": true", "\"drafts\": false"));
   assert.equal(readFileSync(`${hostPath}.bak`, "utf8"), before, "the backup holds the old bytes");
   assert.equal(statSync(hostPath).mode & 0o777, 0o600, "the file keeps its mode");
@@ -58,26 +59,26 @@ test("a valid save writes the one value, keeps every other byte, and first copie
 test("a change made on a file that is already the same is a byte-equal copy", async () => {
   const { hostPath, options } = setup();
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit(options, "host.json", drafts(true));
-  await saveEdit(options, "host.json", drafts(true), { base: preview.base });
+  const preview = await previewEdit(options, "host.json", draftsOn());
+  await saveEdit(options, "host.json", draftsOn(), { base: preview.base });
   assert.equal(readFileSync(hostPath, "utf8"), before, "the file is byte-equal after a no-op save");
 });
 
 test("a save names the base the page read, and refuses when the file has changed since", async () => {
   const { hostPath, options } = setup();
-  const preview = await previewEdit(options, "host.json", drafts(false));
+  const preview = await previewEdit(options, "host.json", draftsOff());
   writeFileSync(hostPath, readFileSync(hostPath, "utf8").replace("\"_note\"", "\"_hand\": \"edited by hand\", \"_note\""));
   const edited = readFileSync(hostPath, "utf8");
-  await assert.rejects(saveEdit(options, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] }), /the file changed since you looked: read it again/);
+  await assert.rejects(saveEdit(options, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] }), /the file changed since you looked: read it again/);
   assert.equal(readFileSync(hostPath, "utf8"), edited, "the hand edit is not overwritten");
 });
 
 test("a dangerous key is refused until its second confirmation names it, and the refusal says what it can break", async () => {
   const { hostPath, options } = setup();
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit(options, "host.json", drafts(false));
+  const preview = await previewEdit(options, "host.json", draftsOff());
   assert.match(preview.changes[0].dangerous ?? "", /skips the Approve step/);
-  await assert.rejects(saveEdit(options, "host.json", drafts(false), { base: preview.base }), /tickets\.drafts is dangerous and needs a second confirmation that names it\. It can break this: False opens each pull request ready/);
+  await assert.rejects(saveEdit(options, "host.json", draftsOff(), { base: preview.base }), /tickets\.drafts is dangerous and needs a second confirmation that names it\. It can break this: False opens each pull request ready/);
   assert.equal(readFileSync(hostPath, "utf8"), before, "nothing is written without the confirmation");
 });
 
@@ -120,9 +121,9 @@ test("a save of the project says the change is not committed, and the note is th
 test("a failed backup writes nothing: the file keeps its bytes and no temporary file is left", async () => {
   const { hostPath, options } = setup();
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit({ ...options, fs: seam() }, "host.json", drafts(false));
+  const preview = await previewEdit({ ...options, fs: seam() }, "host.json", draftsOff());
   const failing = seam([], { copyFile: () => { throw new Error("the disk is full"); } });
-  await assert.rejects(saveEdit({ ...options, fs: failing }, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] }), /the disk is full/);
+  await assert.rejects(saveEdit({ ...options, fs: failing }, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] }), /the disk is full/);
   assert.equal(readFileSync(hostPath, "utf8"), before);
   assert.equal(existsSync(`${hostPath}.next`), false);
 });
@@ -130,9 +131,9 @@ test("a failed backup writes nothing: the file keeps its bytes and no temporary 
 test("a failed replacement leaves the old bytes, the old mode and no temporary file", async () => {
   const { hostPath, options } = setup();
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit(options, "host.json", drafts(false));
+  const preview = await previewEdit(options, "host.json", draftsOff());
   const failing = seam([], { rename: (from, to) => { if (to === hostPath) throw new Error("rename refused"); NODE_FS.rename(from, to); } });
-  await assert.rejects(saveEdit({ ...options, fs: failing }, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] }), /rename refused/);
+  await assert.rejects(saveEdit({ ...options, fs: failing }, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] }), /rename refused/);
   assert.equal(readFileSync(hostPath, "utf8"), before, "the old file is intact");
   assert.equal(statSync(hostPath).mode & 0o777, 0o600);
   assert.equal(existsSync(`${hostPath}.next`), false, "the temporary file is removed");
@@ -141,8 +142,8 @@ test("a failed replacement leaves the old bytes, the old mode and no temporary f
 test("a restore swaps the file and its backup, so a second restore undoes the first, and the restore shows what it changed", async () => {
   const { hostPath, options } = setup();
   const original = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit(options, "host.json", drafts(false));
-  await saveEdit(options, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] });
+  const preview = await previewEdit(options, "host.json", draftsOff());
+  await saveEdit(options, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] });
   const saved = readFileSync(hostPath, "utf8");
   const restored = await restoreBackup(options, "host.json");
   assert.equal(readFileSync(hostPath, "utf8"), original, "the backup is back in place");
@@ -232,8 +233,8 @@ test("a symbolic link to the host file is kept as a link, and the file it names 
   const link = join(dir, "link.json");
   symlinkSync(hostPath, link);
   const before = readFileSync(hostPath, "utf8");
-  const preview = await previewEdit({ ...options, hostPath: link }, "host.json", drafts(false));
-  await saveEdit({ ...options, hostPath: link }, "host.json", drafts(false), { base: preview.base, confirmed: ["tickets.drafts"] });
+  const preview = await previewEdit({ ...options, hostPath: link }, "host.json", draftsOff());
+  await saveEdit({ ...options, hostPath: link }, "host.json", draftsOff(), { base: preview.base, confirmed: ["tickets.drafts"] });
   assert.equal(lstatSync(link).isSymbolicLink(), true, "the link is still a link");
   assert.equal(readFileSync(hostPath, "utf8"), before.replace("\"drafts\": true", "\"drafts\": false"));
   assert.equal(readFileSync(`${hostPath}.bak`, "utf8"), before);
@@ -245,7 +246,7 @@ test("the page's refusal and a save's refusal of the same file are the same word
   const view = await readSettingsView({ hostPath, projectPath, settings, queuePath, queueMax: 3, choicePath: join(dir, "choice.json"), pluginRecord: join(dir, "none.json") });
   const shown = view.refusals.find((refusal) => refusal.file === "host.json (tickets)")?.message;
   assert.ok(shown, "the page refuses the tickets block");
-  const preview = await previewEdit({ hostPath, projectPath, queuePath }, "host.json", drafts(false)).catch((error: Error) => error);
+  const preview = await previewEdit({ hostPath, projectPath, queuePath }, "host.json", draftsOff()).catch((error: Error) => error);
   assert.ok(preview instanceof SettingsEditRefusal);
   assert.equal(preview.message, shown);
 });
