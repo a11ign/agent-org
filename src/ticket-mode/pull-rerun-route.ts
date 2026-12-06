@@ -144,11 +144,20 @@ async function askRebase(deps: PullRouteDeps, body: Body): Promise<Answer> {
 
 /** The dependency bot that opened `pull`, as `codeHost` reads it, or the refusal when it cannot be read, is not open, or was opened by anyone else. */
 async function botOf(codeHost: CodeHost, pull: PullRef): Promise<Bot | Answer> {
-  const record = await codeHost.readPullRecord!(pull.url);
+  const record = await readRecord(codeHost, pull);
   if (record === null) return refuse(503, `could not read ${pull.short} from the code host: nothing was asked`);
   if (record.state !== "open") return refuse(409, `${pull.short} is ${record.state}: nothing was asked`);
   if (!DEPENDENCY_BOT_LOGIN.test(record.author)) return refuse(409, `${pull.short} was opened by ${record.author}, not a dependency bot: only a bot's own pull request is asked to rebase, so nothing was asked`);
   return /renovate/i.test(record.author) ? "renovate" : "dependabot";
+}
+
+/** The record of `pull` as `codeHost` reads it, or null when it cannot be read: a read that throws is the same as one that answers none. */
+async function readRecord(codeHost: CodeHost, pull: PullRef): ReturnType<NonNullable<CodeHost["readPullRecord"]>> {
+  try {
+    return await codeHost.readPullRecord!(pull.url);
+  } catch {
+    return null;
+  }
 }
 
 /** The comment that asks `bot` to rebase `pull`, posted through `codeHost`, and what the route answers. */

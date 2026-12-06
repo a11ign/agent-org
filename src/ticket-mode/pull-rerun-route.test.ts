@@ -114,6 +114,15 @@ testEach("rebase refuses, commenting nothing", [
   assert.deepEqual(host.comments.posted, []);
 });
 
+test("rebase answers a 503 and comments nothing when the host throws on reading the pull request", async () => {
+  const { call, host } = board({}, { author: "app/dependabot" });
+  host.readPullRecord = async () => { throw new Error("host down"); };
+  const [status, answer] = (await call(REBASE))!;
+  assert.equal(status, 503);
+  assert.match((answer as { error: string }).error, /could not read a11ign\/lab#7 from the code host: nothing was asked/);
+  assert.deepEqual(host.comments.posted, []);
+});
+
 test("rebase answers the host's own sentence when it takes no comment, as a 502", async () => {
   const { call, host } = board({}, { author: "app/dependabot" });
   host.comments.refusals.set(URL, "comments are locked");
