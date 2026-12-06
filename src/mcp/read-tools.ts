@@ -5,6 +5,7 @@
 // by whole items with an `omitted` note that says how to read the rest (A11-474). `board_status`'s detail leaves the finished runs out unless `finished: true` asks for a page of them. A board that does not answer is an answer to
 // `board_status` ("not answering: <why>"), since whether the board is up is the question it is for; every other tool is refused with the reason.
 import { currentStepOf } from "../ticket-mode/board-view/plan-steps.ts";
+import { idleFillText } from "../ticket-mode/board-view/idle-fill-text.ts";
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus, waitNote } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import { reasonOf } from "../ticket-mode/board-view/run-reason.ts";
@@ -306,6 +307,7 @@ function statusText(reads: StatusReads, now: number): string {
     `Slots: ${queue.max - free} of ${queue.max} used, ${free} free`,
     `Runs: ${live} running, ${queued.length} queued${runs === undefined ? "" : ` (${runs.startable} startable)`}`,
     ...holdingLines(runs),
+    ...(queue.idleFill === undefined ? [] : [idleFillText(queue.idleFill)]),
     `Last start: ${lastStartWords(since, now)}`,
     hourLine(health, healthFailure),
     ...hostLines(reads.host, reads.hostFailure, now),

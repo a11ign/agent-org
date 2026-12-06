@@ -69,6 +69,9 @@ const heldOf = (held: Tickets, key: string): Held => {
 
 const isOpen = ({ statusType }: Held): boolean => !FINISHED.includes(statusType);
 
+/** The state types of a ticket that has not started (contract 1.13): what `labelled` lists. */
+const NOT_STARTED = ["backlog", "unstarted"];
+
 export function createFakeTracker(seed: readonly Ticket[] = []) {
   const held: Tickets = new Map();
   const comments: { key: string; text: string }[] = [];
@@ -79,7 +82,7 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
   const plan: { limit: number | null } = { limit: null };
   const hold = (ticket: Ticket) => held.set(ticket.key, { ticket, statusType: ticket.statusType ?? "unstarted", blockedBy: [], pulls: {}, titles: {}, files: [], discussion: [] });
   seed.forEach(hold);
-  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...writesOf(held, comments, claimed), ...filingOf(held, filing, relations, hold), ...upkeepOf(held, plan), keywords: DEFAULT_KEYWORDS };
+  const source: TicketSource = { ...readsOf(held, calls, comments), ...projectReadsOf(held), ...labelledReadOf(held, calls), ...writesOf(held, comments, claimed), ...filingOf(held, filing, relations, hold), ...upkeepOf(held, plan), keywords: DEFAULT_KEYWORDS };
   return Object.assign(source, upkeepControlsOf(held, plan), {
     /** Add a ticket, or replace the one with its key. */
     seed: hold,
@@ -118,6 +121,20 @@ export function createFakeTracker(seed: readonly Ticket[] = []) {
     claimed,
     calls,
   });
+}
+
+/**
+ * Contract 1.13's `labelled`: the tickets that carry the label and have not started, in the order they were seeded. The call is recorded in `calls`, as the reads are.
+ * @param held the tickets the fake holds, each with its state's type
+ * @param calls the list the call is recorded in
+ */
+function labelledReadOf(held: Tickets, calls: string[]): Pick<TicketSource, "labelled"> {
+  return {
+    labelled: async (label) => {
+      calls.push(`labelled ${label}`);
+      return [...held.values()].filter((entry) => NOT_STARTED.includes(entry.statusType) && (entry.ticket.labels ?? []).some((each) => each.name === label)).map(({ ticket, statusType }) => ({ ...ticket, statusType }));
+    },
+  };
 }
 
 /** Contract 1.10's writes: file a ticket, move one to any state by name, and relate two; and 1.12's removal of a relation. Each refuses as Linear's does and writes nothing when it refuses. */

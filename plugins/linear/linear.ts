@@ -66,7 +66,7 @@ const FILE_NAME = /^[\w.-]+\.\w{1,8}$/;
 type Fetch = typeof fetch;
 
 type IssueNode = {
-  identifier: string; title: string; description: string | null; updatedAt: string; url: string; branchName: string; priority: number;
+  identifier: string; title: string; description: string | null; updatedAt: string; createdAt?: string; url: string; branchName: string; priority: number;
   state: { name: string; position: number; type: string }; team: { key: string }; project: { name: string; summary: string | null } | null; assignee: Assignee | null; parent: { identifier: string } | null;
   /** Absent from an answer to a query that did not ask for it: such a ticket is read as having none. */
   children?: { nodes: { identifier: string }[] };
@@ -197,7 +197,7 @@ const pageOf = (issues: Connection): ScopePage => ({ tickets: issues.nodes.map(t
 
 function toTicket(node: IssueNode): Ticket {
   return Object.freeze({
-    key: node.identifier, title: node.title, description: node.description ?? "", updatedAt: node.updatedAt, url: node.url, branch: node.branchName,
+    key: node.identifier, title: node.title, description: node.description ?? "", updatedAt: node.updatedAt, ...(node.createdAt === undefined ? {} : { createdAt: node.createdAt }), url: node.url, branch: node.branchName,
     status: node.state.name, statusType: node.state.type, statusOrder: node.state.position, team: node.team.key, project: node.project?.name ?? null, projectSummary: node.project?.summary ?? null, priority: node.priority,
     assignee: node.assignee ?? null, parent: node.parent?.identifier ?? null,
     children: (node.children?.nodes ?? []).map(({ identifier }) => identifier),
@@ -302,6 +302,8 @@ export function linearSource({ key, fetch: request = fetch, outside = once, pick
     people: () => peopleOf(client),
 
     scoped: (scope, after) => scopedPage(client, scope, after),
+
+    labelled: (label) => labelledOf(client, label),
 
     // The project picker and the search (contract 1.9, A11-378).
     projects: () => projectsOf(client), projectPage: (project, after) => projectPageOf(client, project, after), search: (text, options = {}) => searchOf(client, text, options),
@@ -446,6 +448,28 @@ export function pickQuery(scope: PickScope): PickQuery {
     variables: { [narrowed.name]: narrowed.value },
     page: (data) => (data as { issues: Connection }).issues,
   };
+}
+
+/** The state types of a ticket that has not started: Backlog and Todo. */
+const NOT_STARTED = '"backlog", "unstarted"';
+
+/**
+ * The query the open tickets that carry a label and have not started are read with (contract 1.13, A11-559): the label passed as a variable, never written into the query's text, each ticket with the time it was created. PURE.
+ */
+export const labelledQuery = (): string =>
+  `query($after: String, $label: String!) { issues(first: ${PAGE}, after: $after, filter: { labels: { name: { eqIgnoreCase: $label } }, state: { type: { in: [${NOT_STARTED}] } } }) {
+            nodes { ${ISSUE_FIELDS} createdAt } pageInfo { hasNextPage endCursor } } }`;
+
+/**
+ * Every open ticket of the workspace that carries `label` and has not started, a page at a time (contract 1.13, A11-559): the source's `labelled`.
+ * @param client the Linear client
+ * @param label the label's name
+ * @param after the cursor of the page to read, none for the first
+ */
+async function labelledOf(client: Client, label: string, after: string | null = null): Promise<Ticket[]> {
+  const { issues } = await query<{ issues: Connection }>(client, labelledQuery(), { after, label });
+  const tickets = issues.nodes.map(toTicket);
+  return issues.pageInfo.hasNextPage ? [...tickets, ...(await labelledOf(client, label, issues.pageInfo.endCursor))] : tickets;
 }
 
 /** One page of a scope's tickets, with the cursor of the next. */

@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+The board fills idle slots from the ready backlog. When free slots have stayed free for more than 15 minutes and no queued run can start, the board queues tickets from the tracker on the saved model and effort: those labelled with the board's ticket label, in Todo or Backlog, with `## Acceptance` and `## Done-when`, with no open blocker, no `do not queue` label, and not handed to a person by an earlier run. They go in priority order, then oldest first, and tickets whose files are disjoint from what is running come first. At most `tickets.idleFill.perDay` runs (10 by default) are queued this way each UTC day; the board shows the day's count on the pool bar and in `board_status`, and at the cap lists `idle-fill-cap` in needs attention with the tickets that wait. Each run it queues logs `queued by=board reason=idle-fill`, and its Timeline says "Queued by the board to fill an idle slot". `tickets.idleFill.enabled` turns the feature off. The tracker contract is 1.13: an optional `labelled(label)` and `Ticket.createdAt`, which the Linear plugin implements.

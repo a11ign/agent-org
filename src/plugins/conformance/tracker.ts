@@ -134,6 +134,15 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
     const page = await source.scoped?.("anyone", null);
     expect(isObject(page) && Array.isArray(page.tickets) && (page.next === null || isString(page.next)), "scoped() must resolve { tickets, next }, with next null at the end");
   }),
+  "labelled lists tickets that have not started, each as the board reads a ticket": optional("labelled", async ({ source }) => {
+    const found = await source.labelled?.("Ticket mode");
+    expect(Array.isArray(found), "labelled() must resolve a list");
+    found.forEach((ticket, index) => {
+      expectTicket(ticket, `labelled()[${index}]`);
+      expect(ticket.statusType === undefined || ticket.statusType === "backlog" || ticket.statusType === "unstarted", `labelled()[${index}] must not have started or finished, not be ${ticket.statusType}`);
+      expect(ticket.createdAt === undefined || (isString(ticket.createdAt) && !Number.isNaN(Date.parse(ticket.createdAt))), `labelled()[${index}].createdAt must be an ISO time when it is given`);
+    });
+  }),
   "projects lists the open projects by id and name": optional("projects", async ({ source }) => {
     const listed = await source.projects?.();
     expect(Array.isArray(listed) && listed.every((project) => isObject(project) && isString(project.id) && isString(project.name)), "projects() must resolve [{ id, name }]");

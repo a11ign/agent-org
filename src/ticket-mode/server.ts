@@ -12,7 +12,7 @@
 // key never leaves this process.
 import { existsSync, realpathSync, renameSync, writeFileSync, mkdirSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { constants, homedir } from "node:os";
+import { availableParallelism, constants, homedir, loadavg } from "node:os";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -38,7 +38,8 @@ import { nextVersion, toolFolderReads } from "./update-next.ts";
 import { inWork, takenRefusal, takenState } from "./pick-taken.ts";
 import { countFix, interventionsView, type InterventionsView } from "./queue/interventions.ts";
 import { queueOnChoice, type QueuedChoice } from "./queue/queue-rechoose.ts";
-import { amend, childOrder, enqueue, type PlanFirst, type Queue, type RunChoice, type WriterRun } from "./queue/queue-entries-and-outcomes.ts";
+import { markQueuedBy, type QueuedOrigin } from "./queue/run-log.ts";
+import { amend, childOrder, enqueue, find, type PlanFirst, type Queue, type RunChoice, type WriterRun } from "./queue/queue-entries-and-outcomes.ts";
 import type { QueueAfter } from "./queue/queue-after-writing.ts";
 import { WRITER_REQUEST_CHARS } from "./writer-limits.ts";
 import { type Placement, placementOf } from "./writer-placement.ts";
@@ -65,6 +66,9 @@ import { PRIORITIES } from "./writer.ts";
 import { sectionsNeeded } from "./open-decisions.ts";
 import { boardDependencySweep } from "./dependency-updates/board.ts";
 import { idleBlockerSweep } from "./idle-blockers.ts";
+import { idleFillSweep } from "./idle-fill/sweep.ts";
+import { fileLedger } from "./idle-fill/ledger.ts";
+import { setSignals } from "./board-signals/store.ts";
 import { askClaude, retroSweep } from "./retro/retro-job.ts";
 import { lessonsRoute } from "./retro/lessons-route.ts";
 import { operatorOf } from "./operator/sweep.ts";
@@ -103,6 +107,7 @@ export const FEEDBACK_MS = 180_000;
  * the board leaves a green head unreviewed: well inside the 2 minutes it is to start within (`REVIEW_START_LIMIT_MS`), where the feedback cadence above left up to 3 minutes. `AGENT_ORG_REVIEW_START_MS` shortens it for the load script, as `AGENT_ORG_FEEDBACK_MS` does the rest.
  */
 export const REVIEW_START_MS = 60_000;
+
 /** How long herdr web ui may take to mint a terminal pairing code before the link goes out plain (A11-93). */
 const TERMINAL_PAIR_MS = 5_000;
 
@@ -286,7 +291,7 @@ async function serve(): Promise<void> {
   void board.pool.refreshTracker();
   setInterval(() => { void board.pool.refreshTracker(); }, intervalMs(process.env, "TRACKER_MS", TRACKER_MS));
   const unroutedWaits = unroutedWaitsOf(board, boardDeps);
-  startFeedbackSweeps(board.pool, (run, ms) => { setInterval(run, intervalMs(process.env, ms === REVIEW_START_MS ? "REVIEW_START_MS" : "FEEDBACK_MS", ms)); }, { dependencyUpdates: dependencyUpdatesOf(board, boardDeps, unroutedWaits), unroutedWaits: unroutedWaits.sweep, idleBlockers: idleBlockersOf(board, boardDeps), retro: retroOf(board, boardDeps), operator: operatorOf(boardDeps) });
+  startFeedbackSweeps(board.pool, (run, ms) => { setInterval(run, intervalMs(process.env, ms === REVIEW_START_MS ? "REVIEW_START_MS" : "FEEDBACK_MS", ms)); }, { dependencyUpdates: dependencyUpdatesOf(board, boardDeps, unroutedWaits), unroutedWaits: unroutedWaits.sweep, idleBlockers: idleBlockersOf(board, boardDeps), idleFill: idleFillOf(board, boardDeps), retro: retroOf(board, boardDeps), operator: operatorOf(boardDeps) });
 }
 
 /**
@@ -303,7 +308,7 @@ export function intervalMs(env: NodeJS.ProcessEnv, name: string, fallback: numbe
  * what schedules a sweep, which `serve` passes `setInterval` for, so a test sees each sweep and its interval without a timer.
  */
 export function startFeedbackSweeps(pool: Sweeping<Pick<ReturnType<typeof createPool>, "watchFeedback" | "releaseReviewers" | "retargetStacked" | "rebaseStacked" | "reviewNewHeads"> & Partial<Pick<ReturnType<typeof createPool>, "startGreenReviewers" | "cloneMissing">>>,
-  every: (run: () => void, ms: number) => unknown, board: { dependencyUpdates?: () => void | Promise<void>; unroutedWaits?: () => void | Promise<void>; idleBlockers?: () => void | Promise<void>; retro?: () => void | Promise<void>; operator?: () => void | Promise<void> } = {}): void {
+  every: (run: () => void, ms: number) => unknown, board: { dependencyUpdates?: () => void | Promise<void>; unroutedWaits?: () => void | Promise<void>; idleBlockers?: () => void | Promise<void>; idleFill?: () => void | Promise<void>; retro?: () => void | Promise<void>; operator?: () => void | Promise<void> } = {}): void {
   const sweeps: { sweep: () => unknown; failure: string; ms?: number }[] = [
     { sweep: () => pool.watchFeedback(), failure: "the pull requests' feedback could not be read" },
     // Its own sweep, not `watchFeedback`'s: that one returns early when no run is watched, and a merged run is no longer watched.
@@ -324,6 +329,7 @@ export function startFeedbackSweeps(pool: Sweeping<Pick<ReturnType<typeof create
     ...(board.unroutedWaits === undefined ? [] : [{ sweep: board.unroutedWaits, failure: "the waits on a person that no item of the escalation list names could not be read" }]),
     // A ticket In Progress with no run that holds queued runs back is completed or queued (A11-347). Asynchronous, so a failure is said when it settles.
     ...(board.idleBlockers === undefined ? [] : [{ sweep: board.idleBlockers, failure: "the tickets that hold queued runs back with no run could not be completed or queued" }]),
+    ...(board.idleFill === undefined ? [] : [{ sweep: board.idleFill, failure: "the idle slots could not be filled from the ready backlog" }]),
     // The daily ticket-mode retro writes each repository's lessons (A11-432): it does nothing unless tickets.lessons is on and today's has not run. Asynchronous, so a failure is said when it settles.
     ...(board.retro === undefined ? [] : [{ sweep: board.retro, failure: "the daily retro could not write the lessons" }]),
     ...(board.operator === undefined ? [] : [{ sweep: board.operator, failure: "the operator run could not read the board or its ledger" }]),
@@ -393,11 +399,13 @@ export function createBoard(deps: BoardDeps) {
   /**
    * Add tickets to the queue as Queue does, with `choice`, and planned first when `plan` is on, then wake the pool. The one place a queue add is made. A ticket already on the
    * queue is left as it is, unless `again` is set, which is a person's Queue: it is queued again on `choice` (A11-543), unless `keepExisting` is set, which leaves it on the choice it has. The choices answer each ticket as the queue holds it now.
+   * With an `origin` (the idle fill, A11-559) the `queued` event of each ticket this adds says the board queued it, and why.
    */
-  function queueTickets(tickets: readonly Ticket[], choice: RunChoice, { plan, again = false, keepExisting = false }: { plan: boolean; again?: boolean; keepExisting?: boolean }): readonly QueuedChoice[] {
+  function queueTickets(tickets: readonly Ticket[], choice: RunChoice, { plan, again = false, keepExisting = false, origin }: { plan: boolean; again?: boolean; keepExisting?: boolean; origin?: QueuedOrigin }): readonly QueuedChoice[] {
     const first = plan ? planFirst(tickets) : null;
     const queued = again ? queueOnChoice(queue, { tickets, choice, now: now(), planFirst: first, keepExisting }) : { queue: enqueue(queue, tickets, choice, now(), first), choices: [] };
-    store.set(queued.queue);
+    const added = tickets.filter((ticket) => find(queue, ticket.key) === undefined).map(({ key }) => key);
+    store.set(origin === undefined ? queued.queue : markQueuedBy(queued.queue, added, origin));
     wake();
     return queued.choices;
   }
@@ -974,6 +982,32 @@ export function idleBlockersOf(board: Pick<ReturnType<typeof createBoard>, "stor
     source, store: board.store, queueTickets: board.queueTickets, takenStates: settings.takenStates, claimant: () => claimantOf(settings),
     runChoice: () => { const { model, effort } = readChoice(deps.choicePath); return { model, effort }; }, log: (line) => process.stderr.write(`ticket:serve: ${line}\n`),
   });
+}
+
+/**
+ * The idle fill's sweep (A11-559), over a board made by {@link createBoard}: free slots that have stayed free for more than 15 minutes with nothing queued able to start are filled from the tracker's ready tickets, by priority then age,
+ * on the saved choice, within `tickets.idleFill.perDay` a UTC day. `serve` schedules it with the feedback sweeps (`startFeedbackSweeps`).
+ * @param board the board's store, its one queue add and its pool
+ * @param deps what the board was made with: the tracker, the settings, the clock, the saved choice's file and the pool's host reading
+ */
+export function idleFillOf(board: Pick<ReturnType<typeof createBoard>, "store" | "queueTickets" | "pool">, deps: BoardDeps): () => Promise<void> {
+  const { settings, source } = deps;
+  const host = deps.poolDeps?.load ?? (() => ({ load: loadavg()[0], cores: availableParallelism() }));
+  return idleFillSweep({
+    source, store: board.store, queueTickets: board.queueTickets, settings: () => settings.idleFill, ticketLabel: () => trackerLabelOf(settings), clones: () => Object.keys(settings.clones),
+    takenStates: settings.takenStates, claimant: () => claimantOf(settings), host, held: () => (board.pool.held?.() ?? null) !== null, now: deps.now ?? Date.now, ledger: fileLedger(settings.stateDir),
+    runChoice: () => { const { model, effort } = readChoice(deps.choicePath); return { model, effort }; },
+    signals: (signals) => setSignals(settings.stateDir, "idle-fill", signals), log: (line) => process.stderr.write(`ticket:serve: ${line}\n`),
+  });
+}
+
+/**
+ * The label the tracker block names the instance's tickets by (`tickets.providers.tracker.ticketLabel`), or null when it names none.
+ * @param settings the board's settings
+ */
+function trackerLabelOf(settings: TicketSettings): string | null {
+  const label = settings.providers.blocks.tracker.settings.ticketLabel?.value;
+  return typeof label === "string" && label.trim() !== "" ? label.trim() : null;
 }
 
 /**

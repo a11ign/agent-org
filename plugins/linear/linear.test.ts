@@ -9,7 +9,7 @@ import { depsFor } from "../../src/plugins/loader.ts";
 import { fakePluginDeps } from "../../src/plugins/fakes/deps.ts";
 import { createCallLedger, type CallLedger } from "../../src/ticket-mode/call-outcomes.ts";
 import { ATTEMPT_MS, RETRY_WAITS_MS, createOutsideClient } from "../../src/ticket-mode/outside-client.ts";
-import { LINEAR_API, completionOf, downloadName, linearSource, pickQuery, scopedQuery, pullState, uploadLinks } from "./linear.ts";
+import { LINEAR_API, completionOf, downloadName, labelledQuery, linearSource, pickQuery, scopedQuery, pullState, uploadLinks } from "./linear.ts";
 
 const node = (identifier: string, extra: Record<string, unknown> = {}) => ({
   identifier, title: `Title ${identifier}`, description: null, url: `https://linear.app/x/issue/${identifier}`, branchName: identifier.toLowerCase(),
@@ -701,6 +701,27 @@ test("scopedQuery: a person's id is a variable and never in the text; Unassigned
   const everyone = scopedQuery("anyone");
   assert.ok(!everyone.text.includes("assignee: {") && !everyone.text.includes("$who"));
   for (const query of [person, nobody, everyone]) assert.ok(query.text.includes('nin: ["completed", "canceled", "duplicate"]'), "finished tickets are never offered");
+});
+
+test("A11-559: labelled() asks for the label as a variable and for the backlog and unstarted state types, reads every page, and maps createdAt", async () => {
+  const { fetch, requests } = linear([
+    { data: { issues: { nodes: [node("NBF-1", { createdAt: "2026-12-01T09:00:00.000Z", labels: { nodes: [{ name: "Ticket mode", parent: null }] } })], pageInfo: { hasNextPage: true, endCursor: "c1" } } } },
+    { data: { issues: { nodes: [node("NBF-2")], pageInfo: { hasNextPage: false, endCursor: null } } } },
+  ]);
+  const found = await linearSource({ key: "k", fetch }).labelled!("Ticket mode");
+  assert.deepEqual(found.map((ticket) => [ticket.key, ticket.createdAt, ticket.labels?.map((label) => label.name)]), [["NBF-1", "2026-12-01T09:00:00.000Z", ["Ticket mode"]], ["NBF-2", undefined, []]], "createdAt is mapped when Linear gives it");
+  const first = queried(requests);
+  assert.deepEqual(first.variables, { after: null, label: "Ticket mode" }, "the label is a variable");
+  assert.ok(first.query.includes('state: { type: { in: ["backlog", "unstarted"] } }') && first.query.includes("labels: { name: { eqIgnoreCase: $label } }") && !first.query.includes("Ticket mode"), "only tickets that have not started, and the label is not in the text");
+  assert.ok(first.query.includes("createdAt") && first.query.includes("labels(first: 50)") && first.query.includes("children(first: 50"), "the labels, the open sub-issues and the creation time come in the same request");
+  assert.equal(JSON.parse(String(requests[1].init.body)).variables.after, "c1", "the second page starts where the first ended");
+  assert.equal(requests.length, 2, "one request for each page, none for each ticket");
+});
+
+test("A11-559: labelledQuery takes the label as a variable and filters on the backlog and unstarted state types alone", () => {
+  assert.ok(labelledQuery().includes("labels: { name: { eqIgnoreCase: $label } }"), "the label is a variable, matched whatever its case");
+  assert.ok(labelledQuery().includes('state: { type: { in: ["backlog", "unstarted"] } }'), "and the state filter is these two types");
+  assert.ok(!labelledQuery().includes("Ticket mode"), "no label is written into the text");
 });
 
 test("scoped() reads one page of a scope with the cursor of the next, and the last page has none", async () => {

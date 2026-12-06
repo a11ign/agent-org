@@ -12,7 +12,7 @@ import { markWriterRunning, markWriterStarting, queueWriter, writerFailed } from
 import { dismiss as dismissRun, remove as removeQueued, retry as retryQueued } from "./queue/queue-entries-and-outcomes.ts";
 import { retryRefusal } from "./queue/queue-retry-refusal.ts";
 import { refusal } from "./local-http.ts";
-import { logEvent } from "./queue/run-log.ts";
+import { logEvent, logOf } from "./queue/run-log.ts";
 import { checkGhWrapperAtStart, STOPPED_BEFORE_QUEUEING, createBoard, runNodeProgram, dependencyUpdatesOf, FEEDBACK_MS, holdsKey, idleBlockersOf, REVIEW_START_MS, retroOf, startFeedbackSweeps, type BoardDeps } from "./server.ts";
 import type { Outcome } from "./queue/queue-entries-and-outcomes.ts";
 import { DEPENDENCY_PULL_AUTHOR } from "../plugins/contracts/code-host.ts";
@@ -1584,7 +1584,7 @@ test("A11-163: GET /api/plugins answers every concern in order with each plugin'
   assert.equal(status, 200);
   assert.deepEqual(view.concerns.map(({ concern }) => concern), ["tracker", "codeHost", "publisher", "reviewer", "exposure", "messaging"]);
   assert.deepEqual(["linear", "github", "tailscale", "local", "slack"].map((name) => { const e = entryOf(view, name); return [name, e.version, e.contract, e.state]; }),
-    [["linear", "v1.2.3", "1.12", "enabled"], ["github", "v1.2.3", "4.8", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
+    [["linear", "v1.2.3", "1.13", "enabled"], ["github", "v1.2.3", "4.8", "enabled"], ["tailscale", "v1.2.3", "1.2", "enabled"], ["local", "v1.2.3", "1.1", "not installed"], ["slack", "v1.2.3", "1.1", "not installed"]]);
   assert.equal(view.concerns.find(({ concern }) => concern === "publisher")?.empty?.text, "None");
   assert.deepEqual(Object.keys(view.bases).sort(), ["host.json"], "this machine declares no project, so only the host file has a base");
   assert.equal(view.note, null);
@@ -1852,4 +1852,37 @@ test("A11-306: the first review of a green head is its own sweep, on a minute, b
   assert.ok(REVIEW_START_MS <= 60_000, "a green head is looked at at least once a minute, so a reviewer starts well within 2 minutes of the checks going green");
   scheduled[5].run();
   assert.deepEqual(calls, ["startGreenReviewers"], "and the sixth is the pool's startGreenReviewers, not reviewNewHeads");
+});
+
+test("A11-559: queueTickets marks a run queued with an origin as queued by the board for that reason, and one queued without as a person's", () => {
+  const ticketBoard = board();
+  ticketBoard.queueTickets([ticket("NBF-1")], { model: "sonnet", effort: "high" }, { plan: true, origin: { by: "board", reason: "idle-fill" } });
+  ticketBoard.queueTickets([ticket("NBF-2")], { model: "sonnet", effort: "high" }, { plan: true });
+  const queued = (key: string) => logOf(ticketBoard.store.get(), key).find((event) => event.kind === "queued");
+  assert.deepEqual(queued("NBF-1"), { at: 7, kind: "queued", model: "sonnet", effort: "high", planFirst: false, by: "board", reason: "idle-fill" });
+  assert.deepEqual(queued("NBF-2"), { at: 7, kind: "queued", model: "sonnet", effort: "high", planFirst: false });
+});
+
+test("A11-559: queueTickets with an origin leaves the origin off a ticket that was already on the board", () => {
+  const ticketBoard = board();
+  ticketBoard.queueTickets([ticket("NBF-1")], { model: "opus", effort: "medium" }, { plan: false });
+  ticketBoard.queueTickets([ticket("NBF-1")], { model: "opus", effort: "medium" }, { plan: false, origin: { by: "board", reason: "idle-fill" } });
+  assert.deepEqual(logOf(ticketBoard.store.get(), "NBF-1").filter((event) => event.kind === "queued").map((event) => (event as { by?: string }).by), [undefined]);
+});
+
+test("A11-559: the idle fill is scheduled on the feedback cadence beside the others, and a failure of it is said when it settles", async () => {
+  const scheduled = scheduledWith({ idleFill: () => Promise.reject(new Error("the ledger is not JSON")) });
+  assert.deepEqual(scheduled.map(({ ms }) => ms), Array(6).fill(FEEDBACK_MS));
+  const said = await saidWhileRunning(scheduled[5]!.run);
+  assert.deepEqual(said, ["ticket:serve: the idle slots could not be filled from the ready backlog: the ledger is not JSON\n"]);
+});
+
+test("A11-559: /api/queue sends the idle fill's count of the day beside its cap, and says it is off when the setting is", async () => {
+  const on = board();
+  const [, queue] = await on.api("GET", "/api/queue", {}) as [number, any];
+  assert.deepEqual(queue.idleFill, { on: true, count: 0, cap: 10 });
+  writeFileSync(join(on.dir, "idle-fill.json"), JSON.stringify({ day: new Date().toISOString().slice(0, 10), keys: ["A11-1"] }));
+  const off = board(4747, { idleFill: { enabled: false, perDay: 3 } });
+  const [, offQueue] = await off.api("GET", "/api/queue", {}) as [number, any];
+  assert.deepEqual(offQueue.idleFill, { on: false, count: 0, cap: 3 });
 });

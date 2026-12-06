@@ -32,6 +32,14 @@ describe("the Timeline's rows", () => {
     ]);
   });
 
+  it("word a run the board queued to fill an idle slot as that, and a run a person queued as Queued (A11-559)", () => {
+    const rows = rowsOf([
+      { at: NOW - 50 * MINUTE, kind: "queued", model: "sonnet", effort: "high", planFirst: false, by: "board", reason: "idle-fill" },
+      { at: NOW - 40 * MINUTE, kind: "queued", model: "opus", effort: "high", planFirst: false },
+    ], { phase: "queued" });
+    expect(rows.map(({ text, when }) => [text, when])).toEqual([["Queued", "40 min ago · opus/high"], ["Queued by the board to fill an idle slot", "50 min ago · sonnet/high"]]);
+  });
+
   it("word every other kind of event, and a failed run in red", () => {
     const rows = rowsOf([
       { at: NOW - 9 * MINUTE, kind: "round", cause: "checks", reason: "lint is red" },
