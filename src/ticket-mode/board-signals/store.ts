@@ -8,11 +8,11 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 
 /** The kinds of signal, each one item kind of `needs_attention`. */
-export const BOARD_SIGNAL_KINDS = ["tracker-full", "workflow-not-starting", "ticketless-pull"] as const;
+export const BOARD_SIGNAL_KINDS = ["tracker-full", "workflow-not-starting", "ticketless-pull", "approval-not-covering-head", "unread-pull"] as const;
 export type BoardSignalKind = (typeof BOARD_SIGNAL_KINDS)[number];
 
 /** The sources that write signals, each replacing its own list. */
-export const BOARD_SIGNAL_SOURCES = ["tracker-upkeep", "workflow-startups", "ticketless-pulls"] as const;
+export const BOARD_SIGNAL_SOURCES = ["tracker-upkeep", "workflow-startups", "ticketless-pulls", "approval-coverage", "unread-pulls"] as const;
 export type BoardSignalSource = (typeof BOARD_SIGNAL_SOURCES)[number];
 
 /** One signal: its kind, the ticket it is about (null for the board itself), why in the board's words, since when (ms, or null), and what acts on it. */

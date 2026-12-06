@@ -6,6 +6,7 @@
 import type { PoolContext } from "../pool-context.ts";
 import { log, messageOf } from "../pool-state.ts";
 import { syncTrackerUpkeep } from "../tracker-upkeep/sweep.ts";
+import { syncApprovalCoverage } from "../pool-approval-coverage.ts";
 import { syncTicketlessPulls } from "../ticketless-pulls/sweep.ts";
 import { syncWorkflowStartups } from "../workflow-startups/sweep.ts";
 
@@ -17,6 +18,7 @@ const SOURCES: readonly BoardSignalSourceRun[] = [
   { name: "tracker upkeep", sync: syncTrackerUpkeep },
   { name: "workflow startups", sync: syncWorkflowStartups },
   { name: "ticketless pulls", sync: syncTicketlessPulls },
+  { name: "approval coverage", sync: syncApprovalCoverage },
 ];
 
 /**
