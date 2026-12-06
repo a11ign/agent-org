@@ -52,6 +52,7 @@ import { forceDrain } from "./pool-drain.ts";
 import { releaseTicketWaits } from "./pool-ticket-wait.ts";
 import { settleQueuedRounds } from "./pool-round-pulls.ts";
 import { recordWaits } from "./queue/queue-long-waits.ts";
+import { recordReservations } from "./queue/queue-reserve.ts";
 import { ageHolds } from "./ci-spend/hold.ts";
 import { watchCiSpend } from "./ci-spend/watch.ts";
 import { joinRunning, readEach } from "./pool-reads.ts";
@@ -300,11 +301,15 @@ export async function tick(ctx: PoolContext): Promise<void> {
   }
 }
 
-/** Record on each queued run which ticket it waits on and since when (`recordWaits`); the queue is written only when a wait began, changed or ended. */
-function noteWaits({ now, store }: PoolContext): void {
-  const queue = store.get();
-  const next = recordWaits(queue, now());
-  if (next !== queue) store.set(next);
+/**
+ * Record on each queued run which ticket it waits on and since when (`recordWaits`), and which has waited on files long enough to hold a reservation (`recordReservations`, A11-556, after `tickets.overlapReserveMinutes` of `ctx.settings`).
+ * The queue of `ctx.store` is written only when a wait began, changed or ended.
+ */
+function noteWaits(ctx: PoolContext): void {
+  const queue = ctx.store.get();
+  const at = ctx.now();
+  const next = recordReservations(recordWaits(queue, at), at, ctx.settings.overlapReserveMinutes * 60_000);
+  if (next !== queue) ctx.store.set(next);
 }
 
 /** Read each live and parked run's status once: record any live run that has ended, and resume any parked one a person has answered. */
