@@ -447,6 +447,10 @@ export type Entry = Readonly<{
   overlapOverride?: Readonly<{ holder: string; pull: string | null; path: string | null; at: number }>;
   /** Set on a queued run held by a blocker or by the files of another run: the ticket it waits on and when the board first saw it wait on that one (A11-298). See {@link recordWaits}. */
   waitSince?: Readonly<{ on: string; since: number }>;
+  /** Set on a queued run that waits on overlap, or is held by a reservation (A11-556): when the board first saw it wait that way, whichever run it waited on. It is kept while the run keeps waiting, so a change of holder does not restart it. See {@link recordReservations}. */
+  overlapSince?: number;
+  /** Set on a queued run once it has waited on overlap for `tickets.overlapReserveMinutes` (A11-556): when. From then on it holds a reservation on its files, which holds back the newer queued runs that overlap them (`reservedBy`). */
+  reservedSince?: number;
   /** How many rounds the board has started on its own since a person last approved: at most {@link MAX_FEEDBACK_ROUNDS}. */
   rounds?: number;
   /** Set when the board stopped answering new feedback on its own and handed the run to a person: why. A person's Approve clears it. */
@@ -812,7 +816,7 @@ export function retry(queue: Queue, key: string, now: number, why: RequeueWhy = 
   const entry = find(queue, key);
   if (entry === undefined || retryRefusal(entry) !== null) return queue;
   // The planner's round for a wait cycle that ended undecided gives back the queued run it replaced (A11-497): that run, not the round, is what goes on the queue again.
-  if (entry.cycleRound !== undefined) return logEvent({ ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), { ...entry.cycleRound.before, queuedAt: now }] }, key, now, { kind: "requeued", why });
+  if (entry.cycleRound !== undefined) return logEvent({ ...queue, entries: [...queue.entries.filter((e) => e.ticket.key !== key), { ...withoutKeys(entry.cycleRound.before, "overlapSince", "reservedSince"), queuedAt: now }] }, key, now, { kind: "requeued", why });
   const { ticket, repos, model, effort, plan, planned, session, review, published, feedback, asked, decisions, conflict, rounds, movedFrom, paths, stepPaths, plannedRepo, projectRepo, pullFiles, partial, declared, partialOverruled, steps, planSteps, afterMerge, afterMergePosted, stackBase, overlapOverride, checkHeads, queueHeads, briefedAgainst, plannedWith, afterRound, standoff, capPlans, freeRounds, opened, regionPaths, overlapStack, pushed, conflictRounds, conflictBase, outcomeRun, brokenBlockers, fallbacks } = entry;
   // A review run that failed is retried as the same review round, resuming the same worker, so it does not start the ticket over, and a round
   // the board started still counts towards its cap, and its outcome record goes on (A11-430: the resumed transcript holds the earlier rounds, which must not be counted again). Any other

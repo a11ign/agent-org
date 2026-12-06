@@ -158,6 +158,10 @@ export type TicketSettings = Readonly<{
    */
   stallMinutes: number;
   /**
+   * How many minutes a queued run may wait on the files another run holds before it holds a reservation on its own files (A11-556): no newer queued run whose files overlap them starts ahead of it. 30 by default.
+   */
+  overlapReserveMinutes: number;
+  /**
    * How many hours a run, or an open pull request, may go with no new event before the board lists it as `stalled` in `needs_attention` (A11-552), by kind. A different thing from `stallMinutes`, which is a `working` worker's idle limit.
    * 3 hours for each kind by default.
    */
@@ -765,6 +769,9 @@ export const DEFAULT_STALL_TIMEOUT_HOURS = 3;
 /** How long a detector item is held before the board files it, and how many tickets agents file in a day (A11-554). */
 export type FilingSettings = Readonly<{ afterHours: number; dailyCap: number }>;
 
+/** The minutes a queued run waits on overlap before it holds a reservation, when `tickets.overlapReserveMinutes` names none (A11-556). */
+export const DEFAULT_OVERLAP_RESERVE_MINUTES = 30;
+
 /** The hours a detector item is listed with no ticket before the board files one for it, when `tickets.filing.afterHours` names none (A11-554). */
 export const DEFAULT_FILING_AFTER_HOURS = 6;
 
@@ -772,9 +779,10 @@ export const DEFAULT_FILING_AFTER_HOURS = 6;
 export const DEFAULT_FILING_DAILY_CAP = 10;
 
 /** The whole-number limits on a worker's run, in the order they are checked: its idle time, the runs a suggestion needs (A11-435), an eval run's tokens (A11-431), its CI budget and how long an update may wait for it. */
-function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "stallTimeoutHours" | "filing" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
+function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "overlapReserveMinutes" | "stallTimeoutHours" | "filing" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
   return {
     stallMinutes: positiveInteger(tickets.stallMinutes, "tickets.stallMinutes", 30),
+    overlapReserveMinutes: positiveInteger(tickets.overlapReserveMinutes, "tickets.overlapReserveMinutes", DEFAULT_OVERLAP_RESERVE_MINUTES),
     stallTimeoutHours: stallTimeoutOf(tickets.stallTimeoutHours),
     filing: filingOf(tickets.filing),
     suggestMinSample: positiveInteger(tickets.suggestMinSample, "tickets.suggestMinSample", 20),

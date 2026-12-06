@@ -66,6 +66,7 @@ test("the `tickets` block and `stateDir` override the defaults", () => {
     publishWhen: "ready-to-merge",
     pick: "assigned",
     stallMinutes: 30,
+    overlapReserveMinutes: 30,
     stallTimeoutHours: { run: 3, pull: 3 },
     filing: { afterHours: 6, dailyCap: 10 },
     suggestMinSample: 20,
@@ -272,6 +273,7 @@ test("a bad field is refused by its name", () => {
   assert.equal(field({ clones, tickets: { max: 0 } }), "tickets.max");
   assert.equal(field({ clones, tickets: { max: 2.5 } }), "tickets.max");
   for (const stallMinutes of [0, -5, 1.5, "30", null]) assert.equal(field({ clones, tickets: { stallMinutes } }), "tickets.stallMinutes", JSON.stringify(stallMinutes));
+  for (const overlapReserveMinutes of [0, -5, 1.5, "30", null]) assert.equal(field({ clones, tickets: { overlapReserveMinutes } }), "tickets.overlapReserveMinutes", JSON.stringify(overlapReserveMinutes));
   assert.equal(field({ clones, tickets: { herdrSession: "has space" } }), "tickets.herdrSession");
   assert.equal(field({ clones, tickets: { instance: "has space" } }), "tickets.instance");
   assert.equal(field({ clones, tickets: { instance: "x".repeat(41) } }), "tickets.instance", "a name longer than 40 characters");
@@ -333,6 +335,12 @@ test("A11-69: a tickets.pick of any other shape is refused by its name", () => {
     assert.throws(() => parseTicketSettings({ clones, tickets: { pick } }),
       (err: unknown) => err instanceof TicketSettingsRefusal && err.field === "tickets.pick" && /must be "assigned", \{ "team"/.test(err.message), JSON.stringify(pick));
   }
+});
+
+test("A11-556: a machine names how long a queued run waits on overlap before it holds a reservation, 30 minutes by default", () => {
+  assert.equal(parseTicketSettings({ clones }, "/home/me").overlapReserveMinutes, 30);
+  assert.equal(parseTicketSettings({ clones, tickets: { overlapReserveMinutes: 5 } }, "/home/me").overlapReserveMinutes, 5);
+  assert.throws(() => parseTicketSettings({ clones, tickets: { overlapReserveMinutes: 0 } }), /`tickets\.overlapReserveMinutes` in the host file must be a whole number of 1 or more, not 0/);
 });
 
 test("A11-80: a machine names how long a working run may sit idle before the board marks it stalled, 30 minutes by default", () => {

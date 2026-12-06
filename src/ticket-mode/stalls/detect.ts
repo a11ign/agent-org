@@ -8,6 +8,7 @@
  */
 import { pullLabel } from "../board-view/pull-label.ts";
 import { overlapWait } from "../board-view/overlap-hold.ts";
+import { reservedBy } from "../board-view/overlap-reserve.ts";
 import { waitsOn } from "../board-view/pull-status-and-notes.ts";
 import { openPulls } from "../board-view/view-types-and-filters.ts";
 import type { BoardSignal } from "../board-signals/store.ts";
@@ -168,7 +169,18 @@ const newest = (events: readonly LastEvent[]): LastEvent | null => events.reduce
  */
 function isOwned(entry: Entry, reads: StallReads): boolean {
   if (entry.working?.until !== undefined && entry.working.until > reads.now) return true;
-  return entry.phase === "queued" && (isHeldOnPurpose(reads.queue) || holdersOf(entry, reads.queue).some((held) => isMoving(held, reads)));
+  return entry.phase === "queued" && (isHeldOnPurpose(reads.queue) || holdersOf(entry, reads.queue).some((held) => isMoving(held, reads)) || isBehindOwnedReservation(entry, reads));
+}
+
+/**
+ * Whether the queued `entry` is held by the reservation of an older queued run (A11-556) that is moving or is itself owned (`isOwned`): the reserving run waits behind a run that works, so `entry` waits its turn behind both. PURE.
+ * @param entry the queued run
+ * @param reads the queue, the pull requests' last events, the time now and the timeouts
+ */
+function isBehindOwnedReservation(entry: Entry, reads: StallReads): boolean {
+  const key = reservedBy(entry, reads.queue.entries)?.key;
+  const reserving = reads.queue.entries.find(({ ticket }) => ticket.key === key);
+  return reserving !== undefined && (isMoving(reserving, reads) || isOwned(reserving, reads));
 }
 
 /**

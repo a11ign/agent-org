@@ -92,6 +92,17 @@ test("A11-552: a queued run held by the overlap with a run that moved 10 min ago
   assert.equal(signalOf(queue, "A11-W"), null);
 });
 
+test("A11-556: a queued run held by the reservation of an older queued run is owned when that run moved 10 min ago or waits behind a run that moves, and listed when neither does", () => {
+  const files = { paths: ["src/a.ts"], repos: ["a11ign/agent-org"], plannedRepo: "a11ign/agent-org" };
+  const waiting = run("A11-W", "queued", { queuedAt: NOW - 5 * HOUR, ...files });
+  const reserving = run("A11-H", "queued", { queuedAt: NOW - 6 * HOUR, reservedSince: NOW - 4 * HOUR, ...files });
+  assert.equal(signalOf(queueOf([waiting, reserving], { "A11-H": [roundEvent(10 * MINUTE)] }), "A11-W"), null, "the reserving run moved");
+  const live = run("A11-L", "running", { startedAt: NOW - 6 * HOUR, ...files });
+  const behindLive = queueOf([waiting, reserving, live], { "A11-H": [queuedEvent(6 * HOUR)], "A11-L": [roundEvent(10 * MINUTE)] });
+  assert.equal(signalOf(behindLive, "A11-W"), null, "the reserving run waits behind a run that moves");
+  assert.notEqual(signalOf(queueOf([waiting, reserving], { "A11-H": [queuedEvent(6 * HOUR)] }), "A11-W"), null, "nothing moves");
+});
+
 test("A11-552: a run's open pull request that updated 1 h ago keeps the run from being listed; one that cannot be read leaves the run unknown", () => {
   const url = "https://github.com/a11ign/agent-org/pull/12";
   const queue = queueOf([run("A11-7", "queued", { queuedAt: NOW - 6 * HOUR, outcome: { kind: "ready-pr", prs: [{ repo: "a11ign/agent-org", url }] } })]);
