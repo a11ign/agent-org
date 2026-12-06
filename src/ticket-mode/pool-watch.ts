@@ -70,6 +70,7 @@ import { sweepRunTmp } from "./run-isolation.ts";
 import { retryCrashed } from "./pool-crash-retry.ts";
 import { recoverCrashed } from "./pool-crash-recovery.ts";
 import { recordOpenedPulls, watchWaitedPulls } from "./pool-wait-pulls.ts";
+import { noteUnreadPulls, syncUnreadPulls } from "./pool-unread-pulls.ts";
 import { freshAgentOnce } from "./pool-fresh-agent.ts";
 
 /** The longest a publish run may take. Posting a few messages takes a minute or two. */
@@ -164,6 +165,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
   // A queued round holds the files of the pull requests it names until one is read merged or closed, and no sweep of a finished run reads a queued one (A11-298): before the finished runs, which may return early.
   await settleQueuedRounds(ctx);
   const finished = store.get().entries.filter((entry) => entry.phase === "finished" && openPulls(entry).length > 0);
+  syncUnreadPulls(ctx);
   if (finished.length === 0) return;
   ctx.ownLogin.value ??= await codeHost.readOwnLogin();
   const self = ctx.ownLogin.value;
@@ -179,6 +181,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
     if (first === undefined) continue;
     let entry: Entry = first;
     const unread = pulls.filter(({ read }) => read === null).map(({ url }) => url);
+    noteUnreadPulls(ctx, entry, unread);
     if (unread.length > 0) {
       log(`${entry.ticket.key}: the feedback on ${unread.join(", ")} could not be read, so it was not checked; the next watch asks again`);
       continue;
@@ -367,7 +370,7 @@ async function watchRunning(ctx: PoolContext, status: ReadonlyMap<string, string
     const repos = worktreesIn(folder);
     if (repos.join("\n") !== entry.repos.join("\n")) update(ctx, (queue) => recordRepos(queue, key, repos));
     // The pull requests the worker opened so far are the run's, whatever its outcome will list (A11-358).
-    recordOpenedPulls(ctx, entry);
+    await recordOpenedPulls(ctx, { ...entry, repos });
     const sitting = !["working", "idle", "done"].includes(seen);
     // A worker out of Claude allowance waits for the reset (A11-434): its limit menu is no dialog for a person, and its idle agent has not stopped.
     const outOfAllowance = await watchAllowance(ctx, entry, seen);

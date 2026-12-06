@@ -93,7 +93,7 @@ import { ASKED_FILE, CONNECTORS_FILE, DENY_FILE, FINDINGS_GIVEN_FILE, FINDINGS_R
   ORDER_FILE, PLAN_DIR, QUESTION_FILE, STALE_OUTCOME_FILE, STOP_ACTIVE_FILE, STOP_COUNT_FILE, TALK_FILE, WAITING_FILE, WORKING_STOP_FILE, WRITER_FILE, defaultBinDir, protectedPaths } from "./worker-files.ts";
 import { LOCAL_REVIEW_FILE, LOCAL_REVIEW_RECORD_FILE } from "./local-review-record.ts";
 import { CREATED_FILE, MAX_CREATED, createdKeyOf, createdLine, parseWriterOutcome, readCreatedKeys } from "./writer.ts";
-import { createdPullOf, readOpenedRecord, recordOpenedPull } from "./opened-record.ts";
+import { createdPullOf, createsPull, readOpenedRecord, recordOpenedPull } from "./opened-record.ts";
 import type { WriterMode } from "./queue/queue-entries-and-outcomes.ts";
 
 export type HookResult = Readonly<{ code: 0 | 2; say: readonly string[] }>;
@@ -1139,14 +1139,18 @@ export function writerGrants(ticketDir: string, read: (path: string) => string =
   }
 }
 
+/** What the hook says when a command that creates a pull request printed no line holding only an address (A11-550): the board watches only an address it read. */
+const UNREAD_ADDRESS = "ticket:hook: a command that creates a pull request ran, but its address is not on a line of its own in what it printed (it may have failed, or its output may have been cut short), so the board does not watch one it opened: name it in your outcome";
+
 /**
  * The PostToolUse verdict for a Bash command that opened a pull request (A11-358): the address it printed is appended to the record beside the outcome file, which the board reads so the pull request is the run's and is watched, and which lets a
  * `drafts: false` run mark it ready by that address. A command that opens none is ignored. A record that cannot be written is said out loud, since the board would not watch a pull request it does not know of; the call itself is not undone.
  */
 export function recordOpened(ticketDir: string, toolName: string, input: Record<string, unknown>, response: unknown): HookResult {
   if (toolName !== "Bash") return ALLOW;
-  const pull = createdPullOf(String(input.command ?? ""), response);
-  if (pull === null) return ALLOW;
+  const command = String(input.command ?? "");
+  const pull = createdPullOf(command, response);
+  if (pull === null) return createsPull(command) ? { code: 0, say: [UNREAD_ADDRESS] } : ALLOW;
   try {
     recordOpenedPull(ticketDir, pull);
   } catch (err) {
