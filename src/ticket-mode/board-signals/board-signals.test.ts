@@ -48,6 +48,15 @@ test("A11-533: a file that cannot be read throws, rather than saying nothing nee
   assert.throws(() => setSignals(dir, "workflow-startups", []), "nor is a bad file written over");
 }));
 
+test("A11-552: a signal's target is optional: a file written before the field existed reads, a string target reads, and a target that is no string is refused", () => withDir((dir) => {
+  const old = { kind: "ticketless-pull", key: null, reason: "r", since: 1, act: "a" };
+  const targeted = { kind: "stalled", key: "A11-1", reason: "r", since: 1, act: "a", target: "A11-1" };
+  writeFileSync(boardSignalsPath(dir), JSON.stringify({ "ticketless-pulls": [old], stalls: [targeted] }));
+  assert.deepEqual(loadSignals(dir), [old, targeted]);
+  writeFileSync(boardSignalsPath(dir), JSON.stringify({ stalls: [{ ...targeted, target: 7 }] }));
+  assert.throws(() => loadSignals(dir), /is not a record of the board's signals/);
+}));
+
 test("A11-533: GET /api/board-signals answers the board's clock and every signal; another route is not its", () => withDir((dir) => {
   setSignals(dir, "tracker-upkeep", [FULL]);
   const board = { stateDir: dir, now: () => 42 };

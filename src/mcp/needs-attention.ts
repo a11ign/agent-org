@@ -21,6 +21,7 @@ import { NO_START_MS } from "../ticket-mode/watchdog.ts";
 import { isDefectSentence } from "../ticket-mode/trust-defect.ts";
 import { queueStalledItems } from "./attention/queue-stalled.ts";
 import { boardSignalItems } from "./attention/board-signal-items.ts";
+import { explainedBy } from "../ticket-mode/stalls/detect.ts";
 import type { BoardSignal } from "../ticket-mode/board-signals/store.ts";
 
 /** How long a pull request may be approved and out of the merge queue, or the board may start nothing it could, before it is listed: the ticket's 20 minutes (A11-467, and `stuck.sh`'s, A11-481). */
@@ -29,12 +30,15 @@ const MINUTE_MS = 60_000;
 
 /** The kinds of item, most urgent first: the order the list is in. */
 export const ATTENTION_KINDS = [
-  "session-ask", "trust-defect", "needs-you", "tracker-full", "crashed", "not-merging", "approval-not-covering-head", "unread-pull", "workflow-not-starting", "not-starting", "queue-stalled", "ticketless-pull", "pull-conflict", "pull-red",
+  "session-ask", "trust-defect", "needs-you", "tracker-full", "crashed", "not-merging", "approval-not-covering-head", "unread-pull", "workflow-not-starting", "not-starting", "queue-stalled", "ticketless-pull", "stalled", "pull-conflict", "pull-red",
 ] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
-/** One thing to act on: what kind, which ticket (null for the board itself), why in the board's words, since when (ms, or null when the board does not say), and the tool that acts on it or who does. */
-export type AttentionItem = Readonly<{ kind: AttentionKind; key: string | null; reason: string; since: number | null; act: string }>;
+/**
+ * One thing to act on: what kind, which ticket (null for the board itself), why in the board's words, since when (ms, or null when the board does not say), and the tool that acts on it or who does. `target` (A11-552) is what a board signal says
+ * it is about, a pull request's address or a run's ticket key, which a stall is deduped against and which A11-554 files on.
+ */
+export type AttentionItem = Readonly<{ kind: AttentionKind; key: string | null; reason: string; since: number | null; act: string; target?: string }>;
 
 /**
  * What the list is worked out from: the board's reads. `health` is null when `/api/health` could not be read: the not-starting check is then skipped, and the list says so. `signals` are the board's own (`/api/board-signals`,
@@ -88,8 +92,12 @@ export function attentionItems({ asks, queue, health, signals = null }: Attentio
   const items = [...askItems(asks), ...trustDefectItems(entries, now), ...needsYouItems(entries, now), ...boardSignalItems(signals), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health),
     ...(queue.paused === true ? [] : queueStalledItems(entries, now, STUCK_MINUTES * MINUTE_MS)), ...conflictItems(entries), ...redItems(entries)];
   const rank = (item: AttentionItem): number => rankOf(item.kind);
-  return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
+  return withoutExplainedStalls(items).sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
 }
+
+/** `items` less each `stalled` item that another item already explains (A11-552): the specific detectors keep priority, and one stall is listed once. This catches what the board's own sweep cannot see, the items worked out here. PURE. */
+const withoutExplainedStalls = (items: readonly AttentionItem[]): AttentionItem[] =>
+  items.filter((item) => item.kind !== "stalled" || item.target === undefined || !explainedBy(item.target, items));
 
 /** Where items of `kind` stand in the list: its place in {@link ATTENTION_KINDS}, or last for a kind a newer board serves that this version does not know (A11-542), never first. PURE. */
 function rankOf(kind: string): number {
