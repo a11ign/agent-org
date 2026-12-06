@@ -84,7 +84,7 @@ test("A11-290: the planner's round is refused until it has decided, and an amend
   assert.match(stopVerdict(dir).say.join("\n"), /standoff-decision\.json is not there/);
   writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "maybe", reason: "x" }));
   writeAgain(dir, { kind: "reviewed" });
-  assert.match(stopVerdict(dir).say.join("\n"), /needs decision: "amended" or "upheld"/);
+  assert.match(stopVerdict(dir).say.join("\n"), /needs decision: "amended", "upheld" or "overridden"/);
   writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "amended", reason: "the 200 KB limit cannot be met" }));
   writeAgain(dir, { kind: "reviewed" });
   assert.match(stopVerdict(dir).say.join("\n"), /holds no amended plan file/);
@@ -99,6 +99,15 @@ test("A11-290: an upheld decision needs no plan file, only its reason", () => {
   writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "upheld", reason: "the entry point can be split" }));
   assert.equal(stopVerdict(dir).code, 0);
   writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "upheld", reason: "  " }));
+  writeAgain(dir, { kind: "reviewed" });
+  assert.match(stopVerdict(dir).say.join("\n"), /needs a reason/);
+});
+
+test("A11-553: an overridden decision needs no plan file either, only its reason: the hook reads the same rule as the board", () => {
+  const dir = plannerRound();
+  writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "overridden", reason: "the review cites README.md, which the diff does not hold" }));
+  assert.equal(stopVerdict(dir).code, 0);
+  writeFileSync(join(dir, STANDOFF_DECISION_FILE), JSON.stringify({ decision: "overridden" }));
   writeAgain(dir, { kind: "reviewed" });
   assert.match(stopVerdict(dir).say.join("\n"), /needs a reason/);
 });

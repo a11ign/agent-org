@@ -131,6 +131,19 @@ describe("the Timeline's base-merge rows", () => {
   });
 });
 
+describe("the Timeline's model-change rows", () => {
+  it("word a ticket queued again on another model, and say a run under way takes it from its next round (A11-543)", () => {
+    const rows = rowsOf([
+      { at: NOW - 2 * MINUTE, kind: "requeued", why: "choice", from: { model: "opus", effort: "medium" }, to: { model: "sonnet", effort: "high" } },
+      { at: NOW - 1 * MINUTE, kind: "requeued", why: "choice", from: { model: "sonnet", effort: "high" }, to: { model: "opus", effort: "max" }, next: true },
+    ], { phase: "running" });
+    expect(rows.map(({ text, when, tone }) => [text, when, tone])).toEqual([
+      ["Model changed from sonnet/high to opus/max (from its next round)", "1 min ago", "grey"],
+      ["Model changed from opus/medium to sonnet/high", "2 min ago", "grey"],
+    ]);
+  });
+});
+
 describe("the Timeline's cancelled-rerun rows", () => {
   it("word the rerun of a cancelled run that blocked an approved, armed pull request, and a rerun the code host refused (A11-342)", () => {
     const rows = rowsOf([

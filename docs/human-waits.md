@@ -40,7 +40,7 @@ Columns: **Item** is the list item the path maps to, or `none`. **Fallback** is 
 
 | Path | Trigger | Item | Fallback | Gap |
 |---|---|---|---|---|
-| `pool-settle.ts:176` (via `pool-standoff.ts:151-174`, `pool-cap.ts:30-34`) | A stand-off or cap planner left no usable decision, or its amended plan was refused | none | the hook refuses `reviewed` with no decision twice (`hook.ts:777`); a further `round` decision after `MAX_CAP_PLANS` (3) is refused; the same planner's round again with a fresh agent and the run's own brief, told why, once, counting no cap plan; the second time it parks (A11-490) | fixed (A11-490) |
+| `pool-settle.ts:176` (via `pool-standoff.ts:151-174`, `pool-cap.ts:30-34`) | A stand-off's deciding agent or the cap's planner left no usable decision, or its amended plan was refused | none | the hook refuses `reviewed` with no decision twice (`hook.ts:777`); a further `round` decision after `MAX_CAP_PLANS` (3) is refused; the same planner's round again with a fresh agent and the run's own brief, told why, once, counting no cap plan; the second time it parks (A11-490) | fixed (A11-490) |
 | `pool-settle.ts:270` | The tracker cannot complete a ticket | none | the result is posted as a comment and the run ends `done` in the board's record (A11-491) | fixed (A11-491) |
 | `pool-settle.ts:274`, `:280` (`handedBackForWrite`, `:306`) | A tracker write was refused, or kept failing for an hour | `access` | transient errors are retried until `WRITE_GIVE_UP_MS` (60 min) | on the list |
 | `pool-settle.ts:228-247` | A worker claimed lost push access and the board's own push also failed | `access` | the board pushes first (`pool-push-check.ts:39`) | on the list |
@@ -65,7 +65,7 @@ Columns: **Item** is the list item the path maps to, or `none`. **Fallback** is 
 |---|---|---|---|---|
 | `queue/queue-transitions.ts:114-122` (`roundOrHandBack`), `pool-watch.ts:732`, `:1028`, `:1042`, `:1055` | Feedback, red checks or a stack conflict at `MAX_FEEDBACK_ROUNDS` (3) | none | the cap round's deciding agent, with or without a configured planner (A11-495) (`queue/queue-cap.ts:50`): it decides one more round, a wait on a ticket, or an escalation | fixed (A11-495) |
 | `pool-reviewers.ts:413-417`, `queue/queue-rereview.ts:61-68` | A block was answered with no round left | none | the cap round's deciding agent, with or without a configured planner (A11-495) | fixed (A11-495) |
-| `pool-watch.ts:954`, `board-view/stale-block.ts:101-115` | Changes requested for 30 minutes with no push and no round possible | none | a worker round, then the stand-off planner, first | none after those |
+| `pool-watch.ts:954`, `board-view/stale-block.ts:101-115` | Changes requested for 30 minutes with no push and no round possible | none | a worker round, then the deciding agent: a contested block (the worker replied and pushed nothing) opens a stand-off for it, which amends, upholds or overrides and writes the decision into the ticket's Decisions (A11-553) | none after those |
 | `pool-watch.ts:998-1007`, `board-view/reviewer-dialog-note.ts:24`, `pool-reviewers.ts:803` (`freshReviewerOnce`) | A reviewer is stopped on a dialog the board cannot answer | none | `reviewer.unblock` first; one restart in a fresh pane (a fresh reviewer for the head), the dialog's text logged; the second time it parks (A11-496); cleared at the next clean look | fixed (A11-496) |
 | `pool-watch.ts:962-968`, `board-view/not-merging.ts:121-140`, `queue/queue-merge-note.ts` | A pull request is approved, green and unmerged for 60 minutes, or adds a repository's first merge flow | `access` | the arm bot is asked (`pool-tracker.ts:349`) | on the list |
 | `pool-tracker.ts:368`, `stack-merge.ts:56`, `:59` | The arm bot could not be asked, or refused a stack merge | none | asked again every 15 minutes | A11-450 |
@@ -250,7 +250,7 @@ Every file under `plugins/` that speaks to a person was read in full (see "Cover
 - `checked` (`pool-settle.ts:124`): "the ticket waits for a person to close it". Item: none. By design: the ticket is not finished, and a `checked` says why.
 - `pr-open` refusals (`src/pr-open.ts`, `src/pr-open-region.ts:77`, `pr-open-ticket.ts:205-296`, `ticket-references.ts:147-187`): go back to the worker that ran `pr-open`, not to a person.
 - The hook's tool refusals (`hook.ts:111-174`: merge, review, `gh pr ready`, `gh workflow run`) say the action is "the person's". Those are `outward` or the person's own acts, and nothing changes.
-- Briefs that tell a worker when to stop (`worker-files.ts`, `standoff-brief.ts:52`, `cap-brief.ts:64`): instruction text, not a path.
+- Briefs that tell a worker when to stop (`worker-files.ts`, `standoff-brief.ts`, `cap-brief.ts:64`): instruction text, not a path.
 
 ## What this pull request changes
 
