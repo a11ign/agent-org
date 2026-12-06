@@ -2,7 +2,7 @@
 // COPIED FROM `@a11ign/toolchain/lib/local-import-closure` at 0.7.1 (first copied from `packages/guards/src/local-import-closure.ts` at bb8dfa7fb, #2658, child 3g of #69; ADR 0040, decision 4): the tick's own copy, so
 // `work-gate.ts`, `work-tick.ts` and `wake.ts` run before any install (the ceo, agent-org#522). a11ign#4718 (25f0e9b3e) moved the original to the toolchain, which ships it COMPILED, so the two are never compared by text.
 // COMPARED IN `src/packaging/bootstrap-copies-match-toolchain.test.ts` (agent-org#715): by exported names and by behaviour, against the toolchain version `package.json` declares. org-health reads that test before it calls this pair compared.
-// CHANGED FROM THE ORIGINAL: NOTHING but this header.
+// CHANGED FROM THE ORIGINAL, 6 NAMED LINES: the two `matchAll` loops' variable `m` is now `match`, with the lines that read it (A11-528).
 // ==== end of copy header ====
 // @ts-check
 // THE LOCAL-IMPORT CLOSURE WALK, SHARED -- #621. Lifted out of `packaging/gh-token-jobs.test.ts`'s own
@@ -32,8 +32,8 @@ import { dirname, join, resolve } from "node:path";
 export function localImports(file: string): string[] {
   const src = stripComments(readFileSync(file, "utf8"));
   const out = /** @type {string[]} */ ([]);
-  for (const m of src.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
-    const raw = resolve(dirname(file), m[1]);
+  for (const match of src.matchAll(/(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)) {
+    const raw = resolve(dirname(file), match[1]);
     for (const cand of [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]) {
       if (existsSync(cand) && !cand.endsWith("/")) { out.push(cand); break; }
     }
@@ -116,13 +116,13 @@ export function importedNamesFor(file: string, target: string): string[] {
   // satisfies the whole match, silently absorbing every import between the two into one clause -- which
   // is how this returned `"test"` instead of `"collect"` on `board-style.test.ts`'s first real run. Each
   // import statement here ends in `;`, so bounding the clause to it keeps one match to one statement.
-  for (const m of src.matchAll(/import\s+([^;]*?)\s+from\s+['"]([^'"]+)['"]/g)) {
-    if (!m[2].startsWith(".")) continue;
-    const raw = resolve(dirname(file), m[2]);
+  for (const match of src.matchAll(/import\s+([^;]*?)\s+from\s+['"]([^'"]+)['"]/g)) {
+    if (!match[2].startsWith(".")) continue;
+    const raw = resolve(dirname(file), match[2]);
     const resolved = [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]
       .find((cand) => existsSync(cand) && !cand.endsWith("/"));
     if (resolved !== target) continue;
-    names.push(...namesFromClause(m[1]));
+    names.push(...namesFromClause(match[1]));
   }
   return names;
 }

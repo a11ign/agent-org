@@ -294,7 +294,7 @@ export function readIdleClaims({ now, stateDir, openPrs, agents }: { now: number
   if (openPrs === null || agents === null) return null;
   const memory = readJsonObject(join(stateDir, STALL_STATE_FILE)) as StallState;
   const prsOf = (session: string): IdlePr[] => openPrs
-    .filter((pr) => (pr.labels ?? []).some((l: any) => (typeof l === "string" ? l : l?.name) === `${SESSION_PREFIX}${session}`))
+    .filter((pr) => (pr.labels ?? []).some((label: any) => (typeof label === "string" ? label : label?.name) === `${SESSION_PREFIX}${session}`))
     .map((pr) => ({ number: pr.number, labels: pr.labels, reviewDecision: pr.reviewDecision, checksPending: checksPendingOf(pr) }));
   const claims: IdleClaim[] = Object.entries(memory).map(([row, entry]) => ({ row: Number(row), session: entry.session, idleSince: idleSinceOf(entry), prs: prsOf(entry.session) }));
   return idleClaimIncidents({ claims, agents, now });
@@ -460,7 +460,7 @@ function readOpenRows({ repo, read }: { repo: string; read: (args: string[]) => 
   const claimed = readClaimedWithComments({ repo, read });
   if (open === null || claimed === null) return null;
   const claims = new Map<number, any[]>(claimed.map((row) => [row.number, row.comments ?? []]));
-  return open.map((row) => ({ repo, number: row.number, labels: (row.labels ?? []).map((l: any) => (typeof l === "string" ? l : l?.name)),
+  return open.map((row) => ({ repo, number: row.number, labels: (row.labels ?? []).map((label: any) => (typeof label === "string" ? label : label?.name)),
     claimedBranch: claims.has(row.number) ? claimedBranchOf(claims.get(row.number)!) : null,
     ...(claims.has(row.number) ? { claimedAt: claimedAtOf(claims.get(row.number)!) } : {}) }));
 }
@@ -568,7 +568,7 @@ export function readIdleClaimedHours({ now, stateDir, declaration = homeProjectD
   const prLists = declaration.code.map(({ repo }) => readNamingPrs({ repo, since: now - MERGED_ROW_OPEN_LOOKBACK_MS, read, memory }));
   const declarations = readDeclarations(join(stateDir, WORKER_STATE_DIR));
   if (rowLists.includes(null) || prLists.includes(null) || declarations === null) return null;
-  const sessionsOf = (labels: any[] | undefined): string[] => (labels ?? []).map((l) => (typeof l === "string" ? l : l?.name))
+  const sessionsOf = (labels: any[] | undefined): string[] => (labels ?? []).map((label) => (typeof label === "string" ? label : label?.name))
     .filter((n) => typeof n === "string" && n.startsWith(SESSION_PREFIX)).map((n: string) => n.slice(SESSION_PREFIX.length));
   const claims: ClaimedRow[] = (rowLists as TrackerRow[][]).flat().flatMap((row) => {
     const sessions = sessionsOf(row.labels);

@@ -1,6 +1,6 @@
 // COPIED FROM `scripts/cli-flags.ts` at a9ae7147d (#2658, child 3g of #69; ADR 0040, decision 4): the tool's own copy, so `agent-org` imports nothing outside
 // its package. The product keeps its original and the two can drift, with no cross-repository pin: `copies-drifted` in `src/org-health.ts` reads them.
-// CHANGED FROM THE ORIGINAL: NOTHING but this header.
+// CHANGED FROM THE ORIGINAL, 9 NAMED LINES: `distance`'s signature, JSDoc `@param` line and the seven body lines that use its locals, `a` `b` `i` `j` now `typed` `known` `typedIndex` `knownIndex` (A11-528).
 // ==== end of copy header ====
 // @ts-check
 // A COPY, ON PURPOSE: this is `a11ign/screenreader-fleet`'s `src/cli-flags.ts` (published as `@a11ign/screenreader-fleet/cli-flags`), kept here
@@ -172,19 +172,19 @@ export function didYouMean(flag: string, known: string[]): string | undefined {
 
 /**
  * Levenshtein, small and iterative — the inputs are flag names, never long strings.
- * @param {string} a @param {string} b @returns {number}
+ * @param {string} typed @param {string} known @returns {number}
  */
-function distance(a: string, b: string): number {
-  let previous = Array.from({ length: b.length + 1 }, (_unused, index) => index);
-  for (let i = 1; i <= a.length; i += 1) {
-    const row = [i];
-    for (let j = 1; j <= b.length; j += 1) {
-      row[j] = Math.min(row[j - 1] + 1, previous[j] + 1,
-        previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+function distance(typed: string, known: string): number {
+  let previous = Array.from({ length: known.length + 1 }, (_unused, index) => index);
+  for (let typedIndex = 1; typedIndex <= typed.length; typedIndex += 1) {
+    const row = [typedIndex];
+    for (let knownIndex = 1; knownIndex <= known.length; knownIndex += 1) {
+      row[knownIndex] = Math.min(row[knownIndex - 1] + 1, previous[knownIndex] + 1,
+        previous[knownIndex - 1] + (typed[typedIndex - 1] === known[knownIndex - 1] ? 0 : 1));
     }
     previous = row;
   }
-  return previous[b.length];
+  return previous[known.length];
 }
 
 /**

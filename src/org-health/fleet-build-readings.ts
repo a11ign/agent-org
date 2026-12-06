@@ -108,7 +108,7 @@ const REMEDY = (Object.freeze({
   [SIGNALS.BOARD_TRUTH]: "Each row in the table disagrees with what is true of it, and the table names the FIELD that does. `product-manager` reads it first and fixes what a field fixes: CLOSE an epic whose "
     + "children are closed or a row whose closing PR merged, LIFT a wait that is already true, keep the ONE state label that is true. A row marked for its owner needs a judgment (a claim nobody holds, a duplicate): "
     + "release the claim or close the duplicate with the reason on the row. Do not script the repair, and post the day's table on #928 so a count of 0 is a statement and not silence.",
-  [SIGNALS.STATE_LABEL]: `A row is in exactly ONE of ${STATE_LABELS.map((l) => `\`${l}\``).join(", ")}, and each row named is in none or in several. A row in none is absent from the `
+  [SIGNALS.STATE_LABEL]: `A row is in exactly ONE of ${STATE_LABELS.map((label) => `\`${label}\``).join(", ")}, and each row named is in none or in several. A row in none is absent from the `
     + "Ready lane, the claim pool and every label-keyed count, and `ready:audit`'s `labelless rows` could not see it while it held any other label at all. `product-manager` reads it first: PROMOTE a row in none "
     + `(\`${READY_LABEL}\` if it is startable, else \`${BACKLOG_LABEL}\`), and for a row in several keep the ONE that is true (\`epic\` REPLACES \`${BACKLOG_LABEL}\`, and so does \`parked\` ONLY while its wait is real: READ the wait first, and a \`Waiting-for:\` that is true, free text or absent, or a passed \`Not-before:\`, leaves \`parked\` untrue, #4230), by hand with the reason on the row. `
     + "Do not script the repair; read `ready:audit`'s `state labels` line for the count against what GitHub reports.",
@@ -300,19 +300,19 @@ function copiesToCompare(pairs: CopyPair[] | null): CopyPair[] | null | undefine
  */
 export function orgHealthOrders(readings: Reading[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
   const tripped = readings.filter((r) => r.status === "tripped" && r.incidentOnly !== true); // agent-org#887: an incident-only reading is raised as an incident and orders no one
-  return tripped.flatMap((r) => readersOf(r.signal).map((session) => {
-    const others = tripped.filter((o) => o !== r).map((o) => o.signal);
-    const when = r.firstTrippedAt ? ` It first tripped at ${isoOf(r.firstTrippedAt)}.` : "";
+  return tripped.flatMap((reading) => readersOf(reading.signal).map((session) => {
+    const others = tripped.filter((o) => o !== reading).map((o) => o.signal);
+    const when = reading.firstTrippedAt ? ` It first tripped at ${isoOf(reading.firstTrippedAt)}.` : "";
     return {
       session,
       cause: "org-health",
-      subject: r.signal,
-      discriminator: (r.discriminator as string),
-      prompt: `ORG HEALTH: \`${r.signal}\` HAS TRIPPED. ${r.detail}.${when}\n${REMEDY[r.signal]}\n`
+      subject: reading.signal,
+      discriminator: (reading.discriminator as string),
+      prompt: `ORG HEALTH: \`${reading.signal}\` HAS TRIPPED. ${reading.detail}.${when}\n${REMEDY[reading.signal]}\n`
         + "This is asked because the org fixes what it is told about and does not look (the chairman, 2026-10-01): leave the place "
         + "better than you found it, and say on #928 what you found and did. It holds for two hours unchanged and stops when the "
         + `condition clears.${others.length > 0 ? `\nALSO TRIPPED (${others.length}): ${others.join(", ")}.` : ""}`,
-      causeKey: `${session}/org-health/${r.discriminator}`,
+      causeKey: `${session}/org-health/${reading.discriminator}`,
     };
   }));
 }

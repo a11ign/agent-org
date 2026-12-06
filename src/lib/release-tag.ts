@@ -29,7 +29,7 @@ export function chooseReleaseTag(tags: string[], toolVersion: string): string | 
 }
 
 /** Order two release tags numerically. */
-export function compareReleaseTags(a: string, b: string): number {
-  const [left, right] = [fields(a), fields(b)];
+export function compareReleaseTags(leftTag: string, rightTag: string): number {
+  const [left, right] = [fields(leftTag), fields(rightTag)];
   return left.map((part, index) => part - right[index]).find((difference) => difference !== 0) ?? 0;
 }

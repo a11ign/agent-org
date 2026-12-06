@@ -144,10 +144,10 @@ testEach("done-when 2 and the refusals to start: exit 2, the reason on stderr, n
     options: { env: {} },
     reason: /no GitHub account is declared/,
   },
-], async (c) => {
-  const { code, err, provider, ledgerPath } = await run(c.argv, c.options);
+], async (scenario) => {
+  const { code, err, provider, ledgerPath } = await run(scenario.argv, scenario.options);
   assert.equal(code, EXIT.refused);
-  assert.match(err, c.reason);
+  assert.match(err, scenario.reason);
   assert.deepEqual(provider.sent, []);
   assert.equal(existsSync(ledgerPath), false);
 });
@@ -237,10 +237,10 @@ describe("#3411 `--to` records the inbound message a reply answers, and refuses 
       inbound: ["77"],
       reason: /REFUSED --to 999/,
     },
-  ], async (c) => {
-    const { code, err, provider, ledger } = await run(c.argv, { inbound: c.inbound });
+  ], async (scenario) => {
+    const { code, err, provider, ledger } = await run(scenario.argv, { inbound: scenario.inbound });
     assert.equal(code, EXIT.refused);
-    assert.match(err, c.reason);
+    assert.match(err, scenario.reason);
     assert.deepEqual(provider.sent, []);
     assert.deepEqual(ledger, []);
   });

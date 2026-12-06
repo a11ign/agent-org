@@ -27,10 +27,10 @@ export function sweepOverdueReading({ now, sweeps }: { now: number; sweeps: Swee
   const late = sweeps.repos.flatMap((r) => (r.readAtMs !== undefined && now - r.readAtMs > limit
     ? [{ name: r.name, text: `${r.name} (last whole read ${ageText(r.readAtMs, now)} ago)` }] : []));
   if (late.length > 0) {
-    const named = late.slice(0, MAX_NAMED).map((l) => l.text).join("; ");
+    const named = late.slice(0, MAX_NAMED).map((lateRepo) => lateRepo.text).join("; ");
     const more = late.length > MAX_NAMED ? `, and ${late.length - MAX_NAMED} more` : "";
     return { signal: SIGNALS.SWEEP_OVERDUE, status: "tripped", firstTrippedAt: null,
-      discriminator: `${SIGNALS.SWEEP_OVERDUE}@${late.map((l) => l.name).sort().join(",")}`,
+      discriminator: `${SIGNALS.SWEEP_OVERDUE}@${late.map((lateRepo) => lateRepo.name).sort().join(",")}`,
       detail: `${late.length} repositor${late.length === 1 ? "y" : "ies"} unread for longer than the sweep plus one tick: ${named}${more}` };
   }
   const unstamped = sweeps.repos.filter((r) => r.readAtMs === undefined).map((r) => r.name);
@@ -66,7 +66,7 @@ function teamExceptionsOf({ team, exceptions }: { team: string; exceptions?: any
   const entries = Object.entries(exceptions).filter(([repo]) => !repo.startsWith("_"));
   const strange = entries.find(([repo]) => !declared.includes(repo));
   if (strange) return `teams.${team}.exceptions names ${strange[0]}, which \`repositories\` does not list`;
-  const level = entries.find(([, l]) => typeof l !== "string" || !EXCEPTION_LEVELS.includes(l));
+  const level = entries.find(([, exceptionLevel]) => typeof exceptionLevel !== "string" || !EXCEPTION_LEVELS.includes(exceptionLevel));
   if (level) return `teams.${team}.exceptions.${level[0]} must be one of ${EXCEPTION_LEVELS.join(", ")} (admin is a trip anywhere and is not an exception)`;
   return undefined;
 }
@@ -117,7 +117,7 @@ function readTeamRepositories(run: (args: string[]) => string, org: string, team
 /** @returns `null` for a line that is not six fields: a partial listing is not a reading */
 export function parseTeamListing(text: string): TeamRepository[] | null {
   const rows = [];
-  for (const line of text.split("\n").filter((l) => l.trim() !== "")) {
+  for (const line of text.split("\n").filter((listed) => listed.trim() !== "")) {
     const [repo, ...flags] = line.split("\t");
     if (!repo || flags.length !== TEAM_LEVELS.length) return null;
     rows.push({ repo, level: TEAM_LEVELS.find((_, i) => flags[i] === "true") ?? "none" });
@@ -551,9 +551,9 @@ export function fileReleaseIncidents(failures: ReleaseFailureRead[], { run, trac
   const out = { filed: [] as string[], closed: [] as number[] };
   try {
     const failed: { repo: string; episode: number; title: string; body: string }[] = [];
-    for (const f of failures) {
-      const incident = f.runs === null ? null : releaseIncidentOf({ ...f, runs: f.runs });
-      if (incident !== null) failed.push({ repo: f.repo, ...incident });
+    for (const failure of failures) {
+      const incident = failure.runs === null ? null : releaseIncidentOf({ ...failure, runs: failure.runs });
+      if (incident !== null) failed.push({ repo: failure.repo, ...incident });
     }
     const released = new Set(failures.flatMap(({ repo, runs }) => (runs !== null && newestReleaseVerdict(runs.runs)?.conclusion === "success" ? [repo] : [])));
     if (failed.length === 0 && released.size === 0) return out;

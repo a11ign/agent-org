@@ -61,16 +61,16 @@ export function readStatusText(path: string): string | null {
 
 function parseStatus(value: unknown): UpdateStatus | null {
   if (typeof value !== "object" || value === null) return null;
-  const v = value as Record<string, unknown>;
-  const text = (key: string): string | undefined => (typeof v[key] === "string" ? v[key] : undefined);
+  const record = value as Record<string, unknown>;
+  const text = (key: string): string | undefined => (typeof record[key] === "string" ? record[key] : undefined);
   const checkedAt = text("checkedAt");
   const installed = text("installed");
   const latest = text("latest");
   const latestSince = text("latestSince");
   const isUnknownState = checkedAt === undefined || installed === undefined || latest === undefined || latestSince === undefined;
   if (isUnknownState) return null;
-  if (v.channel !== "release" && v.channel !== "main") return null;
-  return { checkedAt, channel: v.channel, installed, latest, latestSince };
+  if (record.channel !== "release" && record.channel !== "main") return null;
+  return { checkedAt, channel: record.channel, installed, latest, latestSince };
 }
 
 /** Writes the status file whole, through a temporary file, as the other files the install owns are written. */

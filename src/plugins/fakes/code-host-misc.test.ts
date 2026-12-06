@@ -41,7 +41,7 @@ test("the audit's texts are the closed rows, the repository's label events one p
   assert.deepEqual(listing, [{ number: 2, title: "closed row", closedAt: "2026-09-09T10:00:00Z" }, { number: 3, title: "not planned", closedAt: "2026-09-09T11:00:00Z", stateReason: "NOT_PLANNED" }]);
   assert.equal(JSON.parse(rows.closedRowListingTextOf({ repo: "a11ign/a11ign", limit: 1, run: refused })).length, 1, "the limit is the listing's");
   const lines = rows.labelEventLogTextOf({ repo: "a11ign/a11ign", run: refused }).split("\n").filter(Boolean).map((line) => JSON.parse(line));
-  assert.deepEqual(lines.map((l) => [l.number, l.event, l.label]), [[2, "labeled", "session:a"], [2, "unlabeled", "session:a"]]);
+  assert.deepEqual(lines.map((entry) => [entry.number, entry.event, entry.label]), [[2, "labeled", "session:a"], [2, "unlabeled", "session:a"]]);
   const none = JSON.parse(rows.closingTimelineTextOf({ repo: "a11ign/a11ign", number: 2, run: refused }));
   assert.deepEqual(none.data.repository.issue.timelineItems.nodes, [], "a row no pull request closed has no closer");
   world.misc.closingPulls.set(2, { number: 10, headRefName: "agent/two", merged: true, createdAt: "2026-09-09T09:30:00Z", labels: ["session:a"] });

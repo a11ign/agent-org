@@ -390,16 +390,16 @@ describe("the default onForward, through main() (done-when 1 and 2, running)", (
   });
 });
 
-const X = "zq-fake-value-0";
+const FAKE_VALUE = "zq-fake-value-0";
 const MIXED = "Aq9Zx7Lm2Kp4Vb8Nc3Jd5Hs6";
 const GITHUB = ["gh", "p_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"].join("");
 /** Each of these holds a credential of the row's classes 1 to 3, and each needs the real classifier to refuse it. */
 const CREDENTIAL_MESSAGES = [
-  `My password is: ${X}`, `password is ${X}`, `password: ${X}`, `password = ${X}`, `pw: ${X}`, `pwd=${X}`, `here's my password ${X}`, `my password ${X}`,
-  `${X} is my password`, GITHUB, ["xox", "b-1234567890-abcdefghijkl"].join(""), ["AK", "IA", "ABCDEFGHIJKLMNOP"].join(""), MIXED, `look: ${MIXED} thanks`,
+  `My password is: ${FAKE_VALUE}`, `password is ${FAKE_VALUE}`, `password: ${FAKE_VALUE}`, `password = ${FAKE_VALUE}`, `pw: ${FAKE_VALUE}`, `pwd=${FAKE_VALUE}`, `here's my password ${FAKE_VALUE}`, `my password ${FAKE_VALUE}`,
+  `${FAKE_VALUE} is my password`, GITHUB, ["xox", "b-1234567890-abcdefghijkl"].join(""), ["AK", "IA", "ABCDEFGHIJKLMNOP"].join(""), MIXED, `look: ${MIXED} thanks`,
 ];
 /** What of the value must appear nowhere afterwards: the whole, and a piece too long to be a coincidence. */
-const FRAGMENTS = [X, "zq-fake", "fake-value", GITHUB.slice(0, 20), MIXED, MIXED.slice(4, 14), "abcdefghijkl", "ABCDEFGHIJKLMNOP"];
+const FRAGMENTS = [FAKE_VALUE, "zq-fake", "fake-value", GITHUB.slice(0, 20), MIXED, MIXED.slice(4, 14), "abcdefghijkl", "ABCDEFGHIJKLMNOP"];
 
 /** The running loop over real `createInbound`, the real forwarder and the real `converse`, with a recorder at every port that leaves the process. */
 async function run(/** @type {string[]} */ texts: string[]) {
@@ -451,7 +451,7 @@ describe("#3442: a credential reaches neither the queue, the answers path, the l
     assert.equal(CREDENTIAL_MESSAGES.length, 14, "the population is not empty");
     for (const text of CREDENTIAL_MESSAGES) {
       const result = await run([text]);
-      const label = text.replace(X, "<X>").slice(0, 30);
+      const label = text.replace(FAKE_VALUE, "<X>").slice(0, 30);
       assert.deepEqual(result.queue, [], `the queue was called for ${label}`);
       assert.deepEqual(result.toAnswers, [], `answers read ${label}`);
       assert.equal(result.wire.deleted.length, 1, `${label} was not deleted from the chat`);
@@ -476,10 +476,10 @@ describe("#3442: a credential reaches neither the queue, the answers path, the l
   });
 
   test("a credential and a benign message in one batch: only the benign one is queued", async () => {
-    const result = await run([`password: ${X}`, "how is the queue today?"]);
+    const result = await run([`password: ${FAKE_VALUE}`, "how is the queue today?"]);
     assert.equal(result.queue.length, 1);
     assert.equal(result.toAnswers.length, 1);
-    assert.ok(!JSON.stringify(result.queue).includes(X));
+    assert.ok(!JSON.stringify(result.queue).includes(FAKE_VALUE));
   });
 });
 

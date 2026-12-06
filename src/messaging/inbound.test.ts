@@ -311,9 +311,9 @@ describe("a chat notice is recorded once and never acted on (a11ign/a11ign#4743)
 });
 
 describe("the reply target travels in the minted value (a11ign/a11ign#3062 done-whens 1 and 4)", () => {
-  /** @param {unknown} u @returns {Record<string, any>} */
-  const minted = (u: unknown): Record<string, any> => {
-    const handled = harness().handle(u);
+  /** @param {unknown} payload @returns {Record<string, any>} */
+  const minted = (payload: unknown): Record<string, any> => {
+    const handled = harness().handle(payload);
     assert.equal(handled.action, "forward", `the update was not forwarded: ${JSON.stringify(handled)}`);
     return handled.action === "forward" ? handled.accepted : {};
   };

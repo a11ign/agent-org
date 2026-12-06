@@ -78,9 +78,9 @@ export function assertNoLeakInArgv(cmd: string, args: string[]): void {
  * @returns {string | null}
  */
 export function bodyFromArgv(args: string[]): string | null {
-  for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === "--body" && i + 1 < args.length) return args[i + 1];
+  for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
+    const arg = args[argIndex];
+    if (arg === "--body" && argIndex + 1 < args.length) return args[argIndex + 1];
     // FUSED FORMS, BOTH OF THEM. `gh` takes a body three ways and this saw two: the `-f body=` branch
     // below carried the comment "the value is fused to the key, so a flag-name match alone does not find
     // it", and that sentence is equally true of `--body=<text>` -- which this returned `null` for, so a
@@ -89,8 +89,8 @@ export function bodyFromArgv(args: string[]): string | null {
     // it was the row's own thesis one level in, with the next writer two characters away from it.
     if (arg.startsWith("--body=")) return arg.slice("--body=".length);
     // `gh api -f body=<text>`. `-F` is excluded for the same reason as `--body-file`: it names a file.
-    if (arg === "-f" && i + 1 < args.length && args[i + 1].startsWith("body=")) {
-      return args[i + 1].slice("body=".length);
+    if (arg === "-f" && argIndex + 1 < args.length && args[argIndex + 1].startsWith("body=")) {
+      return args[argIndex + 1].slice("body=".length);
     }
   }
   return null;
