@@ -36,7 +36,7 @@ export type Finding = Readonly<{ title: string; description: string; existing: s
 export type FoundRead = Readonly<{ findings: readonly Finding[]; skipped: readonly string[] }>;
 
 /**
- * The findings in the run `key`'s file in `dir`, its ticket's folder: none for a folder with no file; a file that is no regular file, is over {@link FILE_BYTES} or cannot be read is one skip.
+ * The findings in the run `key`'s file in `dir`, its ticket's folder: none for a folder with no file; a file that is no regular file, is over {@link FILE_BYTES} or cannot be read is one skip, with the reason.
  * @param dir the ticket's folder
  * @param key the run's ticket key
  */
@@ -44,8 +44,10 @@ export function readFindings(dir: string, key: string): FoundRead {
   const path = join(dir, FOUND_FILE);
   const size = regularFileSize(path);
   if (size === null) return { findings: [], skipped: [] };
+  if (typeof size === "object") return { findings: [], skipped: [`${path} could not be read (${size.unreadable}): its findings are not filed`] };
   if (size === "not-regular" || size > FILE_BYTES) return { findings: [], skipped: [`${path} is not a regular file of at most ${FILE_BYTES} bytes`] };
-  return parseFindings(textOf(path), key);
+  const text = textOf(path);
+  return typeof text === "string" ? parseFindings(text, key) : { findings: [], skipped: [`${path} could not be read (${text.unreadable}): its findings are not filed`] };
 }
 
 /**
@@ -67,29 +69,41 @@ export function parseFindings(text: string, key: string): FoundRead {
  */
 export const findingHash = (title: string): string => createHash("sha256").update(title.trim()).digest("hex");
 
+/** Why a file could not be read: the error's code, or its name when it has none. */
+type Unreadable = Readonly<{ unreadable: string }>;
+
 /**
- * The size of the file at `path` when it is a regular file, "not-regular" when it is another kind of file, or null when there is none.
+ * The size of the file at `path` when it is a regular file, "not-regular" when it is another kind of file, null when there is none (the folder or the file is missing), or why it cannot be looked at.
  * @param path the file's path
  */
-function regularFileSize(path: string): number | "not-regular" | null {
+function regularFileSize(path: string): number | "not-regular" | Unreadable | null {
   try {
     const stat = lstatSync(path);
     return stat.isFile() ? stat.size : "not-regular";
-  } catch {
-    return null;
+  } catch (err) {
+    return unreadableOrMissing(err);
   }
 }
 
 /**
- * The text of the file at `path`, or the text that is no array when it cannot be read.
+ * The text of the file at `path`, or why it cannot be read.
  * @param path the file's path
  */
-function textOf(path: string): string {
+function textOf(path: string): string | Unreadable {
   try {
     return readFileSync(path, "utf8");
-  } catch {
-    return "null";
+  } catch (err) {
+    return { unreadable: unreadableOrMissing(err)?.unreadable ?? "ENOENT" };
   }
+}
+
+/**
+ * Why the error `err` is no more than a missing file (null), or what it is (an unreadable file).
+ * @param err what the file system threw
+ */
+function unreadableOrMissing(err: unknown): Unreadable | null {
+  const code = (err as { code?: unknown }).code;
+  return code === "ENOENT" || code === "ENOTDIR" ? null : { unreadable: typeof code === "string" ? code : String(err) };
 }
 
 /**

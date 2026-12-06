@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "../../lib/tmp-fixture.ts";
 import { attentionItems } from "../../mcp/needs-attention.ts";
@@ -314,6 +314,33 @@ test("A11-554: a worker's file is read strictly: a file that is no array, an ent
   assert.match(said, /found-on-path\.json of A11-8 holds 6 findings: only the first 3 are read/);
   assert.match(said, /finding 1 of A11-7 names an existing ticket that is no key of another ticket/);
   assert.match(said, /finding 2 of A11-7 has no description/);
+});
+
+/**
+ * Run `pass` while the folder `dir` cannot be entered, and leave the folder as it was.
+ * @param pass the board's pass
+ * @param dir the folder that is shut for the pass
+ */
+async function passWhileShut(pass: () => Promise<void>, dir: string): Promise<void> {
+  try {
+    chmodSync(dir, 0o000);
+    await pass();
+  } finally {
+    chmodSync(dir, 0o755);
+  }
+}
+
+test("A11-554: a findings file that exists but cannot be read is said and not filed, and a run with no file or no folder is not said, and the next pass files it once it can be read", async () => {
+  const board = boardOf({ entries: ["A11-9", "A11-8", "A11-7"] });
+  const finding = (title: string) => [{ title, description: "d", existing: null, escalation: null }];
+  board.found("A11-9", finding("Unreadable"));
+  board.found("A11-8", finding("Readable"));
+  await passWhileShut(board.pass, join(board.stateDir, "tickets", "A11-9"));
+  assert.deepEqual(board.filed(), ["Readable"]);
+  assert.match(board.said.join("\n"), /A11-9[\\/]found-on-path\.json could not be read \(EACCES\): its findings are not filed/);
+  assert.doesNotMatch(board.said.join("\n"), /A11-7/, "a run with no folder or no file is not a finding that was skipped");
+  await board.pass();
+  assert.deepEqual(board.filed(), ["Readable", "Unreadable"]);
 });
 
 test("A11-554: the board and the workers share the day's cap, and a run files at most three findings", async () => {
