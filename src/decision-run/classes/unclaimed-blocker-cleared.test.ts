@@ -52,10 +52,10 @@ const stubPort = (item: TicketItem | null) => {
 const PROMOTE_ANSWER = { answer: "promote", text: "Premise holds at the head.", openCheckHead: HEAD };
 
 test("POSITIVE CONTROL: the question holds the order, the default and the allowed answers, and each answer yields exactly its actions", () => {
-  const q = buildQuestion(ORDER, portOf(itemWith()), NOW);
-  assert.ok(q.text.includes(ORDER.prompt as string), "the order is in the question");
-  assert.equal(q.default, HOLD);
-  assert.deepEqual(q.allowed, [...ALLOWED]);
+  const question = buildQuestion(ORDER, portOf(itemWith()), NOW);
+  assert.ok(question.text.includes(ORDER.prompt as string), "the order is in the question");
+  assert.equal(question.default, HOLD);
+  assert.deepEqual(question.allowed, [...ALLOWED]);
   assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [
     { type: "post", item: REF, kind: "promote", text: "Premise holds at the head." },
     { type: "change", item: REF, change: { state: "ready" } },
@@ -84,8 +84,8 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 
 test("NEGATIVE CONTROL: an item that is no longer shelved yields no action, and only `escalate` is allowed", () => {
   for (const state of ["ready", "in-progress", "done"] as const) {
-    const q = buildQuestion(ORDER, portOf(itemWith({ state })), NOW);
-    assert.deepEqual(q.allowed, [ESCALATE], state);
+    const question = buildQuestion(ORDER, portOf(itemWith({ state })), NOW);
+    assert.deepEqual(question.allowed, [ESCALATE], state);
     assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], state);
     assert.deepEqual(actionsFor({ answer: "hold", text: "x" }, ORDER), [], state);
   }
@@ -107,9 +107,9 @@ test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-
     ["no head re-read", {}, ORDER, { answer: "promote", text: "x" }],
   ];
   for (const [name, over, order, answer] of cases) {
-    const q = buildQuestion(order, portOf(itemWith(over)), NOW);
+    const question = buildQuestion(order, portOf(itemWith(over)), NOW);
     assert.deepEqual(actionsFor(answer, order), [], name);
-    if (name !== "another head" && name !== "no head re-read") assert.deepEqual(q.allowed, [HOLD, ESCALATE], name);
+    if (name !== "another head" && name !== "no head re-read") assert.deepEqual(question.allowed, [HOLD, ESCALATE], name);
     // A hold is still available: the row stays where it is, with the reason on it.
     if (name !== "another head" && name !== "no head re-read") assert.equal(actionsFor({ answer: "hold", text: "why" }, order).length, 1, name);
   }

@@ -1170,8 +1170,8 @@ function commandLinesAfter(lines: string[], headerIndex: number): string[] {
   const commands = [];
   let inFence = false;
   let inHtmlComment = false;
-  for (let i = headerIndex + 1; i < lines.length; i++) {
-    const trimmed = lines[i].trim();
+  for (let lineIndex = headerIndex + 1; lineIndex < lines.length; lineIndex++) {
+    const trimmed = lines[lineIndex].trim();
     if (inHtmlComment) {
       if (trimmed.includes("-->")) inHtmlComment = false;
       continue;
@@ -1185,9 +1185,9 @@ function commandLinesAfter(lines: string[], headerIndex: number): string[] {
       if (trimmed !== "" && !trimmed.startsWith("#")) {
         // A continuation is understood to still be part of the command that started it, whatever it looks
         // like on its own -- the stop rules below apply only to where a command BEGINS.
-        const { command, consumed } = joinContinuations(lines, i, trimmed, fenceEndAfter(lines, i));
+        const { command, consumed } = joinContinuations(lines, lineIndex, trimmed, fenceEndAfter(lines, lineIndex));
         commands.push(unwrapBackticks(command));
-        i += consumed;
+        lineIndex += consumed;
       }
       continue;
     }
@@ -1218,9 +1218,9 @@ function commandLinesAfter(lines: string[], headerIndex: number): string[] {
     // #438: stops on ANY of the three known section headers, not just Mutation:, so a bare (non-heading)
     // `Refutation:` line ends an in-progress Acceptance: block instead of being read as one more command.
     if (isSectionHeaderLine(trimmed)) break;
-    const { command, consumed } = joinContinuations(lines, i, trimmed, blockEndAfter(lines, i));
+    const { command, consumed } = joinContinuations(lines, lineIndex, trimmed, blockEndAfter(lines, lineIndex));
     commands.push(unwrapBackticks(command));
-    i += consumed;
+    lineIndex += consumed;
   }
   return commands;
 }
@@ -1325,15 +1325,15 @@ export function endsInsideQuote(text: string): boolean {
   let quote: string | null = null;
   // The start of the text is the start of a word; everything else is decided as the scan passes it.
   let atWordStart = true;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
+  for (let charIndex = 0; charIndex < text.length; charIndex++) {
+    const char = text[charIndex];
     if (quote === "'") { if (char === "'") quote = null; continue; }
     if (quote === '"') {
-      if (char === "\\") { i += 1; continue; }
+      if (char === "\\") { charIndex += 1; continue; }
       if (char === '"') quote = null;
       continue;
     }
-    if (char === "\\") { i += 1; atWordStart = false; continue; }
+    if (char === "\\") { charIndex += 1; atWordStart = false; continue; }
     if (char === "'" || char === '"') { quote = char; atWordStart = false; continue; }
     // An unquoted `#` at the start of a word is a comment: everything after it is text, so nothing in it
     // can open a quote. Returning here rather than breaking states that an open quote BEFORE a comment is

@@ -78,18 +78,18 @@ const bytes = (text: string) => Buffer.byteLength(text, "utf8");
 // --- 1. the prefix
 
 test("#827 two briefs for DIFFERENT items, events and questions have a byte-identical prefix", () => {
-  const a = buildBrief(inputOf(), portOf([itemOf(ITEM_A, TITLE_A)]).port);
-  const b = buildBrief(inputOf({
+  const itemABrief = buildBrief(inputOf(), portOf([itemOf(ITEM_A, TITLE_A)]).port);
+  const itemBBrief = buildBrief(inputOf({
     item: ITEM_B, event: { kind: "decision-posted", at: T_B, actor: null },
     question: { text: "Which lane takes it?", default: "any", allowed: ["any", "lab", "fleet"] },
     recentDecisions: [decision(1), decision(2)], memoryExcerpt: "A different memory.",
   }), portOf([itemOf(ITEM_B, TITLE_B, { state: "in-review", flags: ["hold"] })]).port);
-  assert.ok(bytes(a.prefix) > 200, `the prefix is a real prefix, not an empty string that compares equal: ${bytes(a.prefix)} bytes`);
-  assert.strictEqual(a.prefix, b.prefix);
-  assert.notStrictEqual(a.dynamic, b.dynamic, "and the dynamic part is where the two differ");
-  assert.strictEqual(a.boundary, DYNAMIC_BOUNDARY);
-  assert.ok(a.prefix.endsWith(`${DYNAMIC_BOUNDARY}\n`), "the prefix ends on the named boundary");
-  assert.ok(!a.dynamic.includes(DYNAMIC_BOUNDARY), "and the boundary is not repeated below it");
+  assert.ok(bytes(itemABrief.prefix) > 200, `the prefix is a real prefix, not an empty string that compares equal: ${bytes(itemABrief.prefix)} bytes`);
+  assert.strictEqual(itemABrief.prefix, itemBBrief.prefix);
+  assert.notStrictEqual(itemABrief.dynamic, itemBBrief.dynamic, "and the dynamic part is where the two differ");
+  assert.strictEqual(itemABrief.boundary, DYNAMIC_BOUNDARY);
+  assert.ok(itemABrief.prefix.endsWith(`${DYNAMIC_BOUNDARY}\n`), "the prefix ends on the named boundary");
+  assert.ok(!itemABrief.dynamic.includes(DYNAMIC_BOUNDARY), "and the boundary is not repeated below it");
 });
 
 test("#827 NEGATIVE CONTROL: changing the role excerpt, or the shared instructions, changes the prefix", () => {

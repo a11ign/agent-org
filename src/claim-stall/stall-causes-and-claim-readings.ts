@@ -670,7 +670,7 @@ export function workAtRisk(io: HostReads, { worktree, branch, repo }: { worktree
   try {
     if (worktree !== null && io.exists(worktree)) {
       const dirty = mustGit(io.git, worktree, ["status", "--porcelain", "--untracked-files=all"])
-        .split("\n").filter((l) => l.trim() !== "").length;
+        .split("\n").filter((line) => line.trim() !== "").length;
       const unpushed = Number(mustGit(io.git, worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
       return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed };
     }
@@ -739,9 +739,9 @@ export function workAtRiskInPrRepo(io: HostReads, { repoKey, head, claimant }: {
 function worktreesListed(out: string): { path: string; branch: string | null; }[] {
   return out.split(/\n\s*\n/).flatMap((block) => {
     const lines = block.split("\n");
-    const path = lines.find((l) => l.startsWith("worktree "))?.slice("worktree ".length);
+    const path = lines.find((line) => line.startsWith("worktree "))?.slice("worktree ".length);
     if (path === undefined || lines.includes("bare")) return [];
-    const ref = lines.find((l) => l.startsWith("branch "))?.slice("branch ".length) ?? null;
+    const ref = lines.find((line) => line.startsWith("branch "))?.slice("branch ".length) ?? null;
     return [{ path, branch: ref === null ? null : ref.replace(/^refs\/heads\//, "") }];
   });
 }
@@ -818,11 +818,11 @@ export function newestOwnCommit(git: GitRun, dir: string, ref: string): number |
  */
 export function commentMove(comments: RowComment[], record: ClaimRecord, session: string): number | null {
   let newest = null;
-  for (const c of comments) {
-    const ownAccount = record.author !== null && c.author?.login === record.author;
-    if (!ownAccount && decidedBy(c.body) !== session) continue;
-    if (String(c.body ?? "").includes(CLAIM_RECORD_MARKER)) continue;
-    const at = Date.parse(String(c.createdAt ?? ""));
+  for (const comment of comments) {
+    const ownAccount = record.author !== null && comment.author?.login === record.author;
+    if (!ownAccount && decidedBy(comment.body) !== session) continue;
+    if (String(comment.body ?? "").includes(CLAIM_RECORD_MARKER)) continue;
+    const at = Date.parse(String(comment.createdAt ?? ""));
     const isLaterRecord = !Number.isNaN(at) && at > record.at && (newest === null || at > newest);
     if (isLaterRecord) newest = at;
   }

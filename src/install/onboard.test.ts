@@ -105,12 +105,12 @@ const NO_PROMPTS: Prompts = {
 const hostOf = (home: string) => JSON.parse(readFileSync(join(home, ".agent-org", "host.json"), "utf8")) as Record<string, any>;
 
 test("onboard writes clones and the key source from flags, keeps the host file's other keys in their blocks, and starts the instance service", async () => {
-  const { deps: d, home, repo, stored, printed, started } = deps();
+  const { deps: onboardDeps, home, repo, stored, printed, started } = deps();
   stored.set("keychain:agent-org-linear", KEY);
   const hostFile = join(home, ".agent-org", "host.json");
   mkdirSync(join(home, ".agent-org"));
   writeFileSync(hostFile, JSON.stringify({ stateDir: "/var/agent-org", tickets: { max: 5 } }));
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), onboardDeps);
   assert.deepEqual(JSON.parse(readFileSync(hostFile, "utf8")), {
     stateDir: "/var/agent-org", clones: { netbox: repo },
     tickets: {
@@ -133,17 +133,17 @@ const LACKING: ChromiumReport = {
 };
 
 test("onboard installs the browsers as the person, and sets tickets.capture where both builds start", async () => {
-  const { deps: d, home, repo, stored, ran } = deps();
+  const { deps: onboardDeps, home, repo, stored, ran } = deps();
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.ok(ran.includes(`node ${PLAYWRIGHT_CLI} install chromium`), "the browsers are installed without root");
   assert.equal(hostOf(home).tickets.capture, true);
 });
 
 test("onboard keeps tickets.capture out, and says the command, when a library is missing and sudo needs a password", async () => {
-  const { deps: d, home, repo, stored, ran, printed } = deps({ chromium: () => LACKING }, [], (file) => (file === "sudo" ? { status: 1, stdout: "", stderr: "a password is required" } : undefined));
+  const { deps: onboardDeps, home, repo, stored, ran, printed } = deps({ chromium: () => LACKING }, [], (file) => (file === "sudo" ? { status: 1, stdout: "", stderr: "a password is required" } : undefined));
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.equal(hostOf(home).tickets.capture, undefined);
   assert.equal(ran.some((line) => line.includes("install-deps")), false, "no library install is attempted without root or sudo -n");
   assert.ok(printed.some((line) => line.includes(`install-deps chromium`) && line.includes("libatk-1.0.so.0")), "the command that installs the library is said");
@@ -151,38 +151,38 @@ test("onboard keeps tickets.capture out, and says the command, when a library is
 
 test("onboard installs a missing library through sudo -n when sudo needs no password, then checks again", async () => {
   let checks = 0;
-  const { deps: d, home, repo, stored, ran } = deps({ chromium: () => (checks++ === 0 ? LACKING : BROWSERS_READY) });
+  const { deps: onboardDeps, home, repo, stored, ran } = deps({ chromium: () => (checks++ === 0 ? LACKING : BROWSERS_READY) });
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.ok(ran.includes(`sudo -n node ${PLAYWRIGHT_CLI} install-deps chromium`));
   assert.equal(hostOf(home).tickets.capture, true, "both builds start after the install, so capture is set");
 });
 
 test("onboard installs a missing library without sudo when it runs as root", async () => {
   let checks = 0;
-  const { deps: d, repo, stored, ran } = deps({ chromium: () => (checks++ === 0 ? LACKING : BROWSERS_READY), isRoot: () => true });
+  const { deps: onboardDeps, repo, stored, ran } = deps({ chromium: () => (checks++ === 0 ? LACKING : BROWSERS_READY), isRoot: () => true });
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.ok(ran.includes(`node ${PLAYWRIGHT_CLI} install-deps chromium`));
   assert.equal(ran.some((line) => line.startsWith("sudo ")), false);
 });
 
 test("a Linear key flag replaces the key the host file holds, as it always has; without a flag the host file's key is kept", async () => {
-  const { deps: d, home, repo, stored } = deps();
+  const { deps: onboardDeps, home, repo, stored } = deps();
   stored.set("keychain:new-service", KEY);
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { netbox: repo }, tickets: { providers: { tracker: { provider: "linear", key: { path: "/old/key" } } } } }));
-  await onboard(options({ repos: [repo], keychain: "new-service", start: false }), d);
+  await onboard(options({ repos: [repo], keychain: "new-service", start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).tickets.providers.tracker.key, { keychain: "new-service" });
-  await onboard(options({ repos: [repo], start: false }), d);
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).tickets.providers.tracker.key, { keychain: "new-service" }, "a run with no flag keeps the key the last run wrote");
 });
 
 test("onboard ends with a clear line that this machine is set up and the commands to run next, whether or not services start", async () => {
   for (const start of [true, false]) {
-    const { deps: d, repo, stored, printed } = deps();
+    const { deps: onboardDeps, repo, stored, printed } = deps();
     stored.set("keychain:agent-org-linear", KEY);
-    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start }), d);
+    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start }), onboardDeps);
     const end = printed.slice(printed.indexOf("agent-org is set up on this machine."));
     assert.deepEqual(end, ["agent-org is set up on this machine.", "\nNext:", ...(start ? ["  open the board        http://127.0.0.1:4748/"] : []),
       "  agent-org ticket:pair pair a browser with the board (add --terminal for the worker terminal)", "  agent-org doctor      check everything works"], `start ${start}`);
@@ -192,27 +192,27 @@ test("onboard ends with a clear line that this machine is set up and the command
 
 test("a doctor check that only warns is drawn as a ! line with its fix, and does not make the machine incomplete", async () => {
   const warned: Check[] = [{ name: "ui build", ok: true, detail: "no build is installed", fix: "run `pnpm ui:build`", warning: true }];
-  const { deps: d, repo, stored, printed } = deps({ diagnose: async () => warned });
+  const { deps: onboardDeps, repo, stored, printed } = deps({ diagnose: async () => warned });
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), onboardDeps);
   assert.ok(printed.includes("  ! ui build: no build is installed") && printed.includes("    run `pnpm ui:build`"), printed.join("\n"));
   assert.ok(printed.includes("agent-org is set up on this machine."));
 });
 
 test("browsers that start but whose install reported a problem are ready, with the problem drawn as a warning", async () => {
-  const { deps: d, repo, stored, printed } = deps({}, [], (file, args) => (file === "node" && args.includes("install") ? { status: 1, stdout: "", stderr: "download interrupted" } : undefined));
+  const { deps: onboardDeps, repo, stored, printed } = deps({}, [], (file, args) => (file === "node" && args.includes("install") ? { status: 1, stdout: "", stderr: "download interrupted" } : undefined));
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear" }), onboardDeps);
   assert.ok(printed.includes("  ✓ Browsers for page captures installed"));
   assert.ok(printed.includes("  ! Installing the browsers reported a problem") && printed.includes("    the Chromium browsers did not install: download interrupted"), printed.join("\n"));
   assert.ok(printed.includes("agent-org is set up on this machine."), "a warning does not count");
 });
 
 test("an unattended onboard whose profile names a reviewer App with no key says so as a ✗, and does not call the machine set up", async () => {
-  const { deps: d, home, repo, stored, printed } = deps({ platform: "linux" });
+  const { deps: onboardDeps, home, repo, stored, printed } = deps({ platform: "linux" });
   stored.set("keychain:agent-org-linear", KEY);
   seedProfile(home, repo);
-  await onboard(options({ profile: "example-laptop", keychain: "agent-org-linear", start: false }), d);
+  await onboard(options({ profile: "example-laptop", keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.ok(printed.includes("  ✗ Reviewer App key is not set"), printed.join("\n"));
   assert.ok(printed.some((line) => line.includes("NO reviewer App key is set for example-reviewer")));
   assert.ok(printed.includes("agent-org is not fully set up: 1 step above needs fixing.") || printed.some((line) => line.startsWith("agent-org is not fully set up")));
@@ -221,9 +221,9 @@ test("an unattended onboard whose profile names a reviewer App with no key says 
 test("a doctor check that fails ends onboard with its ✗ line and fix, and says the machine is not fully set up; the full report is for --verbose", async () => {
   const failing: Check[] = [{ name: "instance", ok: true, detail: "running", fix: null }, { name: "board key", ok: false, detail: "no key is set", fix: "run `agent-org ticket:pair`" }];
   for (const verbose of [false, true]) {
-    const { deps: d, repo, stored, printed } = deps({ diagnose: async () => failing });
+    const { deps: onboardDeps, repo, stored, printed } = deps({ diagnose: async () => failing });
     stored.set("keychain:agent-org-linear", KEY);
-    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", verbose }), d);
+    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", verbose }), onboardDeps);
     assert.ok(printed.includes("  ✗ board key: no key is set") && printed.includes("    run `agent-org ticket:pair`"), printed.join("\n"));
     assert.ok(printed.includes("agent-org is not fully set up: 1 step above needs fixing."));
     assert.ok(!printed.includes("agent-org is set up on this machine."));
@@ -233,8 +233,8 @@ test("a doctor check that fails ends onboard with its ✗ line and fix, and says
 
 test("onboard never prints the key: not when it reads one, and not when it stores one from a hidden prompt", async () => {
   for (const source of [{ keychain: undefined, keyFile: undefined }, { keychain: undefined, keyFile: "~/.agent-org/linear.key" }]) {
-    const { deps: d, repo, printed, stored } = deps({ interactive: true });
-    await onboard(options({ repos: [repo], ...source }), d);
+    const { deps: onboardDeps, repo, printed, stored } = deps({ interactive: true });
+    await onboard(options({ repos: [repo], ...source }), onboardDeps);
     assert.equal(stored.size, 1, "a key was stored");
     assert.ok(printed.length > 0);
     for (const line of printed) assert.ok(!line.includes(KEY), `printed the key: ${line}`);
@@ -243,34 +243,34 @@ test("onboard never prints the key: not when it reads one, and not when it store
 
 test("onboard asks for repositories at a terminal, names a bare path after its directory, and does not start with --no-start", async () => {
   const answers: string[] = [];
-  const { deps: d, home, repo, started, stored } = deps({ interactive: true }, answers);
+  const { deps: onboardDeps, home, repo, started, stored } = deps({ interactive: true }, answers);
   answers.push(repo, "");
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ start: false }), d);
+  await onboard(options({ start: false }), onboardDeps);
   assert.deepEqual(JSON.parse(readFileSync(join(home, ".agent-org", "host.json"), "utf8")).clones, { "nbl-ui-netbox": repo });
   assert.deepEqual(started, []);
 });
 
 test("onboard refuses no repository, a relative one and a missing one, and says how to store a key it cannot read", async () => {
-  const { deps: d, home, repo, printed } = deps();
-  await assert.rejects(onboard(options(), d), /give at least one --repo/);
-  await assert.rejects(onboard(options({ repos: ["x=relative/path"] }), d), /must be an absolute path/);
-  await assert.rejects(onboard(options({ repos: [`x=${join(home, "absent")}`] }), d), /is not a directory/);
-  await onboard(options({ repos: [repo], start: false }), d);
+  const { deps: onboardDeps, home, repo, printed } = deps();
+  await assert.rejects(onboard(options(), onboardDeps), /give at least one --repo/);
+  await assert.rejects(onboard(options({ repos: ["x=relative/path"] }), onboardDeps), /must be an absolute path/);
+  await assert.rejects(onboard(options({ repos: [`x=${join(home, "absent")}`] }), onboardDeps), /is not a directory/);
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   assert.ok(trimmed(printed).some((line) => line.startsWith("NO LINEAR KEY is readable from the Keychain service agent-org-linear. Store one with: security add-generic-password")));
   assert.ok(printed.includes("  ✗ Linear connected as the tracker"), "the plugin's line fails, with the fix beneath");
 });
 
 test("onboard refuses to write over a host file that is not JSON", async () => {
-  const { deps: d, home, repo } = deps();
+  const { deps: onboardDeps, home, repo } = deps();
   mkdirSync(join(home, ".agent-org"));
   writeFileSync(join(home, ".agent-org", "host.json"), "{ not json");
-  await assert.rejects(onboard(options({ repos: [repo] }), d), /is not valid JSON, so onboard will not write over it/);
+  await assert.rejects(onboard(options({ repos: [repo] }), onboardDeps), /is not valid JSON, so onboard will not write over it/);
 });
 
 test("onboard refuses a Keychain service name a shell would not read as it is", async () => {
-  const { deps: d, repo } = deps();
-  await assert.rejects(onboard(options({ repos: [repo], keychain: "x; touch pwned" }), d), /is not a Keychain service name/);
+  const { deps: onboardDeps, repo } = deps();
+  await assert.rejects(onboard(options({ repos: [repo], keychain: "x; touch pwned" }), onboardDeps), /is not a Keychain service name/);
 });
 
 test("onboard's start starts the instance and the ui service, in that order", async () => {
@@ -303,10 +303,10 @@ test("onboard starts the terminal only once it is set up and auto-update unless 
 
 // A11-66: the web terminal, set up by onboard, written into the exposure block (A11-144).
 test("onboard installs herdr web ui when herdr lists it not, with bun's directory first on PATH, and writes the exposure block's terminal", async () => {
-  const { deps: d, home, repo, ran, printed } = deps({ env: { PATH: "/usr/bin" }, ensureBun: async () => ({ path: "/h/.bun/bin/bun", installed: true }) });
+  const { deps: onboardDeps, home, repo, ran, printed } = deps({ env: { PATH: "/usr/bin" }, ensureBun: async () => ({ path: "/h/.bun/bin/bun", installed: true }) });
   let pathGiven = "";
-  const run = d.run;
-  await onboard(options({ repos: [repo], verbose: true }), { ...d, run: (file, args, env) => { if (file === "herdr" && args[0] === "plugin") pathGiven = env?.PATH ?? ""; return run(file, args, env); } });
+  const run = onboardDeps.run;
+  await onboard(options({ repos: [repo], verbose: true }), { ...onboardDeps, run: (file, args, env) => { if (file === "herdr" && args[0] === "plugin") pathGiven = env?.PATH ?? ""; return run(file, args, env); } });
   assert.ok(ran.includes("herdr plugin install devswha/herdr-web-ui --ref v0.4.13 --yes"), "at the newest release tag, never the default branch");
   assert.ok(!ran.includes("herdr plugin install devswha/herdr-web-ui --yes"));
   assert.equal(pathGiven, "/h/.bun/bin:/usr/bin");
@@ -316,12 +316,12 @@ test("onboard installs herdr web ui when herdr lists it not, with bun's director
 });
 
 test("onboard keeps an existing terminal address, moving the old key into its block with a backup, and does not reinstall an installed plugin", async () => {
-  const { deps: d, home, repo, ran, setPlugins } = deps();
+  const { deps: onboardDeps, home, repo, ran, setPlugins } = deps();
   setPlugins(PLUGINS);
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   const mine = "http://127.0.0.1:9000/?ws={workspace}";
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { netbox: repo }, tickets: { terminal: mine } }));
-  await onboard(options({ repos: [repo] }), d);
+  await onboard(options({ repos: [repo] }), onboardDeps);
   assert.ok(!ran.some((line) => line.startsWith("herdr plugin install")));
   assert.equal(hostOf(home).tickets.providers.exposure.terminal, mine);
   assert.equal(hostOf(home).tickets.terminal, undefined, "the old key is moved, not kept beside its block");
@@ -343,10 +343,10 @@ test("a terminal that cannot be set up is said, writes no terminal address and s
 
 // A11-71: Linear's MCP for the workers, authenticated by the key, which is never printed.
 test("onboard registers Linear's MCP at user scope with the key as a bearer header, and never prints the key", async () => {
-  const { deps: d, repo, stored, ran, printed, answers } = deps();
+  const { deps: onboardDeps, repo, stored, ran, printed, answers } = deps();
   stored.set("keychain:agent-org-linear", KEY);
   answers["claude mcp get"] = () => ({ status: 1, stdout: "", stderr: "No MCP server named \"linear\"" });
-  await onboard(options({ repos: [repo], verbose: true }), d);
+  await onboard(options({ repos: [repo], verbose: true }), onboardDeps);
   assert.ok(ran.includes(`claude mcp add --scope user --transport http linear https://mcp.linear.app/mcp --header Authorization: Bearer ${KEY}`));
   assert.ok(printed.includes("  ✓ Workers can read Linear"));
   assert.ok(trimmed(printed).includes("registered Linear's MCP for Claude Code (user scope), authenticated by the key in the Keychain service agent-org-linear"));
@@ -373,12 +373,12 @@ test("onboard leaves an existing linear MCP alone, scrubs the key from a failed 
 
 // A11-145: Linear's reads are the tracker's, so they sit in the tracker block, and the person's own tickets.connectors is kept as it is.
 test("onboard adds Linear's read and comment tools to the tracker block, and keeps the person's own tickets.connectors", async () => {
-  const { deps: d, home, repo, stored } = deps();
+  const { deps: onboardDeps, home, repo, stored } = deps();
   stored.set("keychain:agent-org-linear", KEY);
   mkdirSync(join(home, ".agent-org"));
   const own = ["^mcp__slack__read_", "^mcp__linear__save_comment$"];
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { netbox: repo }, tickets: { connectors: own } }));
-  await onboard(options({ repos: [repo] }), d);
+  await onboard(options({ repos: [repo] }), onboardDeps);
   // The Linear pattern the host held moves to the tracker, which then gains the read tool; the person's own pattern stays where it was.
   assert.deepEqual(hostOf(home).tickets.connectors, ["^mcp__slack__read_"]);
   assert.deepEqual(hostOf(home).tickets.providers.tracker.connectors, ["^mcp__linear__save_comment$", "^mcp__linear__(get|list|search|extract)_"]);
@@ -386,10 +386,10 @@ test("onboard adds Linear's read and comment tools to the tracker block, and kee
 
 // A11-68 and auto-update: what onboard records beside the host file.
 test("onboard records the host file's path for shells with no AGENT_ORG_HOST, and the update channel it is given", async () => {
-  const { deps: d, home, repo } = deps({ env: { AGENT_ORG_HOST: "/elsewhere/host.json" } });
+  const { deps: onboardDeps, home, repo } = deps({ env: { AGENT_ORG_HOST: "/elsewhere/host.json" } });
   const writes = new Map<string, string>();
-  const write = d.writeFile;
-  await onboard(options({ repos: [repo], updateChannel: "main" }), { ...d, writeFile: (path, text) => { writes.set(path, text); if (!path.startsWith("/elsewhere")) write(path, text); } });
+  const write = onboardDeps.writeFile;
+  await onboard(options({ repos: [repo], updateChannel: "main" }), { ...onboardDeps, writeFile: (path, text) => { writes.set(path, text); if (!path.startsWith("/elsewhere")) write(path, text); } });
   assert.equal(writes.get(join(home, ".agent-org", "host-file")), "/elsewhere/host.json\n");
   assert.equal(writes.get(join(home, ".agent-org", "update-channel")), "main\n");
   assert.ok(writes.has("/elsewhere/host.json"));
@@ -444,7 +444,7 @@ function deps(over: Partial<OnboardDeps> = {}, answers: string[] = [], runOver: 
   const hidden: string[] = [];
   const written: string[] = [];
   /** What each program answers, by its first two words; anything not named answers exit 0. */
-  const answers2: Record<string, (args: string[]) => RunResult> = {};
+  const programAnswers: Record<string, (args: string[]) => RunResult> = {};
   let plugins: string | null = null;
   const value: OnboardDeps = {
     env: {}, home, platform: "darwin", arch: "arm64", interactive: false,
@@ -492,7 +492,7 @@ function deps(over: Partial<OnboardDeps> = {}, answers: string[] = [], runOver: 
       if (override !== undefined) return override;
       ran.push([file, ...args].join(" "));
       if (file === "herdr" && args[0] === "plugin" && args[1] === "install") plugins = PLUGINS;
-      return (answers2[`${file} ${args[0]} ${args[1]}`] ?? (() => OK))(args);
+      return (programAnswers[`${file} ${args[0]} ${args[1]}`] ?? (() => OK))(args);
     },
     which: () => "/usr/local/bin/tool",
     ghAs: () => listedGh(),
@@ -503,12 +503,12 @@ function deps(over: Partial<OnboardDeps> = {}, answers: string[] = [], runOver: 
     out: { log: (line: string) => printed.push(line) },
     ...over,
   };
-  return { deps: value, home, repo, stored, printed, started, ran, asked, hidden, written, answers: answers2, setPlugins: (text: string | null) => { plugins = text; } };
+  return { deps: value, home, repo, stored, printed, started, ran, asked, hidden, written, answers: programAnswers, setPlugins: (text: string | null) => { plugins = text; } };
 }
 
 test("A11-160: onboard runs the code host plugin's step, which installs the stacking extension for the workers' account when it is missing, and says so", async () => {
-  const { deps: d, repo, printed, calls, workers } = stackDeps({ status: 0, stdout: "", stderr: "" });
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false, verbose: true }), d);
+  const { deps: onboardDeps, repo, printed, calls, workers } = stackDeps({ status: 0, stdout: "", stderr: "" });
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false, verbose: true }), onboardDeps);
   assert.ok(calls.some(({ command }) => command === "extension install github/gh-stack"), "the extension is installed");
   assert.ok(calls.every(({ env }) => JSON.stringify(env) === JSON.stringify({ GH_CONFIG_DIR: join(workers, "gh") })), "every call runs as the workers' account");
   assert.ok(printed.includes("  ✓ GitHub stacked pull requests ready"));
@@ -529,8 +529,8 @@ test("A11-160: onboard does not install the stacking extension again where it is
 });
 
 test("A11-160: a stacking extension that fails to install is said with its reason and the command to run, and onboard still completes", async () => {
-  const { deps: d, repo, printed, workers } = stackDeps({ status: 1, stdout: "", stderr: "could not reach github.com\nmore" });
-  const hostFile = await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), d);
+  const { deps: onboardDeps, repo, printed, workers } = stackDeps({ status: 1, stdout: "", stderr: "could not reach github.com\nmore" });
+  const hostFile = await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start: false }), onboardDeps);
   assert.ok(printed.includes("  ✗ GitHub stacked pull requests are not set up"));
   assert.ok(trimmed(printed).includes(`could not install the github/gh-stack extension: could not reach github.com. Run \`GH_CONFIG_DIR=${join(workers, "gh")} gh extension install github/gh-stack\` by hand, then \`agent-org doctor\`.`));
   assert.ok(existsSync(hostFile), "the host file is written all the same");
@@ -604,13 +604,13 @@ test("A11-145: a complete profile sets everything but the secrets: asks for the 
   const answers: string[] = [];
   const base = deps({ platform: "linux", interactive: true, diagnose: () => diagnose(greenDoctor(base.home)) }, answers, plugin.runOver);
   home = base.home;
-  const { deps: d, repo, printed, asked, hidden, written } = base;
+  const { deps: onboardDeps, repo, printed, asked, hidden, written } = base;
   const pem = join(home, "keys", "example-reviewer.pem");
   mkdirSync(join(home, "keys"), { recursive: true });
   writeFileSync(pem, PEM);
   answers.push(pem);
   seedProfile(home, repo);
-  await onboard(options({ profile: "example-laptop" }), d);
+  await onboard(options({ profile: "example-laptop" }), onboardDeps);
 
   assert.deepEqual(asked, ["Path to the downloaded private key (.pem) of the reviewer App example-reviewer, or an empty line to add it later: "]);
   assert.equal(hidden.length, 1, "the Linear key is asked for once, hidden");
@@ -648,25 +648,25 @@ test("A11-145: a second run on the same home changes no file and runs no marketp
   let home = "";
   const plugin = pluginWorld(() => home);
   const answers: string[] = [];
-  const d = deps({ platform: "linux", interactive: true }, answers, plugin.runOver);
-  home = d.home;
-  const { repo } = d;
+  const onboardDeps = deps({ platform: "linux", interactive: true }, answers, plugin.runOver);
+  home = onboardDeps.home;
+  const { repo } = onboardDeps;
   const pem = join(home, "example-reviewer.pem");
   writeFileSync(pem, PEM);
   answers.push(pem);
   seedProfile(home, repo);
-  await onboard(options({ profile: "example-laptop", start: false }), d.deps);
+  await onboard(options({ profile: "example-laptop", start: false }), onboardDeps.deps);
   const before = snapshot(join(home, ".agent-org"));
   const callsBefore = plugin.calls.length;
-  await onboard(options({ profile: "example-laptop", start: false }), d.deps);
+  await onboard(options({ profile: "example-laptop", start: false }), onboardDeps.deps);
   assert.deepEqual(snapshot(join(home, ".agent-org")), before, "every file is byte-identical");
   const second = plugin.calls.slice(callsBefore);
   assert.ok(!second.some((line) => line.includes("marketplace add") || line.includes("plugin install")), `second run: ${second.join(", ")}`);
 });
 
 test("A11-145: a profile that is absent, with no terminal, is refused by name, with the file it would be written to and what it holds", async () => {
-  const { deps: d, home, repo } = deps();
-  await assert.rejects(onboard(options({ profile: "absent-laptop", repos: [repo] }), d), (err: Error) => {
+  const { deps: onboardDeps, home, repo } = deps();
+  await assert.rejects(onboard(options({ profile: "absent-laptop", repos: [repo] }), onboardDeps), (err: Error) => {
     assert.ok(err.message.includes(join(home, ".agent-org", "profiles", "absent-laptop.json")), err.message);
     assert.match(err.message, /copy one from another machine/);
     assert.match(err.message, /no secret/);
@@ -677,8 +677,8 @@ test("A11-145: a profile that is absent, with no terminal, is refused by name, w
 test("A11-145: a profile that is absent, at a terminal, is asked for and written, mode 600, and the questions are the profile's", async () => {
   // Five questions: the Pick team, the conventions plugin, the reviewer, the publisher and the exposure. A reviewer of none asks no App.
   const answers = ["ZZ", "none", "none", "none", "local"];
-  const { deps: d, home, repo, asked, printed } = deps({ interactive: true, platform: "linux" }, answers);
-  await onboard(options({ profile: "new-laptop", repos: [repo], start: false }), d);
+  const { deps: onboardDeps, home, repo, asked, printed } = deps({ interactive: true, platform: "linux" }, answers);
+  await onboard(options({ profile: "new-laptop", repos: [repo], start: false }), onboardDeps);
   assert.equal(asked.length, 5, `asked: ${asked.join(" | ")}`);
   const profilePath = join(home, ".agent-org", "profiles", "new-laptop.json");
   assert.equal(statSync(profilePath).mode & 0o777, 0o600);
@@ -690,11 +690,11 @@ test("A11-145: a profile that is absent, at a terminal, is asked for and written
 });
 
 test("A11-145: an old host file is moved to its provider blocks with a backup, as doctor --fix moves it, and its key is read from the moved place", async () => {
-  const { deps: d, home, repo, stored } = deps();
+  const { deps: onboardDeps, home, repo, stored } = deps();
   stored.set("keychain:agent-org-linear", KEY);
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { netbox: repo }, tickets: { linearKey: { keychain: "agent-org-linear" }, terminal: TERMINAL } }));
-  await onboard(options({ repos: [repo], start: false }), d);
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   const host = hostOf(home);
   assert.deepEqual(host.tickets.providers.tracker.key, { keychain: "agent-org-linear" });
   assert.equal(host.tickets.providers.exposure.terminal, TERMINAL);
@@ -710,9 +710,9 @@ function seedProfile(home: string, repo: string): void {
 }
 
 test("--no-start: onboard writes the host file and starts no service", async () => {
-  const { deps: d, repo, started, stored } = deps();
+  const { deps: onboardDeps, repo, started, stored } = deps();
   stored.set("keychain:agent-org-linear", KEY);
-  await onboard(options({ repos: [repo], start: false }), d);
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   assert.deepEqual(started, []);
 });
 
@@ -795,9 +795,9 @@ test("A11-159: onboard runs a plugin's steps in order, each given the settings t
     { name: "three", explain: "third", run: async (settings) => ({ ok: true, detail: `step three saw token ${String(settings.token)}`, settings: { mode: "fast" } }) },
   ];
   const { load } = plugged(steps);
-  const { deps: d, home, repo, printed } = deps({ catalog: steppedCatalog, loadPlugins: load });
+  const { deps: onboardDeps, home, repo, printed } = deps({ catalog: steppedCatalog, loadPlugins: load });
   seedHost(home, { mode: "slow" });
-  await onboard(options({ repos: [`netbox=${repo}`], keychain: "flagged", start: false, verbose: true }), d);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "flagged", start: false, verbose: true }), onboardDeps);
   assert.deepEqual(seen, [
     ["one", { mode: "slow" }, { keychain: "flagged", keyFile: undefined }, false, false],
     ["two", { mode: "slow", token: "t1" }],
@@ -911,35 +911,35 @@ test("A11-184: onboard installs herdr's claude and codex integrations, one line 
 });
 
 test("A11-184: an integration that does not install is said with its reason and the command to run, and onboard still finishes", async () => {
-  const w = deps({}, [], (file, args) => (file === "herdr" && args.join(" ") === "integration install codex" ? { status: 1, stdout: "", stderr: "herdr: no write access to ~/.codex\nmore" } : undefined));
-  const hostFile = await onboard(options({ repos: [w.repo] }), w.deps);
-  assert.ok(w.printed.includes("  ✓ herdr knows Claude"));
-  assert.ok(w.printed.includes("  ✗ herdr does not know Codex yet"));
-  assert.ok(w.printed.includes("    herdr: no write access to ~/.codex. Run `herdr integration install codex`."));
+  const harness = deps({}, [], (file, args) => (file === "herdr" && args.join(" ") === "integration install codex" ? { status: 1, stdout: "", stderr: "herdr: no write access to ~/.codex\nmore" } : undefined));
+  const hostFile = await onboard(options({ repos: [harness.repo] }), harness.deps);
+  assert.ok(harness.printed.includes("  ✓ herdr knows Claude"));
+  assert.ok(harness.printed.includes("  ✗ herdr does not know Codex yet"));
+  assert.ok(harness.printed.includes("    herdr: no write access to ~/.codex. Run `herdr integration install codex`."));
   assert.ok(existsSync(hostFile), "the host file is written");
-  assert.ok(w.printed.some((line) => line.startsWith("started")) || w.started.length > 0, "the services still start");
+  assert.ok(harness.printed.some((line) => line.startsWith("started")) || harness.started.length > 0, "the services still start");
 });
 
 test("A11-184: with herdr gone after the first step both integration lines say so, with onboard's command and the same integration commands, and nothing is run", async () => {
   let asked = 0;
-  const w = deps({ which: (name) => (name === "herdr" ? (asked++ === 0 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
-  await assert.rejects(onboard(options({ repos: [w.repo], terminal: false }), w.deps), OnboardRefusal);
-  assert.deepEqual(w.printed.filter((line) => line.includes("integration")), [
+  const harness = deps({ which: (name) => (name === "herdr" ? (asked++ === 0 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
+  await assert.rejects(onboard(options({ repos: [harness.repo], terminal: false }), harness.deps), OnboardRefusal);
+  assert.deepEqual(harness.printed.filter((line) => line.includes("integration")), [
     "    herdr is not on PATH. Run `agent-org onboard`, which installs herdr 0.9.3, then run `herdr integration install claude`.",
     "    herdr is not on PATH. Run `agent-org onboard`, which installs herdr 0.9.3, then run `herdr integration install codex`.",
   ]);
-  assert.deepEqual(w.printed.filter((line) => line.startsWith("  ✗ herdr does not know")), ["  ✗ herdr does not know Claude yet", "  ✗ herdr does not know Codex yet"]);
-  assert.deepEqual(w.ran.filter((line) => line.startsWith("herdr")), []);
+  assert.deepEqual(harness.printed.filter((line) => line.startsWith("  ✗ herdr does not know")), ["  ✗ herdr does not know Claude yet", "  ✗ herdr does not know Codex yet"]);
+  assert.deepEqual(harness.ran.filter((line) => line.startsWith("herdr")), []);
 });
 
 test("A11-184: a web UI release tag that cannot be read fails the terminal step, installs nothing, and never falls back to the default branch", async () => {
-  const w = deps({ newestPluginTag: () => { throw new Error("devswha/herdr-web-ui has no release tag, and agent-org installs a plugin only at a release tag, never a branch"); } });
-  await onboard(options({ repos: [w.repo] }), w.deps);
-  assert.ok(!w.ran.some((line) => line.startsWith("herdr plugin")), "no install at all, with or without a ref");
-  assert.ok(w.printed.includes("  ✗ Worker terminal not set up"));
-  assert.ok(trimmed(w.printed).some((line) => line.startsWith("devswha/herdr-web-ui has no release tag")));
-  assert.equal(hostOf(w.home).tickets.providers.exposure.terminal, undefined);
-  assert.ok(w.ran.includes("herdr integration install claude"), "the integrations are installed all the same");
+  const harness = deps({ newestPluginTag: () => { throw new Error("devswha/herdr-web-ui has no release tag, and agent-org installs a plugin only at a release tag, never a branch"); } });
+  await onboard(options({ repos: [harness.repo] }), harness.deps);
+  assert.ok(!harness.ran.some((line) => line.startsWith("herdr plugin")), "no install at all, with or without a ref");
+  assert.ok(harness.printed.includes("  ✗ Worker terminal not set up"));
+  assert.ok(trimmed(harness.printed).some((line) => line.startsWith("devswha/herdr-web-ui has no release tag")));
+  assert.equal(hostOf(harness.home).tickets.providers.exposure.terminal, undefined);
+  assert.ok(harness.ran.includes("herdr integration install claude"), "the integrations are installed all the same");
 });
 
 // A11-186: at a terminal, with no --repo, the repositories are picked from the folder onboard runs in and from the code host.
@@ -964,8 +964,8 @@ function checkoutAt(path: string, url: string): void {
 }
 
 test("A11-186: at a terminal with no --repo onboard picks the repositories in the folder it runs in, writes the code host's names, and prints the summary before it writes the host file", async () => {
-  const { deps: d, home, printed } = laptop();
-  await onboard(options({ start: false }), d);
+  const { deps: onboardDeps, home, printed } = laptop();
+  await onboard(options({ start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).clones, { "agent-org": join(home, "repos", "agent-org"), documents: join(home, "repos", "docs-site") });
   const summary = printed.findIndex((text) => text.includes("Repositories\n\n"));
   assert.ok(summary >= 0, printed.join("\n"));
@@ -975,26 +975,26 @@ test("A11-186: at a terminal with no --repo onboard picks the repositories in th
 });
 
 test("A11-186: a held path is written as it was, not normalised, when the picker lists the same repository", async () => {
-  const { deps: d, home } = laptop();
+  const { deps: onboardDeps, home } = laptop();
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   const trailing = `${join(home, "repos", "agent-org")}/`;
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { "agent-org": trailing } }));
-  await onboard(options({ start: false }), d);
+  await onboard(options({ start: false }), onboardDeps);
   assert.equal(hostOf(home).clones["agent-org"], trailing);
 });
 
 test("A11-186: a repository the host file already holds is kept at its path, whatever the picker lists", async () => {
-  const { deps: d, home } = laptop();
+  const { deps: onboardDeps, home } = laptop();
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   writeFileSync(join(home, ".agent-org", "host.json"), JSON.stringify({ clones: { documents: join(home, "src", "nbl-ui-netbox"), legacy: join(home, "src") } }));
-  await onboard(options({ start: false }), d);
+  await onboard(options({ start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).clones, { documents: join(home, "src", "nbl-ui-netbox"), legacy: join(home, "src"), "agent-org": join(home, "repos", "agent-org") });
 });
 
 test("A11-186: an absent profile at a terminal records the picked repositories with their repository and a ~/ path, so a copy clones them on another machine", async () => {
   const answers = ["ZZ", "none", "none", "none", "local"];
-  const { deps: d, home } = laptop({}, answers);
-  await onboard(options({ profile: "new-laptop", start: false }), d);
+  const { deps: onboardDeps, home } = laptop({}, answers);
+  await onboard(options({ profile: "new-laptop", start: false }), onboardDeps);
   const saved = JSON.parse(readFileSync(join(home, ".agent-org", "profiles", "new-laptop.json"), "utf8"));
   assert.deepEqual(saved.repos, [{ name: "agent-org", remote: "a11ign/agent-org", path: "~/repos/agent-org" }, { name: "documents", remote: "a11ign/documents", path: "~/repos/docs-site" }]);
   assert.deepEqual(hostOf(home).clones, { "agent-org": join(home, "repos", "agent-org"), documents: join(home, "repos", "docs-site") });
@@ -1010,8 +1010,8 @@ test("A11-186: a repository picked from the code host and not yet cloned is clon
     confirm: async ({ message }) => { questions.push(message); return true; },
     text: async ({ message, initial }) => { questions.push(message); return initial; },
   };
-  const { deps: d, home } = laptop({ codeHost: () => host, prompts });
-  await onboard(options({ start: false }), d);
+  const { deps: onboardDeps, home } = laptop({ codeHost: () => host, prompts });
+  await onboard(options({ start: false }), onboardDeps);
   assert.deepEqual(host.repositoriesWorld.cloned, [{ fullName: "octo/dotfiles", path: join(home, "repos", "dotfiles") }]);
   assert.equal(hostOf(home).clones.dotfiles, join(home, "repos", "dotfiles"));
   assert.deepEqual(questions, ["Found 2 repositories in ~/repos", "Add repositories not cloned here?", "Organisations to add repositories from", "Repositories to add (type to filter)", "Clone into", "Clone 1 repository into ~/repos?"]);
@@ -1074,52 +1074,52 @@ test("A11-222: the whole flow reads as a setup wizard: Space ticks in both lists
 
 test("A11-186: stopping a prompt refuses onboard by its sentence and writes nothing", async () => {
   const prompts: Prompts = { ...pressEnter(), pickMany: () => Promise.reject(new PromptCancelled()) };
-  const { deps: d, home, written } = laptop({ prompts });
-  await assert.rejects(onboard(options({ start: false }), d), (error: unknown) => error instanceof OnboardRefusal && error.message === "onboard was stopped at the repositories, and its other steps did not run");
+  const { deps: onboardDeps, home, written } = laptop({ prompts });
+  await assert.rejects(onboard(options({ start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && error.message === "onboard was stopped at the repositories, and its other steps did not run");
   assert.deepEqual(written, []);
   assert.ok(!existsSync(join(home, ".agent-org", "host.json")));
 });
 
 test("A11-186: a code host without the repositories group is asked for paths, as it always was", async () => {
   const answers: string[] = [];
-  const { deps: d, home, repo } = laptop({ codeHost: () => { const { repositories, ...bare } = createFakeCodeHost(); void repositories; return bare as ReturnType<OnboardDeps["codeHost"]>; } }, answers);
+  const { deps: onboardDeps, home, repo } = laptop({ codeHost: () => { const { repositories, ...bare } = createFakeCodeHost(); void repositories; return bare as ReturnType<OnboardDeps["codeHost"]>; } }, answers);
   answers.push(repo, "");
-  await onboard(options({ start: false }), d);
+  await onboard(options({ start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).clones, { "nbl-ui-netbox": repo });
 });
 
 test("A11-186: without a terminal --repo and a profile behave as they did: no list, no question, and no read of the code host's repositories", async () => {
   const host = createFakeCodeHost("octo");
-  const { deps: d, home, repo, printed } = laptop({ interactive: false, codeHost: () => host, prompts: NO_PROMPTS });
-  await onboard(options({ repos: [repo], start: false }), d);
+  const { deps: onboardDeps, home, repo, printed } = laptop({ interactive: false, codeHost: () => host, prompts: NO_PROMPTS });
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).clones, { "nbl-ui-netbox": repo });
   assert.ok(!printed.some((text) => text.includes("Repositories\n\n")), "no summary without a terminal");
   assert.deepEqual(host.calls.filter((call) => /^(readOwners|readRepositories|cloneRepository)/.test(call)), [], "the code host's repositories are not read");
-  await assert.rejects(onboard(options({ profile: "absent", start: false }), d), (error: unknown) => error instanceof OnboardRefusal && /there is no profile at/.test(error.message));
+  await assert.rejects(onboard(options({ profile: "absent", start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && /there is no profile at/.test(error.message));
   assert.deepEqual(host.calls.filter((call) => /^(readOwners|readRepositories|cloneRepository)/.test(call)), []);
 });
 
 test("A11-186: with --repo at a terminal the picker is not used", async () => {
-  const { deps: d, home, repo } = laptop({ prompts: NO_PROMPTS });
-  await onboard(options({ repos: [repo], start: false }), d);
+  const { deps: onboardDeps, home, repo } = laptop({ prompts: NO_PROMPTS });
+  await onboard(options({ repos: [repo], start: false }), onboardDeps);
   assert.deepEqual(hostOf(home).clones, { "nbl-ui-netbox": repo });
 });
 
 test("A11-186: a host file that is not JSON, or cannot be read, refuses an absent profile before anything is asked or written", async () => {
   for (const [text, said] of [["{ not json", /is not valid JSON, so onboard will not write over it/], ["[1]", /does not hold a JSON object/]] as const) {
     const answers = ["ZZ", "none", "none", "none", "local"];
-    const { deps: d, home, asked, written } = laptop({}, answers);
+    const { deps: onboardDeps, home, asked, written } = laptop({}, answers);
     mkdirSync(join(home, ".agent-org"), { recursive: true });
     writeFileSync(join(home, ".agent-org", "host.json"), text);
-    await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), d), (error: unknown) => error instanceof OnboardRefusal && said.test(error.message));
+    await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && said.test(error.message));
     assert.deepEqual(asked, [], "no profile question was asked");
     assert.deepEqual(written, []);
     assert.ok(!existsSync(join(home, ".agent-org", "profiles", "new-laptop.json")));
   }
-  const { deps: d, home, written } = laptop({ readFile: (path) => { if (path.endsWith("host.json")) throw new Error("EACCES: permission denied"); return readFileSync(path, "utf8"); } });
+  const { deps: onboardDeps, home, written } = laptop({ readFile: (path) => { if (path.endsWith("host.json")) throw new Error("EACCES: permission denied"); return readFileSync(path, "utf8"); } });
   mkdirSync(join(home, ".agent-org"), { recursive: true });
   writeFileSync(join(home, ".agent-org", "host.json"), "{}");
-  await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), d), (error: unknown) => error instanceof OnboardRefusal && /cannot be read \(EACCES: permission denied\), so onboard will not write over it/.test(error.message));
+  await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && /cannot be read \(EACCES: permission denied\), so onboard will not write over it/.test(error.message));
   assert.deepEqual(written, []);
 });
 
@@ -1129,30 +1129,30 @@ test("A11-186: a host file that is not JSON, or cannot be read, refuses an absen
 function noHerdr(over: Partial<OnboardDeps> = {}, install: () => Promise<{ path: string; version: string }> = async () => ({ path: "/h/.local/bin/herdr", version: "0.9.3" })) {
   let present = false;
   const calls: string[] = [];
-  const w = deps({
+  const harness = deps({
     which: (name) => (name === "herdr" ? (present ? "/h/.local/bin/herdr" : null) : "/usr/local/bin/tool"),
     installHerdr: async () => { calls.push("install"); const done = await install(); present = true; return done; },
     putOnPath: (dir) => { calls.push(`path ${dir}`); },
     ...over,
   });
-  return { ...w, calls };
+  return { ...harness, calls };
 }
 
 test("A11-223: with no herdr on PATH, onboard installs the pinned herdr, says one line for it, and then starts the services", async () => {
-  const w = noHerdr();
-  await onboard(options({ repos: [w.repo] }), w.deps);
-  assert.deepEqual(w.calls, ["install", "path /h/.local/bin"]);
-  assert.equal(w.printed.filter((line) => line.includes("herdr v")).length, 1);
-  assert.ok(w.printed.includes("  ✓ Installed herdr v0.9.3"), w.printed.join("\n"));
-  assert.deepEqual(w.started, ["herdr", "instance", "ui", "terminal", "auto-update", "watchdog"], "herdr is the first service, started after it was installed");
-  assert.ok(w.printed.indexOf("  ✓ Installed herdr v0.9.3") < w.printed.findIndex((line) => line.includes("Worker terminal")), "before the steps that call herdr");
+  const harness = noHerdr();
+  await onboard(options({ repos: [harness.repo] }), harness.deps);
+  assert.deepEqual(harness.calls, ["install", "path /h/.local/bin"]);
+  assert.equal(harness.printed.filter((line) => line.includes("herdr v")).length, 1);
+  assert.ok(harness.printed.includes("  ✓ Installed herdr v0.9.3"), harness.printed.join("\n"));
+  assert.deepEqual(harness.started, ["herdr", "instance", "ui", "terminal", "auto-update", "watchdog"], "herdr is the first service, started after it was installed");
+  assert.ok(harness.printed.indexOf("  ✓ Installed herdr v0.9.3") < harness.printed.findIndex((line) => line.includes("Worker terminal")), "before the steps that call herdr");
 });
 
 test("A11-223: a herdr directory that is not on PATH is put on it for the run, and the person is told the line that keeps it there", async () => {
-  const w = noHerdr();
-  await onboard(options({ repos: [w.repo] }), w.deps);
-  assert.ok(w.calls.includes("path /h/.local/bin"));
-  assert.ok(w.printed.includes('/h/.local/bin is not on your PATH. Add this line to your shell\'s rc file (~/.zshrc or ~/.bashrc), then open a new terminal:\n  export PATH="/h/.local/bin:$PATH"'), w.printed.join("\n"));
+  const harness = noHerdr();
+  await onboard(options({ repos: [harness.repo] }), harness.deps);
+  assert.ok(harness.calls.includes("path /h/.local/bin"));
+  assert.ok(harness.printed.includes('/h/.local/bin is not on your PATH. Add this line to your shell\'s rc file (~/.zshrc or ~/.bashrc), then open a new terminal:\n  export PATH="/h/.local/bin:$PATH"'), harness.printed.join("\n"));
   const onPath = noHerdr({ env: { PATH: "/usr/bin:/h/.local/bin" } });
   await onboard(options({ repos: [onPath.repo] }), onPath.deps);
   assert.deepEqual(onPath.calls, ["install"], "a directory already on PATH is left alone");
@@ -1160,71 +1160,71 @@ test("A11-223: a herdr directory that is not on PATH is put on it for the run, a
 });
 
 test("A11-223: a herdr that is already on PATH is not installed again, at any version, and nothing is said of it", async () => {
-  const w = deps();
-  await onboard(options({ repos: [w.repo] }), w.deps);
-  assert.ok(!w.printed.some((line) => line.includes("Installed herdr")));
-  assert.deepEqual(w.started, ["herdr", "instance", "ui", "terminal", "auto-update", "watchdog"]);
+  const harness = deps();
+  await onboard(options({ repos: [harness.repo] }), harness.deps);
+  assert.ok(!harness.printed.some((line) => line.includes("Installed herdr")));
+  assert.deepEqual(harness.started, ["herdr", "instance", "ui", "terminal", "auto-update", "watchdog"]);
 });
 
 test("A11-223: a failed install stops onboard at that step with ✗ and the command to run by hand, and writes, runs and starts nothing", async () => {
-  const w = noHerdr({}, async () => { throw new HerdrInstallRefusal("https://herdr.dev/latest.json could not be read: getaddrinfo ENOTFOUND herdr.dev"); });
-  await assert.rejects(onboard(options({ repos: [w.repo] }), w.deps), (error: unknown) => error instanceof OnboardRefusal && error.message === "stopped at herdr, before anything was written or started");
-  assert.deepEqual(w.printed, [
+  const harness = noHerdr({}, async () => { throw new HerdrInstallRefusal("https://herdr.dev/latest.json could not be read: getaddrinfo ENOTFOUND herdr.dev"); });
+  await assert.rejects(onboard(options({ repos: [harness.repo] }), harness.deps), (error: unknown) => error instanceof OnboardRefusal && error.message === "stopped at herdr, before anything was written or started");
+  assert.deepEqual(harness.printed, [
     "  ✗ herdr was not installed: https://herdr.dev/latest.json could not be read: getaddrinfo ENOTFOUND herdr.dev",
     "    Run this, then run `agent-org onboard` again:",
     "    mkdir -p ~/.local/bin && curl -fsSL https://github.com/herdrdev/herdr/releases/download/v0.9.3/herdr-macos-aarch64 -o ~/.local/bin/herdr.download && chmod +x ~/.local/bin/herdr.download && mv ~/.local/bin/herdr.download ~/.local/bin/herdr",
   ]);
-  assert.deepEqual(w.started, [], "no service is started: not herdr, the instance, the ui or the terminal");
-  assert.deepEqual(w.written, [], "no file is written");
-  assert.deepEqual(w.ran, [], "no program is run: no plugin, no integration");
-  assert.deepEqual(w.calls, ["install"], "and the PATH is not touched");
-  assert.ok(!existsSync(join(w.home, ".agent-org", "host.json")));
+  assert.deepEqual(harness.started, [], "no service is started: not herdr, the instance, the ui or the terminal");
+  assert.deepEqual(harness.written, [], "no file is written");
+  assert.deepEqual(harness.ran, [], "no program is run: no plugin, no integration");
+  assert.deepEqual(harness.calls, ["install"], "and the PATH is not touched");
+  assert.ok(!existsSync(join(harness.home, ".agent-org", "host.json")));
 });
 
 test("A11-223: an install that is not a refusal (a bug, not a network) is not hidden as one", async () => {
-  const w = noHerdr({}, async () => { throw new TypeError("deps.writeExecutable is not a function"); });
-  await assert.rejects(onboard(options({ repos: [w.repo] }), w.deps), TypeError);
-  assert.deepEqual(w.started, []);
+  const harness = noHerdr({}, async () => { throw new TypeError("deps.writeExecutable is not a function"); });
+  await assert.rejects(onboard(options({ repos: [harness.repo] }), harness.deps), TypeError);
+  assert.deepEqual(harness.started, []);
 });
 
 test("A11-223: an install that wrote herdr where PATH still cannot find it stops the same way", async () => {
-  const w = deps({ which: (name) => (name === "herdr" ? null : "/usr/local/bin/tool"), installHerdr: async () => ({ path: "/h/.local/bin/herdr", version: "0.9.3" }), putOnPath: () => undefined });
-  await assert.rejects(onboard(options({ repos: [w.repo] }), w.deps), OnboardRefusal);
-  assert.ok(w.printed.includes("  ✗ herdr was not installed: /h/.local/bin/herdr is there, but `herdr` is still not found on PATH"), w.printed.join("\n"));
-  assert.deepEqual([w.started, w.written, w.ran], [[], [], []]);
+  const harness = deps({ which: (name) => (name === "herdr" ? null : "/usr/local/bin/tool"), installHerdr: async () => ({ path: "/h/.local/bin/herdr", version: "0.9.3" }), putOnPath: () => undefined });
+  await assert.rejects(onboard(options({ repos: [harness.repo] }), harness.deps), OnboardRefusal);
+  assert.ok(harness.printed.includes("  ✗ herdr was not installed: /h/.local/bin/herdr is there, but `herdr` is still not found on PATH"), harness.printed.join("\n"));
+  assert.deepEqual([harness.started, harness.written, harness.ran], [[], [], []]);
 });
 
 test("A11-223: herdr gone by the time the services would start keeps all of them from starting, and says so with the hand command", async () => {
   let asked = 0;
-  const w = deps({ which: (name) => (name === "herdr" ? (asked++ < 3 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
-  await assert.rejects(onboard(options({ repos: [w.repo], terminal: false }), w.deps), (error: unknown) => error instanceof OnboardRefusal && /^stopped at herdr, after the host file was written/.test(error.message));
-  assert.deepEqual(w.started, []);
-  assert.ok(w.printed.includes("  ✗ herdr was not installed: `herdr` is no longer on PATH"), w.printed.join("\n"));
-  assert.ok(w.printed.some((line) => line.startsWith("    mkdir -p ~/.local/bin && curl -fsSL https://github.com/herdrdev/herdr/releases/download/v0.9.3/")));
+  const harness = deps({ which: (name) => (name === "herdr" ? (asked++ < 3 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
+  await assert.rejects(onboard(options({ repos: [harness.repo], terminal: false }), harness.deps), (error: unknown) => error instanceof OnboardRefusal && /^stopped at herdr, after the host file was written/.test(error.message));
+  assert.deepEqual(harness.started, []);
+  assert.ok(harness.printed.includes("  ✗ herdr was not installed: `herdr` is no longer on PATH"), harness.printed.join("\n"));
+  assert.ok(harness.printed.some((line) => line.startsWith("    mkdir -p ~/.local/bin && curl -fsSL https://github.com/herdrdev/herdr/releases/download/v0.9.3/")));
 });
 
 test("A11-223: with --no-start, nothing is started, so a herdr that is missing at the end is not a stop", async () => {
   let asked = 0;
-  const w = deps({ which: (name) => (name === "herdr" ? (asked++ < 3 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
-  await onboard(options({ repos: [w.repo], terminal: false, start: false }), w.deps);
-  assert.deepEqual(w.started, []);
+  const harness = deps({ which: (name) => (name === "herdr" ? (asked++ < 3 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
+  await onboard(options({ repos: [harness.repo], terminal: false, start: false }), harness.deps);
+  assert.deepEqual(harness.started, []);
 });
 
 test("A11-223: a herdr in the install dir that PATH does not reach is not replaced: its directory is put on PATH and nothing is downloaded", async () => {
-  const w = noHerdr({ exists: (path) => path.endsWith("/.local/bin/herdr") });
-  const dir = join(w.home, ".local", "bin");
+  const harness = noHerdr({ exists: (path) => path.endsWith("/.local/bin/herdr") });
+  const dir = join(harness.home, ".local", "bin");
   let present = false;
-  const found = { ...w.deps, which: (name: string) => (name === "herdr" ? (present ? `${dir}/herdr` : null) : "/usr/local/bin/tool"), putOnPath: (added: string) => { w.calls.push(`path ${added}`); present = true; } };
-  await onboard(options({ repos: [w.repo], start: false }), found);
-  assert.deepEqual(w.calls, [`path ${dir}`], "installHerdr is never called");
-  assert.ok(!w.printed.some((line) => line.includes("Installed herdr")));
-  assert.ok(w.printed.some((line) => line.includes(`${dir} is not on your PATH`)));
+  const found = { ...harness.deps, which: (name: string) => (name === "herdr" ? (present ? `${dir}/herdr` : null) : "/usr/local/bin/tool"), putOnPath: (added: string) => { harness.calls.push(`path ${added}`); present = true; } };
+  await onboard(options({ repos: [harness.repo], start: false }), found);
+  assert.deepEqual(harness.calls, [`path ${dir}`], "installHerdr is never called");
+  assert.ok(!harness.printed.some((line) => line.includes("Installed herdr")));
+  assert.ok(harness.printed.some((line) => line.includes(`${dir} is not on your PATH`)));
 });
 
 test("A11-223: an install that fails to write is a refusal with the hand command, not a bare error", async () => {
-  const w = noHerdr({}, async () => { throw new HerdrInstallRefusal("/h/.local/bin/herdr could not be written: EACCES"); });
-  await assert.rejects(onboard(options({ repos: [w.repo] }), w.deps), OnboardRefusal);
-  assert.ok(w.printed.includes("  ✗ herdr was not installed: /h/.local/bin/herdr could not be written: EACCES"));
+  const harness = noHerdr({}, async () => { throw new HerdrInstallRefusal("/h/.local/bin/herdr could not be written: EACCES"); });
+  await assert.rejects(onboard(options({ repos: [harness.repo] }), harness.deps), OnboardRefusal);
+  assert.ok(harness.printed.includes("  ✗ herdr was not installed: /h/.local/bin/herdr could not be written: EACCES"));
 });
 
 // A11-285: onboard installs the `agent-org` command as the shim and runs the same check install.sh ends with, before its closing doctor pass.

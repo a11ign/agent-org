@@ -107,7 +107,7 @@ const BOARDS: readonly Board[] = [
 
 /** One board at one screen: driven to its state, measured for horizontal overflow, and written as `new-ticket-<board>-<W>x<H>.png` in this page's captures. */
 async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
-  const { page, context } = await open(board.writing, screen.width, board.hold);
+  const { page, context } = await open(board.writing, screen.width, { hold: board.hold });
   try {
     await board.drive(page);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
@@ -126,7 +126,7 @@ async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[numb
 }
 
 /** The Tickets page at `screen`'s width over a machine that writes tickets, with Backlog open as the boards draw it. `hold` leaves a post to /api/writer unanswered. */
-async function open(writing: Writing = {}, width = 1440, hold = false): Promise<Opened> {
+async function open(writing: Writing = {}, width = 1440, { hold = false }: { hold?: boolean } = {}): Promise<Opened> {
   const stand = writingStand(writing);
   const context = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   await context.addInitScript(() => localStorage.setItem("ticket-mode.open", '["Backlog"]'));

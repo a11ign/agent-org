@@ -194,18 +194,18 @@ function claudeWithPlugin(home: string) {
 }
 
 test("A11-169: the conventions refresh runs at an update with runs live, writes no deferral record, and leaves the folder a live run's session started with", () => {
-  const f = updateFixture({ states: { instance: "running" }, live: 2 });
-  f.release("0.1.0");
-  const claude = claudeWithPlugin(f.home);
-  const liveCopy = pluginCopiesOf(["conv@m"], f.home, claude.record);
+  const rig = updateFixture({ states: { instance: "running" }, live: 2 });
+  rig.release("0.1.0");
+  const claude = claudeWithPlugin(rig.home);
+  const liveCopy = pluginCopiesOf(["conv@m"], rig.home, claude.record);
   assert.deepEqual(liveCopy.map(({ path, commit }) => [path, commit]), [[claude.folder("0.1.0"), "aaa"]], "the run's session got the 0.1.0 folder");
-  const wiring = conventionsWiring({ plugins: ["conv@m"] }, f.home, claude.run);
-  assert.equal(update({ version: undefined, channel: "release" }, f.deps({ ...wiring })), true, "a non-breaking update applies with two runs live");
+  const wiring = conventionsWiring({ plugins: ["conv@m"] }, rig.home, claude.run);
+  assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ ...wiring })), true, "a non-breaking update applies with two runs live");
   assert.ok(claude.calls.includes("claude plugin update conv@m"), "the refresh ran with runs live");
-  assert.ok(f.said.includes("agent-org update: updated conv@m from 0.1.0 to 0.2.0"));
-  assert.equal(existsSync(join(f.home, ".agent-org", "plugins-deferred.json")), false, "no deferral record is written");
+  assert.ok(rig.said.includes("agent-org update: updated conv@m from 0.1.0 to 0.2.0"));
+  assert.equal(existsSync(join(rig.home, ".agent-org", "plugins-deferred.json")), false, "no deferral record is written");
   assert.equal(existsSync(liveCopy[0].path), true, "the folder the live run's session started with is still there");
-  assert.deepEqual(pluginCopiesOf(["conv@m"], f.home, claude.record).map(({ path }) => path), [claude.folder("0.2.0")], "a new run or round gets the new copy");
+  assert.deepEqual(pluginCopiesOf(["conv@m"], rig.home, claude.record).map(({ path }) => path), [claude.folder("0.2.0")], "a new run or round gets the new copy");
 });
 
 test("A11-169: the conventions plugin's deferral is gone: the module holds no hold-back", async () => {

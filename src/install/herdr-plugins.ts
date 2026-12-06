@@ -80,9 +80,9 @@ function candidateOf(entry: unknown, index: number): Candidate | null {
 }
 
 /** Orders copies so the CURRENT one sorts last: the highest release tag, then the latest install, then the last in the file. A copy on no release tag sorts below any copy on one. */
-function compareCandidates(a: Candidate, b: Candidate): number {
-  const [left, right] = [tagOf(a), tagOf(b)];
+function compareCandidates(candidate: Candidate, other: Candidate): number {
+  const [left, right] = [tagOf(candidate), tagOf(other)];
   if (left !== null && right !== null && compareReleaseTags(left, right) !== 0) return compareReleaseTags(left, right);
   if ((left === null) !== (right === null)) return left === null ? -1 : 1;
-  return a.installedAt - b.installedAt || a.index - b.index;
+  return candidate.installedAt - other.installedAt || candidate.index - other.index;
 }

@@ -171,7 +171,7 @@ test("install.sh installs a release's dependencies with the pinned pnpm through 
   const { root, home, repo, path } = fixture();
   assert.equal(install(home, path, repo).status, 0);
   dependencyRelease(root, repo);
-  const failing = join(stub(root, "failing-pnpm", "corepack", true), "corepack");
+  const failing = join(stub(root, "failing-pnpm", "corepack", { fails: true }), "corepack");
   const failed = install(home, path, repo, [], { AGENT_ORG_COREPACK: failing });
   assert.equal(failed.status, 1);
   assert.match(failed.stdout, /installing the dependencies failed/);
@@ -383,9 +383,9 @@ async function withEarlierInstall() {
 
 /** The fixture with the stub GitHub running, and curl on the PATH. */
 async function withGithub() {
-  const f = fixture();
-  const server = await startReleaseServer(join(f.root, "github"));
-  return { ...f, server, env: { AGENT_ORG_RELEASES_URL: server.url } };
+  const scratch = fixture();
+  const server = await startReleaseServer(join(scratch.root, "github"));
+  return { ...scratch, server, env: { AGENT_ORG_RELEASES_URL: server.url } };
 }
 
 /**
@@ -410,7 +410,7 @@ function herdrDir(root: string, version = "0.9.3"): string {
 }
 
 /** A folder holding one stub program that records its arguments in `<root>/<name>-args`, and makes `node_modules` when it is not told to fail. */
-function stub(root: string, folder: string, name: "npm" | "corepack", fails = false): string {
+function stub(root: string, folder: string, name: "npm" | "corepack", { fails = false }: { fails?: boolean } = {}): string {
   const dir = join(root, folder);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, name), `#!/bin/sh\necho "$@" > "${join(root, `${name}-args`)}"\n${fails ? "exit 1\n" : "mkdir -p node_modules\nexit 0\n"}`, { mode: 0o755 });

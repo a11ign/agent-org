@@ -859,9 +859,9 @@ export function closureRequirementMessage(hit: ClosureHit): string {
     : noParserNote(noParser);
   if (chain.length <= 1) return `${entryLabel} requires ${requirement}, at ${fileLabel}:${line}${suffix}`;
   const hops = [];
-  for (let i = 0; i < chain.length - 1; i++) {
-    const names = importedNamesFor(chain[i], chain[i + 1]);
-    hops.push(names[0] ?? basename(chain[i + 1]));
+  for (let hopIndex = 0; hopIndex < chain.length - 1; hopIndex++) {
+    const names = importedNamesFor(chain[hopIndex], chain[hopIndex + 1]);
+    hops.push(names[0] ?? basename(chain[hopIndex + 1]));
   }
   return `${entryLabel} requires ${requirement} via ${hops.join(" → ")} → ${fileLabel}:${line}${suffix}`
     + noTokenRemedy(hit, hops);
@@ -945,10 +945,10 @@ function noTokenDeclarationHolds(entryCodeOnly: string, calleeName: string) {
  * when the line cannot be read as one.
  */
 function noTokenHeaders(text: string): { line: number; fn: string | null; }[] {
-  return text.split("\n").flatMap((raw, i) => {
+  return text.split("\n").flatMap((raw, lineIndex) => {
     if (!NO_TOKEN_CANDIDATE.test(raw)) return [];
     const match = NO_TOKEN_DECLARATION.exec(raw.replace(/\r$/, ""));
-    return [{ line: i + 1, fn: match ? match[1] : null }];
+    return [{ line: lineIndex + 1, fn: match ? match[1] : null }];
   });
 }
 

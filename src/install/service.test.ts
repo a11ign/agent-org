@@ -16,8 +16,8 @@ const done = (stdout = ""): RunResult => ({ status: 0, stdout, stderr: "" });
 const absent: RunResult = { status: 113, stdout: "", stderr: "Could not find service" };
 
 test("the instance service's systemd unit runs ticket:serve with the host file, from this node", () => {
-  const { deps: d, home } = deps("linux");
-  const unit = unitFor("instance", d);
+  const { deps: serviceDeps, home } = deps("linux");
+  const unit = unitFor("instance", serviceDeps);
   assert.equal(unit.path, join(home, ".config", "systemd", "user", "agent-org-instance.service"));
   assert.match(unit.text, /^ExecStart="\/opt\/node\/bin\/node" "\/opt\/agent-org\/src\/bin\.ts" "ticket:serve" "--no-open"$/m);
   assert.match(unit.text, new RegExp(`^Environment="AGENT_ORG_HOST=${join(home, ".agent-org", "host.json")}"$`, "m"));
@@ -25,8 +25,8 @@ test("the instance service's systemd unit runs ticket:serve with the host file, 
 });
 
 test("the launchd agent carries the same command, and a path is escaped for XML", () => {
-  const { deps: d, home } = deps("darwin", {}, { toolRoot: "/opt/a&b" });
-  const unit = unitFor("instance", d);
+  const { deps: serviceDeps, home } = deps("darwin", {}, { toolRoot: "/opt/a&b" });
+  const unit = unitFor("instance", serviceDeps);
   assert.equal(unit.path, join(home, "Library", "LaunchAgents", "io.github.agent-org.instance.plist"));
   assert.match(unit.text, /<string>\/opt\/a&amp;b\/src\/bin\.ts<\/string>\n {4}<string>ticket:serve<\/string>/);
   assert.equal(unit.log, join(home, ".agent-org", "logs", "instance.log"));
@@ -35,69 +35,69 @@ test("the launchd agent carries the same command, and a path is escaped for XML"
 test("a service whose command the table lacks is refused by name, and is not registered", () => {
   const commands = { ...COMMANDS } as Record<string, string>;
   delete commands["ticket:ui"];
-  const { deps: d } = deps("linux", {}, { commands });
-  assert.throws(() => unitFor("ui", d), /runs `agent-org ticket:ui`, which this version of agent-org does not have/);
-  assert.equal(serviceState("ui", d), "not-registered");
+  const { deps: serviceDeps } = deps("linux", {}, { commands });
+  assert.throws(() => unitFor("ui", serviceDeps), /runs `agent-org ticket:ui`, which this version of agent-org does not have/);
+  assert.equal(serviceState("ui", serviceDeps), "not-registered");
 });
 
 test("start ui writes a unit that runs ticket:ui, and start instance one that runs ticket:serve", async () => {
-  const { deps: d, files } = deps("linux");
-  const ui = await startService("ui", d);
+  const { deps: serviceDeps, files } = deps("linux");
+  const ui = await startService("ui", serviceDeps);
   assert.equal(ui.id, "agent-org-ui.service");
   assert.match(files.get(ui.path) ?? "", /^ExecStart="\/opt\/node\/bin\/node" "\/opt\/agent-org\/src\/bin\.ts" "ticket:ui" "--no-open"$/m);
-  assert.match(files.get((await startService("instance", d)).path) ?? "", /"ticket:serve" "--no-open"$/m);
+  assert.match(files.get((await startService("instance", serviceDeps)).path) ?? "", /"ticket:serve" "--no-open"$/m);
 });
 
 test("start writes the unit and enables and starts it; status reads running; stop disables it", async () => {
-  const { deps: d, files, calls } = deps("linux", { "systemctl --user": (args) => done(args[1] === "is-active" ? "active\n" : "") });
-  await startService("instance", d);
-  assert.ok(files.has(unitFor("instance", d).path));
+  const { deps: serviceDeps, files, calls } = deps("linux", { "systemctl --user": (args) => done(args[1] === "is-active" ? "active\n" : "") });
+  await startService("instance", serviceDeps);
+  assert.ok(files.has(unitFor("instance", serviceDeps).path));
   assert.deepEqual(calls, ["systemctl --user daemon-reload", "systemctl --user enable agent-org-instance.service", "systemctl --user restart agent-org-instance.service"]);
-  assert.equal(serviceState("instance", d), "running");
+  assert.equal(serviceState("instance", serviceDeps), "running");
   calls.length = 0;
-  await stopService("instance", d);
+  await stopService("instance", serviceDeps);
   assert.deepEqual(calls, ["systemctl --user disable --now agent-org-instance.service"]);
 });
 
 test("on launchd, start boots a loaded agent out before bootstrapping the new plist", async () => {
   // Loaded when start looks, gone when the wait after the bootout looks, running once it is bootstrapped.
   const prints = [done("state = running\n"), absent];
-  const { deps: d, calls } = deps("darwin", { "launchctl print": () => prints.shift() ?? done("state = running\n") }, { pause: () => {} });
-  await startService("instance", d);
+  const { deps: serviceDeps, calls } = deps("darwin", { "launchctl print": () => prints.shift() ?? done("state = running\n") }, { pause: () => {} });
+  await startService("instance", serviceDeps);
   assert.deepEqual(calls, [
     "launchctl enable gui/501/io.github.agent-org.instance", "launchctl print gui/501/io.github.agent-org.instance",
     "launchctl bootout gui/501/io.github.agent-org.instance", "launchctl print gui/501/io.github.agent-org.instance",
-    `launchctl bootstrap gui/501 ${unitFor("instance", d).path}`,
+    `launchctl bootstrap gui/501 ${unitFor("instance", serviceDeps).path}`,
   ]);
-  assert.equal(serviceState("instance", d), "running");
+  assert.equal(serviceState("instance", serviceDeps), "running");
 });
 
 test("status tells registered-and-stopped from not registered, and exits 3 for both", async () => {
-  const { deps: d, files } = deps("darwin", { "launchctl print": () => absent });
+  const { deps: serviceDeps, files } = deps("darwin", { "launchctl print": () => absent });
   const lines: string[] = [];
   const out = { log: (line: string) => lines.push(line), error: (line: string) => lines.push(line) };
-  assert.equal(await main(["status"], d, out), 3);
-  files.set(unitFor("instance", d).path, "");
-  assert.equal(await main(["status", "instance"], d, out), 3);
+  assert.equal(await main(["status"], serviceDeps, out), 3);
+  files.set(unitFor("instance", serviceDeps).path, "");
+  assert.equal(await main(["status", "instance"], serviceDeps, out), 3);
   assert.deepEqual(lines, ["instance: not registered (launchd io.github.agent-org.instance)", "instance: stopped (launchd io.github.agent-org.instance)"]);
 });
 
 test("start refuses without a host file, and an unknown service or platform, with exit 2", async () => {
-  const { deps: d, files, home } = deps("linux");
+  const { deps: serviceDeps, files, home } = deps("linux");
   files.delete(join(home, ".agent-org", "host.json"));
   const errors: string[] = [];
   const out = { log: () => {}, error: (line: string) => errors.push(line) };
-  assert.equal(await main(["start"], d, out), 2);
-  assert.equal(await main(["start", "board"], d, out), 2);
-  assert.equal(await main(["status"], { ...d, platform: "win32" }, out), 2);
+  assert.equal(await main(["start"], serviceDeps, out), 2);
+  assert.equal(await main(["start", "board"], serviceDeps, out), 2);
+  assert.equal(await main(["status"], { ...serviceDeps, platform: "win32" }, out), 2);
   assert.match(errors[0], /Run `agent-org onboard` first/);
   assert.match(errors[1], /`board` is not a service/);
   assert.match(errors[2], /this machine is win32/);
 });
 
 test("a unit escapes $ and % for systemd, and refuses a line break in any value it carries", () => {
-  const { deps: d } = deps("linux", {}, { toolRoot: "/opt/a$b%c" });
-  assert.match(unitFor("instance", d).text, /^ExecStart="\/opt\/node\/bin\/node" "\/opt\/a\$\$b%%c\/src\/bin\.ts"/m);
+  const { deps: serviceDeps } = deps("linux", {}, { toolRoot: "/opt/a$b%c" });
+  assert.match(unitFor("instance", serviceDeps).text, /^ExecStart="\/opt\/node\/bin\/node" "\/opt\/a\$\$b%%c\/src\/bin\.ts"/m);
   const broken = deps("linux", {}, { env: { AGENT_ORG_HOME: "/x\n[Service]\nExecStartPre=/bin/false" } }).deps;
   assert.throws(() => unitFor("instance", broken), /line break/);
 });
@@ -108,8 +108,8 @@ test("the service's PATH keeps absolute entries and drops a project's node_modul
 });
 
 test("the linux unit writes WorkingDirectory unquoted, while ExecStart and Environment keep their quotes", () => {
-  const { deps: d } = deps("linux");
-  const unit = unitFor("instance", d);
+  const { deps: serviceDeps } = deps("linux");
+  const unit = unitFor("instance", serviceDeps);
   assert.match(unit.text, /^WorkingDirectory=\/opt\/agent-org$/m);
   assert.match(unit.text, /^ExecStart="\/opt\/node\/bin\/node" /m);
   assert.match(unit.text, /^Environment="PATH=\/opt\/bin:\/usr\/bin"$/m);
@@ -125,17 +125,17 @@ test("a tool root with a space is written as is, and one with % is written %%, b
 // systemd-analyze is the reader systemd itself uses: it refuses a quoted WorkingDirectory as "path is not absolute", so a grep for the quotes alone would not prove the unit starts.
 const systemdAnalyze = spawnSync("systemd-analyze", ["--version"]);
 test("systemd-analyze reads the written unit and reports no WorkingDirectory finding", { skip: systemdAnalyze.error && "systemd-analyze is not on this machine" }, () => {
-  const { deps: d } = deps("linux", {}, { toolRoot: "/opt/a b%c" });
+  const { deps: serviceDeps } = deps("linux", {}, { toolRoot: "/opt/a b%c" });
   const path = join(tmpDir("unit-"), "agent-org-instance.service");
-  writeFileSync(path, unitFor("instance", d).text);
+  writeFileSync(path, unitFor("instance", serviceDeps).text);
   const verify = spawnSync("systemd-analyze", ["verify", path], { encoding: "utf8" });
   assert.equal(verify.error, undefined);
   assert.doesNotMatch(`${verify.stdout}${verify.stderr}`, /WorkingDirectory/);
 });
 
 test("the launchd plist is byte-identical to before the linux unit changed", () => {
-  const { deps: d } = deps("darwin", {}, { home: "/home/tester", toolRoot: "/opt/agent-org" });
-  assert.equal(unitFor("instance", d).text, `<?xml version="1.0" encoding="UTF-8"?>
+  const { deps: serviceDeps } = deps("darwin", {}, { home: "/home/tester", toolRoot: "/opt/agent-org" });
+  assert.equal(unitFor("instance", serviceDeps).text, `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
@@ -204,8 +204,8 @@ function deps(platform: NodeJS.Platform, answers: Record<string, Answer> = {}, o
 }
 
 test("the terminal unit runs the plugin's supervisor with bun, on 127.0.0.1:7318, attached by HERDR_SOCKET to the tickets session", () => {
-  const { deps: d, home } = withTerminal("linux");
-  const unit = unitFor("terminal", d);
+  const { deps: serviceDeps, home } = withTerminal("linux");
+  const unit = unitFor("terminal", serviceDeps);
   assert.equal(unit.id, "agent-org-terminal.service");
   assert.match(unit.text, new RegExp(`^ExecStart="${home}/\\.bun/bin/bun" "${ROOT}/server/supervisor\\.ts"$`, "m"));
   assert.match(unit.text, new RegExp(`^WorkingDirectory=${ROOT}$`, "m"));
@@ -220,8 +220,8 @@ test("the terminal unit runs the plugin's supervisor with bun, on 127.0.0.1:7318
 
 test("the terminal serves the host file's herdr session, on the port its tickets.terminal names, and the launchd agent carries the same", () => {
   const host = { tickets: { herdrSession: "work", terminal: "http://127.0.0.1:7400/?ws={workspace}&pane={pane}&view=terminal" } };
-  const { deps: d, home } = withTerminal("linux", host);
-  const text = unitFor("terminal", d).text;
+  const { deps: serviceDeps, home } = withTerminal("linux", host);
+  const text = unitFor("terminal", serviceDeps).text;
   assert.ok(text.includes(`Environment="HERDR_SOCKET=${home}/.config/herdr/sessions/work/herdr.sock"`));
   assert.ok(text.includes(`Environment="PORT=7400"`));
   assert.ok(text.includes(`Environment="HERDR_PLUGIN_STATE_DIR=${home}/.local/state/herdr-web-ui-work"`));
@@ -246,13 +246,13 @@ test("the terminal is refused, naming the fix, without the plugin or without bun
 });
 
 test("start, stop and status take the terminal by name", async () => {
-  const { deps: d, calls } = withTerminal("linux", {}, { "systemctl --user": (args) => done(args[1] === "is-active" ? "active\n" : "") });
+  const { deps: serviceDeps, calls } = withTerminal("linux", {}, { "systemctl --user": (args) => done(args[1] === "is-active" ? "active\n" : "") });
   const lines: string[] = [];
   const out = { log: (line: string) => lines.push(line), error: (line: string) => lines.push(line) };
-  assert.equal(await main(["start", "terminal"], d, out), 0);
+  assert.equal(await main(["start", "terminal"], serviceDeps, out), 0);
   assert.ok(calls.includes("systemctl --user restart agent-org-terminal.service"));
-  assert.equal(await main(["status", "terminal"], d, out), 0);
-  assert.equal(await main(["stop", "terminal"], d, out), 0);
+  assert.equal(await main(["status", "terminal"], serviceDeps, out), 0);
+  assert.equal(await main(["stop", "terminal"], serviceDeps, out), 0);
   assert.ok(calls.includes("systemctl --user disable --now agent-org-terminal.service"));
   assert.match(lines[1], /^terminal: running \(systemd agent-org-terminal\.service\)$/);
 });
@@ -278,8 +278,8 @@ test("A11-184: reloading the terminal writes its unit from the plugin_root insta
 
 // AUTO-UPDATE: `agent-org update` every ten minutes (A11-169), so a merged fix reaches the instance without a person.
 test("auto-update on systemd is a timer that fires every ten minutes; start writes it and enables the timer", async () => {
-  const { deps: d, calls } = deps("linux");
-  const unit = await startService("auto-update", d);
+  const { deps: serviceDeps, calls } = deps("linux");
+  const unit = await startService("auto-update", serviceDeps);
   assert.equal(unit.id, "agent-org-auto-update.timer");
   assert.match(unit.text, /^OnCalendar=\*:0\/10$/m);
   assert.match(unit.text, /^RandomizedDelaySec=60$/m);
@@ -287,8 +287,8 @@ test("auto-update on systemd is a timer that fires every ten minutes; start writ
 });
 
 test("auto-update on systemd: the timer names its oneshot service, which runs the update command with the host file", async () => {
-  const { deps: d, files, home } = deps("linux");
-  const unit = await startService("auto-update", d);
+  const { deps: serviceDeps, files, home } = deps("linux");
+  const unit = await startService("auto-update", serviceDeps);
   assert.match(unit.text, /^Unit=agent-org-auto-update\.service$/m);
   assert.match(unit.text, /^WantedBy=timers\.target$/m);
   const service = files.get(join(home, ".config", "systemd", "user", "agent-org-auto-update.service")) ?? "";
@@ -301,19 +301,19 @@ test("auto-update follows main when the update-channel file says so, and on laun
   const linux = deps("linux");
   linux.files.set(join(linux.home, ".agent-org", "update-channel"), "main\n");
   assert.match(unitFor("auto-update", linux.deps).companion?.text ?? "", /"update" "--channel" "main"$/m);
-  const { deps: d, files, home } = deps("darwin", { "launchctl print": () => done("state = not running\n") });
+  const { deps: serviceDeps, files, home } = deps("darwin", { "launchctl print": () => done("state = not running\n") });
   files.set(join(home, ".agent-org", "update-channel"), "nonsense");
-  const plist = unitFor("auto-update", d);
+  const plist = unitFor("auto-update", serviceDeps);
   assert.match(plist.text, /<key>StartInterval<\/key>\n {2}<integer>600<\/integer>\n {2}<key>RunAtLoad<\/key>\n {2}<false\/>/);
   assert.doesNotMatch(plist.text, /KeepAlive|--channel/);
   files.set(plist.path, plist.text);
-  assert.equal(serviceState("auto-update", d), "running", "a loaded interval job is between runs, not stopped");
+  assert.equal(serviceState("auto-update", serviceDeps), "running", "a loaded interval job is between runs, not stopped");
 });
 
 // WATCHDOG (A11-363): `agent-org ticket:watchdog` every minute, which restarts the instance when it is stalled.
 test("the watchdog on systemd is a timer that fires every minute, on the minute, and not a catch-up; its oneshot service runs ticket:watchdog and is ended by systemd if it hangs", async () => {
-  const { deps: d, files, home, calls } = deps("linux");
-  const unit = await startService("watchdog", d);
+  const { deps: serviceDeps, files, home, calls } = deps("linux");
+  const unit = await startService("watchdog", serviceDeps);
   assert.equal(unit.id, "agent-org-watchdog.timer");
   for (const line of [/^OnCalendar=minutely$/m, /^Persistent=false$/m, /^Unit=agent-org-watchdog\.service$/m]) assert.match(unit.text, line);
   assert.deepEqual(calls, ["systemctl --user daemon-reload", "systemctl --user enable agent-org-watchdog.timer", "systemctl --user restart agent-org-watchdog.timer"]);
@@ -323,8 +323,8 @@ test("the watchdog on systemd is a timer that fires every minute, on the minute,
 });
 
 test("the watchdog on launchd is an interval job of 60 s that does not run at load, and the auto-update timer is unchanged by it", () => {
-  const { deps: d } = deps("darwin");
-  assert.match(unitFor("watchdog", d).text, /<key>StartInterval<\/key>\n {2}<integer>60<\/integer>\n {2}<key>RunAtLoad<\/key>\n {2}<false\/>/);
+  const { deps: serviceDeps } = deps("darwin");
+  assert.match(unitFor("watchdog", serviceDeps).text, /<key>StartInterval<\/key>\n {2}<integer>60<\/integer>\n {2}<key>RunAtLoad<\/key>\n {2}<false\/>/);
   const linux = deps("linux").deps;
   assert.match(unitFor("auto-update", linux).text, /^OnCalendar=\*:0\/10$/m);
   assert.doesNotMatch(unitFor("auto-update", linux).companion?.text ?? "", /TimeoutStartSec/);
@@ -334,8 +334,8 @@ test("a version without the watchdog's command refuses the service by name, and 
   const commands = { ...COMMANDS } as Record<string, string>;
   delete commands["ticket:watchdog"];
   assert.throws(() => unitFor("watchdog", deps("linux", {}, { commands }).deps), /runs `agent-org ticket:watchdog`, which this version of agent-org does not have/);
-  const { deps: d, files, calls, home } = deps("linux");
-  registerService("watchdog", d);
+  const { deps: serviceDeps, files, calls, home } = deps("linux");
+  registerService("watchdog", serviceDeps);
   assert.ok(files.has(join(home, ".config", "systemd", "user", "agent-org-watchdog.timer")) && files.has(join(home, ".config", "systemd", "user", "agent-org-watchdog.service")));
   assert.deepEqual(calls, ["systemctl --user daemon-reload", "systemctl --user enable agent-org-watchdog.timer", "systemctl --user restart agent-org-watchdog.timer"]);
 });
@@ -353,25 +353,25 @@ test("activeForMs is how long the instance's unit has been active against the ma
 // A11-67: a unit systemd loads as bad-setting is said, with the line it refused, and start is the fix.
 test("a unit systemd reads as bad-setting is said with the line systemd-analyze refused, and status names start as the fix", async () => {
   const refused = "/u/.config/systemd/user/agent-org-instance.service:6: WorkingDirectory= path is not absolute, ignoring: \"/home/agent/repos/agent-org\"";
-  const { deps: d, files } = deps("linux", {
+  const { deps: serviceDeps, files } = deps("linux", {
     "systemctl --user": (args) => done(args[1] === "show" ? "bad-setting\n" : args[1] === "is-active" ? "inactive\n" : ""),
     "systemd-analyze --user": () => ({ status: 1, stdout: "", stderr: `${refused}\nagent-org-instance.service: Unit configuration has fatal error, unit will not be started.\nunrelated line\n` }),
   });
-  assert.equal(unitProblem("instance", d), null, "an unregistered unit has no load state to report");
-  files.set(unitFor("instance", d).path, "[Service]\nWorkingDirectory=\"/home/agent/repos/agent-org\"\n");
-  const problem = unitProblem("instance", d) ?? "";
+  assert.equal(unitProblem("instance", serviceDeps), null, "an unregistered unit has no load state to report");
+  files.set(unitFor("instance", serviceDeps).path, "[Service]\nWorkingDirectory=\"/home/agent/repos/agent-org\"\n");
+  const problem = unitProblem("instance", serviceDeps) ?? "";
   assert.match(problem, /^systemd reads agent-org-instance\.service as bad-setting: /);
   assert.ok(problem.includes("WorkingDirectory= path is not absolute"));
   assert.ok(!problem.includes("unrelated line"));
   const lines: string[] = [];
-  assert.equal(await main(["status"], d, { log: (line: string) => lines.push(line), error: (line: string) => lines.push(line) }), 3);
+  assert.equal(await main(["status"], serviceDeps, { log: (line: string) => lines.push(line), error: (line: string) => lines.push(line) }), 3);
   assert.match(lines[0], /^instance: stopped \(systemd agent-org-instance\.service\)\. systemd reads .* as bad-setting: .*`agent-org start instance` writes the unit again$/);
 });
 
 test("a loaded unit, and any unit under launchd, has no load problem", () => {
-  const { deps: d, files } = deps("linux", { "systemctl --user": () => done("loaded\n") });
-  files.set(unitFor("instance", d).path, "");
-  assert.equal(unitProblem("instance", d), null);
+  const { deps: serviceDeps, files } = deps("linux", { "systemctl --user": () => done("loaded\n") });
+  files.set(unitFor("instance", serviceDeps).path, "");
+  assert.equal(unitProblem("instance", serviceDeps), null);
   const mac = deps("darwin");
   mac.files.set(unitFor("instance", mac.deps).path, "");
   assert.equal(unitProblem("instance", mac.deps), null);
@@ -407,22 +407,22 @@ const AGENTS_HOST = JSON.stringify({
 const SERVED = { serve: "tailscale", uiPort: 4748 };
 
 test("start ui with tickets.serve checks the tailnet, starts the unit, then serves its loopback port on the tailnet's 9443", async () => {
-  const t = onTailnet(SERVED);
-  const started = await startService("ui", t.deps);
+  const tailnet = onTailnet(SERVED);
+  const started = await startService("ui", tailnet.deps);
   assert.equal(started.address, "https://agents.tail1234.ts.net:9443/");
-  assert.deepEqual(t.tailscale(), [
+  assert.deepEqual(tailnet.tailscale(), [
     "tailscale status --json",
     "tailscale serve status --json",
     "tailscale serve --bg --https=9443 http://127.0.0.1:4748",
   ]);
-  assert.ok(t.calls.indexOf("systemctl --user restart agent-org-ui.service") < t.calls.indexOf("tailscale serve --bg --https=9443 http://127.0.0.1:4748"), "the serve call comes after the unit starts");
+  assert.ok(tailnet.calls.indexOf("systemctl --user restart agent-org-ui.service") < tailnet.calls.indexOf("tailscale serve --bg --https=9443 http://127.0.0.1:4748"), "the serve call comes after the unit starts");
 });
 
 test("start terminal serves the port tickets.terminal names on loopback, not the default 7318", async () => {
-  const t = onTailnet({ ...SERVED, terminal: "http://127.0.0.1:7400/?ws={workspace}&pane={pane}&view=terminal" });
-  const started = await startService("terminal", t.deps);
+  const tailnet = onTailnet({ ...SERVED, terminal: "http://127.0.0.1:7400/?ws={workspace}&pane={pane}&view=terminal" });
+  const started = await startService("terminal", tailnet.deps);
   assert.equal(started.address, "https://agents.tail1234.ts.net:9444/");
-  assert.equal(t.tailscale().at(-1), "tailscale serve --bg --https=9444 http://127.0.0.1:7400");
+  assert.equal(tailnet.tailscale().at(-1), "tailscale serve --bg --https=9444 http://127.0.0.1:7400");
 });
 
 test("with tickets.serve absent, start of ui and terminal touches no tailscale", async () => {
@@ -471,16 +471,16 @@ test("a missing tailscale, a node that is not Running and a serve call the user 
 });
 
 test("stop ui removes its own entry and no other: the agents host's Funnel on :443 and its :8443 are never named", async () => {
-  const t = onTailnet(SERVED, { serve: AGENTS_HOST });
-  t.files.set(unitFor("ui", t.deps).path, "");
-  await stopService("ui", t.deps);
-  assert.deepEqual(t.tailscale(), [
+  const tailnet = onTailnet(SERVED, { serve: AGENTS_HOST });
+  tailnet.files.set(unitFor("ui", tailnet.deps).path, "");
+  await stopService("ui", tailnet.deps);
+  assert.deepEqual(tailnet.tailscale(), [
     "tailscale status --json",
     "tailscale serve status --json",
     "tailscale serve status --json",
     "tailscale serve --https=9443 off",
   ]);
-  assert.ok(!t.calls.some((call) => /funnel|reset/.test(call)), "no funnel and no reset");
+  assert.ok(!tailnet.calls.some((call) => /funnel|reset/.test(call)), "no funnel and no reset");
 });
 
 test("stop leaves an entry that is not this board's, and says so when its own removal fails after the service stopped", async () => {
@@ -512,11 +512,11 @@ test("a host file the tailnet cannot be checked from refuses before anything sta
 });
 
 test("stop refuses, after it has stopped the unit, when the host file cannot be checked", async () => {
-  const t = onTailnet({});
-  t.files.set(unitFor("ui", t.deps).path, "");
-  t.files.set(join(t.home, ".agent-org", "host.json"), "{ not json");
-  await assert.rejects(stopService("ui", t.deps), /is not valid JSON, so the exposure cannot be checked/);
-  assert.ok(t.calls.includes("systemctl --user disable --now agent-org-ui.service"), "the unit was stopped first");
+  const tailnet = onTailnet({});
+  tailnet.files.set(unitFor("ui", tailnet.deps).path, "");
+  tailnet.files.set(join(tailnet.home, ".agent-org", "host.json"), "{ not json");
+  await assert.rejects(stopService("ui", tailnet.deps), /is not valid JSON, so the exposure cannot be checked/);
+  assert.ok(tailnet.calls.includes("systemctl --user disable --now agent-org-ui.service"), "the unit was stopped first");
 });
 
 // ---- A11-162: the exposure is a plugin, so a block that names `local` serves nothing, and an injected exposure serves whatever it says
@@ -524,46 +524,46 @@ test("stop refuses, after it has stopped the unit, when the host file cannot be 
 const LOCAL_BLOCK = { providers: { exposure: { provider: "local", uiPort: 4748 } } };
 
 test("A11-162: with the exposure block on local, a start serves nothing and asks tailscale nothing, and a stop removes nothing: the restart after a switch from tailscale", async () => {
-  const t = onTailnet(LOCAL_BLOCK, { serve: AGENTS_HOST });
-  const addresses = [(await startService("ui", t.deps)).address, (await startService("terminal", t.deps)).address];
-  t.files.set(unitFor("ui", t.deps).path, "");
-  await stopService("ui", t.deps);
+  const tailnet = onTailnet(LOCAL_BLOCK, { serve: AGENTS_HOST });
+  const addresses = [(await startService("ui", tailnet.deps)).address, (await startService("terminal", tailnet.deps)).address];
+  tailnet.files.set(unitFor("ui", tailnet.deps).path, "");
+  await stopService("ui", tailnet.deps);
   assert.deepEqual(addresses, [null, null]);
-  assert.deepEqual(t.tailscale(), [], "the entries a tailscale exposure served were taken off the tailnet by `agent-org plugin enable local`, not by a restart");
-  assert.ok(t.calls.includes("systemctl --user restart agent-org-ui.service"), "and the services did start");
+  assert.deepEqual(tailnet.tailscale(), [], "the entries a tailscale exposure served were taken off the tailnet by `agent-org plugin enable local`, not by a restart");
+  assert.ok(tailnet.calls.includes("systemctl --user restart agent-org-ui.service"), "and the services did start");
 });
 
 test("A11-162: a disabled tailscale block serves nothing either, and keeps its ports for `enable`", async () => {
-  const t = onTailnet({ providers: { exposure: { provider: "tailscale", enabled: false, tailnetPorts: { ui: 9500, terminal: 9501 } } } });
-  assert.equal((await startService("ui", t.deps)).address, null);
-  assert.deepEqual(t.tailscale(), []);
+  const tailnet = onTailnet({ providers: { exposure: { provider: "tailscale", enabled: false, tailnetPorts: { ui: 9500, terminal: 9501 } } } });
+  assert.equal((await startService("ui", tailnet.deps)).address, null);
+  assert.deepEqual(tailnet.tailscale(), []);
 });
 
 test("A11-162: the tailnet ports the block names are the ones served on, and the address says where", async () => {
-  const t = onTailnet({ providers: { exposure: { provider: "tailscale", uiPort: 4748, tailnetPorts: { ui: 9500, terminal: 9501 } } } });
-  const started = await startService("ui", t.deps);
+  const tailnet = onTailnet({ providers: { exposure: { provider: "tailscale", uiPort: 4748, tailnetPorts: { ui: 9500, terminal: 9501 } } } });
+  const started = await startService("ui", tailnet.deps);
   assert.equal(started.address, "https://agents.tail1234.ts.net:9500/");
-  assert.equal(t.tailscale().at(-1), "tailscale serve --bg --https=9500 http://127.0.0.1:4748");
+  assert.equal(tailnet.tailscale().at(-1), "tailscale serve --bg --https=9500 http://127.0.0.1:4748");
 });
 
 test("A11-162: a tailnetPorts that names two equal ports refuses the start by name, before anything starts", async () => {
-  const t = onTailnet({ providers: { exposure: { provider: "tailscale", tailnetPorts: { ui: 9500, terminal: 9500 } } } });
-  await assert.rejects(startService("ui", t.deps), (err: unknown) => err instanceof ServiceRefusal && /tickets\.providers\.exposure\.tailnetPorts.*ui and terminal must be different ports, and both are 9500/.test(err.message));
-  assert.deepEqual(t.calls, [], "no unit was written and nothing was asked");
+  const tailnet = onTailnet({ providers: { exposure: { provider: "tailscale", tailnetPorts: { ui: 9500, terminal: 9500 } } } });
+  await assert.rejects(startService("ui", tailnet.deps), (err: unknown) => err instanceof ServiceRefusal && /tickets\.providers\.exposure\.tailnetPorts.*ui and terminal must be different ports, and both are 9500/.test(err.message));
+  assert.deepEqual(tailnet.calls, [], "no unit was written and nothing was asked");
 });
 
 test("A11-162: an exposure handed in serves the port it names, with the readiness and claim it gives, and the address is its own origin", async () => {
   const exposure = createFakeExposure("board.example.net", { ui: 8443, terminal: 8444 });
-  const t = onTailnet({ uiPort: 4748 });
-  const served = { ...t.deps, exposure: async () => exposure };
+  const tailnet = onTailnet({ uiPort: 4748 });
+  const served = { ...tailnet.deps, exposure: async () => exposure };
   assert.equal((await startService("ui", served)).address, "https://board.example.net:8443/");
   assert.deepEqual(exposure.calls, ["machineName", "serve 8443"]);
   assert.equal(exposure.entries.get("8443")?.local, 4748);
-  t.files.set(unitFor("ui", t.deps).path, "");
+  tailnet.files.set(unitFor("ui", tailnet.deps).path, "");
   await stopService("ui", served);
   assert.equal(exposure.entries.size, 0, "stop removed the one entry that was this service's");
   const refusing = Object.assign(createFakeExposure("board.example.net"), { readiness: () => "the fake is not ready: run the fake" });
-  await assert.rejects(startService("ui", { ...t.deps, exposure: async () => refusing }), (err: unknown) => err instanceof ServiceRefusal && err.message === "the fake is not ready: run the fake");
+  await assert.rejects(startService("ui", { ...tailnet.deps, exposure: async () => refusing }), (err: unknown) => err instanceof ServiceRefusal && err.message === "the fake is not ready: run the fake");
   assert.deepEqual(refusing.calls, [], "and nothing was claimed or served");
 });
 
@@ -590,12 +590,12 @@ const serveConfig = (web: Record<string, unknown>) => JSON.stringify({ Web: Obje
 const TERMINAL_TICKETS = { ...SERVED, terminal: "http://127.0.0.1:7400/?ws={workspace}&pane={pane}&view=terminal" };
 
 /** A tailnet machine whose ui and terminal units are registered and `running` as systemd says (`running` false: stopped), and whose serve config is `serve`. */
-function registered(serve: string, tickets: Record<string, unknown> = TERMINAL_TICKETS, answers: Parameters<typeof onTailnet>[1] = {}, running = true) {
-  const t = onTailnet(tickets, { ...answers, serve });
-  for (const name of ["ui", "terminal"] as const) t.files.set(unitFor(name, t.deps).path, "");
-  const run = t.deps.run;
-  const deps: ServiceDeps = { ...t.deps, run: (file, args) => (file === "systemctl" && args[1] === "is-active" ? done(running ? "active\n" : "inactive\n") : run(file, args)) };
-  return { ...t, deps };
+function registered(serve: string, tickets: Record<string, unknown> = TERMINAL_TICKETS, answers: Parameters<typeof onTailnet>[1] = {}, { running = true }: { running?: boolean } = {}) {
+  const tailnet = onTailnet(tickets, { ...answers, serve });
+  for (const name of ["ui", "terminal"] as const) tailnet.files.set(unitFor(name, tailnet.deps).path, "");
+  const run = tailnet.deps.run;
+  const deps: ServiceDeps = { ...tailnet.deps, run: (file, args) => (file === "systemctl" && args[1] === "is-active" ? done(running ? "active\n" : "inactive\n") : run(file, args)) };
+  return { ...tailnet, deps };
 }
 
 /** A machine on a tailnet: its `tailscale` answers as `answers` says, a host file with `tickets`, and every call made, in order. */
@@ -618,10 +618,10 @@ function onTailnet(tickets: Record<string, unknown>, answers: { status?: RunResu
 const serveCalls = (t: ReturnType<typeof onTailnet>) => t.tailscale().filter((call) => call.includes("--bg") || call.includes(" off") || call.includes("reset"));
 
 test("A11-279: after the host restarts with the board's and the terminal's serves gone, both are served again, each to its own loopback port", async () => {
-  const t = registered(serveConfig({}));
-  const checks = await reapplyServes(t.deps);
+  const tailnet = registered(serveConfig({}));
+  const checks = await reapplyServes(tailnet.deps);
   assert.deepEqual(checks, [{ service: "ui", state: "reapplied", port: 9443 }, { service: "terminal", state: "reapplied", port: 9444 }]);
-  assert.deepEqual(serveCalls(t), ["tailscale serve --bg --https=9443 http://127.0.0.1:4748", "tailscale serve --bg --https=9444 http://127.0.0.1:7400"]);
+  assert.deepEqual(serveCalls(tailnet), ["tailscale serve --bg --https=9443 http://127.0.0.1:4748", "tailscale serve --bg --https=9444 http://127.0.0.1:7400"]);
 });
 
 test("A11-279: a serve that is in place is left as it is, and only the missing one is put back", async () => {
@@ -647,9 +647,9 @@ test("A11-279: a port another entry holds, or that is open to the internet, is r
 });
 
 test("A11-279: a service `agent-org stop` stopped keeps its unit file and its serve stays off: it is not served again", async () => {
-  const t = registered(serveConfig({}), TERMINAL_TICKETS, {}, false);
-  assert.deepEqual(await reapplyServes(t.deps), []);
-  assert.deepEqual(t.tailscale(), [], "and tailscale is not asked");
+  const tailnet = registered(serveConfig({}), TERMINAL_TICKETS, {}, { running: false });
+  assert.deepEqual(await reapplyServes(tailnet.deps), []);
+  assert.deepEqual(tailnet.tailscale(), [], "and tailscale is not asked");
 });
 
 test("A11-279: a service that is not registered, and a host whose exposure serves nothing, are not checked", async () => {

@@ -131,10 +131,10 @@ export function rowOffBoardClass(scopeOf: (trackerKey: string) => string | null,
 
 /** The condition a `parked` answer needs, as the item declares it, or `null` when it declares none. A sentence in the body is not one. */
 export function declaredCondition(item: TicketItem): string | null {
-  const r = item.relations;
-  if (r.blockedBy.length > 0) return "an open blocking edge";
-  if (r.waitingFor.length > 0) return "a Waiting-for line";
-  if (r.notBefore !== null) return "a Not-before date";
+  const relations = item.relations;
+  if (relations.blockedBy.length > 0) return "an open blocking edge";
+  if (relations.waitingFor.length > 0) return "a Waiting-for line";
+  if (relations.notBefore !== null) return "a Not-before date";
   if (item.flags.some((f) => f.startsWith("answer-owed:"))) return "an answer owed";
   return null;
 }
@@ -151,11 +151,11 @@ function questionText(item: TicketItem | null): string {
 
 /** Whether `ready` is supported: the promotion checks `unclaimed-blocker-cleared` makes, read from the item's own facts. */
 export function startable(item: TicketItem, nowMs: number): boolean {
-  const r = item.relations;
-  if (r.blockedBy.length > 0 || r.waitingFor.length > 0 || item.flags.includes("hold")) return false;
+  const relations = item.relations;
+  if (relations.blockedBy.length > 0 || relations.waitingFor.length > 0 || item.flags.includes("hold")) return false;
   if (item.flags.some((f) => f.startsWith("answer-owed:"))) return false;
-  if (r.notBefore === null) return true;
-  const until = Date.parse(r.notBefore);
+  if (relations.notBefore === null) return true;
+  const until = Date.parse(relations.notBefore);
   return !Number.isNaN(until) && until <= nowMs;
 }
 

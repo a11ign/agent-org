@@ -15,9 +15,9 @@ import { createRows } from "./index.ts";
 const rows = () => createRows(() => rowsReadHelpers() as unknown as RowsHelpers);
 
 /** `branches/main` as GitHub answers it (the part the gate reads); `contexts: null` is protection with no list. */
-const BRANCH_ANSWER = (contexts: string[] | null, isProtected = true) =>
-  JSON.stringify({ name: "main", protected: isProtected,
-    protection: { enabled: isProtected, required_status_checks: contexts === null ? {} : { contexts } } });
+const BRANCH_ANSWER = (contexts: string[] | null) =>
+  JSON.stringify({ name: "main", protected: true,
+    protection: { enabled: true, required_status_checks: contexts === null ? {} : { contexts } } });
 
 /** The rulesets' answer: other rule types around one `required_status_checks` rule per list. */
 const rulesAnswer = (...checkRulesets: string[][]) => JSON.stringify([

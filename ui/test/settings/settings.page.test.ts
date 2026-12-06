@@ -128,7 +128,7 @@ async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[numb
   const state = board.state?.() ?? stateOf();
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
-    await serveInstance(context, { stand: standOn(board.connection ?? HERE, board.hold) });
+    await serveInstance(context, { stand: standOn(board.connection ?? HERE, { hold: board.hold }) });
     // The Loading board is every read still out, the settings' among them: a held instance answers none of them.
     if (board.hold !== true) await routeSettings(context, state);
     const page = await context.newPage();
@@ -148,7 +148,7 @@ async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[numb
 }
 
 /** An instance sized as the boards draw it (37 tickets, three runs running), on a connection, that offers models, a planner and a writer. */
-function standOn(connection: ViewConnection, hold = false): Stand {
+function standOn(connection: ViewConnection, { hold = false }: { hold?: boolean } = {}): Stand {
   const sized = boardSizedStand(connection);
   const instance = { ...sized.instances?.[connection.name], config: { ...modelsConfig(), viewer: { id: "u-me", name: "Me" }, pickDefault: "you" } as never };
   return { connections: [connection], instances: { [connection.name]: instance }, ...(hold ? { holdInstance: true } : {}) };

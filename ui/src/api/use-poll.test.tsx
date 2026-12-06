@@ -9,7 +9,8 @@ import { usePoll } from "./use-poll.ts";
 import type { ViewConnection } from "./types.ts";
 
 const ok = <T,>(data: T): Answer<T> => ({ ok: true, data });
-const fail = (refusal = "no", unreachable = false): Answer<never> => ({ ok: false, status: 500, refusal, unreachable });
+const fail = (refusal = "no"): Answer<never> => ({ ok: false, status: 500, refusal, unreachable: false });
+const failUnreachable = (refusal: string): Answer<never> => ({ ok: false, status: 500, refusal, unreachable: true });
 
 /** A `read` that stays in flight until `release` answers it, counting how many were started. */
 function held() {
@@ -710,7 +711,7 @@ describe("usePoll from the answer the tab kept", () => {
 
   it("keeps the kept data under a failure, still cached, so the page draws it under the unreachable frame", async () => {
     writeCached(PERSONAL, "/api/queue", [1]);
-    const { read } = scripted<number[]>([fail("cannot reach personal over SSH: socket hung up", true)]);
+    const { read } = scripted<number[]>([failUnreachable("cannot reach personal over SSH: socket hung up")]);
     const { result } = renderHook(() => usePoll(named(read), { connection: PERSONAL }));
     await advance(0);
     expect(result.current).toMatchObject({ state: "unreachable", data: [1], cached: true, refusal: "cannot reach personal over SSH: socket hung up" });
