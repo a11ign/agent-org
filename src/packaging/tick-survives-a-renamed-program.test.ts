@@ -174,7 +174,7 @@ test("#4392 (5) what is NOT lost: a program already absent, an untracked loader,
   withHost(renameTickPrograms, (host) => {
     const text = [unitNaming(host.tool, "src/never-existed.mjs"), `ExecStartPre=/usr/bin/node /usr/lib/elsewhere/tool.mjs`].join("\n");
     const lost = programsLostByMove({ tag: "v1.0.1", root: host.tool, run: host.git, holders: [{ holder: UNIT, text }] });
-    assert.deepEqual(lost.flatMap((l) => l.programs).sort(), ["src/update-primary.mjs", "src/update-tool.mjs"],
+    assert.deepEqual(lost.flatMap((loss) => loss.programs).sort(), ["src/update-primary.mjs", "src/update-tool.mjs"],
       "never-existed.mjs is not lost (the move cannot make it worse), node_modules/... is untracked, /usr/lib/... is not the checkout's; the two renamed programs ARE");
   });
 });

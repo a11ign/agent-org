@@ -43,13 +43,13 @@ const RECORDED: Record<string, string> = {
 };
 
 /**
- * The body of issue `n`, as the live test's `gh issue view <n> --repo ... --json body` returned it -- read by that
+ * The body of issue `rowNumber`, as the live test's `gh issue view <n> --repo ... --json body` returned it -- read by that
  * call's argv, straight from the recording. No runner in between: the body read never exercised product code, only
  * `filedByLine` reading its result does.
  */
-function recordedBody(n: number): string {
-  const answer = RECORDED[`issue view ${n} --repo ${REPO} --json body`];
-  assert.ok(answer !== undefined, `#${n}'s body is recorded`);
+function recordedBody(rowNumber: number): string {
+  const answer = RECORDED[`issue view ${rowNumber} --repo ${REPO} --json body`];
+  assert.ok(answer !== undefined, `#${rowNumber}'s body is recorded`);
   return JSON.parse(answer).body;
 }
 
@@ -68,12 +68,12 @@ test("fetchLabels reads #55 through the code host -- a closed row with no labels
 
 test("#771 ACCEPTANCE, RECORDED: #737 and #758 both carry only the OLDER 'Filed by `orchestrator`' prose "
   + "(no hyphen, no colon-value line) -- filedByLine must read both as absent, never infer from it", () => {
-  for (const n of [737, 758]) {
-    const body = recordedBody(n);
+  for (const rowNumber of [737, 758]) {
+    const body = recordedBody(rowNumber);
     assert.match(body, /Filed by `orchestrator`/,
-      `#${n}'s recording no longer carries the prose this test is named for -- re-check the fixture`);
+      `#${rowNumber}'s recording no longer carries the prose this test is named for -- re-check the fixture`);
     assert.equal(filedByLine(body), null,
-      `#${n}'s older prose must never be read as a Filed-by: line`);
+      `#${rowNumber}'s older prose must never be read as a Filed-by: line`);
   }
 });
 

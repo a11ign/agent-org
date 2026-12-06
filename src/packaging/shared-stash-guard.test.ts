@@ -148,12 +148,12 @@ testEach("the guard REFUSES a stash it cannot name, or a pop onto a live branch,
         "an unrelated file in B's working tree is untouched by the refused pop");
     },
   },
-], (c) => {
+], (scenario) => {
   const { main, second, cleanup } = twoWorktrees();
   try {
-    const result = c.attempt(main, second);
-    assert.notEqual(result.code, 0, c.refusedMessage);
-    c.check(result, { main, second });
+    const result = scenario.attempt(main, second);
+    assert.notEqual(result.code, 0, scenario.refusedMessage);
+    scenario.check(result, { main, second });
   } finally { cleanup(); }
 });
 

@@ -33,7 +33,7 @@ const NO_HOST = { host: { home: "/nonexistent-home" } } as unknown as Parameters
 
 /** The spelling the installer writes to, READ from its default and not restated: `${A11Y_REVIEWER_BIN:-$HOME/reviewer/bin}/pr-review-verdict`. */
 function installerDefault(): string {
-  const line = readFileSync(INSTALLER, "utf8").split("\n").find((l) => l.startsWith("dest="));
+  const line = readFileSync(INSTALLER, "utf8").split("\n").find((candidate) => candidate.startsWith("dest="));
   const spelled = /\$\{A11Y_REVIEWER_BIN:-([^}]+)\}\/(pr-review-verdict)\}?"?$/.exec(line ?? "");
   assert.ok(spelled, `could not read the installer's default out of: ${line}`);
   return `${spelled[1]}/${spelled[2]}`;
@@ -142,7 +142,7 @@ test("3. host:install's door step leaves a byte-identical, executable door at th
   inTemporaryBin((reviewerBin) => {
     const printed: string[] = [];
     const target = plant(reviewerBin, PRE_3030);
-    const installed = reviewerDoorInstall({ ...NO_HOST, reviewerBin, out: (l: string) => printed.push(l) });
+    const installed = reviewerDoorInstall({ ...NO_HOST, reviewerBin, out: (line: string) => printed.push(line) });
     assert.equal(installed, target);
     assert.ok(readFileSync(target).equals(readFileSync(REVIEWER_DOOR_SOURCE)), "byte-identical to the source");
     assert.ok((statSync(target).mode & 0o111) !== 0, "executable");
@@ -153,6 +153,6 @@ test("3. host:install's door step leaves a byte-identical, executable door at th
 
 test("3. the door step is part of `host:install`, not just exported", () => {
   const main = moduleSource("host-units.ts").split("\n");
-  const at = main.findIndex((l) => l.trim() === "reviewerDoorInstall();");
-  assert.ok(at > 0 && main.slice(at - 6, at).some((l) => l.includes("--install")), "reviewerDoorInstall() is called inside the --install branch of main()");
+  const at = main.findIndex((line) => line.trim() === "reviewerDoorInstall();");
+  assert.ok(at > 0 && main.slice(at - 6, at).some((line) => line.includes("--install")), "reviewerDoorInstall() is called inside the --install branch of main()");
 });

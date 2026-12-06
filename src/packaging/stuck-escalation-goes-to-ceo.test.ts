@@ -39,7 +39,7 @@ function escalate(stuck: string[], memory: Parameters<typeof escalateStuck>[3] =
   for (const number of ROWS) world.rows.set(number, fakeRow(world, number));
   substituteCodeHost(host);
   const log: string[] = [];
-  const labelled = escalateStuck(stuck, noRun, (l: string) => log.push(l), memory);
+  const labelled = escalateStuck(stuck, noRun, (line: string) => log.push(line), memory);
   const calls = [...world.rows.values()].flatMap((row) => row.labels.map((label) => [row.number, label] as const));
   return { calls, log: log.join(""), labelled };
 }

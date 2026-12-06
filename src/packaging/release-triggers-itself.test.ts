@@ -73,8 +73,8 @@ const callJob = (w: Workflow): Job => Object.values(w.jobs).find((j) => j.uses !
 const CALL = `jobs.${Object.keys(REAL.jobs).find((name) => REAL.jobs[name].uses !== undefined) ?? Object.keys(REAL.jobs)[0]}`;
 
 /** `on:` must be a mapping holding `push` limited to branch `main`, and nothing else. Fails closed on `on: push` and `on: [push]`. */
-function triggerProblems(w: Workflow): string[] {
-  const on = w.on;
+function triggerProblems(workflow: Workflow): string[] {
+  const on = workflow.on;
   if (typeof on !== "object" || on === null || Array.isArray(on)) return ["`on` is not a mapping, so its triggers are not read"];
   const problems: string[] = [];
   const keys = Object.keys(on);
@@ -89,8 +89,8 @@ function triggerProblems(w: Workflow): string[] {
  * Write access is `contents` only, and present on the call; reads add `checks`; `pull-requests` and the shorthand `write-all` never. `id-token: write` is held by the call and
  * ONLY there, and only beside `kind: tag`: the called file's `publish` job asks for it, so a call without it fails to load, while `kind: npm` with it would be a publish.
  */
-function permissionProblems(w: Workflow): string[] {
-  const blocks: Array<[string, Job["permissions"], Job | undefined]> = [["workflow", w.permissions, undefined], ...Object.entries(w.jobs).map(([n, j]): [string, Job["permissions"], Job] => [n, j.permissions, j])];
+function permissionProblems(workflow: Workflow): string[] {
+  const blocks: Array<[string, Job["permissions"], Job | undefined]> = [["workflow", workflow.permissions, undefined], ...Object.entries(workflow.jobs).map(([n, j]): [string, Job["permissions"], Job] => [n, j.permissions, j])];
   const problems: string[] = [];
   const written = new Set<string>();
   for (const [where, perms, job] of blocks) {
@@ -102,10 +102,10 @@ function permissionProblems(w: Workflow): string[] {
       if (level === "write" && key !== "id-token") written.add(key);
     }
   }
-  const call = callJob(w);
+  const call = callJob(workflow);
   if (typeof call?.permissions !== "object" || call.permissions["id-token"] !== "write") problems.push("the call does not hold id-token: write, so the called workflow's publish job fails the whole call at load");
   for (const needed of WRITABLE) if (!written.has(needed)) problems.push(`no job holds ${needed}: write`);
-  if (JSON.stringify(w.permissions) !== '{"contents":"read"}') problems.push(`workflow permissions are ${JSON.stringify(w.permissions)}, not contents: read alone`);
+  if (JSON.stringify(workflow.permissions) !== '{"contents":"read"}') problems.push(`workflow permissions are ${JSON.stringify(workflow.permissions)}, not contents: read alone`);
   return problems;
 }
 
@@ -119,11 +119,11 @@ function idTokenProblems(where: string, level: string, job: Job | undefined): st
 }
 
 /** One release at a time, never cancelled in flight: a cancelled release leaves a tag with no Release, and two at once end in a refused push. */
-function concurrencyProblems(w: Workflow): string[] {
-  const c = callJob(w).concurrency;
+function concurrencyProblems(workflow: Workflow): string[] {
+  const concurrency = callJob(workflow).concurrency;
   const problems: string[] = [];
-  if (c?.group !== "release") problems.push(`the call's concurrency group is '${c?.group}', not 'release'`);
-  if (c?.["cancel-in-progress"] !== false) problems.push(`the call's cancel-in-progress is '${c?.["cancel-in-progress"]}', not false`);
+  if (concurrency?.group !== "release") problems.push(`the call's concurrency group is '${concurrency?.group}', not 'release'`);
+  if (concurrency?.["cancel-in-progress"] !== false) problems.push(`the call's cancel-in-progress is '${concurrency?.["cancel-in-progress"]}', not false`);
   return problems;
 }
 
@@ -131,7 +131,7 @@ function concurrencyProblems(w: Workflow): string[] {
 const textOf = (w: Workflow): string => JSON.stringify(w).replaceAll("\\n", "\n");
 
 /** Nothing in the caller reaches a registry, an OIDC provider or a secret; nothing deletes a tag or a Release, or force-moves one. Comments are not the caller's text. */
-function reachProblems(w: Workflow, text: string = textOf(withoutUiUploads(w))): string[] {
+function reachProblems(workflow: Workflow, text: string = textOf(withoutUiUploads(workflow))): string[] {
   const forbidden: Array<[RegExp, string]> = [
     [/--clobber/, "an upload that replaces a file already on a Release"],
     [/oidc/i, "an OIDC provider or token (the `id-token` permission is `permissionProblems`'s)"],
@@ -147,8 +147,8 @@ function reachProblems(w: Workflow, text: string = textOf(withoutUiUploads(w))):
  * The workflow without the one Release write there is (A11-191): `ui-attach` ADDS the two UI files to the Release just cut, the tarball and then its checksum, never replacing one. Taking exactly those
  * two lines out leaves nothing that may write to a Release, which is what `reachProblems` reads.
  */
-function withoutUiUploads(w: Workflow): Workflow {
-  const copy = clone(w);
+function withoutUiUploads(workflow: Workflow): Workflow {
+  const copy = clone(workflow);
   for (const step of copy.jobs["ui-attach"]?.steps ?? []) if (step.run !== undefined) step.run = step.run.replaceAll(UPLOAD_TARBALL, "").replaceAll(UPLOAD_CHECKSUM, "");
   return copy;
 }
@@ -157,9 +157,9 @@ function withoutUiUploads(w: Workflow): Workflow {
  * The UI build is attached by two jobs that follow the call (A11-191): `ui-build` needs the call, runs only when it succeeded, holds `contents: read` and runs the repository's code; `ui-attach` needs
  * `ui-build`, runs only when a tag was found, holds `contents: write`, checks nothing out and runs none of the repository's code, and uploads the tarball and then the checksum.
  */
-function uiJobProblems(w: Workflow): string[] {
-  const build = w.jobs["ui-build"];
-  const attach = w.jobs["ui-attach"];
+function uiJobProblems(workflow: Workflow): string[] {
+  const build = workflow.jobs["ui-build"];
+  const attach = workflow.jobs["ui-attach"];
   if (build === undefined || attach === undefined) return ["the workflow has no ui-build or no ui-attach job"];
   const problems: string[] = [];
   if (build.needs !== "release") problems.push(`ui-build needs ${JSON.stringify(build.needs)}, not the call (release)`);

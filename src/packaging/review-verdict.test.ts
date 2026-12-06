@@ -182,7 +182,7 @@ test("#1324: the FIRST `, by <name>:` is the author when the opener line quotes 
 // The door posts the whole verdict as the review and no comment. `verdictAmong` used to read `pr.comments` alone, so a
 // PR carrying its verdict in the review read as ABSENT and the gate re-summoned a reviewer who had answered.
 
-const HEAD_3020 = "96f6958d0000000000000000000000000000abcd";
+const HEAD_WITH_REVIEW_VERDICT = "96f6958d0000000000000000000000000000abcd";
 const BODY_3020 = "**Review of #3020 at `96f6958d`, by reviewer-3020: convinced.**\n\nAcceptance: pnpm test — 12/0\n";
 const review = (state: string, submittedAt: string, body: string) => ({ id: `R-${submittedAt}`, state, submittedAt, body });
 const comment = (createdAt: string, body: string) => ({ id: `C-${createdAt}`, createdAt, body });
@@ -191,28 +191,28 @@ const PR_AUTHOR = { login: "worker-1" };
 test("#3030 POSITIVE CONTROL: #3020's real shape -- an APPROVED review with the whole body and NO comment -- "
   + "reads convinced now and ABSENT under the old comments-only reader", () => {
   const pr = { author: PR_AUTHOR, comments: [], reviews: [review("APPROVED", "2026-10-02T14:05:49Z", BODY_3020)] };
-  const found = verdictAmong(pr, [HEAD_3020]);
+  const found = verdictAmong(pr, [HEAD_WITH_REVIEW_VERDICT]);
   assert.equal(found.verdict, "convinced");
   assert.equal(found.by, "reviewer-3020");
   // The old reader: the same call over `comments` only. If this were not null the case above would prove nothing
   // about the new branch, which could then pass by never being reached.
-  assert.equal(verdictAtHead({ comments: pr.comments, head: HEAD_3020 }).verdict, null,
+  assert.equal(verdictAtHead({ comments: pr.comments, head: HEAD_WITH_REVIEW_VERDICT }).verdict, null,
     "the comments-only reader must see nothing here, or the review branch is not what answered");
 });
 
 test("#3030: a verdict in the review, the comment, or BOTH is ONE verdict at that head", () => {
-  const r = review("APPROVED", "2026-10-02T14:05:49Z", BODY_3020);
-  const c = comment("2026-10-02T14:06:28Z", BODY_3020);
+  const reviewWithVerdict = review("APPROVED", "2026-10-02T14:05:49Z", BODY_3020);
+  const commentWithVerdict = comment("2026-10-02T14:06:28Z", BODY_3020);
   for (const [name, pr] of [
-    ["review only", { author: PR_AUTHOR, comments: [], reviews: [r] }],
-    ["comment only", { author: PR_AUTHOR, comments: [c], reviews: [] }],
-    ["both", { author: PR_AUTHOR, comments: [c], reviews: [r] }],
+    ["review only", { author: PR_AUTHOR, comments: [], reviews: [reviewWithVerdict] }],
+    ["comment only", { author: PR_AUTHOR, comments: [commentWithVerdict], reviews: [] }],
+    ["both", { author: PR_AUTHOR, comments: [commentWithVerdict], reviews: [reviewWithVerdict] }],
   ] as const) {
-    const found = verdictAmong(pr, [HEAD_3020]);
+    const found = verdictAmong(pr, [HEAD_WITH_REVIEW_VERDICT]);
     assert.equal(found.verdict, "convinced", name);
     assert.equal(found.examined, pr.comments.length + pr.reviews.length, `${name}: examined counts what was read`);
   }
-  assert.equal(verdictAmong({ author: PR_AUTHOR, comments: [c], reviews: [r] }, [HEAD_3020]).id, c.id,
+  assert.equal(verdictAmong({ author: PR_AUTHOR, comments: [commentWithVerdict], reviews: [reviewWithVerdict] }, [HEAD_WITH_REVIEW_VERDICT]).id, commentWithVerdict.id,
     "both present: the newest is the one reported, once");
 });
 
@@ -304,29 +304,29 @@ test("agent-org#586: a dismissed review does not hide a verdict comment, and the
 // On agent-org#1352 the PR author's reply ("Reply to the NOT CONVINCED review at `c84ce2fc`: ...") was read as the verdict at
 // the head, so the gate ordered `verdict-not-convinced` six times and never summoned a reviewer.
 
-const HEAD_1352 = "c84ce2fce400a20d842623aa47ce4abd9e5fbe36";
-const REPLY_1352 = `Reply to the NOT CONVINCED review at \`${HEAD_1352.slice(0, 8)}\`: the reasons are in the body.`;
-const REFUSAL_1352 = `**Review of #1352 at \`${HEAD_1352.slice(0, 8)}\`, by reviewer-1352: not convinced — the blocker.**`;
+const HEAD_WITH_REFUSAL_AND_REPLY = "c84ce2fce400a20d842623aa47ce4abd9e5fbe36";
+const REPLY_1352 = `Reply to the NOT CONVINCED review at \`${HEAD_WITH_REFUSAL_AND_REPLY.slice(0, 8)}\`: the reasons are in the body.`;
+const REFUSAL_1352 = `**Review of #1352 at \`${HEAD_WITH_REFUSAL_AND_REPLY.slice(0, 8)}\`, by reviewer-1352: not convinced — the blocker.**`;
 const commentBy = (login: string, createdAt: string, body: string) => ({ id: `C-${createdAt}`, createdAt, body, author: { login } });
 
 test("agent-org#1381: the PR author's reply quoting a NOT CONVINCED review is no verdict at its head", () => {
   // The row's own shape: a string author, and the PR's author named.
-  assert.equal(verdictAtHead({ comments: [{ body: REPLY_1352, author: "worker-1" }], head: HEAD_1352, prAuthor: "worker-1" }).verdict,
+  assert.equal(verdictAtHead({ comments: [{ body: REPLY_1352, author: "worker-1" }], head: HEAD_WITH_REFUSAL_AND_REPLY, prAuthor: "worker-1" }).verdict,
     null, "a reply by the PR's author is not a verdict, even quoting one");
   // The PR author cannot write a verdict on their own work, even in the reviewer's exact form.
-  assert.equal(verdictAtHead({ comments: [{ body: REFUSAL_1352, author: "worker-1" }], head: HEAD_1352, prAuthor: "worker-1" }).verdict,
+  assert.equal(verdictAtHead({ comments: [{ body: REFUSAL_1352, author: "worker-1" }], head: HEAD_WITH_REFUSAL_AND_REPLY, prAuthor: "worker-1" }).verdict,
     null, "a refusal in the convention's form by the PR's author is still not a verdict");
   const pr = { author: PR_AUTHOR, comments: [commentBy("worker-1", "2026-10-02T15:22:00Z", REPLY_1352)], reviews: [] };
-  assert.equal(verdictAmong(pr, [HEAD_1352]).verdict, null, "the gate reads the reply as absent, so a reviewer is asked for");
+  assert.equal(verdictAmong(pr, [HEAD_WITH_REFUSAL_AND_REPLY]).verdict, null, "the gate reads the reply as absent, so a reviewer is asked for");
 });
 
 test("agent-org#1381: a reply by another account opens in prose, so it is no verdict; the reviewer's own refusal still is", () => {
-  assert.equal(verdictAtHead({ comments: [{ body: REPLY_1352, author: "worker-2" }], head: HEAD_1352, prAuthor: "worker-1" }).verdict,
+  assert.equal(verdictAtHead({ comments: [{ body: REPLY_1352, author: "worker-2" }], head: HEAD_WITH_REFUSAL_AND_REPLY, prAuthor: "worker-1" }).verdict,
     null, "a comment that does not open in the reviewer's form is not a verdict");
   // The positive control: the same head, the same PR, and the reviewer's own refusal in the convention's form reads.
-  const found = verdictAtHead({ comments: [{ body: REFUSAL_1352, author: "reviewer-1352" }], head: HEAD_1352, prAuthor: "worker-1" });
+  const found = verdictAtHead({ comments: [{ body: REFUSAL_1352, author: "reviewer-1352" }], head: HEAD_WITH_REFUSAL_AND_REPLY, prAuthor: "worker-1" });
   assert.equal(found.verdict, "not-convinced");
   assert.equal(found.byIsAuthor, false, "and it is attributed to someone other than the PR's author");
   const pr = { author: PR_AUTHOR, comments: [commentBy("reviewer-1352", "2026-10-02T16:00:00Z", REFUSAL_1352)], reviews: [] };
-  assert.equal(verdictAmong(pr, [HEAD_1352]).verdict, "not-convinced", "over the gate's own read of a comment, too");
+  assert.equal(verdictAmong(pr, [HEAD_WITH_REFUSAL_AND_REPLY]).verdict, "not-convinced", "over the gate's own read of a comment, too");
 });

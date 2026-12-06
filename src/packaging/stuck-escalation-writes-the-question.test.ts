@@ -120,7 +120,7 @@ function escalate(stuck: string[], { memory = {}, row = rowOf(), state = "idle",
     row.comments.push({ id: 7000 + row.comments.length, login: "a11ign-ai-workers", at: new Date(now).toISOString(), body, marked: false });
     held.comments.push({ id: 7000 + held.comments.length, body, createdAt: new Date(now).toISOString(), author: "a11ign-ai-workers" });
   }, stateOf: () => state, now: () => now };
-  const labelled = escalateStuck(stuck, noRun, (l: string) => log.push(l), { ask, record: (k: string) => recorded.push(k), ...memory });
+  const labelled = escalateStuck(stuck, noRun, (line: string) => log.push(line), { ask, record: (k: string) => recorded.push(k), ...memory });
   /** The label calls that landed: the code host's label write, which adds the label to the row once. */
   const edits = held.labels.includes(ESCALATION) ? [ESCALATION] : [];
   if (edits.length > 0) {

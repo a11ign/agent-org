@@ -44,7 +44,7 @@ function tickText(index: number, lines: string[], { finished = true } = {}) {
   const at = `2026-10-01T${pad(Math.floor((index * TICK_MINUTES) / 60))}:${pad((index * TICK_MINUTES) % 60)}:00+01:00`;
   const row = (unit: string, message: string) => `${at} agents ${unit}[1]: ${message}`;
   return [row("systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
-    ...lines.map((l) => row("node", l)),
+    ...lines.map((line) => row("node", line)),
     ...(finished ? [row("systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work.")] : [])].join("\n");
 }
 const ticksOf = (perTick: string[][]) => parseTicks(journal(perTick));
@@ -151,7 +151,7 @@ test("#2848: the NEWEST tick is dropped when it has not finished -- the gate run
 test("#2848: systemd's own lines and the detector's OWN output are never lines; a detector must not count its report", () => {
   const ticks = ticksOf(run(40, () => ["repeating-lines: >=40 ticks since X: a fault line", "a fault line"]));
   assert.deepEqual(repeatingLines({ ticks }).map((g) => g.lines), [["a fault line"]]);
-  assert.ok(![...ticks[0].lines.keys()].some((l) => /Starting|Finished/.test(l)), "the start and finish markers are not lines");
+  assert.ok(![...ticks[0].lines.keys()].some((line) => /Starting|Finished/.test(line)), "the start and finish markers are not lines");
 });
 
 // --- the allowlist file
@@ -192,7 +192,7 @@ test("a11ign/a11ign#3723: the gate's `github-status: operational` reading repeat
 /** The stderr lines `finishTick` writes for these refusals at this wait, which is what the journal carries. */
 const refusalLines = (refused: string[], waitMinutes: number) => {
   const report = refusalReport(refused, (keys) => new Map(keys.map((k) => [k, waitMinutes * 60_000])));
-  return [...report.deferred.map((l) => `DEFERRED ${l}`), ...report.undelivered.map((l) => `UNDELIVERED ${l}`), ...(report.summary === null ? [] : [report.summary.trim()])];
+  return [...report.deferred.map((line) => `DEFERRED ${line}`), ...report.undelivered.map((line) => `UNDELIVERED ${line}`), ...(report.summary === null ? [] : [report.summary.trim()])];
 };
 const BUSY_CEO = `handoff/ceo/07ed9f53: "ceo" is working`;
 const NOT_STARTED = `reviewer-agent-org-16/pr-review-due/pr-16/0a1b2c3d: herdr refused to start "reviewer-agent-org-16" (the workspace it opened was closed)`;
@@ -201,18 +201,18 @@ test("#3029: 30 ticks of a busy seat WAITING ITS TURN produce no repeating group
   const allow = loadAllowlist();
   // The wait differs per copy (it cycles 2..14 minutes, under the 15-minute bound of #3448, past which the line is an UNDELIVERED fault, the next test) -- the normaliser must make them one line, or this proves nothing.
   const busy = ticksOf(run(30, (i) => refusalLines([BUSY_CEO], 2 * (1 + (i % 7)))));
-  assert.equal([...(busy.at(-1)?.lines.values() ?? [])].filter((l) => l.startsWith("DEFERRED ")).length, 1, "the control: the lines are there, and the detector reads them");
+  assert.equal([...(busy.at(-1)?.lines.values() ?? [])].filter((line) => line.startsWith("DEFERRED ")).length, 1, "the control: the lines are there, and the detector reads them");
   assert.deepEqual(repeatingLines({ ticks: busy, allow }), [], "waiting its turn is the queue working as designed");
   const stuck = repeatingLines({ ticks: ticksOf(run(30, (i) => refusalLines([NOT_STARTED], 2 * i))), allow });
   assert.equal(stuck.length, 1, "POSITIVE CONTROL: a dead end repeating 30 ticks is still a repeating group");
-  assert.ok(stuck[0].lines.some((l) => /^\d+ order\(s\) had nowhere to go\./.test(l)), "and the summary line is in it");
+  assert.ok(stuck[0].lines.some((line) => /^\d+ order\(s\) had nowhere to go\./.test(line)), "and the summary line is in it");
 });
 
 test("#3029: a busy seat that stays busy PAST THE LIMIT is a fault again -- its UNDELIVERED line and the summary are not allowlisted", () => {
   const allow = loadAllowlist();
   const groups = repeatingLines({ ticks: ticksOf(run(30, (i) => refusalLines([BUSY_CEO], 16 + 2 * i))), allow });
   assert.equal(groups.length, 1);
-  assert.ok(groups[0].lines.some((l) => l.startsWith("UNDELIVERED handoff/ceo/")), groups[0].lines.join(" | "));
+  assert.ok(groups[0].lines.some((line) => line.startsWith("UNDELIVERED handoff/ceo/")), groups[0].lines.join(" | "));
   assert.ok(allow.some((a) => a.pattern.test(normaliseLine(`DEFERRED ${BUSY_CEO} (waiting 12 min; retried next tick)`))), "the DEFERRED line IS the allowlisted one");
   assert.ok(!allow.some((a) => a.pattern.test(normaliseLine(`UNDELIVERED ${BUSY_CEO} (deferred 16 min, over the 15-minute limit for a seat mid-turn)`))));
 });
@@ -231,20 +231,20 @@ test("#2848: the tick reads the unit's journal, says each group on stderr, retur
   const said: string[] = [];
   const asked: string[][] = [];
   const run30 = journal(run(31, (i) => [NOT_RELEASED(i), UNDELIVERED(i)]));
-  const orders = repeatingLinesTick({ run: (args) => (asked.push(args), run30), log: (l) => said.push(l) });
+  const orders = repeatingLinesTick({ run: (args) => (asked.push(args), run30), log: (line) => said.push(line) });
   assert.equal(orders.length, 1);
   assert.deepEqual(asked[0].slice(0, 3), ["--user", "-u", "a11ign-work-tick"]);
   assert.equal(said.length, 1);
   assert.match(said[0], /^repeating-lines: >=31 ticks since 2026-10-01T00:00:00\+01:00: NOT RELEASED decline of #30/);
 
   const quiet: string[] = [];
-  assert.deepEqual(repeatingLinesTick({ run: () => journal(run(5, () => ["x"])), log: (l) => quiet.push(l) }), []);
+  assert.deepEqual(repeatingLinesTick({ run: () => journal(run(5, () => ["x"])), log: (line) => quiet.push(line) }), []);
   assert.deepEqual(quiet, []);
 });
 
 test("#2848: a journal that cannot be read is SAID and yields no order -- and the line it says is not itself counted as a repetition", () => {
   const said: string[] = [];
-  const orders = repeatingLinesTick({ run: () => { throw new Error("journalctl: not found\nstack"); }, log: (l) => said.push(l) });
+  const orders = repeatingLinesTick({ run: () => { throw new Error("journalctl: not found\nstack"); }, log: (line) => said.push(line) });
   assert.deepEqual(orders, []);
   assert.match(said[0], /^repeating-lines: could not run \(journalctl: not found\) -- no order this tick\./);
   const ticks = ticksOf(run(40, () => [said[0].trim()]));
@@ -276,7 +276,7 @@ function gateWithJournal(journalText: string) {
     chmodSync(join(dir, "gh"), STUB_MODE);
     chmodSync(join(dir, "journalctl"), STUB_MODE);
     const ran = spawnSync(process.execPath, [GATE_ENTRY], { encoding: "utf8", env: { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH ?? ""}` } });
-    const orders = ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { cause: string; session: string; prompt: string });
+    const orders = ran.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { cause: string; session: string; prompt: string });
     return { ran, orders };
   } finally {
     rmSync(dir, { recursive: true, force: true });

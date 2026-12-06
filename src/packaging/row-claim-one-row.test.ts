@@ -57,7 +57,7 @@ test("#2407 (3) POSITIVE CONTROLS: the same fixture is not refused with no other
 afterEach(() => forgetActivation());
 
 const noGh = (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); };
-const claimAs = (session: string, instance: { spare: boolean; rows: number[] }, alreadyMine = false) => {
+const claimAs = (session: string, instance: { spare: boolean; rows: number[] }, { alreadyMine = false }: { alreadyMine?: boolean } = {}) => {
   claimFake(session, { alreadyMine });
   return claimRow(ROW, session, { run: noGh as never, moveStatus: () => ({ moved: true }), instance });
 };
@@ -89,7 +89,7 @@ test("#2407 (3) ACCEPTANCE: `claimRow` refuses a spare's second row, naming the 
 test("#2407 (3) POSITIVE CONTROLS through `claimRow`: a fresh spare claims, a standing role claims, and a spare RESUMING its own row claims", () => {
   assert.equal(claimAs("worker-4", { spare: true, rows: [] }).claimed, true, "the one row the instance is for");
   assert.equal(claimAs("worker-tooling", { spare: false, rows: [2378] }).claimed, true, "a standing role is not this rule's subject");
-  assert.equal(claimAs("worker-4", { spare: true, rows: [2378, ROW] }, true).claimed, true,
+  assert.equal(claimAs("worker-4", { spare: true, rows: [2378, ROW] }, { alreadyMine: true }).claimed, true,
     "a row the instance already holds is not a NEW one, so it never reaches the rule -- even when it has held others");
   claimFake("worker-4");
   assert.equal(claimRow(ROW, "worker-4", { run: noGh as never, moveStatus: () => ({ moved: true }) }).claimed, true,

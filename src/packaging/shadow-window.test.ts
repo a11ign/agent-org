@@ -69,13 +69,13 @@ function tree(dir: string, prefix = ""): Record<string, string> {
   return out;
 }
 
-const lines = (path: string) => readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
+const lines = (path: string) => readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
 const T1 = Date.UTC(2026, 9, 1, 8, 0, 0);
 const MINUTE = 60_000;
 
 function withRig(body: (r: Rig) => void) {
-  const r = rig();
-  try { body(r); } finally { rmSync(r.root, { recursive: true, force: true }); }
+  const fixture = rig();
+  try { body(fixture); } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 }
 
 /** A live state directory shaped like the real one (files, a subdirectory), a copy path, a record path, and candidate modules. */
@@ -96,11 +96,11 @@ function rig(): Rig {
 }
 
 test("one invocation appends exactly one record carrying the tick, both gates' orders and the difference", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a", "b"]);
-    const result = shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") });
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a", "b"]);
+    const result = shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") });
     assert.equal(result.status, "RECORDED");
-    const [record, ...rest] = lines(r.record);
+    const [record, ...rest] = lines(fixture.record);
     assert.equal(rest.length, 0, "exactly one record");
     assert.equal(record.tick, T1, "the id #2849 writes is the UTC milliseconds");
     assert.equal(record.utc, new Date(T1).toISOString());
@@ -113,20 +113,20 @@ test("one invocation appends exactly one record carrying the tick, both gates' o
 });
 
 test("POSITIVE CONTROL: a candidate identical to the live gate records an EMPTY difference over a non-empty order list", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a", "b", "c"]);
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") });
-    const [record] = lines(r.record);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a", "b", "c"]);
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") });
+    const [record] = lines(fixture.record);
     assert.ok(record.live.length >= 1 && record.candidate.length === record.live.length, "the empty diff is over real orders");
     assert.deepEqual(record.differences, []);
   });
 });
 
 test("POSITIVE CONTROL: a candidate that drops one order is recorded as a difference naming that order's cause key", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a", "b", "c"]);
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("dropsFirst") });
-    const [record] = lines(r.record);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a", "b", "c"]);
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("dropsFirst") });
+    const [record] = lines(fixture.record);
     assert.equal(record.differences.length, 1);
     assert.equal(record.differences[0].causeKey, "row:a");
     assert.deepEqual(record.differences[0].live, orderFor("a"));
@@ -135,28 +135,28 @@ test("POSITIVE CONTROL: a candidate that drops one order is recorded as a differ
 });
 
 test("two invocations append two records and rewrite neither; a third with nothing new is QUIET and appends nothing", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    writeTick(r.live, T1 + 2 * MINUTE, ["a", "b"]);
-    const run = () => shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") });
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    writeTick(fixture.live, T1 + 2 * MINUTE, ["a", "b"]);
+    const run = () => shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") });
     run();
-    const afterOne = readFileSync(r.record, "utf8");
+    const afterOne = readFileSync(fixture.record, "utf8");
     run();
-    const afterTwo = readFileSync(r.record, "utf8");
+    const afterTwo = readFileSync(fixture.record, "utf8");
     assert.ok(afterTwo.startsWith(afterOne), "the first record is byte-identical after the second invocation");
-    assert.deepEqual(lines(r.record).map((l) => l.tick), [T1, T1 + 2 * MINUTE]);
+    assert.deepEqual(lines(fixture.record).map((entry) => entry.tick), [T1, T1 + 2 * MINUTE]);
     assert.equal(run().status, "QUIET");
-    assert.equal(readFileSync(r.record, "utf8"), afterTwo, "a quiet invocation appends nothing");
+    assert.equal(readFileSync(fixture.record, "utf8"), afterTwo, "a quiet invocation appends nothing");
   });
 });
 
 test("the OLDEST unrecorded tick is taken, not the newest, and a gap in the tick times is recorded rather than hidden", () => {
-  withRig((r) => {
-    writeTicks(r.live, [[T1 + 8 * MINUTE, ["e"]], [T1, ["a"]], [T1 + 2 * MINUTE, ["b"]]]);
-    const run = () => shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") });
+  withRig((fixture) => {
+    writeTicks(fixture.live, [[T1 + 8 * MINUTE, ["e"]], [T1, ["a"]], [T1 + 2 * MINUTE, ["b"]]]);
+    const run = () => shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") });
     run(); run(); run();
-    const recorded = lines(r.record);
-    assert.deepEqual(recorded.map((l) => l.tick), [T1, T1 + 2 * MINUTE, T1 + 8 * MINUTE]);
+    const recorded = lines(fixture.record);
+    assert.deepEqual(recorded.map((entry) => entry.tick), [T1, T1 + 2 * MINUTE, T1 + 8 * MINUTE]);
     assert.equal(recorded[1].gapBefore, null);
     assert.deepEqual(recorded[2].gapBefore, { missing: 2, firstMissingUtc: new Date(T1 + 4 * MINUTE).toISOString() });
     assert.equal(gapBetween(T1, T1 + 2 * MINUTE + 20_000), null, "a timer's seconds of jitter are not a missed tick");
@@ -165,36 +165,36 @@ test("the OLDEST unrecorded tick is taken, not the newest, and a gap in the tick
 });
 
 test("the live directory's bytes are identical before and after a run", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a", "b"]);
-    const before = tree(r.live);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a", "b"]);
+    const before = tree(fixture.live);
     assert.ok(Object.keys(before).length >= 4, "the snapshot holds real entries, subdirectory included");
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") });
-    assert.deepEqual(tree(r.live), before);
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") });
+    assert.deepEqual(tree(fixture.live), before);
   });
 });
 
 test("the copy is refreshed at the start of each invocation: a line the live ledger gained between two runs is seen by the second", () => {
-  withRig((r) => {
-    writeTicks(r.live, [[T1, ["a"]], [T1 + 2 * MINUTE, ["a"]]]);
-    const run = () => shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("readsCopyLedger") });
+  withRig((fixture) => {
+    writeTicks(fixture.live, [[T1, ["a"]], [T1 + 2 * MINUTE, ["a"]]]);
+    const run = () => shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("readsCopyLedger") });
     run();
-    appendFileSync(join(r.live, "wake-ledger"), "line-2\n");
+    appendFileSync(join(fixture.live, "wake-ledger"), "line-2\n");
     run();
-    const [first, second] = lines(r.record);
+    const [first, second] = lines(fixture.record);
     assert.deepEqual(first.candidate.map((o: { subject: string }) => o.subject), ["line-1"]);
     assert.deepEqual(second.candidate.map((o: { subject: string }) => o.subject), ["line-1", "line-2"]);
-    assert.ok(readFileSync(join(r.copy, COPY_MARKER), "utf8").length > 0, "the copy carries the marker that says the runner made it");
+    assert.ok(readFileSync(join(fixture.copy, COPY_MARKER), "utf8").length > 0, "the copy carries the marker that says the runner made it");
   });
 });
 
 for (const [name, exit] of [["exitsThree", 3], ["throws", 1]] as const) {
   test(`a candidate that fails (${name}) is recorded as a difference naming the exit, not swallowed and not a crash`, () => {
-    withRig((r) => {
-      writeTick(r.live, T1, ["a"]);
-      const result = shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate(name) });
+    withRig((fixture) => {
+      writeTick(fixture.live, T1, ["a"]);
+      const result = shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate(name) });
       assert.equal(result.status, "RECORDED");
-      const [record] = lines(r.record);
+      const [record] = lines(fixture.record);
       assert.equal(record.candidateExit, exit);
       assert.equal(record.candidate, null);
       assert.equal(record.differences.length, 1);
@@ -205,65 +205,65 @@ for (const [name, exit] of [["exitsThree", 3], ["throws", 1]] as const) {
 }
 
 test("a candidate that exits 0 with something that is not a list of orders is a difference too", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("notOrders") });
-    const [record] = lines(r.record);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("notOrders") });
+    const [record] = lines(fixture.record);
     assert.equal(record.differences[0].causeKey, "candidate-exit:0");
     assert.match(record.differences[0].error, /not a JSON array/);
   });
 });
 
 test("POSITIVE CONTROL: the live directory, and a symlink to it, are REFUSED as the copy before any read or write", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    const before = tree(r.live);
-    const link = join(r.root, "link-to-live");
-    symlinkSync(r.live, link);
-    for (const copyDir of [r.live, link]) {
-      assert.throws(() => shadowTick({ liveDir: r.live, copyDir, recordPath: r.record, candidate: r.candidate("identical") }), /REFUSING/);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    const before = tree(fixture.live);
+    const link = join(fixture.root, "link-to-live");
+    symlinkSync(fixture.live, link);
+    for (const copyDir of [fixture.live, link]) {
+      assert.throws(() => shadowTick({ liveDir: fixture.live, copyDir, recordPath: fixture.record, candidate: fixture.candidate("identical") }), /REFUSING/);
     }
-    assert.deepEqual(tree(r.live), before, "refusing touched nothing in the live directory");
-    assert.throws(() => readFileSync(r.record), /ENOENT/, "no record was written");
+    assert.deepEqual(tree(fixture.live), before, "refusing touched nothing in the live directory");
+    assert.throws(() => readFileSync(fixture.record), /ENOENT/, "no record was written");
   });
 });
 
 test("a copy or a record path INSIDE the live directory is refused, because either would be a write there", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    const before = tree(r.live);
-    assert.throws(() => shadowTick({ liveDir: r.live, copyDir: join(r.live, "copy"), recordPath: r.record, candidate: r.candidate("identical") }), /inside the live/);
-    assert.throws(() => shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: join(r.live, "diff.jsonl"), candidate: r.candidate("identical") }), /inside the live/);
-    assert.deepEqual(tree(r.live), before);
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    const before = tree(fixture.live);
+    assert.throws(() => shadowTick({ liveDir: fixture.live, copyDir: join(fixture.live, "copy"), recordPath: fixture.record, candidate: fixture.candidate("identical") }), /inside the live/);
+    assert.throws(() => shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: join(fixture.live, "diff.jsonl"), candidate: fixture.candidate("identical") }), /inside the live/);
+    assert.deepEqual(tree(fixture.live), before);
   });
 });
 
 test("a non-empty directory the runner did not make is never emptied", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    mkdirSync(r.copy);
-    writeFileSync(join(r.copy, "somebody-elses.txt"), "keep me\n");
-    assert.throws(() => shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("identical") }), /was not made by this runner/);
-    assert.equal(readFileSync(join(r.copy, "somebody-elses.txt"), "utf8"), "keep me\n");
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    mkdirSync(fixture.copy);
+    writeFileSync(join(fixture.copy, "somebody-elses.txt"), "keep me\n");
+    assert.throws(() => shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("identical") }), /was not made by this runner/);
+    assert.equal(readFileSync(join(fixture.copy, "somebody-elses.txt"), "utf8"), "keep me\n");
   });
 });
 
 test("the command line records a tick, says QUIET when there is none, and exits 2 on a refusal", () => {
-  withRig((r) => {
-    writeTick(r.live, T1, ["a"]);
-    const argv = (copy: string) => [RUNNER, `--live-dir=${r.live}`, `--copy-dir=${copy}`, `--record=${r.record}`, `--candidate=${r.candidate("identical")}`];
-    const first = spawnSync(process.execPath, argv(r.copy), { encoding: "utf8" });
+  withRig((fixture) => {
+    writeTick(fixture.live, T1, ["a"]);
+    const argv = (copy: string) => [RUNNER, `--live-dir=${fixture.live}`, `--copy-dir=${copy}`, `--record=${fixture.record}`, `--candidate=${fixture.candidate("identical")}`];
+    const first = spawnSync(process.execPath, argv(fixture.copy), { encoding: "utf8" });
     assert.equal(first.status, 0, first.stderr);
     assert.match(first.stdout, /^RECORDED tick \d+ .*: 0 difference\(s\)/);
-    assert.match(spawnSync(process.execPath, argv(r.copy), { encoding: "utf8" }).stdout, /^QUIET/);
-    const refused = spawnSync(process.execPath, argv(r.live), { encoding: "utf8" });
+    assert.match(spawnSync(process.execPath, argv(fixture.copy), { encoding: "utf8" }).stdout, /^QUIET/);
+    const refused = spawnSync(process.execPath, argv(fixture.live), { encoding: "utf8" });
     assert.equal(refused.status, 2);
     assert.match(refused.stderr, /REFUSING/);
   });
 });
 
 /** A tick whose `args` carries a Map with a blocker clearing, written by the tap's own encoder (`tagged`) or by the bare `JSON.stringify` it replaced. */
-function writeClosingsTick(live: string, tagged: boolean) {
+function writeClosingsTick(live: string, { tagged }: { tagged: boolean }) {
   const args = { closings: new Map([["2849", "2026-10-01T09:41:00Z"]]) };
   const orders = [{ causeKey: "blocker-cleared:2849", cause: "blocker-cleared", session: "s", subject: "2849", discriminator: "2026-10-01T09:41:00Z", prompt: "p" }];
   const written = tagged ? encodeShadowValue(args).encoded : args;
@@ -271,10 +271,10 @@ function writeClosingsTick(live: string, tagged: boolean) {
 }
 
 test("a TAGGED tick reaches the candidate with its Map restored: the revive happens inside the child, so the Map survives the stdin hop (#2858)", () => {
-  withRig((r) => {
-    writeClosingsTick(r.live, true);
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("needsClosingsMap") });
-    const [record] = lines(r.record);
+  withRig((fixture) => {
+    writeClosingsTick(fixture.live, { tagged: true });
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("needsClosingsMap") });
+    const [record] = lines(fixture.record);
     assert.equal(record.candidateExit, 0, `the candidate saw a Map: ${record.differences[0]?.error ?? ""}`);
     assert.equal(record.candidate.length, 1, "the blocker-cleared order the Map carries was made");
     assert.deepEqual(record.differences, []);
@@ -282,10 +282,10 @@ test("a TAGGED tick reaches the candidate with its Map restored: the revive happ
 });
 
 test("POSITIVE CONTROL: the same tick written by the bare JSON.stringify the tap used before #2858 is NOT restored, and is recorded as a difference", () => {
-  withRig((r) => {
-    writeClosingsTick(r.live, false);
-    shadowTick({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate("needsClosingsMap") });
-    const [record] = lines(r.record);
+  withRig((fixture) => {
+    writeClosingsTick(fixture.live, { tagged: false });
+    shadowTick({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate("needsClosingsMap") });
+    const [record] = lines(fixture.record);
     assert.equal(record.candidateExit, 1, "the Map arrived as {} so `closings.get` threw");
     assert.equal(record.differences[0].causeKey, "candidate-exit:1");
   });

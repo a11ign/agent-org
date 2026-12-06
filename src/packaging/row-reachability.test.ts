@@ -39,19 +39,19 @@ const clear = { row: 189, subjectsMissing: [], heldRegions: [], examined };
 
 test("a held region is reported but does NOT block — it is a merge cost, not a blocker", () => {
   // The half that stops this being deleted: a check that reports every row blocked is one nobody reads.
-  const v = startability({
+  const verdict = startability({
     ...clear, heldRegions: [{ path: "packages/agent-org/src/row-claim.ts", refs: ["origin/agent/x"] }],
   });
-  assert.equal(v.code, 0, "contention is worth knowing and is not a reason to refuse the row");
-  assert.match(v.lines.join("\n"), /REGION HELD/);
-  assert.match(v.lines.join("\n"), /merge cost, not a blocker/);
+  assert.equal(verdict.code, 0, "contention is worth knowing and is not a reason to refuse the row");
+  assert.match(verdict.lines.join("\n"), /REGION HELD/);
+  assert.match(verdict.lines.join("\n"), /merge cost, not a blocker/);
 });
 
 test("a clear row is STARTABLE and says what it examined", () => {
-  const v = startability(clear);
-  assert.equal(v.code, 0);
-  assert.match(v.lines.join("\n"), /STARTABLE/);
-  assert.match(v.lines.join("\n"),
+  const verdict = startability(clear);
+  assert.equal(verdict.code, 0);
+  assert.match(verdict.lines.join("\n"), /STARTABLE/);
+  assert.match(verdict.lines.join("\n"),
     /3 path\(s\), 2 symbol\(s\), 3 declared region entr\(ies\), \d+ unmerged ref\(s\) examined/,
     "a count of what was looked at, or 'startable' is indistinguishable from 'nothing was checked' -- and "
     + "#1054: EACH population separately, because one symbol used to certify a region nothing had read");
@@ -75,27 +75,27 @@ test("#772: ZERO unmerged refs is reported, because the search then had nothing 
 test("EXAMINED NOTHING is inconclusive, never startable — the sharpest case here", () => {
   // A row with no Region and no backticked identifier gives this nothing to work on. Reporting STARTABLE
   // would be a check reporting success having examined nothing, which is what the whole row is about.
-  const v = startability({ ...clear, examined: { paths: 0, symbols: 0 } });
-  assert.equal(v.code, 2);
-  assert.match(v.lines.join("\n"), /names no source path and no symbol/);
+  const verdict = startability({ ...clear, examined: { paths: 0, symbols: 0 } });
+  assert.equal(verdict.code, 2);
+  assert.match(verdict.lines.join("\n"), /names no source path and no symbol/);
 });
 
 test("a failed lookup is inconclusive, and must never read as startable", () => {
   for (const broken of [{ subjectsMissing: null }, { heldRegions: null }]) {
-    const v = startability({ ...clear, ...broken });
-    assert.equal(v.code, 2, "null is 'I could not ask', never 'there is nothing there'");
-    assert.match(v.lines.join("\n"), /CANNOT SAY/);
+    const verdict = startability({ ...clear, ...broken });
+    assert.equal(verdict.code, 2, "null is 'I could not ask', never 'there is nothing there'");
+    assert.match(verdict.lines.join("\n"), /CANNOT SAY/);
   }
 });
 
 test("both faults at once are reported separately, and the blocker wins the exit code", () => {
-  const v = startability({
+  const verdict = startability({
     ...clear, row: 171,
     subjectsMissing: [{ name: "formInputs", refs: ["origin/agent/identify-input-purpose-79"] }],
     heldRegions: [{ path: "packages/judge/src/coverage.ts", refs: ["origin/agent/identify-input-purpose-79"] }],
   });
-  assert.equal(v.code, 1);
-  const text = v.lines.join("\n");
+  assert.equal(verdict.code, 1);
+  const text = verdict.lines.join("\n");
   assert.match(text, /SUBJECT NOT ON main/);
   assert.match(text, /REGION HELD/);
   assert.doesNotMatch(text, /is STARTABLE/,
@@ -176,12 +176,12 @@ test("the `blocked` label is read, and STARTABLE says what it did not check", ()
  * a green light, and the role file's target for units dispatched at closed rows is zero.
  */
 test("a CLOSED row is refused outright, and the region check is not even consulted", () => {
-  const v = startability({
+  const verdict = startability({
     ...clear, row: 83, state: "CLOSED", closedAt: "2026-09-07T03:17:43Z",
     subjectsMissing: [], heldRegions: [],
   });
-  assert.equal(v.code, 1);
-  const text = v.lines.join("\n");
+  assert.equal(verdict.code, 1);
+  const text = verdict.lines.join("\n");
   assert.match(text, /#83 IS CLOSED \(2026-09-07T03:17:43Z\)/, "it names the state and when");
   assert.doesNotMatch(text, /STARTABLE/,
     "a closed row must not print a startable verdict at all -- a caveat beside one is still a green light");
@@ -214,17 +214,17 @@ test("an OPEN row's output is unchanged — refusing more is not automatically b
  * may genuinely be right.
  */
 test("a held region names each branch's PR state, and `no PR` stays its own answer", () => {
-  const v = startability({
+  const verdict = startability({
     ...clear,
     heldRegions: [{ path: "packages/evidence/src/verify.ts", refs: [
       "origin/agent/identify-input-purpose-79 (PR #89 CLOSED)",
       "origin/agent/same-document-resolved-url (no PR)",
     ] }],
   });
-  const text = v.lines.join("\n");
+  const text = verdict.lines.join("\n");
   assert.match(text, /PR #89 CLOSED/, "nobody is coming");
   assert.match(text, /\(no PR\)/, "unproposed is not abandoned, and must not read as either of the others");
-  assert.equal(v.code, 0, "contention is still a merge cost, not a blocker -- decorating it changes nothing");
+  assert.equal(verdict.code, 0, "contention is still a merge cost, not a blocker -- decorating it changes nothing");
 });
 
 /**
@@ -275,19 +275,19 @@ testEach("THE #186 CASE: the subject does not exist on main, and no region check
       { pattern: /names no source path/, message: "that is the OTHER sentence, for a row that named nothing at all" },
     ],
   },
-], (c) => {
-  const v = startability(c.input);
-  assert.equal(v.code, c.code, c.codeMessage);
-  const text = v.lines.join("\n");
-  for (const s of c.says) assert.match(text, s.pattern, s.message);
-  for (const s of c.notSays) assert.doesNotMatch(text, s.pattern, s.message);
+], (scenario) => {
+  const verdict = startability(scenario.input);
+  assert.equal(verdict.code, scenario.code, scenario.codeMessage);
+  const text = verdict.lines.join("\n");
+  for (const s of scenario.says) assert.match(text, s.pattern, s.message);
+  for (const s of scenario.notSays) assert.doesNotMatch(text, s.pattern, s.message);
 });
 
 test("a row that named nothing at all still gets the original sentence", () => {
-  const v = startability({ ...clear, examined: { paths: 0, symbols: 0, prose: 0 } });
-  assert.equal(v.code, 2);
-  assert.match(v.lines.join("\n"), /names no source path and no symbol/);
-  assert.doesNotMatch(v.lines.join("\n"), /document\(s\)/,
+  const verdict = startability({ ...clear, examined: { paths: 0, symbols: 0, prose: 0 } });
+  assert.equal(verdict.code, 2);
+  assert.match(verdict.lines.join("\n"), /names no source path and no symbol/);
+  assert.doesNotMatch(verdict.lines.join("\n"), /document\(s\)/,
     "collapsing the two is what made the docs message wrong; keep them apart in both directions");
 });
 
@@ -803,11 +803,11 @@ test("#1054: a path named ONLY in the row's prose is not contention", () => {
 test("#1054 MUTATION TARGET: one symbol must not certify a region nothing examined", () => {
   // #907's exact shape: paths 0, symbols 1, region 0. The old guard returned early on `symbols > 0` and
   // the verdict then stated "no unmerged branch is in its region" over an empty set.
-  const v = startability({
+  const verdict = startability({
     row: 907, subjectsMissing: [], heldRegions: [], state: "OPEN",
     examined: { paths: 0, symbols: 1, prose: 1, refs: 291, region: 0 },
   });
-  const text = v.lines.join("\n");
+  const text = verdict.lines.join("\n");
   assert.ok(!/no unmerged branch is in its region/.test(text),
     "a positive claim about a population of zero is the defect this row exists to remove");
   assert.match(text, /region was NOT examined/, "and the reader is told which half did not answer");
@@ -815,16 +815,16 @@ test("#1054 MUTATION TARGET: one symbol must not certify a region nothing examin
 });
 
 test("#1054: a Region of only directories is not CANNOT_ASK -- three entries and 291 refs is a real search", () => {
-  const v = startability({
+  const verdict = startability({
     row: 907, subjectsMissing: [], heldRegions: [], state: "OPEN",
     examined: { paths: 0, symbols: 0, prose: 0, refs: 291, region: 3 },
   });
-  assert.equal(v.code, 0, "the region population counts as something examined");
-  assert.match(v.lines.join("\n"), /3 declared region entr\(ies\)/);
+  assert.equal(verdict.code, 0, "the region population counts as something examined");
+  assert.match(verdict.lines.join("\n"), /3 declared region entr\(ies\)/);
 });
 
 test("#1054: the verdict NAMES the rule it did not run -- B4 lives on the claim path", () => {
-  const v = startability({
+  const verdict = startability({
     row: 189, subjectsMissing: [], heldRegions: [], state: "OPEN",
     examined: { paths: 3, symbols: 2, refs: 40, region: 2 },
   });
@@ -833,9 +833,9 @@ test("#1054: the verdict NAMES the rule it did not run -- B4 lives on the claim 
   // row-claim claim does" -- became false about the command a reader actually runs. **A test that goes
   // red when the fact changes is the whole point of having written it**; deleting it as "no longer true"
   // is the failure mode. It now holds the sentence that IS true: this script alone is half the check.
-  assert.match(v.lines.join("\n"), /It does NOT run B4/,
+  assert.match(verdict.lines.join("\n"), /It does NOT run B4/,
     "a pre-check that answers in the deciding rule's vocabulary must say which rule it skipped");
-  assert.match(v.lines.join("\n"), /run through\s+.*`row-claim`, not this script directly/s,
+  assert.match(verdict.lines.join("\n"), /run through\s+.*`row-claim`, not this script directly/s,
     "and must send the reader to the command that runs both halves");
 });
 
@@ -959,13 +959,13 @@ test("#1064: the environment read takes a DIFFERENT ROUTE, held by the route's o
   // `git branch -r` INDENTS every line; `for-each-ref --format=%(refname:short)` never does. So a
   // non-empty listing whose lines all start flush-left is the subject's command wearing the guard's name.
   const listing = defaultRemoteBranchListing();
-  const lines = listing.split("\n").filter((l) => l.trim() !== "");
+  const lines = listing.split("\n").filter((line) => line.trim() !== "");
   if (lines.length === 0) {
     console.error("SKIPPED, route signature only (this checkout lists no remote branches at all): the "
       + "signature cannot be read from an empty listing. The rest of this test still ran.");
     return;
   }
-  assert.ok(lines.every((l) => /^\s/.test(l)),
+  assert.ok(lines.every((line) => /^\s/.test(line)),
     "every line of `git branch -r` is indented. A flush-left listing means this is `for-each-ref` again -- "
     + "the subject's own command, which makes the skip circular: a defect in `unmergedRefs` would make "
     + `both see zero and the floor would skip saying the checkout cannot hold a population. First line: ${JSON.stringify(lines[0])}`);
@@ -1020,9 +1020,9 @@ test("#2177: the declaration is read by the SHARED extractor -- inline form yes,
 });
 
 test("#2177: a declared row with no symbol and no path is STARTABLE, not 'gives this nothing to examine'", () => {
-  const v = startability({ row: 2173, subjectsMissing: [], heldRegions: [], state: "OPEN",
+  const verdict = startability({ row: 2173, subjectsMissing: [], heldRegions: [], state: "OPEN",
     examined: { paths: 0, symbols: 0, prose: 0, refs: 12, region: 0, declaredNoCommit: true } });
-  assert.equal(v.code, 0);
+  assert.equal(verdict.code, 0);
   const undeclared = startability({ row: 2173, subjectsMissing: [], heldRegions: [], state: "OPEN",
     examined: { paths: 0, symbols: 0, prose: 0, refs: 12, region: 0 } });
   assert.notEqual(undeclared.code, 0, "control: the same counts WITHOUT the declaration still cannot say");

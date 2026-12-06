@@ -80,7 +80,7 @@ const noGh = (cmd: string): string => {
   throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`);
 };
 
-const claim = (body: string, testsFirst: boolean) => {
+const claim = (body: string, { testsFirst }: { testsFirst: boolean }) => {
   const row = readyRow(body);
   return { result: claimRow(ROW, "worker-5109", { run: noGh as never, moveStatus: () => ({ moved: true }), testsFirst }), row };
 };
@@ -95,15 +95,15 @@ function readyRow(body: string) {
 }
 
 test("DONE-WHEN 1a THROUGH `claimRow`: a marked row with no test path is NOT CLAIMED and nothing is written", () => {
-  const { result, row } = claim(BODY_NAMING_NO_TEST, true);
+  const { result, row } = claim(BODY_NAMING_NO_TEST, { testsFirst: true });
   assert.equal(result.claimed, false);
   assert.match((result as { reason: string }).reason, /Tests-first/);
   assert.deepEqual([row.labels, row.comments], [["ready"], []], "a refused claim leaves the row exactly as it found it");
 });
 
 test("DONE-WHEN 1a POSITIVE CONTROLS THROUGH `claimRow`: the same row claims once it names a test, and with the flag off", () => {
-  assert.equal(claim(BODY_NAMING_A_TEST, true).result.claimed, true, "naming the test file clears the refusal");
-  assert.equal(claim(BODY_NAMING_NO_TEST, false).result.claimed, true, "flag off: the claim asks nothing new");
+  assert.equal(claim(BODY_NAMING_A_TEST, { testsFirst: true }).result.claimed, true, "naming the test file clears the refusal");
+  assert.equal(claim(BODY_NAMING_NO_TEST, { testsFirst: false }).result.claimed, true, "flag off: the claim asks nothing new");
 });
 
 // --- THE GUARD: THE TESTS DO NOT MOVE AFTER THE FIRST COMMIT

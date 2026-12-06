@@ -687,14 +687,14 @@ testEach("REAL CLI: an unrecognised flag is refused by name, before gh ever runs
     says: [],
     notSays: [/unknown flag/i],
   },
-], (c) => {
+], (scenario) => {
   assert.throws(
-    () => execFileSync("node", c.args, { encoding: "utf8", env: CLI_ENV }),
+    () => execFileSync("node", scenario.args, { encoding: "utf8", env: CLI_ENV }),
     (error: unknown) => {
-      const e = error as { status?: number; stderr?: string };
-      assert.equal(e.status, c.status, `${c.statusMessage}${e.stderr}`);
-      for (const re of c.says) assert.match(e.stderr ?? "", re);
-      for (const re of c.notSays) assert.doesNotMatch(e.stderr ?? "", re);
+      const failure = error as { status?: number; stderr?: string };
+      assert.equal(failure.status, scenario.status, `${scenario.statusMessage}${failure.stderr}`);
+      for (const re of scenario.says) assert.match(failure.stderr ?? "", re);
+      for (const re of scenario.notSays) assert.doesNotMatch(failure.stderr ?? "", re);
       return true;
     },
   );
@@ -707,10 +707,10 @@ test("REAL CLI: a genuinely known gh flag (e.g. -l/--label) is NOT refused by th
       [CLI, "--title", "x", "--body", "no sections", "--session=worker-contracts", ...RELEASE, "-l", "backlog"],
       { encoding: "utf8", env: CLI_ENV }),
     (error: unknown) => {
-      const e = error as { status?: number; stderr?: string };
-      assert.equal(e.status, 1, `expected the section-check refusal (exit 1), got: ${e.stderr}`);
-      assert.match(e.stderr ?? "", /missing/);
-      assert.doesNotMatch(e.stderr ?? "", /unknown flag/i);
+      const failure = error as { status?: number; stderr?: string };
+      assert.equal(failure.status, 1, `expected the section-check refusal (exit 1), got: ${failure.stderr}`);
+      assert.match(failure.stderr ?? "", /missing/);
+      assert.doesNotMatch(failure.stderr ?? "", /unknown flag/i);
       return true;
     },
   );
@@ -720,9 +720,9 @@ test("REAL CLI: no --session= at all refuses with its own message, distinct from
   assert.throws(
     () => execFileSync("node", [CLI, "--title", "x", "--body", COMPLETE_BODY], { encoding: "utf8", env: CLI_ENV }),
     (error: unknown) => {
-      const e = error as { status?: number; stderr?: string };
-      assert.equal(e.status, 1);
-      assert.match(e.stderr ?? "", /--session=<name> is required/);
+      const failure = error as { status?: number; stderr?: string };
+      assert.equal(failure.status, 1);
+      assert.match(failure.stderr ?? "", /--session=<name> is required/);
       return true;
     },
   );
@@ -1298,7 +1298,7 @@ function fileCapturingStderr(body: string, labels: string[]) {
       fetchLabels: () => ({ number: 900, title: "a real row", labels }),
     }),
     run: afterRun(appendFiledBy(body, "worker-contracts")),
-    ensureLabels: (l: string[]) => { ensured.push(l); },
+    ensureLabels: (requested: string[]) => { ensured.push(requested); },
   }));
   return { code, stderr, ensured: ensured[0]?.sort() };
 }
@@ -1413,14 +1413,14 @@ testEach("#1912: createIssue files a fleet-Acceptance row with lane:orchestrator
     ],
     notSays: [{ pattern: /lane:orchestrator added/ }],
   },
-], (c) => {
-  const body = COMPLETE_BODY.replace(c.from, c.to);
+], (scenario) => {
+  const body = COMPLETE_BODY.replace(scenario.from, scenario.to);
   assert.notEqual(body, COMPLETE_BODY, "the Acceptance replacement landed");
-  const { code, stderr, ensured } = fileCapturingStderr(body, c.labels);
+  const { code, stderr, ensured } = fileCapturingStderr(body, scenario.labels);
   assert.equal(code, 0);
-  assert.deepEqual(ensured, c.expected, c.expectedMessage);
-  for (const s of c.says) assert.match(stderr, s.pattern, s.message);
-  for (const s of c.notSays) assert.doesNotMatch(stderr, s.pattern);
+  assert.deepEqual(ensured, scenario.expected, scenario.expectedMessage);
+  for (const s of scenario.says) assert.match(stderr, s.pattern, s.message);
+  for (const s of scenario.notSays) assert.doesNotMatch(stderr, s.pattern);
 }, { skip: SKIP_NO_PACKAGES });
 
 // --- #1249: a Status failure must name the labels it skipped
@@ -1433,7 +1433,7 @@ testEach("#1912: createIssue files a fleet-Acceptance row with lane:orchestrator
 // "were the labels applied" -- and a fake that records nothing cannot answer it in either direction. The row answers what the success path reads back, so the verify actually passes
 // and `ok: true` is a real outcome rather than a refusal the control happens not to match.
 type Board = { ok: true } | { ok: false; message: string };
-const boardDeps = (moved: boolean, addFails = false) => {
+const boardDeps = ({ moved, addFails = false }: { moved: boolean; addFails?: boolean }) => {
   const host = createFakeCodeHost();
   const world = host.rowsWorld;
   world.repo = REPO;
@@ -1460,12 +1460,12 @@ const boardArgs = {
 };
 
 test("#1249: a Status failure names the labels it skipped, and how to apply both", () => {
-  const r = boardAndVerify(boardArgs, boardDeps(false).deps as never);
-  assert.equal(r.ok, false);
-  assert.match(r.message, /were NOT applied/,
+  const outcome = boardAndVerify(boardArgs, boardDeps({ moved: false }).deps as never);
+  assert.equal(outcome.ok, false);
+  assert.match(outcome.message, /were NOT applied/,
     "the refusal must say the labels did not land -- following it exactly must leave the row boarded");
-  assert.match(r.message, /`backlog`\/`lane:any`/, "and name WHICH labels, not 'the labels'");
-  assert.match(r.message, /--add-label backlog --add-label lane:any/,
+  assert.match(outcome.message, /`backlog`\/`lane:any`/, "and name WHICH labels, not 'the labels'");
+  assert.match(outcome.message, /--add-label backlog --add-label lane:any/,
     "and be followable: the command that repairs BOTH halves, not a description of one");
 });
 
@@ -1477,9 +1477,9 @@ test("#1249 POSITIVE CONTROL: when the Status succeeds the labels are actually A
   //
   // The two halves now measure ONE fact from both sides: on failure the message says the labels did not
   // land, and on success they DID -- asserted at the call, which is the only place that is observable.
-  const { deps, edits } = boardDeps(true);
-  const r = boardAndVerify(boardArgs, deps as never) as Board;
-  assert.equal(r.ok, true,
+  const { deps, edits } = boardDeps({ moved: true });
+  const outcome = boardAndVerify(boardArgs, deps as never) as Board;
+  assert.equal(outcome.ok, true,
     "the success path must actually succeed -- the old control passed on a read-back refusal too");
   assert.deepEqual(edits, [["backlog", "lane:any"]],
     "the labels the failure message says were SKIPPED are the ones this path applies, in one edit (the arguments are `filing-rows.test.ts`'s)");
@@ -1488,7 +1488,7 @@ test("#1249 POSITIVE CONTROL: when the Status succeeds the labels are actually A
 test("#1249 NEGATIVE CONTROL: when the Status fails the labels are not applied at all", () => {
   // The other side of the same fact. Without this, "the message says they were skipped" and "they were
   // skipped" are two claims with nothing comparing them.
-  const { deps, edits } = boardDeps(false);
+  const { deps, edits } = boardDeps({ moved: false });
   boardAndVerify(boardArgs, deps as never);
   assert.deepEqual(edits, [],
     "the early return is what the refusal is reporting -- if the labels landed anyway it is lying");
@@ -1498,10 +1498,10 @@ test("#1250: the item-add rung names BOTH steps it skips, and repairs all three"
   // The rung worker-capture's own filing hit, and the one the first fix did not reach: item-add is the
   // first of three, so its failure skips the Status AND the labels. An operator who follows it exactly
   // must not end with a boarded row that has neither.
-  const { deps, edits } = boardDeps(true, true);
-  const r = boardAndVerify(boardArgs, deps as never) as Board;
-  assert.equal(r.ok, false);
-  const message = (r as { message: string }).message;
+  const { deps, edits } = boardDeps({ moved: true, addFails: true });
+  const outcome = boardAndVerify(boardArgs, deps as never) as Board;
+  assert.equal(outcome.ok, false);
+  const message = (outcome as { message: string }).message;
   assert.match(message, /neither the Status "Backlog" nor/, "it must name the Status as skipped");
   assert.match(message, /`backlog`\/`lane:any`/, "and WHICH labels, not 'the labels'");
   assert.match(message, /item-edit 1 --owner \S+ --url \S+ --field Status --value "Backlog"/,
@@ -1555,7 +1555,7 @@ function fileWith(argv: string[], overrides: Record<string, unknown> = {}) {
 }
 
 const FILER = ["--title", "a real row", "--body", COMPLETE_BODY, "--session=worker-contracts", ...RELEASE];
-const lanesIn = (labels: readonly string[]) => [...new Set(labels.filter((l) => l.startsWith("lane:")))];
+const lanesIn = (labels: readonly string[]) => [...new Set(labels.filter((label) => label.startsWith("lane:")))];
 
 test("#1322 ACCEPTANCE (case 1): an explicit lane that DIFFERS from the derived one refuses before filing, naming both", { skip: SKIP_NO_PACKAGES }, () => {
   // `happyDeps` derives `lane:any` for COMPLETE_BODY -- the #1313 shape: typed `lane:orchestrator`, derived `lane:any`.
@@ -1591,7 +1591,7 @@ test("#1322 ACCEPTANCE (case 2): `--label=ready` boards Ready and is never `back
     assert.equal(code, 0, `${spelling.join(" ")} files`);
     assert.deepEqual(moved, ["Ready"], "treated as --ready: the Status is Ready");
     assert.ok(added.includes("ready") && !added.includes("backlog"), `ready, never backlog too -- added ${JSON.stringify(added)}`);
-    assert.ok(!labelValuesFromArgv(created ?? []).some((l) => l.toLowerCase() === "ready"),
+    assert.ok(!labelValuesFromArgv(created ?? []).some((label) => label.toLowerCase() === "ready"),
       "and `ready` does not reach `gh issue create`: a ready label before the Status is #867's own refusal");
   }
 });

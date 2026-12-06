@@ -57,7 +57,7 @@ describe("done-when 4: the third contender waits for a slot (2 slots, the contro
 
   test("with BOTH slots held the third does NOT start until one releases, says why, and then runs and returns its own exit code", async () => {
     const dir = fresh("queue");
-    const [a, b] = [await hold(dir, "a"), await hold(dir, "b")];
+    const [holderA, holderB] = [await hold(dir, "a"), await hold(dir, "b")];
     const started = join(dir, "third.started");
     const messages: string[] = [];
     const third = runUnderSlot({ command: "sh", args: ["-c", 'touch "$0"; exit 7', started], dir, env: env(), ...quick, write: (text) => messages.push(text) });
@@ -68,25 +68,25 @@ describe("done-when 4: the third contender waits for a slot (2 slots, the contro
     assert.match(messages[0], /all 2 slots/);
     assert.match(messages[0], /slot 0: pid \d+, `a`/);
     assert.match(messages[0], /slot 1: pid \d+, `b`/);
-    a.release();
+    holderA.release();
     assert.equal(await third, 7, "the waiter ran in the freed slot and the command's own status came back");
     assert.equal(existsSync(started), true);
-    b.release();
-    await Promise.all([a.done, b.done]);
+    holderB.release();
+    await Promise.all([holderA.done, holderB.done]);
   });
 
   test("a holder KILLED mid-run (SIGKILL, no clean-up) frees its slot for the waiter", async () => {
     const dir = fresh("killed");
-    const [a, b] = [await hold(dir, "a"), await hold(dir, "b")];
+    const [holderA, holderB] = [await hold(dir, "a"), await hold(dir, "b")];
     const [pid, , label] = readFileSync(join(dir, "slot-0.lock"), "utf8").trim().split("\t");
-    const [killed, kept] = label === "a" ? [a, b] : [b, a];
+    const [killed, kept] = label === "a" ? [holderA, holderB] : [holderB, holderA];
     const third = runUnderSlot({ command: "true", dir, env: env(), ...quick });
     await new Promise((done) => setTimeout(done, 150));
     process.kill(Number(pid), "SIGKILL");
     assert.equal(await third, 0, "the waiter got the slot the killed holder never released by hand");
     assert.equal(await killed.done, 137, "the killed holder's own status is 128 + 9");
     kept.release();
-    await Promise.all([a.done, b.done]);
+    await Promise.all([holderA.done, holderB.done]);
   });
 
   test("the lock is the KERNEL's: two plain `flock -n` holders on the slot files hold the limit with no record of their own", async () => {
@@ -111,7 +111,7 @@ describe("done-when 4: the third contender waits for a slot (2 slots, the contro
 describe("done-when 3: a queued run says it is queued, now and every minute", () => {
   test("the message is printed at the start and then once per `WAIT_REPORT_MS`, with the wait so far", async () => {
     const dir = fresh("cadence");
-    const [a, b] = [await hold(dir, "a"), await hold(dir, "b")];
+    const [holderA, holderB] = [await hold(dir, "a"), await hold(dir, "b")];
     let clock = 0;
     const messages: string[] = [];
     const sleeps: number[] = [];
@@ -119,15 +119,15 @@ describe("done-when 3: a queued run says it is queued, now and every minute", ()
     const sleep = async (ms: number) => {
       sleeps.push(ms);
       clock += 20_000;
-      if (clock > 150_000) { a.release(); await a.done; }
+      if (clock > 150_000) { holderA.release(); await holderA.done; }
     };
     const third = runUnderSlot({ command: "true", dir, env: env(), ...quick, now: () => clock, sleep, write: (text) => messages.push(text) });
     assert.equal(await third, 0);
     assert.equal(WAIT_REPORT_MS, 60_000);
     assert.equal(messages.length, 3, `at 0 s, 60 s and 120 s: ${JSON.stringify(messages.map((text) => text.split("\n")[0]))}`);
     for (const [index, wait] of [[0, "0m00s"], [1, "1m00s"], [2, "2m00s"]] as const) assert.match(messages[index], new RegExp(`waited ${wait}`));
-    b.release();
-    await Promise.all([a.done, b.done]);
+    holderB.release();
+    await Promise.all([holderA.done, holderB.done]);
   });
 });
 
@@ -139,12 +139,12 @@ describe("a11ign/a11ign#3664: a run that had to wait leaves a record that outliv
 
   test("three contenders against two slots find exactly ONE wait record, naming the third: when, who, where, how long, which slot", async () => {
     const dir = fresh("waits-three");
-    const [a, b] = [await hold(dir, "a"), await hold(dir, "b")];
+    const [holderA, holderB] = [await hold(dir, "a"), await hold(dir, "b")];
     assert.deepEqual(waits(dir), [], "the two that took a free slot waited for nothing and recorded nothing");
     let clock = 1_000_000;
     const messages: string[] = [];
     const third = runUnderSlot({ command: "true", dir, cwd: scratch, label: "third", env: env(), ...quick, now: () => clock, write: (text) => messages.push(text),
-      sleep: async () => { clock += 5000; if (clock >= 1_015_000) { a.release(); await a.done; } } });
+      sleep: async () => { clock += 5000; if (clock >= 1_015_000) { holderA.release(); await holderA.done; } } });
     assert.equal(await third, 0);
     const [record, ...others] = waits(dir);
     assert.deepEqual(others, [], "ONE record: the third waited, the other two did not");
@@ -156,8 +156,8 @@ describe("a11ign/a11ign#3664: a run that had to wait leaves a record that outliv
     assert.match(slot, /^[01]$/);
     assert.equal(label, "third");
     assert.match(messages[0], /all 2 slots/, "the same wait the message told the waiter about");
-    b.release();
-    await Promise.all([a.done, b.done]);
+    holderB.release();
+    await Promise.all([holderA.done, holderB.done]);
   });
 
   test("CONTROL: ONE contender, and TWO contenders against two slots, wait for nothing and find no record", async () => {
@@ -207,14 +207,14 @@ describe("a11ign/a11ign#3664: a run that had to wait leaves a record that outliv
 describe("done-when 3: a runner (CI set) takes no slot and is not reniced", () => {
   test("with both slots held, a run with CI set starts at once and never touches the slot directory", async () => {
     const dir = fresh("ci");
-    const [a, b] = [await hold(dir, "a"), await hold(dir, "b")];
+    const [holderA, holderB] = [await hold(dir, "a"), await hold(dir, "b")];
     const out = join(dir, "ci.out");
     const status = await runUnderSlot({ command: "sh", args: ["-c", `echo "slot=\${${SLOT_ENV}-none}" > "$0"`, out], dir, env: env({ CI: "true" }), ...quick });
     assert.equal(status, 0);
     assert.equal(readFileSync(out, "utf8").trim(), "slot=none");
-    a.release();
-    b.release();
-    await Promise.all([a.done, b.done]);
+    holderA.release();
+    holderB.release();
+    await Promise.all([holderA.done, holderB.done]);
   });
 });
 

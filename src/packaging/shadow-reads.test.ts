@@ -31,8 +31,8 @@ const FIXTURE_ARGS = () => ({
 });
 
 test("marker ABSENT: a tap writes nothing and creates no directory -- and the same call with the marker present writes (the control)", () => {
-  const closed = stateDir(false);
-  const open = stateDir(true);
+  const closed = closedStateDir();
+  const open = openStateDir();
   try {
     const result = tapShadowReads({ args: FIXTURE_ARGS(), orders: [], tick: FIRST_TICK, stateDir: closed, log: quiet });
     assert.deepEqual(result, { recorded: false });
@@ -48,7 +48,7 @@ test("marker ABSENT: a tap writes nothing and creates no directory -- and the sa
 });
 
 test("marker present: one call writes one `<tick>.json` carrying `args` and `orders`, and a second writes a second and rewrites neither", () => {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     const args = FIXTURE_ARGS();
     const orders = [{ cause: "ready-row-unclaimed", session: "worker-4" }];
@@ -68,7 +68,7 @@ test("marker present: one call writes one `<tick>.json` carrying `args` and `ord
 });
 
 test("bounded: the thirty-first call leaves 30 files and removes the OLDEST; no `.tmp` name survives", () => {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     const ticks = Array.from({ length: KEEP_TICKS + 1 }, (_, i) => FIRST_TICK + i * TWO_MINUTES);
     for (const tick of ticks.slice(0, KEEP_TICKS)) tapShadowReads({ args: {}, orders: [], tick, stateDir: dir, log: quiet });
@@ -85,7 +85,7 @@ test("bounded: the thirty-first call leaves 30 files and removes the OLDEST; no 
 });
 
 test("the pruner, given 31 files, removes exactly one -- the oldest, by NUMBER and not by name (positive control)", () => {
-  const dir = stateDir(false);
+  const dir = closedStateDir();
   try {
     // 9 digits then 10: a string sort would put "10..." before "9..." and remove the wrong one.
     const ticks = [999_999_999, ...Array.from({ length: KEEP_TICKS }, (_, i) => 1_000_000_000 + i)];
@@ -100,7 +100,7 @@ test("the pruner, given 31 files, removes exactly one -- the oldest, by NUMBER a
 });
 
 test("the pruner sweeps temp debris an interrupted write left, and leaves files that are not ticks alone", () => {
-  const dir = stateDir(false);
+  const dir = closedStateDir();
   try {
     writeFileSync(join(dir, ".123.json.tmp"), "half");
     writeFileSync(join(dir, "README"), "not ours");
@@ -114,7 +114,7 @@ test("the pruner sweeps temp debris an interrupted write left, and leaves files 
 });
 
 test("a write that cannot happen returns a diagnostic naming the cause, writes it to the log, and does not throw", () => {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     // The records directory is a FILE, so `mkdir` fails whoever runs this -- unlike a chmod, which root ignores.
     writeFileSync(join(dir, SHADOW_READS_DIR), "in the way");
@@ -131,7 +131,7 @@ test("a write that cannot happen returns a diagnostic naming the cause, writes i
 });
 
 test("a record written but a prune that fails: recorded true, the path, AND the diagnostic returned, and the log line (not stderr alone)", () => {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     // A DIRECTORY named like the oldest record: `unlink` refuses it (EISDIR) whoever runs this, root included.
     mkdirSync(join(dir, SHADOW_READS_DIR, "1.json"), { recursive: true });
@@ -150,7 +150,7 @@ test("a record written but a prune that fails: recorded true, the path, AND the 
 });
 
 test("an `args` that cannot be serialised is a diagnostic too, not a thrown error out of the tick", () => {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     const circular: Record<string, unknown> = {};
     circular.self = circular;
@@ -164,13 +164,13 @@ test("an `args` that cannot be serialised is a diagnostic too, not a thrown erro
   }
 });
 
-test("an unwritable state directory is a diagnostic as well (skipped honestly when the process may write anyway)", (t) => {
-  const dir = stateDir(true);
+test("an unwritable state directory is a diagnostic as well (skipped honestly when the process may write anyway)", (context) => {
+  const dir = openStateDir();
   try {
     mkdirSync(join(dir, SHADOW_READS_DIR));
     chmodSync(join(dir, SHADOW_READS_DIR), 0o500);
     // root ignores the mode bits, and a test that passes for that reason proves nothing -- so say it is skipped.
-    if (process.getuid?.() === 0) return t.skip("running as root: mode bits do not bind, the file-in-the-way test above covers the failure");
+    if (process.getuid?.() === 0) return context.skip("running as root: mode bits do not bind, the file-in-the-way test above covers the failure");
     const result = tapShadowReads({ args: {}, orders: [], tick: FIRST_TICK, stateDir: dir, log: quiet });
     assert.equal(result.recorded, false);
     assert.match(result.diagnostic ?? "", /EACCES/);
@@ -184,7 +184,7 @@ test("an unwritable state directory is a diagnostic as well (skipped honestly wh
 
 /** Write `args` through the real tap into a fresh open window, and read the file back the way the runner does. */
 function tapAndRead(args: unknown, lines: string[] = []) {
-  const dir = stateDir(true);
+  const dir = openStateDir();
   try {
     const result = tapShadowReads({ args, orders: [], tick: FIRST_TICK, stateDir: dir, log: (line) => lines.push(line) });
     const file = join(dir, SHADOW_READS_DIR, `${FIRST_TICK}.json`);
@@ -193,11 +193,15 @@ function tapAndRead(args: unknown, lines: string[] = []) {
     rmSync(dir, { recursive: true, force: true });
   }
 }
-/** A fresh state directory, with or without the marker that opens the window. */
-function stateDir(open: boolean): string {
-  const dir = mkdtempSync(join(tmpdir(), "shadow-reads-"));
-  if (open) writeFileSync(join(dir, SHADOW_WINDOW_MARKER), "");
+/** A fresh state directory with the marker that opens the window. */
+function openStateDir(): string {
+  const dir = closedStateDir();
+  writeFileSync(join(dir, SHADOW_WINDOW_MARKER), "");
   return dir;
+}
+/** A fresh state directory without the marker that opens the window. */
+function closedStateDir(): string {
+  return mkdtempSync(join(tmpdir(), "shadow-reads-"));
 }
 
 /** One of each type, a numeric key and a value, a Map inside an array, and a Set holding a Map -- the shapes `decide`'s arguments could grow. */

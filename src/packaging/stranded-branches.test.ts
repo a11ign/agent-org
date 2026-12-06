@@ -426,14 +426,14 @@ test("THE BOUNDARY: 3h59m is spared and 4h01m is closed — the row's own mutati
 });
 
 test("A DRAFT IS NEVER CLOSED BY THE CLOCK — it was never offered for merge", () => {
-  const d = decideForPR({ number: 3, ageHours: 30, isDraft: true }, { maxAgeHours: 4 });
-  assert.equal(d.action, "keep");
-  assert.match(d.why, /draft/);
+  const decision = decideForPR({ number: 3, ageHours: 30, isDraft: true }, { maxAgeHours: 4 });
+  assert.equal(decision.action, "keep");
+  assert.match(decision.why, /draft/);
 });
 
 test("`blocked` OUTRANKS THE CLOCK — a person refused it, and a sweep does not overrule a person", () => {
-  const d = decideForPR({ number: 4, ageHours: 30, labels: ["blocked"] }, { maxAgeHours: 4 });
-  assert.equal(d.action, "keep", "the auto-arm sweep already skips `blocked` for this reason; a sweep "
+  const decision = decideForPR({ number: 4, ageHours: 30, labels: ["blocked"] }, { maxAgeHours: 4 });
+  assert.equal(decision.action, "keep", "the auto-arm sweep already skips `blocked` for this reason; a sweep "
     + "that closes must honour it at least as strictly as one that merely arms");
 });
 
@@ -586,7 +586,7 @@ function driveClose(failAt: string | null) {
     if (call === failAt) throw new Error(`Command failed: gh pr ${call}`);
   };
   try {
-    code = strandedMain(["--close"], { out: () => {}, err: (l: string) => { errs.push(l); } });
+    code = strandedMain(["--close"], { out: () => {}, err: (line: string) => { errs.push(line); } });
   } catch (error) {
     thrown = error;
   }
@@ -594,32 +594,32 @@ function driveClose(failAt: string | null) {
 }
 
 test("#1480 ACCEPTANCE: a close that FAILS after its comment landed exits LANDED_THEN_FAILED, naming what closed and what is still open", () => {
-  const r = driveClose("close 10");
-  assert.equal(r.thrown, null, "the failure is caught, never left to Node's uncaught-throw exit");
-  assert.equal(r.code, EXIT.LANDED_THEN_FAILED);
+  const driven = driveClose("close 10");
+  assert.equal(driven.thrown, null, "the failure is caught, never left to Node's uncaught-throw exit");
+  assert.equal(driven.code, EXIT.LANDED_THEN_FAILED);
   assert.ok(![EXIT.OK, EXIT.CANDIDATES, EXIT.CANNOT_ASK].includes(EXIT.LANDED_THEN_FAILED), "a code no other outcome uses");
-  assert.deepEqual(r.calls, ["list", "comment 9", "close 9", "comment 10", "close 10"]);
-  assert.equal(r.errs.length, 1, "one report");
-  assert.match(r.errs[0], /^LANDED, THEN FAILED: `gh pr close 10` failed/);
-  assert.match(r.errs[0], /Closed with a comment, branch kept: #9\./, "it names the PR that closed");
-  assert.match(r.errs[0], /#10 has its closure comment but is still OPEN\. Run only `gh pr close 10`/,
+  assert.deepEqual(driven.calls, ["list", "comment 9", "close 9", "comment 10", "close 10"]);
+  assert.equal(driven.errs.length, 1, "one report");
+  assert.match(driven.errs[0], /^LANDED, THEN FAILED: `gh pr close 10` failed/);
+  assert.match(driven.errs[0], /Closed with a comment, branch kept: #9\./, "it names the PR that closed");
+  assert.match(driven.errs[0], /#10 has its closure comment but is still OPEN\. Run only `gh pr close 10`/,
     "and the one command that finishes the job without a second comment");
-  assert.match(r.errs[0], /Command failed: gh pr close 10/, "with the failure's own message");
+  assert.match(driven.errs[0], /Command failed: gh pr close 10/, "with the failure's own message");
 });
 
 test("#1480: a COMMENT that fails after an earlier close exits LANDED_THEN_FAILED and says re-running --close is safe", () => {
-  const r = driveClose("comment 10");
-  assert.equal(r.thrown, null);
-  assert.equal(r.code, EXIT.LANDED_THEN_FAILED);
-  assert.deepEqual(r.calls, ["list", "comment 9", "close 9", "comment 10"], "no PR is closed without its comment");
-  assert.match(r.errs[0], /branch kept: #9\. Nothing was written to #10\. Re-running --close once the cause below is gone is safe/);
+  const driven = driveClose("comment 10");
+  assert.equal(driven.thrown, null);
+  assert.equal(driven.code, EXIT.LANDED_THEN_FAILED);
+  assert.deepEqual(driven.calls, ["list", "comment 9", "close 9", "comment 10"], "no PR is closed without its comment");
+  assert.match(driven.errs[0], /branch kept: #9\. Nothing was written to #10\. Re-running --close once the cause below is gone is safe/);
 });
 
 test("#1480: the FIRST close failing exits LANDED_THEN_FAILED too -- its comment had landed", () => {
-  const r = driveClose("close 9");
-  assert.equal(r.code, EXIT.LANDED_THEN_FAILED);
-  assert.deepEqual(r.calls, ["list", "comment 9", "close 9"]);
-  assert.match(r.errs[0], /branch kept: none\. #9 has its closure comment but is still OPEN/);
+  const driven = driveClose("close 9");
+  assert.equal(driven.code, EXIT.LANDED_THEN_FAILED);
+  assert.deepEqual(driven.calls, ["list", "comment 9", "close 9"]);
+  assert.match(driven.errs[0], /branch kept: none\. #9 has its closure comment but is still OPEN/);
 });
 
 test("#1480 CONTROL: a failure before anything landed exits CANNOT_ASK; a --close where every call succeeds exits OK", () => {

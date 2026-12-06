@@ -49,45 +49,45 @@ const INSTALL = "ui: install --frozen-lockfile --ignore-scripts";
 const BROWSER = "ui: exec playwright-core install chromium";
 
 test("a tree with a ui/ package gets ui/node_modules and the Playwright browser from the tick, in that order", async () => {
-  const w = world();
-  const install = recordingInstall(w.tree);
-  assert.equal(await linkPrimaryDependenciesAsync({ path: w.tree, repoRoot: w.primary, fs: realFs as never, install: install.async }), null);
+  const paths = world();
+  const install = recordingInstall(paths.tree);
+  assert.equal(await linkPrimaryDependenciesAsync({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never, install: install.async }), null);
   assert.deepEqual(install.calls, [INSTALL, BROWSER], "the install, then the browser");
-  assert.ok(existsSync(join(w.tree, "ui", "node_modules")), "ui/node_modules is in the tree");
-  assert.ok(existsSync(join(w.tree, "node_modules", "yaml")), "the root links are still made");
+  assert.ok(existsSync(join(paths.tree, "ui", "node_modules")), "ui/node_modules is in the tree");
+  assert.ok(existsSync(join(paths.tree, "node_modules", "yaml")), "the root links are still made");
 });
 
 test("a tree with no ui/ package runs no install and no browser step", async () => {
-  const w = world({ ui: false });
-  const install = recordingInstall(w.tree);
-  assert.equal(await linkPrimaryDependenciesAsync({ path: w.tree, repoRoot: w.primary, fs: realFs as never, install: install.async }), null);
+  const paths = world({ ui: false });
+  const install = recordingInstall(paths.tree);
+  assert.equal(await linkPrimaryDependenciesAsync({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never, install: install.async }), null);
   assert.deepEqual(install.calls, []);
-  assert.deepEqual(uiSteps(realFs as never, w.tree), []);
+  assert.deepEqual(uiSteps(realFs as never, paths.tree), []);
 });
 
 test("a ui/ package with no lockfile of its own is installed without one", () => {
-  const w = world({ lock: false });
-  assert.deepEqual(uiSteps(realFs as never, w.tree)[0]?.args, ["install", "--no-lockfile", "--ignore-scripts"]);
+  const paths = world({ lock: false });
+  assert.deepEqual(uiSteps(realFs as never, paths.tree)[0]?.args, ["install", "--no-lockfile", "--ignore-scripts"]);
 });
 
 test("an install that fails starts the tree with a note naming it, the browser step is not tried, and nothing is refused", async () => {
-  const w = world();
-  const install = recordingInstall(w.tree, "install");
-  const answer = await linkPrimaryDependenciesAsync({ path: w.tree, repoRoot: w.primary, fs: realFs as never, install: install.async });
+  const paths = world();
+  const install = recordingInstall(paths.tree, "install");
+  const answer = await linkPrimaryDependenciesAsync({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never, install: install.async });
   assert.match(JSON.stringify(answer), /note.*pnpm install --frozen-lockfile --ignore-scripts.*in .*\/ui failed.*UI tests here/);
   assert.deepEqual(install.calls, [INSTALL]);
 });
 
 test("a browser that cannot be installed is a note naming it", async () => {
-  const w = world();
-  const install = recordingInstall(w.tree, "chromium");
-  assert.match(JSON.stringify(await linkPrimaryDependenciesAsync({ path: w.tree, repoRoot: w.primary, fs: realFs as never, install: install.async })), /pnpm exec playwright-core install chromium.*in .*\/ui failed/);
+  const paths = world();
+  const install = recordingInstall(paths.tree, "chromium");
+  assert.match(JSON.stringify(await linkPrimaryDependenciesAsync({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never, install: install.async })), /pnpm exec playwright-core install chromium.*in .*\/ui failed/);
 });
 
 test("a tick checkout with no dependencies is refused before any ui/ step runs", async () => {
-  const w = world();
-  rmSync(join(w.primary, "node_modules"), { recursive: true });
-  const install = recordingInstall(w.tree);
-  assert.match(String(await linkPrimaryDependenciesAsync({ path: w.tree, repoRoot: w.primary, fs: realFs as never, install: install.async })), /does not exist/);
+  const paths = world();
+  rmSync(join(paths.primary, "node_modules"), { recursive: true });
+  const install = recordingInstall(paths.tree);
+  assert.match(String(await linkPrimaryDependenciesAsync({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never, install: install.async })), /does not exist/);
   assert.deepEqual(install.calls, []);
 });
