@@ -284,12 +284,12 @@ const regionEntriesOf = (entries: string[]): string[] => entries.filter((entry) 
  */
 function sharedRegionEntries(mine: string[], theirs: string[]): string[] {
   const shared = new Set<string>();
-  for (const a of mine) {
-    for (const b of theirs) {
-      const [x, y] = [splitRegionEntry(a), splitRegionEntry(b)];
-      if (x.key !== y.key) continue;
-      if (regionCovers(x.path, y.path)) shared.add(b);
-      else if (regionCovers(y.path, x.path)) shared.add(a);
+  for (const mineEntry of mine) {
+    for (const theirsEntry of theirs) {
+      const [mineRegion, theirsRegion] = [splitRegionEntry(mineEntry), splitRegionEntry(theirsEntry)];
+      if (mineRegion.key !== theirsRegion.key) continue;
+      if (regionCovers(mineRegion.path, theirsRegion.path)) shared.add(theirsEntry);
+      else if (regionCovers(theirsRegion.path, mineRegion.path)) shared.add(mineEntry);
     }
   }
   return [...shared];
@@ -321,7 +321,7 @@ function areBlockedOnEachOther(asker: number | null, claimed: number, blockersOf
  */
 export const NO_CODE_LEFT_LABEL = "no-code-left";
 
-const hasLabel = (row: any, name: string) => (row?.labels ?? []).some((l: any) => String(l?.name ?? l) === name);
+const hasLabel = (row: any, name: string) => (row?.labels ?? []).some((label: any) => String(label?.name ?? label) === name);
 
 const FENCE_LINE = /^\s*(?:```|~~~)/;
 
@@ -502,7 +502,7 @@ function openPrsOf({ key, repo }: { key: string; repo: string; }, { run, log, tr
   return read.value.map((pr) => {
     const listed = pr.files.map((f) => f.path);
     const files = listed.length < pr.changedFiles ? pagedPrFiles(pr.number, listed, { run, log, repo }) : listed;
-    const held = holdersOf((pr.labels ?? []).map((l) => l.name)).length > 0;
+    const held = holdersOf((pr.labels ?? []).map((label) => label.name)).length > 0;
     const entry = { number: pr.number, files, changedFiles: pr.changedFiles,
       closes: declaredClosedRows(pr.body, { prRepo: repo, trackerRepo }), held,
       ...(pr.headRefName ? { branch: pr.headRefName } : {}) };

@@ -305,9 +305,9 @@ const PRINTED_LINES = [
   { name: "the note that phases overlap", pattern: /phases overlap, so their wall-clocks add to more than the row's/ },
 ];
 
-testEach("PRINT: the eight phases in order, each with wall-clock, WORKING, WAITING, unexplained, dollars and tokens", PRINTED_LINES, (c) => {
+testEach("PRINT: the eight phases in order, each with wall-clock, WORKING, WAITING, unexplained, dollars and tokens", PRINTED_LINES, (testCase) => {
   const text = renderWaterfall(waterfall({ events: ROW, now: NOW }), { title: "row #9001", now: NOW }).join("\n");
-  assert.match(text, c.pattern);
+  assert.match(text, testCase.pattern);
 });
 
 test("PRINT: the eight phases are printed in their order, each as an ENDED line", () => {

@@ -34,10 +34,10 @@ const setMtime = (path: string, at: number) => utimesSync(path, new Date(at), ne
 
 /** The store's reading in a fresh home whose one turn is `storeAge` old and whose transcript was last written `touchAge` ago. */
 function readingAfter(storeAge: number, touchAge: number) {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - storeAge)]);
-  h.touch(touchAge);
-  return h.read();
+  const fakeHome = home();
+  writeStore(fakeHome.storePath, [turn("t1", NOW - storeAge)]);
+  fakeHome.touch(touchAge);
+  return fakeHome.read();
 }
 
 /** A scratch home with one transcript (`session.jsonl`, so its turns are keyed `session`), and a store beside the cache directory the tool names. */
@@ -71,42 +71,42 @@ test("STALE: a message written 11 minutes ago is owed a turn, and the store has 
 });
 
 test("HELD BACK: the 2026-10-11 timeline is NOT stale: a session that went quiet and spoke again has its messages inside the hold-back, which no turn exists for yet", () => {
-  const h = home();
-  const T = NOW; // the newest turn, answering the message written at T - 6 minutes
-  writeStore(h.storePath, [turn("t1", T, "session")]);
-  const at = T + 10 * MINUTE + 10 * 1000; // the check runs at T + 10m10s
-  writeFileSync(h.transcript, `${[message("assistant", T - 6 * MINUTE), message("user", T + 6 * MINUTE), message("assistant", T + 9 * MINUTE + 50 * 1000)].join("\n")}\n`);
-  setMtime(h.transcript, T + 9 * MINUTE + 50 * 1000);
-  const reading = h.read(at);
+  const fakeHome = home();
+  const newestAt = NOW; // the newest turn, answering the message written at newestAt - 6 minutes
+  writeStore(fakeHome.storePath, [turn("t1", newestAt, "session")]);
+  const at = newestAt + 10 * MINUTE + 10 * 1000; // the check runs at newestAt + 10m10s
+  writeFileSync(fakeHome.transcript, `${[message("assistant", newestAt - 6 * MINUTE), message("user", newestAt + 6 * MINUTE), message("assistant", newestAt + 9 * MINUTE + 50 * 1000)].join("\n")}\n`);
+  setMtime(fakeHome.transcript, newestAt + 9 * MINUTE + 50 * 1000);
+  const reading = fakeHome.read(at);
   assert.equal(reading.ageMs, 10 * MINUTE + 10 * 1000, "the store is over ten minutes old");
   assert.equal(reading.working, false, "NEGATIVE CONTROL: both messages inside the window are younger than the hold-back, so the ingest is not owed a turn for either");
   assert.deepEqual(reading.unmet, [], "the one message past the ten-minute mark has its turn");
   assert.equal(reading.stale, false);
   assert.match(freshnessLine(reading), /no session is working.*not stale/);
 
-  // POSITIVE CONTROL: the same timeline with no turn for the message at T - 6 minutes, which is owed one now.
-  writeStore(h.storePath, [turn("t1", T)]);
-  const stale = h.read(at);
-  assert.deepEqual(stale.unmet, [{ transcript: "session", at: T - 6 * MINUTE }], "so the held-back case is not passing by the check going blind");
+  // POSITIVE CONTROL: the same timeline with no turn for the message at newestAt - 6 minutes, which is owed one now.
+  writeStore(fakeHome.storePath, [turn("t1", newestAt)]);
+  const stale = fakeHome.read(at);
+  assert.deepEqual(stale.unmet, [{ transcript: "session", at: newestAt - 6 * MINUTE }], "so the held-back case is not passing by the check going blind");
   assert.equal(stale.stale, true);
 });
 
 test("the edges: the hold-back decides what is working (a message exactly five minutes old is past it), and the ten-minute mark decides what is owed (exactly ten minutes is owed, a millisecond younger is not)", () => {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
-  writeFileSync(h.transcript, `${message("assistant", NOW - 5 * MINUTE + 1)}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.working(), false, "a message one millisecond inside the hold-back is held back");
-  writeFileSync(h.transcript, `${message("assistant", NOW - 5 * MINUTE)}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.working(), true, "a message exactly five minutes old is past it");
-  assert.equal(h.read().stale, false, "five minutes old is not yet owed");
-  writeFileSync(h.transcript, `${message("assistant", NOW - STALE_AFTER_MS + 1)}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.read().stale, false, "a millisecond inside the ten-minute mark is not owed yet");
-  writeFileSync(h.transcript, `${message("assistant", NOW - STALE_AFTER_MS)}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.read().stale, true, "exactly ten minutes old is owed a turn, and the store has none for it");
+  const fakeHome = home();
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - 5 * MINUTE + 1)}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.working(), false, "a message one millisecond inside the hold-back is held back");
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - 5 * MINUTE)}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.working(), true, "a message exactly five minutes old is past it");
+  assert.equal(fakeHome.read().stale, false, "five minutes old is not yet owed");
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - STALE_AFTER_MS + 1)}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.read().stale, false, "a millisecond inside the ten-minute mark is not owed yet");
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - STALE_AFTER_MS)}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.read().stale, true, "exactly ten minutes old is owed a turn, and the store has none for it");
 });
 
 test("NEGATIVE CONTROL: an 11-minute-old store is NOT stale when every transcript has been untouched for an hour", () => {
@@ -119,66 +119,66 @@ test("NEGATIVE CONTROL: an 11-minute-old store is NOT stale when every transcrip
 });
 
 test("the store's age is not a test of its own: an old store is stale only while a message is owed a turn it lacks, and a store with no turn at all is stale only then too", () => {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - 60 * MINUTE)]);
-  h.touch(60 * MINUTE);
-  assert.equal(h.read().stale, false, "an hour-old store with nothing owed");
-  const absent = join(h.dir, "no-such.ndjson");
-  h.touch(11 * MINUTE);
-  const owed = storeFreshness({ storePath: absent, now: NOW, roots: transcriptRoots(h.dir) });
+  const fakeHome = home();
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 60 * MINUTE)]);
+  fakeHome.touch(60 * MINUTE);
+  assert.equal(fakeHome.read().stale, false, "an hour-old store with nothing owed");
+  const absent = join(fakeHome.dir, "no-such.ndjson");
+  fakeHome.touch(11 * MINUTE);
+  const owed = storeFreshness({ storePath: absent, now: NOW, roots: transcriptRoots(fakeHome.dir) });
   assert.deepEqual([owed.newestTurnAt, owed.ageMs, owed.stale], [null, null, true]);
-  h.touch(60 * MINUTE);
-  assert.equal(storeFreshness({ storePath: absent, now: NOW, roots: transcriptRoots(h.dir) }).stale, false);
+  fakeHome.touch(60 * MINUTE);
+  assert.equal(storeFreshness({ storePath: absent, now: NOW, roots: transcriptRoots(fakeHome.dir) }).stale, false);
 });
 
 test("a TOUCHED transcript is not a message: mtime inside the window, newest message older than it, only bookkeeping lines after it (the shape of a11ign/a11ign#928's three false incidents)", () => {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
-  writeFileSync(h.transcript, `${[message("user", NOW - 40 * MINUTE), message("assistant", NOW - 30 * MINUTE), attachment(NOW - 29 * MINUTE), ...bookkeeping()].join("\n")}\n`);
-  setMtime(h.transcript, NOW - MINUTE);
-  assert.ok(NOW - statSync(h.transcript).mtimeMs < STALE_AFTER_MS, "the file's mtime is inside the window");
-  assert.equal(h.working(), false, "NEGATIVE CONTROL: nothing was written inside the window");
-  const reading = h.read();
+  const fakeHome = home();
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  writeFileSync(fakeHome.transcript, `${[message("user", NOW - 40 * MINUTE), message("assistant", NOW - 30 * MINUTE), attachment(NOW - 29 * MINUTE), ...bookkeeping()].join("\n")}\n`);
+  setMtime(fakeHome.transcript, NOW - MINUTE);
+  assert.ok(NOW - statSync(fakeHome.transcript).mtimeMs < STALE_AFTER_MS, "the file's mtime is inside the window");
+  assert.equal(fakeHome.working(), false, "NEGATIVE CONTROL: nothing was written inside the window");
+  const reading = fakeHome.read();
   assert.equal(reading.stale, false, "an 11-minute-old store is not stale when no message of this transcript is owed a turn");
   assert.match(freshnessLine(reading), /no session is working/);
 
   // POSITIVE CONTROL: the same mtime, with one message 11 minutes old ahead of the same bookkeeping lines: owed, and read from its own line.
-  writeFileSync(h.transcript, `${[message("user", NOW - 40 * MINUTE), message("assistant", NOW - 11 * MINUTE), ...bookkeeping()].join("\n")}\n`);
-  setMtime(h.transcript, NOW - MINUTE);
-  const stale = h.read();
+  writeFileSync(fakeHome.transcript, `${[message("user", NOW - 40 * MINUTE), message("assistant", NOW - 11 * MINUTE), ...bookkeeping()].join("\n")}\n`);
+  setMtime(fakeHome.transcript, NOW - MINUTE);
+  const stale = fakeHome.read();
   assert.equal(stale.stale, true);
   assert.deepEqual(stale.unmet, [{ transcript: "session", at: NOW - 11 * MINUTE }]);
   assert.match(freshnessLine(stale), /STALE \(1 message owed a turn has none/);
   assert.doesNotMatch(freshnessLine(stale), /transcript changed/);
 
   // the working window's edge is the message's own time, and an attachment's timestamp is not a message's.
-  writeFileSync(h.transcript, `${[message("assistant", NOW - STALE_AFTER_MS - 1), attachment(NOW - MINUTE)].join("\n")}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.working(), false);
-  writeFileSync(h.transcript, `${message("assistant", NOW - STALE_AFTER_MS)}\n`);
-  setMtime(h.transcript, NOW);
-  assert.equal(h.working(), true);
+  writeFileSync(fakeHome.transcript, `${[message("assistant", NOW - STALE_AFTER_MS - 1), attachment(NOW - MINUTE)].join("\n")}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.working(), false);
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - STALE_AFTER_MS)}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.equal(fakeHome.working(), true);
 });
 
 test("a transcript untouched for the window is not opened: a message line inside the window in a file whose mtime is older is not read", () => {
-  const h = home();
-  writeFileSync(h.transcript, `${message("assistant", NOW - MINUTE)}\n`);
-  setMtime(h.transcript, NOW - 60 * MINUTE);
-  assert.equal(h.working(), false, "the mtime is the filter in front of the read (a file not modified since before the window cannot hold a message in it)");
+  const fakeHome = home();
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - MINUTE)}\n`);
+  setMtime(fakeHome.transcript, NOW - 60 * MINUTE);
+  assert.equal(fakeHome.working(), false, "the mtime is the filter in front of the read (a file not modified since before the window cannot hold a message in it)");
 });
 
 test("the message is found from the tail: past one huge line, in a file longer than the first window, and with a half-written last line", () => {
-  const h = home();
+  const fakeHome = home();
   const big = JSON.stringify({ type: "user", timestamp: new Date(NOW - 60 * MINUTE).toISOString(), message: { content: "y".repeat(600_000) } });
   const lines = [message("user", NOW - 90 * MINUTE), message("assistant", NOW - 7 * MINUTE), big, ...bookkeeping()];
-  writeFileSync(h.transcript, `${lines.join("\n")}\n`);
-  setMtime(h.transcript, NOW);
-  assert.ok(statSync(h.transcript).size > 512 * 1024, "POSITIVE CONTROL: the huge line is longer than the first tail window");
-  assert.equal(newestMessageAt(h.transcript), NOW - 7 * MINUTE, "the first window ends inside the huge line and holds only bookkeeping, so the window grew to the message behind it");
-  assert.equal(h.working(), true);
-  appendFileSync(h.transcript, `${message("assistant", NOW - MINUTE)}\n{"type":"assistant","timestamp":"${new Date(NOW).toISOString()}","mess`); // a writer in the middle of a line
-  assert.equal(newestMessageAt(h.transcript), NOW - MINUTE, "an unparseable last line is not a message");
-  assert.equal(h.working(), true);
+  writeFileSync(fakeHome.transcript, `${lines.join("\n")}\n`);
+  setMtime(fakeHome.transcript, NOW);
+  assert.ok(statSync(fakeHome.transcript).size > 512 * 1024, "POSITIVE CONTROL: the huge line is longer than the first tail window");
+  assert.equal(newestMessageAt(fakeHome.transcript), NOW - 7 * MINUTE, "the first window ends inside the huge line and holds only bookkeeping, so the window grew to the message behind it");
+  assert.equal(fakeHome.working(), true);
+  appendFileSync(fakeHome.transcript, `${message("assistant", NOW - MINUTE)}\n{"type":"assistant","timestamp":"${new Date(NOW).toISOString()}","mess`); // a writer in the middle of a line
+  assert.equal(newestMessageAt(fakeHome.transcript), NOW - MINUTE, "an unparseable last line is not a message");
+  assert.equal(fakeHome.working(), true);
 });
 
 test("a Codex rollout counts by its `response_item` lines, and its `token_count` events are not messages", () => {
@@ -197,20 +197,20 @@ test("a Codex rollout counts by its `response_item` lines, and its `token_count`
 });
 
 test("a transcript root that cannot be read throws: not knowing whether anyone works is never 'nobody works'", () => {
-  const h = home();
-  assert.throws(() => sessionsWorking({ roots: [{ dir: join(h.dir, "no-such-root"), depth: 1 }], now: NOW }));
-  assert.equal(sessionsWorking({ roots: [{ dir: join(h.dir, "no-such-root"), depth: 1, optional: true }], now: NOW }), false);
+  const fakeHome = home();
+  assert.throws(() => sessionsWorking({ roots: [{ dir: join(fakeHome.dir, "no-such-root"), depth: 1 }], now: NOW }));
+  assert.equal(sessionsWorking({ roots: [{ dir: join(fakeHome.dir, "no-such-root"), depth: 1, optional: true }], now: NOW }), false);
 });
 
 test("the newest turn is read from the tail: newest by `at` and not by position, past a long run of other events, ignoring a line being written", () => {
-  const h = home();
+  const fakeHome = home();
   const filler = Array.from({ length: 12000 }, (_, i) => other(`g${i}`, NOW - 90 * MINUTE + i)); // ~0.9 MiB of non-turn lines after the turn
-  writeStore(h.storePath, [turn("old", NOW - 40 * MINUTE), turn("new", NOW - 5 * MINUTE), turn("earlier-but-later-on-the-file", NOW - 30 * MINUTE), ...filler]);
-  appendFileSync(h.storePath, other("pad", NOW).padEnd(1_200_000, " ") + "\n");
-  assert.ok(statSync(h.storePath).size > 1024 * 1024 + Buffer.byteLength(filler.join("\n")), "POSITIVE CONTROL: the newest turn is beyond the first 1 MiB window, so the window grew to find it");
-  assert.equal(newestTurnAt(h.storePath), NOW - 5 * MINUTE);
-  appendFileSync(h.storePath, `{"id":"half","kind":"turn","at":${NOW}`); // a writer in the middle of a line, no newline
-  assert.equal(newestTurnAt(h.storePath), NOW - 5 * MINUTE, "an unparseable last line is not a turn");
+  writeStore(fakeHome.storePath, [turn("old", NOW - 40 * MINUTE), turn("new", NOW - 5 * MINUTE), turn("earlier-but-later-on-the-file", NOW - 30 * MINUTE), ...filler]);
+  appendFileSync(fakeHome.storePath, other("pad", NOW).padEnd(1_200_000, " ") + "\n");
+  assert.ok(statSync(fakeHome.storePath).size > 1024 * 1024 + Buffer.byteLength(filler.join("\n")), "POSITIVE CONTROL: the newest turn is beyond the first 1 MiB window, so the window grew to find it");
+  assert.equal(newestTurnAt(fakeHome.storePath), NOW - 5 * MINUTE);
+  appendFileSync(fakeHome.storePath, `{"id":"half","kind":"turn","at":${NOW}`); // a writer in the middle of a line, no newline
+  assert.equal(newestTurnAt(fakeHome.storePath), NOW - 5 * MINUTE, "an unparseable last line is not a turn");
 });
 
 const TWO_DAYS = 2 * 24 * 60 * MINUTE;
@@ -218,60 +218,60 @@ const FIRST_WINDOW = 1024 * 1024;
 const oldTurns = (count: number, prefix = "old") => Array.from({ length: count }, (_, i) => turn(`${prefix}${i}`, NOW - TWO_DAYS + i)); // ~45 bytes a line
 
 test("COLD START (a11ign/agent-org#709): a turn one minute old on the FIRST line and more than a window of two-day-old turns last is NOT stale, and the one-minute-old turn is returned", () => {
-  const h = home();
-  h.touch(6 * MINUTE);
-  writeStore(h.storePath, [turn("fresh", NOW - MINUTE), ...oldTurns(30000)]);
-  assert.ok(statSync(h.storePath).size > 1.2 * FIRST_WINDOW, "the cold-start shape: the old turns alone fill more than the first window");
-  assert.equal(newestTurnAt(h.storePath, NOW), NOW - MINUTE);
-  const reading = h.read();
+  const fakeHome = home();
+  fakeHome.touch(6 * MINUTE);
+  writeStore(fakeHome.storePath, [turn("fresh", NOW - MINUTE), ...oldTurns(30000)]);
+  assert.ok(statSync(fakeHome.storePath).size > 1.2 * FIRST_WINDOW, "the cold-start shape: the old turns alone fill more than the first window");
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), NOW - MINUTE);
+  const reading = fakeHome.read();
   assert.deepEqual([reading.newestTurnAt, reading.ageMs, reading.working, reading.stale], [NOW - MINUTE, MINUTE, true, false]);
 });
 
 test("COLD START: a recent turn early, a run of non-turn lines over several windows, and an OLD turn last (the first tail window holds only the old turn) is read to the recent turn", () => {
-  const h = home();
+  const fakeHome = home();
   const gh = Array.from({ length: 70000 }, (_, i) => other(`g${i}`, NOW - TWO_DAYS + i));
-  writeStore(h.storePath, [turn("fresh", NOW - 3 * MINUTE), ...gh, turn("last-and-old", NOW - TWO_DAYS)]);
-  assert.ok(statSync(h.storePath).size > 3 * FIRST_WINDOW, "the recent turn is beyond the first three windows");
-  assert.equal(newestTurnAt(h.storePath, NOW), NOW - 3 * MINUTE);
+  writeStore(fakeHome.storePath, [turn("fresh", NOW - 3 * MINUTE), ...gh, turn("last-and-old", NOW - TWO_DAYS)]);
+  assert.ok(statSync(fakeHome.storePath).size > 3 * FIRST_WINDOW, "the recent turn is beyond the first three windows");
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), NOW - 3 * MINUTE);
 });
 
 test("COLD START: the window edge falls INSIDE the line that holds the recent turn, and a line spanning two chunks is read whole", () => {
-  const h = home();
+  const fakeHome = home();
   const fresh = turn("fresh", NOW - MINUTE);
   const tail = turn("old", NOW - TWO_DAYS).padEnd(FIRST_WINDOW - 10 - 1, " "); // 10 bytes of the recent line's end, with its newline, fall inside the first window
-  writeStore(h.storePath, [turn("before", NOW - TWO_DAYS - MINUTE), fresh, tail]);
-  const edge = statSync(h.storePath).size - FIRST_WINDOW;
+  writeStore(fakeHome.storePath, [turn("before", NOW - TWO_DAYS - MINUTE), fresh, tail]);
+  const edge = statSync(fakeHome.storePath).size - FIRST_WINDOW;
   const freshStarts = Buffer.byteLength(`${turn("before", NOW - TWO_DAYS - MINUTE)}\n`);
   assert.ok(edge > freshStarts && edge < freshStarts + Buffer.byteLength(fresh), "the first window begins in the middle of the recent turn's line");
-  assert.equal(newestTurnAt(h.storePath, NOW), NOW - MINUTE);
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), NOW - MINUTE);
 });
 
 test("POSITIVE CONTROL: a store whose every turn is two days old reads stale while a message is owed a turn, and returns the newest of them wherever on the file it is", () => {
-  const h = home();
-  h.touch(11 * MINUTE);
-  writeStore(h.storePath, [turn("newest-of-old", NOW - TWO_DAYS + 60 * MINUTE), ...oldTurns(30000)]);
-  assert.ok(statSync(h.storePath).size > 1.2 * FIRST_WINDOW);
-  assert.equal(newestTurnAt(h.storePath, NOW), NOW - TWO_DAYS + 60 * MINUTE, "the whole file is read before an old reading is given as the answer");
-  const reading = h.read();
+  const fakeHome = home();
+  fakeHome.touch(11 * MINUTE);
+  writeStore(fakeHome.storePath, [turn("newest-of-old", NOW - TWO_DAYS + 60 * MINUTE), ...oldTurns(30000)]);
+  assert.ok(statSync(fakeHome.storePath).size > 1.2 * FIRST_WINDOW);
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), NOW - TWO_DAYS + 60 * MINUTE, "the whole file is read before an old reading is given as the answer");
+  const reading = fakeHome.read();
   assert.deepEqual([reading.ageMs, reading.stale], [TWO_DAYS - 60 * MINUTE, true]);
-  h.touch(60 * MINUTE);
-  assert.equal(h.read().stale, false, "old with nothing owed is still not stale");
+  fakeHome.touch(60 * MINUTE);
+  assert.equal(fakeHome.read().stale, false, "old with nothing owed is still not stale");
 });
 
 test("a store of more than a window with no `turn` at all still returns null, and is stale while a message is owed a turn", () => {
-  const h = home();
-  h.touch(11 * MINUTE);
-  writeStore(h.storePath, Array.from({ length: 30000 }, (_, i) => other(`g${i}`, NOW - i)));
-  assert.ok(statSync(h.storePath).size > 1.2 * FIRST_WINDOW);
-  assert.equal(newestTurnAt(h.storePath, NOW), null);
-  const reading = h.read();
+  const fakeHome = home();
+  fakeHome.touch(11 * MINUTE);
+  writeStore(fakeHome.storePath, Array.from({ length: 30000 }, (_, i) => other(`g${i}`, NOW - i)));
+  assert.ok(statSync(fakeHome.storePath).size > 1.2 * FIRST_WINDOW);
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), null);
+  const reading = fakeHome.read();
   assert.deepEqual([reading.newestTurnAt, reading.ageMs, reading.stale], [null, null, true]);
-  writeFileSync(h.storePath, "");
-  assert.equal(newestTurnAt(h.storePath, NOW), null, "an empty store holds no turn");
+  writeFileSync(fakeHome.storePath, "");
+  assert.equal(newestTurnAt(fakeHome.storePath, NOW), null, "an empty store holds no turn");
 });
 
 test("readStore streams in chunks: lines spanning chunk edges, multibyte text, the last copy of an id, and an unterminated last line read as the whole read does", () => {
-  const h = home();
+  const fakeHome = home();
   const lines = [
     JSON.stringify({ id: "a", kind: "turn", at: 1, note: "日本語 — café" }),
     JSON.stringify({ id: "b", kind: "turn", at: 2 }),
@@ -279,20 +279,20 @@ test("readStore streams in chunks: lines spanning chunk edges, multibyte text, t
     "",
     JSON.stringify({ id: "c", kind: "gh_call", at: 4, note: "x".repeat(300) }),
   ];
-  writeFileSync(h.storePath, `${lines.join("\n")}\n${JSON.stringify({ id: "d", kind: "turn", at: 5 })}`); // no trailing newline
-  const whole = readStore(h.storePath);
+  writeFileSync(fakeHome.storePath, `${lines.join("\n")}\n${JSON.stringify({ id: "d", kind: "turn", at: 5 })}`); // no trailing newline
+  const whole = readStore(fakeHome.storePath);
   assert.deepEqual(whole.map((event) => event.id), ["b", "a", "c", "d"], "the last copy of an id wins, in the order the last copies sit");
   assert.equal((whole.find((event) => event.id === "a") as unknown as { note: string }).note, "the later copy of a");
-  for (const chunkBytes of [1, 2, 3, 7, 64, 301]) assert.deepEqual(readStore(h.storePath, chunkBytes), whole, `chunk of ${chunkBytes} bytes`);
-  assert.deepEqual(readStore(join(h.dir, "absent.ndjson")), []);
+  for (const chunkBytes of [1, 2, 3, 7, 64, 301]) assert.deepEqual(readStore(fakeHome.storePath, chunkBytes), whole, `chunk of ${chunkBytes} bytes`);
+  assert.deepEqual(readStore(join(fakeHome.dir, "absent.ndjson")), []);
 });
 
 test("the incident is raised ONCE over three consecutive stale checks, and again after a recovery", async () => {
-  const h = home();
+  const fakeHome = home();
   const { sent, effects } = recorder();
   // each check finds one message 11 minutes old in the transcript, owed a turn: the store answers none of them until the recovery turn
-  const check = (now: number) => { h.touch(11 * MINUTE, now); return checkAndRaise({ storePath: h.storePath, now, roots: transcriptRoots(h.dir), effects }); };
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  const check = (now: number) => { fakeHome.touch(11 * MINUTE, now); return checkAndRaise({ storePath: fakeHome.storePath, now, roots: transcriptRoots(fakeHome.dir), effects }); };
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
   const first = await check(NOW);
   assert.deepEqual(first.raised, ["comment", "order"]);
   for (const at of [NOW + 5 * MINUTE, NOW + 10 * MINUTE]) await check(at);
@@ -303,7 +303,7 @@ test("the incident is raised ONCE over three consecutive stale checks, and again
   assert.ok(sent.order[0].includes(`#${INCIDENT_ROW}`));
 
   // RECOVERY: a turn for the transcript lands, the next check sees nothing owed unanswered and closes the episode.
-  appendFileSync(h.storePath, `${turn("t2", NOW + 14 * MINUTE, "session")}\n`);
+  appendFileSync(fakeHome.storePath, `${turn("t2", NOW + 14 * MINUTE, "session")}\n`);
   const recovered = await check(NOW + 15 * MINUTE);
   assert.equal(recovered.episode.open, false);
   assert.deepEqual(recovered.raised, []);
@@ -314,26 +314,26 @@ test("the incident is raised ONCE over three consecutive stale checks, and again
 });
 
 test("a quiet check (nothing owed) neither opens an episode nor ends the open one", async () => {
-  const h = home();
+  const fakeHome = home();
   const { sent, effects } = recorder();
-  const check = (now: number) => checkAndRaise({ storePath: h.storePath, now, roots: transcriptRoots(h.dir), effects });
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
-  h.touch(60 * MINUTE, NOW);
+  const check = (now: number) => checkAndRaise({ storePath: fakeHome.storePath, now, roots: transcriptRoots(fakeHome.dir), effects });
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  fakeHome.touch(60 * MINUTE, NOW);
   assert.deepEqual((await check(NOW)).raised, [], "nothing owed, nothing raised");
-  h.touch(11 * MINUTE, NOW + MINUTE);
+  fakeHome.touch(11 * MINUTE, NOW + MINUTE);
   await check(NOW + MINUTE);
-  h.touch(60 * MINUTE, NOW + 2 * MINUTE);
+  fakeHome.touch(60 * MINUTE, NOW + 2 * MINUTE);
   await check(NOW + 2 * MINUTE); // a quiet stretch in the middle of the outage
-  h.touch(11 * MINUTE, NOW + 3 * MINUTE);
+  fakeHome.touch(11 * MINUTE, NOW + 3 * MINUTE);
   await check(NOW + 3 * MINUTE);
   assert.deepEqual([sent.comment.length, sent.order.length], [1, 1], "one episode across the quiet check");
 });
 
 test("a refused effect is tried again next run and the one that landed is not sent twice", async () => {
-  const h = home();
+  const fakeHome = home();
   const { sent, effects, refuse } = recorder({ comment: true });
-  const check = (now: number) => { h.touch(11 * MINUTE, now); return checkAndRaise({ storePath: h.storePath, now, roots: transcriptRoots(h.dir), effects }); };
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  const check = (now: number) => { fakeHome.touch(11 * MINUTE, now); return checkAndRaise({ storePath: fakeHome.storePath, now, roots: transcriptRoots(fakeHome.dir), effects }); };
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
   const first = await check(NOW);
   assert.deepEqual(first.raised, ["order"], "the order landed although the comment was refused");
   assert.ok(sent.log.some((line) => /comment on #928 was refused/.test(line)));
@@ -346,15 +346,15 @@ test("a refused effect is tried again next run and the one that landed is not se
 
 /** One run of the unit with a clock that the ingest moves: `INGEST_TOOK` passes between the clock's one reading and the check, as a real ingest's seconds do. The ingest is a stand-in: the hold-back itself is `store.ts`'s and is tested there. */
 const INGEST_TOOK = 20 * 1000;
-async function runUnit(h: ReturnType<typeof home>, messageAgeAtIngestStart: number) {
+async function runUnit(fakeHome: ReturnType<typeof home>, messageAgeAtIngestStart: number) {
   let clock = NOW;
   let reads = 0;
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]); // the newest turn is old: only the message below can make this stale
-  writeFileSync(h.transcript, `${message("assistant", NOW - messageAgeAtIngestStart)}\n`);
-  setMtime(h.transcript, NOW - messageAgeAtIngestStart);
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]); // the newest turn is old: only the message below can make this stale
+  writeFileSync(fakeHome.transcript, `${message("assistant", NOW - messageAgeAtIngestStart)}\n`);
+  setMtime(fakeHome.transcript, NOW - messageAgeAtIngestStart);
   const { sent, effects } = recorder();
   const ran = await ingestThenCheck({
-    storePath: h.storePath, roots: transcriptRoots(h.dir), effects,
+    storePath: fakeHome.storePath, roots: transcriptRoots(fakeHome.dir), effects,
     clock: () => { reads += 1; return clock; },
     ingest: () => { clock += INGEST_TOOK; return "ingested"; },
   });
@@ -373,9 +373,9 @@ function recorder(refuse: { comment?: boolean; order?: boolean } = {}) {
 }
 
 test("a11ign/agent-org#1091: a message 9:59 old when the ingest STARTED is not owed; the ingest moved the clock past ten minutes, so a reading taken after it would have owed one, and this one does not", async () => {
-  const h = home();
+  const fakeHome = home();
   const messageAt = NOW - 9 * MINUTE - 59 * 1000;
-  const ran = await runUnit(h, 9 * MINUTE + 59 * 1000);
+  const ran = await runUnit(fakeHome, 9 * MINUTE + 59 * 1000);
   assert.equal(ran.checkedAt - NOW, INGEST_TOOK, "POSITIVE CONTROL: the ingest moved the clock, so a clock read after it would see the message past the ten-minute mark");
   assert.ok(ran.checkedAt - messageAt >= OWED_AFTER_MS, "a reading after the ingest would have owed it (10:19 old)");
   assert.equal(ran.reads, 1, "the clock is read once, before the ingest");
@@ -385,12 +385,12 @@ test("a11ign/agent-org#1091: a message 9:59 old when the ingest STARTED is not o
   assert.equal(ran.reading.stale, false);
   assert.deepEqual(ran.raised, []);
   assert.deepEqual(ran.sent.comment, [], "no incident is posted for a message the ingest was not yet owed");
-  assert.ok(!existsSync(episodeFileFor(h.storePath)) || JSON.parse(readFileSync(episodeFileFor(h.storePath), "utf8")).open === false, "no open episode was written for it");
+  assert.ok(!existsSync(episodeFileFor(fakeHome.storePath)) || JSON.parse(readFileSync(episodeFileFor(fakeHome.storePath), "utf8")).open === false, "no open episode was written for it");
 });
 
 test("a11ign/agent-org#1091 POSITIVE CONTROL: a message 10:02 old when the ingest started was owed a turn and has none, so the same run reads STALE", async () => {
-  const h = home();
-  const ran = await runUnit(h, 10 * MINUTE + 2 * 1000);
+  const fakeHome = home();
+  const ran = await runUnit(fakeHome, 10 * MINUTE + 2 * 1000);
   assert.deepEqual(ran.reading.unmet, [{ transcript: "session", at: NOW - 10 * MINUTE - 2 * 1000 }]);
   assert.equal(ran.reading.stale, true, "the check is not made blind to make the held-back case pass");
   assert.deepEqual(ran.raised, ["comment", "order"]);
@@ -398,12 +398,12 @@ test("a11ign/agent-org#1091 POSITIVE CONTROL: a message 10:02 old when the inges
 });
 
 test("the episode is written before the effects, so a run killed in them raises again and does not lose the incident", async () => {
-  const h = home();
-  writeStore(h.storePath, [turn("t1", NOW - 11 * MINUTE)]);
-  h.touch(11 * MINUTE);
+  const fakeHome = home();
+  writeStore(fakeHome.storePath, [turn("t1", NOW - 11 * MINUTE)]);
+  fakeHome.touch(11 * MINUTE);
   const killed: Effects = { comment: () => { throw new Error("killed"); }, order: () => { throw new Error("killed"); }, log: () => {} };
-  await checkAndRaise({ storePath: h.storePath, now: NOW, roots: transcriptRoots(h.dir), effects: killed });
-  const held = JSON.parse(readFileSync(episodeFileFor(h.storePath), "utf8"));
+  await checkAndRaise({ storePath: fakeHome.storePath, now: NOW, roots: transcriptRoots(fakeHome.dir), effects: killed });
+  const held = JSON.parse(readFileSync(episodeFileFor(fakeHome.storePath), "utf8"));
   assert.deepEqual([held.open, held.commented, held.ordered], [true, false, false]);
 });
 
@@ -455,32 +455,32 @@ function cliHome() {
 }
 
 test("`--ingest` adds the turn, a second run adds nothing, it prints one report line and the duplicate-id line, renders nothing and calls no GitHub", () => {
-  const h = cliHome();
-  const first = h.run("--ingest", "--since", "2026-10-01T00:00:00Z");
+  const fakeHome = cliHome();
+  const first = fakeHome.run("--ingest", "--since", "2026-10-01T00:00:00Z");
   assert.equal(first.status, 0, first.stderr);
   const lines = first.stdout.trim().split("\n");
   assert.deepEqual(lines.filter((line) => !/^ {2}COLD START: /.test(line)).length, 2, `one report line, the duplicate-id line (and, on a first run, the cold-start note) and no rendering: ${first.stdout}`);
   assert.match(lines[0], /^ingest: 1 transcripts read, 0 unchanged, \d+ events added, 0 failed/);
   assert.equal(lines.at(-1), "duplicate ids: 0 (0 extra lines)", "agent-org#476: the store's duplicate count is on the report, and zero is said");
-  const turns = () => readStore(h.storePath).filter((event) => event.kind === "turn");
+  const turns = () => readStore(fakeHome.storePath).filter((event) => event.kind === "turn");
   assert.equal(turns().length, 1, "the transcript's turn is in the store");
-  const stored = readFileSync(h.storePath, "utf8");
-  const second = h.run("--ingest", "--since", "2026-10-01T00:00:00Z");
+  const stored = readFileSync(fakeHome.storePath, "utf8");
+  const second = fakeHome.run("--ingest", "--since", "2026-10-01T00:00:00Z");
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /^ingest: 0 transcripts read, 1 unchanged, 0 events added, 0 failed/);
-  assert.equal(readFileSync(h.storePath, "utf8"), stored, "the store is byte-identical after the second run");
+  assert.equal(readFileSync(fakeHome.storePath, "utf8"), stored, "the store is byte-identical after the second run");
   assert.equal(existsSync(GH_CALLS), false, "no `gh` was called");
 });
 
 test("`--ingest` prints `duplicate ids: n` and exits 1 above zero, as it does for an unreadable source, and still adds what it read (agent-org#476)", () => {
-  const h = cliHome();
+  const fakeHome = cliHome();
   const since = ["--since", "2026-10-01T00:00:00Z"];
-  writeFileSync(h.storePath, `${JSON.stringify({ id: "old", kind: "wake" })}\n${JSON.stringify({ id: "old", kind: "wake", n: 2 })}\n`);
-  const run = h.run("--ingest", ...since);
+  writeFileSync(fakeHome.storePath, `${JSON.stringify({ id: "old", kind: "wake" })}\n${JSON.stringify({ id: "old", kind: "wake", n: 2 })}\n`);
+  const run = fakeHome.run("--ingest", ...since);
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stdout, /^duplicate ids: 1 \(1 extra lines\)$/m);
   assert.match(run.stdout, /^ingest: 1 transcripts read/, "the transcript was still read: the failure is the count, not a refusal to ingest");
-  assert.equal(readStore(h.storePath).filter((event) => event.kind === "turn").length, 1);
+  assert.equal(readStore(fakeHome.storePath).filter((event) => event.kind === "turn").length, 1);
   const control = cliHome().run("--ingest", ...since);
   assert.equal(control.status, 0, `CONTROL: a store with each id once exits 0: ${control.stderr}`);
 });
@@ -498,21 +498,21 @@ test("`--ingest` counts and exits on a failure of ANY source: an unreadable `gh`
     { source: "deferral log", path: (dir: string) => join(dir, ".cache", "a11ign", DEFERRAL_LOG_FILE) },
   ];
   for (const { source, path } of unreadable) {
-    const h = cliHome();
-    mkdirSync(path(h.dir), { recursive: true });
-    const ran = h.run("--ingest", ...since);
+    const fakeHome = cliHome();
+    mkdirSync(path(fakeHome.dir), { recursive: true });
+    const ran = fakeHome.run("--ingest", ...since);
     assert.match(ran.stdout, /^ingest: 1 transcripts read, 0 unchanged, \d+ events added, 1 failed/, `${source}: the failure is counted\n${ran.stdout}${ran.stderr}`);
-    assert.match(ran.stdout, new RegExp(`^ {2}failed: ${path(h.dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"), `${source}: and named`);
+    assert.match(ran.stdout, new RegExp(`^ {2}failed: ${path(fakeHome.dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"), `${source}: and named`);
     assert.equal(ran.status, 1, `${source}: and the exit code says so, so a unit over it shows FAILED`);
   }
 });
 
 test("`--freshness` exits 1 for a stale store and 0 for a fresh one, and 0 for an old store nobody is owed a turn for", () => {
-  const h = cliHome();
+  const fakeHome = cliHome();
   const now = Date.now();
-  const touch = (ageMs: number) => { writeFileSync(h.transcript, `${message("assistant", now - ageMs)}\n`); setMtime(h.transcript, now - ageMs); };
+  const touch = (ageMs: number) => { writeFileSync(fakeHome.transcript, `${message("assistant", now - ageMs)}\n`); setMtime(fakeHome.transcript, now - ageMs); };
   // One run, for a store whose one turn is `storeAge` old and a transcript last written `touchAge` ago.
-  const freshnessRun = (storeAge: number, touchAge: number) => { writeStore(h.storePath, [turn("t1", now - storeAge)]); touch(touchAge); return h.run("--freshness"); };
+  const freshnessRun = (storeAge: number, touchAge: number) => { writeStore(fakeHome.storePath, [turn("t1", now - storeAge)]); touch(touchAge); return fakeHome.run("--freshness"); };
   const fresh = freshnessRun(3 * MINUTE, 2 * MINUTE);
   assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
   assert.match(fresh.stdout, /not stale/);
@@ -523,7 +523,7 @@ test("`--freshness` exits 1 for a stale store and 0 for a fresh one, and 0 for a
   assert.match(stale.stdout, /STALE/);
 
   touch(60 * MINUTE);
-  const quiet = h.run("--freshness");
+  const quiet = fakeHome.run("--freshness");
   assert.equal(quiet.status, 0, "NEGATIVE CONTROL: the same 11-minute-old store, every transcript untouched for an hour");
   assert.match(quiet.stdout, /no session is working/);
   assert.equal(existsSync(GH_CALLS), false, "no `gh` was called");

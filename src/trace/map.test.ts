@@ -42,7 +42,7 @@ const PULLS: PullRequest[] = [
   pull("a11ign/agent-org", 9201, 201, "2026-09-29T10:00:00Z"), pull(ROW_REPO, 1202, 202, "2026-09-30T10:00:00Z"), pull(ROW_REPO, 1203, 203, "2026-09-30T11:00:00Z"),
 ];
 
-const ROW_101: TraceEvent[] = [
+const REWORKED_ROW: TraceEvent[] = [
   github("filed", "2026-09-21T08:00:00Z", { row: 101 }), github("claimed", "2026-09-22T08:00:00Z", { row: 101, claimant: "worker-101" }),
   prEvent("head_moved", "2026-09-22T09:00:00Z", 1101, null), prEvent("head_moved", "2026-09-22T10:00:00Z", 1101, null), prEvent("opened", "2026-09-22T10:30:00Z", 1101, null),
   prEvent("ci_run", "2026-09-22T10:31:00Z", 1101, null, { startedAt: at("2026-09-22T10:31:00Z"), completedAt: at("2026-09-22T10:40:00Z") }),
@@ -59,7 +59,7 @@ const ROW_101: TraceEvent[] = [
   turn("2026-09-22T13:30:00Z", "reviewer-1101", 0.75, { pr: 1101 }),
   turn("2026-09-22T15:30:00Z", "worker-101", null, { row: 101, model: "<synthetic>" }), turn("2026-09-22T15:45:00Z", "worker-101", 0.25, { row: 101 }),
 ];
-const ROW_102: TraceEvent[] = [
+const ONE_COMMIT_ROW: TraceEvent[] = [
   github("filed", "2026-09-21T09:00:00Z", { row: 102 }), github("claimed", "2026-09-21T10:00:00Z", { row: 102, claimant: "worker-102" }),
   prEvent("head_moved", "2026-09-21T11:00:00Z", 1102, null), prEvent("opened", "2026-09-21T11:30:00Z", 1102, null),
   prEvent("ci_run", "2026-09-21T11:31:00Z", 1102, null, { startedAt: at("2026-09-21T11:31:00Z"), completedAt: at("2026-09-21T11:40:00Z") }),
@@ -67,32 +67,32 @@ const ROW_102: TraceEvent[] = [
   wake("2026-09-21T10:00:00Z", 102, "ready-row-unclaimed"),
   turn("2026-09-21T10:30:00Z", "worker-102", 3, { row: 102 }), turn("2026-09-21T11:15:00Z", "worker-102", 1, { row: 102 }), turn("2026-09-21T13:10:00Z", "worker-102", 2, { row: 102 }),
 ];
-const ROW_201: TraceEvent[] = [
+const OTHER_REPO_ROW: TraceEvent[] = [
   github("filed", "2026-09-28T08:00:00Z", { row: 201 }), github("claimed", "2026-09-28T09:00:00Z", { row: 201, claimant: "worker-201" }),
   prEvent("head_moved", "2026-09-28T10:00:00Z", 9201, "agent-org"), prEvent("opened", "2026-09-28T10:30:00Z", 9201, "agent-org"),
   prEvent("ci_run", "2026-09-28T10:31:00Z", 9201, "agent-org", { startedAt: at("2026-09-28T10:31:00Z"), completedAt: at("2026-09-28T10:40:00Z") }),
   prEvent("reviewed", "2026-09-28T12:00:00Z", 9201, "agent-org", { state: "APPROVED" }), prEvent("merged", "2026-09-29T10:00:00Z", 9201, "agent-org"),
   wake("2026-09-28T09:00:00Z", 201, "ready-row-unclaimed"), turn("2026-09-28T09:30:00Z", "worker-201", 6, { row: 201 }),
 ];
-const ROW_202: TraceEvent[] = [github("filed", "2026-09-29T08:00:00Z", { row: 202 })];
-const EVENTS: TraceEvent[] = [...ROW_101, ...ROW_102, ...ROW_201, ...ROW_202];
+const FILED_ONLY_ROW: TraceEvent[] = [github("filed", "2026-09-29T08:00:00Z", { row: 202 })];
+const EVENTS: TraceEvent[] = [...REWORKED_ROW, ...ONE_COMMIT_ROW, ...OTHER_REPO_ROW, ...FILED_ONLY_ROW];
 
 const model = (filter: MapFilter = {}, events: TraceEvent[] = EVENTS) => processMap({ events, pulls: PULLS, rowRepo: ROW_REPO, window: WINDOW, filter });
 const page = (filter: MapFilter = {}, events: TraceEvent[] = EVENTS): string => buildMap({ events, pulls: PULLS, rowRepo: ROW_REPO, window: WINDOW, filter, generatedAt: NOW });
 type Model = ReturnType<typeof processMap>;
 /** The node or loop called `id`: its absence fails here, by name, and not as a property read of undefined later. */
-function node(m: Model, id: string): Model["nodes"][number] {
-  const found = m.nodes.find((entry) => entry.id === id);
+function node(mapModel: Model, id: string): Model["nodes"][number] {
+  const found = mapModel.nodes.find((entry) => entry.id === id);
   assert.ok(found, `the model has a node ${id}`);
   return found;
 }
-function loop(m: Model, id: string): Model["loops"][number] {
-  const found = m.loops.find((entry) => entry.id === id);
+function loop(mapModel: Model, id: string): Model["loops"][number] {
+  const found = mapModel.loops.find((entry) => entry.id === id);
   assert.ok(found, `the model has a loop ${id}`);
   return found;
 }
-function rowOf(m: Model, row: number): Model["rows"][number] {
-  const found = m.rows.find((entry) => entry.row === row);
+function rowOf(mapModel: Model, row: number): Model["rows"][number] {
+  const found = mapModel.rows.find((entry) => entry.row === row);
   assert.ok(found, `the model has row ${row}`);
   return found;
 }
@@ -106,11 +106,11 @@ function drawnEdges(html: string): Map<string, { rows: number, stroke: number }>
 
 test("NODES: one per phase of the chairman's ten, the page draws them all, and boarded is drawn as NOT HELD with no step and no figure", () => {
   assert.deepEqual(PHASES.map((phase) => phase.id), ["filed", "boarded", "claimed", "build", "verify", "pr", "review", "ci", "queue", "merged"]);
-  const m = model();
-  assert.deepEqual(m.nodes.map((entry) => entry.id), PHASES.map((phase) => phase.id));
+  const mapModel = model();
+  assert.deepEqual(mapModel.nodes.map((entry) => entry.id), PHASES.map((phase) => phase.id));
   const html = page();
   for (const phase of PHASES) assert.match(html, new RegExp(`<g class="node [\\w ]+" data-phase="${phase.id}">`), `${phase.id} is drawn`);
-  const boarded = node(m, "boarded");
+  const boarded = node(mapModel, "boarded");
   assert.equal(boarded.held, false);
   assert.equal(boarded.rows, 0, "no row is counted in a phase the store has no event for");
   assert.ok(![...drawnEdges(html).keys()].some((key) => key.split(">").includes("boarded")), "and no edge touches it");
@@ -131,28 +131,28 @@ test("EDGES: one per observed step with the number of ROWS that took it, parsed 
 });
 
 test("STEPS: a row's steps are in the order of their times, build is the first commit and verify the last before the pull request opened, a later commit is neither", () => {
-  const m = model();
-  assert.equal(rowOf(m, 101).steps, 9, "filed claimed build verify pr ci review queue merged: the rework commit after opening adds no step");
-  assert.equal(rowOf(m, 102).steps, 9, "one commit is both the first and the last: build and verify tie and both are entered");
-  assert.equal(rowOf(m, 201).steps, 8);
-  assert.equal(rowOf(m, 202).steps, 2);
-  assert.equal(rowOf(m, 203).steps, 1, "a row with only its merge has one step");
+  const mapModel = model();
+  assert.equal(rowOf(mapModel, 101).steps, 9, "filed claimed build verify pr ci review queue merged: the rework commit after opening adds no step");
+  assert.equal(rowOf(mapModel, 102).steps, 9, "one commit is both the first and the last: build and verify tie and both are entered");
+  assert.equal(rowOf(mapModel, 201).steps, 8);
+  assert.equal(rowOf(mapModel, 202).steps, 2);
+  assert.equal(rowOf(mapModel, 203).steps, 1, "a row with only its merge has one step");
   assert.equal(model().unread, 1, "and only row 203 is counted as having no GitHub events beyond its merge");
 });
 
 test("NODE FIGURES: the median wait and the median dollars are nearest-rank over the rows in the phase, and a floor is marked", () => {
-  const m = model();
+  const mapModel = model();
   // claimed: 101 waits 08:00 -> 09:00, 102 10:00 -> 11:00 and 201 09:00 -> 10:00 (1h each); dollars 1.0 (101: 08:30), 3.0 (102: 10:30) and 6.0 (201: 09:30): nearest-rank p50 of three is the middle, 3.0.
-  assert.equal(node(m, "claimed").medianWaitMs, 60 * 60 * 1000 * 1);
-  near(node(m, "claimed").medianDollars, 3);
+  assert.equal(node(mapModel, "claimed").medianWaitMs, 60 * 60 * 1000 * 1);
+  near(node(mapModel, "claimed").medianDollars, 3);
   // review: 101 waits 12:00 -> 14:30 (2.5h) with 4.0 + 0.75 (reviewer-1101, keyed by the pull request) and 102 waits 13:00 -> 13:30 with 2.0, 201 12:00 -> the merge on the 29th with nothing in it: [0, 2.0, 4.75] -> 2.0.
-  assert.equal(node(m, "review").rows, 3);
-  near(node(m, "review").medianDollars, 2);
+  assert.equal(node(mapModel, "review").rows, 3);
+  near(node(mapModel, "review").medianDollars, 2);
   // queue: 101 spends 0.25 plus an unpriced turn (a floor), 102 spends nothing; 201 never queued. [0, 0.25] -> 0, and the node is marked a floor.
-  assert.equal(node(m, "queue").rows, 2);
-  near(node(m, "queue").medianDollars, 0);
-  assert.equal(node(m, "queue").floor, true);
-  assert.equal(node(m, "merged").medianWaitMs, null, "the end has no wait");
+  assert.equal(node(mapModel, "queue").rows, 2);
+  near(node(mapModel, "queue").medianDollars, 0);
+  assert.equal(node(mapModel, "queue").floor, true);
+  assert.equal(node(mapModel, "merged").medianWaitMs, null, "the end has no wait");
   assert.match(page(), /wait 1\.0h/);
   // 101's turn before it was filed (9.0) is in no node, but it is in the row's own total: 9 + 1 + 2 + 0.5 + 4 + 0.75 + 0.25 = 17.5 priced dollars.
   near(rowOf(model(), 101).totalDollars, 17.5);
@@ -160,19 +160,19 @@ test("NODE FIGURES: the median wait and the median dollars are nearest-rank over
 
 test("A ROW WITH NO TURN IN THE STORE has no dollars, never 0: its node figure is n/a and its loops are counted and not priced", () => {
   const events = EVENTS.filter((event) => event.kind !== "turn");
-  const m = model({}, events);
-  assert.equal(node(m, "claimed").medianDollars, null);
+  const mapModel = model({}, events);
+  assert.equal(node(mapModel, "claimed").medianDollars, null);
   assert.match(page({}, events), /<td>claimed<\/td><td>3<\/td><td>[^<]*<\/td><td>n\/a<\/td><td>0<\/td>/);
-  assert.equal(rowOf(m, 101).totalDollars, null);
-  assert.equal(loop(m, "review").count, 1, "the loop is still counted");
-  assert.equal(loop(m, "review").priced, 0);
+  assert.equal(rowOf(mapModel, 101).totalDollars, null);
+  assert.equal(loop(mapModel, "review").count, 1, "the loop is still counted");
+  assert.equal(loop(mapModel, "review").priced, 0);
   assert.match(page({}, events), /<td class="loop-row">review -&gt; rework -&gt; review<\/td><td>1<\/td><td>1<\/td><td>n\/a<\/td>/);
 });
 
 test("LOOPS: the loops are review, queue and compaction, in that order, and the wakes beside compaction are four", () => {
-  const m = model();
+  const mapModel = model();
   assert.deepEqual(LOOPS.map((entry) => entry.id), ["review", "queue", "compaction"]);
-  assert.equal(m.wakes, 4, "wake, beside compaction: the wakes on the rows (101 has two, 102 and 201 one each)");
+  assert.equal(mapModel.wakes, 4, "wake, beside compaction: the wakes on the rows (101 has two, 102 and 201 one each)");
 });
 
 // review: 101 was reviewed twice, so one trip round. Its dollars are the row's turns from the first review to the second (12:00 -> 14:00): 4.0 + the reviewer's 0.75.
@@ -184,20 +184,20 @@ const LOOP_FIGURES = [
   { name: "compaction: one, priced at the next turn's input, 0.012", id: "compaction", dollars: 0.012 },
 ];
 
-testEach("LOOPS: review -> rework -> review, queue -> eject -> queue and wake -> compaction are counted with their dollars", LOOP_FIGURES, (c) => {
-  const m = model();
-  assert.equal(loop(m, c.id).count, 1);
-  near(loop(m, c.id).dollars, c.dollars);
-  if (c.floor) assert.equal(loop(m, c.id).floor, true);
+testEach("LOOPS: review -> rework -> review, queue -> eject -> queue and wake -> compaction are counted with their dollars", LOOP_FIGURES, (testCase) => {
+  const mapModel = model();
+  assert.equal(loop(mapModel, testCase.id).count, 1);
+  near(loop(mapModel, testCase.id).dollars, testCase.dollars);
+  if (testCase.floor) assert.equal(loop(mapModel, testCase.id).floor, true);
 });
 
 test("LOOPS: a compaction is priced at the session's own next turn, never a subagent's (sidechain) turn between", () => {
   // A subagent turn 30 minutes after the compaction, with a window an order of magnitude larger than the session's own: were it taken, the loop would cost $2.00 and not $0.012.
   const subagent = turn("2026-09-22T11:30:00Z", "worker-101", 1, { row: 101, sidechain: true, tokens: { input: 1000000, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0 } });
-  const m = model({}, [...EVENTS, subagent]);
-  assert.equal(loop(m, "compaction").count, 1);
-  near(loop(m, "compaction").dollars, 0.012);
-  assert.equal(loop(m, "compaction").floor, false);
+  const mapModel = model({}, [...EVENTS, subagent]);
+  assert.equal(loop(mapModel, "compaction").count, 1);
+  near(loop(mapModel, "compaction").dollars, 0.012);
+  assert.equal(loop(mapModel, "compaction").floor, false);
   // The positive control: the same turn NOT marked sidechain is the next turn, and is priced, so the guard above is what kept it out.
   near(loop(model({}, [...EVENTS, { ...subagent, sidechain: false }]), "compaction").dollars, 2);
 });

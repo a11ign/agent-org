@@ -130,8 +130,8 @@ export function parseBlockedByFlag(value: string | undefined): number | null {
   if (typeof value !== "string") return null;
   const match = value.match(/^#?(\d+)$/);
   if (!match) return null;
-  const n = Number(match[1]);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  const blockerNumber = Number(match[1]);
+  return Number.isInteger(blockerNumber) && blockerNumber > 0 ? blockerNumber : null;
 }
 
 /**

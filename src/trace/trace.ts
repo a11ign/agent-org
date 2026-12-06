@@ -802,7 +802,7 @@ export function servedWakeEvents({ files, held }: { files: string[]; held: Reado
       failed.push(`${file}: ${(error as Error).message}`);
       continue;
     }
-    for (const line of text.split("\n").filter((l) => l.trim() !== "")) {
+    for (const line of text.split("\n").filter((rawLine) => rawLine.trim() !== "")) {
       let record: any;
       try {
         record = JSON.parse(line);

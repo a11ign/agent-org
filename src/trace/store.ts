@@ -767,7 +767,7 @@ export function compactStore({ store, dryRun, now = Date.now() }: { store: strin
  */
 export function rewriteStore(path: string, { appended = "", dryRun = false, during = () => {} }: { appended?: string; dryRun?: boolean; during?: (stage: RewriteStage) => void; } = {}): StoreCount {
   for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt += 1) {
-    const count = rewriteOnce(path, appended, dryRun, during);
+    const count = rewriteOnce(path, { appended, dryRun, during });
     if (count === null) continue;
     if (!dryRun) restampStoreBytes(path);
     return count;
@@ -786,7 +786,7 @@ export function rewriteStore(path: string, { appended = "", dryRun = false, duri
  * an `appendFileSync` that opened the old file before the rename and writes after the sweep found nothing. A line appended by another process that is itself a copy of an id the pass
  * kept is added raw, so the id is on the file twice until the next rewrite, and `readStore` takes the later.
  */
-function rewriteOnce(path: string, appended: string, dryRun: boolean, during: (stage: RewriteStage) => void): StoreCount | null {
+function rewriteOnce(path: string, { appended, dryRun, during }: { appended: string; dryRun: boolean; during: (stage: RewriteStage) => void; }): StoreCount | null {
   const fd = openSync(path, "r");
   const temp = `${path}.${process.pid}.tmp`;
   let renamed = false;

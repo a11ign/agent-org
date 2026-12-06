@@ -377,8 +377,8 @@ function loopEdges(loop: ReturnType<typeof foldLoops>[number], where: Map<string
   const out = loop.id === "compaction"
     ? `<line x1="${from.x + LAYOUT.width / 2}" y1="${from.y}" x2="${via.x - LAYOUT.width / 2}" y2="${via.y}" marker-end="url(#arrow-red)"/>`
     : `<line x1="${from.x - 22}" y1="${from.y + LAYOUT.height / 2}" x2="${via.x - 22}" y2="${via.y - LAYOUT.height / 2}" marker-end="url(#arrow-red)"/>`;
-  const where2 = loop.id === "compaction" ? { x: (from.x + via.x) / 2, y: from.y - 8 } : { x: from.x + 36, y: (from.y + via.y) / 2 };
-  return `<g ${data}>${title}${out}${back}<text x="${where2.x}" y="${where2.y}" ${loop.id === "compaction" ? 'text-anchor="middle"' : ""}>${loop.count}× ${esc(loopMoney(loop))}</text></g>`;
+  const labelAt = loop.id === "compaction" ? { x: (from.x + via.x) / 2, y: from.y - 8 } : { x: from.x + 36, y: (from.y + via.y) / 2 };
+  return `<g ${data}>${title}${out}${back}<text x="${labelAt.x}" y="${labelAt.y}" ${loop.id === "compaction" ? 'text-anchor="middle"' : ""}>${loop.count}× ${esc(loopMoney(loop))}</text></g>`;
 }
 
 function stepEdge(edge: { from: string; to: string; rows: number; }, widest: number, where: Map<string, { x: number; y: number; }>) {

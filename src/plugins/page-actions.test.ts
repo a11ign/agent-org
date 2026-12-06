@@ -22,7 +22,7 @@ async function opened(providers: Record<string, unknown> = BLOCKS) {
     outgoing: async (plugin) => ({ machineName: null, release: () => { released.push(plugin.name); return { ok: true, detail: "" }; } }) };
   return { deps, hostPath, released, base: await baseOf({ hostPath }, "host.json"), providers: () => JSON.parse(readFileSync(hostPath, "utf8")).tickets.providers };
 }
-const request = (action: "install" | "enable" | "disable" | "uninstall", name: string, base: string, confirmed = false) => actionRequestOf({ action, name, base, confirmed });
+const request = (action: "install" | "enable" | "disable" | "uninstall", name: string, base: string, { confirmed = false }: { confirmed?: boolean } = {}) => actionRequestOf({ action, name, base, confirmed });
 
 test("A11-201: a change answers the file the save kept, which holds the file as it was", async () => {
   const { deps, hostPath, base } = await opened();
@@ -55,7 +55,7 @@ test("A11-201: an uninstall that is not confirmed is refused and writes nothing,
   await assert.rejects(runAction(request("uninstall", "tailscale", base), deps), { message: "uninstall tailscale needs the person's confirmation first: ask again with it" });
   assert.deepEqual(providers().exposure, BLOCKS.exposure);
   assert.deepEqual(released, []);
-  const done = await runAction(request("uninstall", "tailscale", base, true), deps);
+  const done = await runAction(request("uninstall", "tailscale", base, { confirmed: true }), deps);
   assert.equal(done.changed, true);
   assert.equal(providers().exposure, undefined);
 });
@@ -64,7 +64,7 @@ test("A11-201: an install that replaces another plugin is refused unconfirmed, a
   const { deps, providers, base } = await opened();
   await assert.rejects(runAction(request("install", "local", base), deps), { message: "install local needs the person's confirmation first: ask again with it" });
   assert.equal(providers().exposure.provider, "tailscale");
-  const done = await runAction(request("install", "local", base, true), deps);
+  const done = await runAction(request("install", "local", base, { confirmed: true }), deps);
   assert.equal(done.changed, true);
   assert.equal(providers().exposure.provider, "local");
 });

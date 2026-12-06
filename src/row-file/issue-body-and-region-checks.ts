@@ -56,12 +56,12 @@ export const KNOWN_GH_ISSUE_CREATE_FLAGS = [
  * @returns {string | null}
  */
 export function bodyFromArgv(argv: string[]): string | null {
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--body") return argv[i + 1] ?? null;
+  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
+    const arg = argv[argIndex];
+    if (arg === "--body") return argv[argIndex + 1] ?? null;
     if (arg.startsWith("--body=")) return arg.slice("--body=".length);
     if (arg === "--body-file") {
-      const path = argv[i + 1];
+      const path = argv[argIndex + 1];
       if (!path || path === "-") return null;
       return readFileSync(path, "utf8");
     }
@@ -297,7 +297,7 @@ function gluedToClosingFence(section: string, line: string): boolean {
   const lines = section.split(/\r\n|\r|\n/);
   const at = lines.findIndex((candidate) => candidate.trim() === line);
   if (at < 1 || !lines[at - 1].trim().startsWith("```")) return false;
-  const fencesBefore = lines.slice(0, at - 1).filter((l) => l.trim().startsWith("```")).length;
+  const fencesBefore = lines.slice(0, at - 1).filter((earlierLine) => earlierLine.trim().startsWith("```")).length;
   return fencesBefore % 2 === 1;
 }
 
@@ -713,15 +713,15 @@ function unquoteSpecScalar(text: string): string {
 function specFencesOf(body: string): { blocks: string[]; unterminated: boolean; } {
   const blocks: string[] = [];
   const lines = body.split("\n");
-  for (let i = 0; i < lines.length; i += 1) {
-    const open = /^ {0,3}(`{3,})\s*([\w-]*)\s*$/.exec(lines[i]!);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const open = /^ {0,3}(`{3,})\s*([\w-]*)\s*$/.exec(lines[lineIndex]!);
     if (!open) continue;
     const close = new RegExp(`^ {0,3}\`{${open[1]!.length},}\\s*$`);
-    let end = i + 1;
+    let end = lineIndex + 1;
     while (end < lines.length && !close.test(lines[end]!)) end += 1;
     if (end >= lines.length) return { blocks, unterminated: open[2] === "spec" };
-    if (open[2] === "spec") blocks.push(lines.slice(i + 1, end).join("\n"));
-    i = end;
+    if (open[2] === "spec") blocks.push(lines.slice(lineIndex + 1, end).join("\n"));
+    lineIndex = end;
   }
   return { blocks, unterminated: false };
 }
@@ -749,11 +749,11 @@ function specFieldProblems(spec: SpecValue): string[] {
       if (need("tests.path", map.path) && typeof map.path !== "string") problems.push("tests.path: must be one path");
       if (need("tests.cases", map.cases)) {
         const cases = asList(map.cases);
-        if (cases) cases.forEach((one, i) => {
+        if (cases) cases.forEach((one, caseIndex) => {
           const fields = asMap(one);
-          if (!fields) { problems.push(`tests.cases[${i}]: must be a map with \`given\`, \`when\` and \`then\``); return; }
+          if (!fields) { problems.push(`tests.cases[${caseIndex}]: must be a map with \`given\`, \`when\` and \`then\``); return; }
           for (const name of ["given", "when", "then"] as const) {
-            const at = `tests.cases[${i}].${name}`;
+            const at = `tests.cases[${caseIndex}].${name}`;
             if (!need(at, fields[name])) continue;
             if (typeof fields[name] !== "string") { problems.push(`${at}: must be a sentence`); continue; }
             const said = (fields[name] as string).trim().toLowerCase().replace(/[\s.!]+$/, "");
@@ -887,11 +887,11 @@ export function openCheckTranscriptRefusal(body: string): string | null {
  */
 function hasAdjacentTranscript(section: string): boolean {
   for (const fence of section.match(/```[\s\S]*?```/g) ?? []) {
-    const lines = fence.split("\n").slice(1, -1).filter((l) => l.trim() !== "");
-    for (let i = 0; i < lines.length - 1; i += 1) {
+    const lines = fence.split("\n").slice(1, -1).filter((line) => line.trim() !== "");
+    for (let lineIndex = 0; lineIndex < lines.length - 1; lineIndex += 1) {
       // A command with a NON-command line straight after it, inside one fence. Two commands in a row are
       // two commands; a command as the last line of a fence printed nothing here.
-      if (isCommandLine(lines[i]) && lines[i + 1] !== undefined && !isCommandLine(lines[i + 1])) return true;
+      if (isCommandLine(lines[lineIndex]) && lines[lineIndex + 1] !== undefined && !isCommandLine(lines[lineIndex + 1])) return true;
     }
   }
   return false;
@@ -979,9 +979,9 @@ export function blockedByRefusal(body: string, argv: string[], { read }: { read:
  * @param {string[]} argv @returns {number[]}
  */
 export function blockedByNumbers(argv: string[]): number[] {
-  const values = argv.flatMap((arg, i) => {
+  const values = argv.flatMap((arg, argIndex) => {
     if (arg.startsWith("--blocked-by=")) return [arg.slice("--blocked-by=".length)];
-    return arg === "--blocked-by" && argv[i + 1] !== undefined ? [argv[i + 1]] : [];
+    return arg === "--blocked-by" && argv[argIndex + 1] !== undefined ? [argv[argIndex + 1]] : [];
   });
   return values.flatMap((value) => value.split(",")).flatMap((ref) => /^#?(\d+)$/.exec(ref.trim())?.slice(1).map(Number) ?? []);
 }
@@ -1013,9 +1013,9 @@ export function sessionFromArgv(argv: string[]): string | null {
  */
 export function withFiledBy(argv: string[], session: string, body: string): string[] {
   const kept = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--body" || arg === "--body-file" || arg === "--session") { i += 1; continue; }
+  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
+    const arg = argv[argIndex];
+    if (arg === "--body" || arg === "--body-file" || arg === "--session") { argIndex += 1; continue; }
     const isOwnFlag = arg.startsWith("--body=") || arg.startsWith("--body-file=") || arg.startsWith("--session=")
       || arg.startsWith(TRACKER_FLAG) || arg.startsWith(ROADMAP_FLAG) || arg.startsWith(DISTINCT_FROM_FLAG) || arg === READY_FLAG || arg === ALLOW_SAME_TITLE_FLAG;
     if (isOwnFlag) continue;
@@ -1069,9 +1069,9 @@ export const ROADMAP_FIELD = "Roadmap";
  */
 export function titleFromArgv(argv: string[]): string | null {
   let title = null;
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
-    if (arg === "--title" || arg === "-t") title = argv[i + 1] ?? title;
+  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
+    const arg = argv[argIndex];
+    if (arg === "--title" || arg === "-t") title = argv[argIndex + 1] ?? title;
     else if (arg.startsWith("--title=")) title = arg.slice("--title=".length);
     else if (arg.startsWith("-t=")) title = arg.slice("-t=".length);
     else if (/^-t[^-=]/.test(arg)) title = arg.slice("-t".length);

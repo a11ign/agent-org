@@ -580,14 +580,14 @@ test("REPRICED: repriceEvents prices from PRICES now, never from the line, and l
   const codex = storedTurn("codex-turn:r1", "gpt-5.6-terra", null, { harness: "codex" });
   const synthetic = storedTurn("turn:syn", "<synthetic>", null);
   const wake = { id: "wake:1", kind: "wake", source: "wake-ledger", at: 1, session: "x", row: null, pr: null, repo: null, cause: null, causeKey: null, wakeId: "wake:1" };
-  const [a, b, c, d, e] = repriceEvents([late, wrong, codex, synthetic, wake]);
-  assert.equal(a.costUsd, (1000 * 2 + 500 * 10) / 1e6, "priced since: the Sonnet 5 row did not exist when this line was written");
-  assert.equal(b.costUsd, a.costUsd, "the stored 99 is not trusted over PRICES");
-  assert.equal(c.costUsd, null, "no Codex rate is sourced: null, never 0");
-  assert.equal(d.costUsd, null);
-  assert.equal(e, wake, "not a turn: returned as it came");
+  const [repricedLate, repricedWrong, repricedCodex, repricedSynthetic, repricedWake] = repriceEvents([late, wrong, codex, synthetic, wake]);
+  assert.equal(repricedLate.costUsd, (1000 * 2 + 500 * 10) / 1e6, "priced since: the Sonnet 5 row did not exist when this line was written");
+  assert.equal(repricedWrong.costUsd, repricedLate.costUsd, "the stored 99 is not trusted over PRICES");
+  assert.equal(repricedCodex.costUsd, null, "no Codex rate is sourced: null, never 0");
+  assert.equal(repricedSynthetic.costUsd, null);
+  assert.equal(repricedWake, wake, "not a turn: returned as it came");
   assert.equal(late.costUsd, null, "the input is not mutated: the store stays as it was written");
-  const same = storedTurn("turn:same", "claude-sonnet-5", a.costUsd);
+  const same = storedTurn("turn:same", "claude-sonnet-5", repricedLate.costUsd);
   assert.equal(repriceEvents([same])[0], same, "a turn already at PRICES is the same object");
 });
 
@@ -611,10 +611,10 @@ const REPRICED_REPORT = [
   { name: "the Codex actor is unpriced", pattern: /\n {2}reviewer-9100 \(codex\)\s+1 turns\s+\$0\.0000 over 0 priced\s+out 500\n/, message: undefined },
 ];
 
-testEach("REPRICED: the report prints a turn stored null at its price (per line and per actor), and the Codex turn beside it is still $? and unpriced", REPRICED_REPORT, (c) => {
+testEach("REPRICED: the report prints a turn stored null at its price (per line and per actor), and the Codex turn beside it is still $? and unpriced", REPRICED_REPORT, (testCase) => {
   const events = [storedTurn("turn:late", "claude-sonnet-5", null), storedTurn("codex-turn:r1", "gpt-5.6-terra", null, { harness: "codex", at: at("2026-10-04T11:05:00Z") })];
   const text = render({ number: 9100, rows: [], prs: [9100], events, held: events });
-  assert.match(text, c.pattern, c.message);
+  assert.match(text, testCase.pattern, testCase.message);
 });
 
 test("REPRICED: the waterfall's dollars are at PRICES too (a turn stored null of a model priced since is in them, a Codex turn is counted unpriced)", () => {

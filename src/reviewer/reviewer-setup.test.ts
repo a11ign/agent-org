@@ -78,12 +78,12 @@ testEach("every gh call the door makes names the repository it was given", [
       assert.ok(calls.every((c) => !c.includes(DEFAULT_REPO)), calls.join("\n"));
     },
   },
-], (c) => {
-  const { status, calls } = runDoor(c.repo);
+], (testCase) => {
+  const { status, calls } = runDoor(testCase.repo);
   assert.equal(status, 0);
   assert.equal(calls.length, DOOR_CALLS, calls.join("\n"));
-  assert.deepEqual(reposNamed(calls), Array(DOOR_CALLS).fill(c.expected));
-  c.check(calls);
+  assert.deepEqual(reposNamed(calls), Array(DOOR_CALLS).fill(testCase.expected));
+  testCase.check(calls);
 });
 
 test("a GH_REPO that is not owner/name is refused with exit 2 before any gh call", () => {

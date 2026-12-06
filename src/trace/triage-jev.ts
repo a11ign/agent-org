@@ -63,10 +63,10 @@ async function main() {
 
 export function parseArgs(argv: string[]): { input: string | null; out: string; threshold: number | null; host: string | null; } {
   const flags = new Map<string, string>();
-  for (let i = 0; i < argv.length; i++) {
-    const flag = argv[i];
+  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
+    const flag = argv[argIndex];
     if (!["--input", "--out", "--threshold", "--host"].includes(flag)) throw new Error(`unexpected argument ${flag}`);
-    const value = argv[++i];
+    const value = argv[++argIndex];
     if (value === undefined || value.startsWith("--")) throw new Error(`${flag} takes a value`);
     flags.set(flag.slice(2), value);
   }

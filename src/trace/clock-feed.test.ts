@@ -52,7 +52,7 @@ const WORKER = "a11ign-ai-workers";
 const label = (...names: string[]) => names.map((name) => ({ name }));
 
 /** A claim record at `at`: `released` is the release a holder writes on its way out. */
-const claim = (session: string, at: number, released = false) => ({ at, released, session });
+const claim = (session: string, at: number, { released = false }: { released?: boolean } = {}) => ({ at, released, session });
 
 /**
  * Every item, once. `claims` oldest first; `closedAt` is a merge for a pull request and a close for a row. The open ones are past the clock's bound (100 min a pull
@@ -65,8 +65,8 @@ const ITEMS = [
   { kind: "pr", number: 9004, createdAt: ago(200), closedAt: ago(120) },
   { kind: "pr", number: 9005, createdAt: ago(100), closedAt: ago(40) },
   { kind: "row", number: 9101, createdAt: ago(30 * 60), claims: [claim("worker-9101", ago(150))] },
-  { kind: "row", number: 9102, createdAt: ago(30 * 60), claims: [claim("worker-9102", ago(300)), claim("worker-9102", ago(250), true), claim("worker-9102", ago(140))] },
-  { kind: "row", number: 9103, createdAt: ago(30 * 60), claims: [claim("worker-9103", ago(200)), claim("worker-9103", ago(150), true)] },
+  { kind: "row", number: 9102, createdAt: ago(30 * 60), claims: [claim("worker-9102", ago(300)), claim("worker-9102", ago(250), { released: true }), claim("worker-9102", ago(140))] },
+  { kind: "row", number: 9103, createdAt: ago(30 * 60), claims: [claim("worker-9103", ago(200)), claim("worker-9103", ago(150), { released: true })] },
   { kind: "row", number: 9104, createdAt: ago(30 * 60), claims: [claim("worker-9104", ago(100))], closedAt: ago(10) },
 ];
 const open = (item: { kind: string; number: number; createdAt: number; closedAt?: undefined; claims?: undefined; }|{ kind: string; number: number; createdAt: number; closedAt: number; claims?: undefined; }|{ kind: string; number: number; createdAt: number; claims: { at: any; released: boolean; session: any; }[]; closedAt?: undefined; }|{ kind: string; number: number; createdAt: number; claims: { at: any; released: boolean; session: any; }[]; closedAt: number; }) => item.closedAt === undefined;

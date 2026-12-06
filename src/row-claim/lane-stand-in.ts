@@ -48,10 +48,10 @@ export function readStandIns(path: string = standInPath()): LaneStandIn[] {
   }
 }
 
-function isRecord(v: unknown): v is LaneStandIn {
-  const r = v as Partial<LaneStandIn> | null;
-  return typeof r === "object" && r !== null && typeof r.seat === "string" && typeof r.owner === "string"
-    && Number.isInteger(r.row) && typeof r.writtenAt === "number";
+function isRecord(value: unknown): value is LaneStandIn {
+  const candidate = value as Partial<LaneStandIn> | null;
+  return typeof candidate === "object" && candidate !== null && typeof candidate.seat === "string" && typeof candidate.owner === "string"
+    && Number.isInteger(candidate.row) && typeof candidate.writtenAt === "number";
 }
 
 /** Does a fresh record name THIS seat, THIS row and THIS owner? */
