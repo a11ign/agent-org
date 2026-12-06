@@ -997,6 +997,20 @@ test("A11-207: no worker may write the list its plan is checked against or the m
   }
 });
 
+test("A11-550: the hook records no address from a creating command whose output has no line of its own for it, and says so; it records the real one when the line is there", () => {
+  const dir = tmpDir("ticket-opened-");
+  const created = (stdout: string) => main(JSON.stringify({ tool_name: "Bash", tool_input: { command: "pr:open create --title t --body-file b.md" }, tool_response: { stdout } }), ["post-tool-use", dir]);
+  const recorded = () => (existsSync(join(dir, OPENED_FILE)) ? readFileSync(join(dir, OPENED_FILE), "utf8") : "");
+  const cut = created(`ticket:serve: https://github.com/x/nbl-ui-netbox/pull/1: started\n`.repeat(10));
+  assert.equal(cut.code, 0, "the command is not undone");
+  assert.match(cut.say.join("\n"), /^ticket:hook: a command that creates a pull request ran, but its address is not on a line of its own in what it printed .*name it in your outcome$/);
+  assert.equal(recorded(), "", "and the fixture address in the log is not recorded");
+  assert.deepEqual(created("https://github.com/a11ign/agent-org/pull/2191\n"), { code: 0, say: [] });
+  assert.equal(recorded(), `{"repo":"a11ign/agent-org","url":"https://github.com/a11ign/agent-org/pull/2191"}\n`);
+  const other = main(JSON.stringify({ tool_name: "Bash", tool_input: { command: "gh pr view 60" }, tool_response: { stdout: "no address" } }), ["post-tool-use", dir]);
+  assert.deepEqual(other, { code: 0, say: [] }, "a command that creates none says nothing");
+});
+
 test("A11-358: the hook says when the record of the pull requests a run opened cannot be read whole, and marks nothing ready by an address it did not read", () => {
   const dir = tmpDir("ticket-opened-");
   const url = "https://github.com/a11ign/toolchain/pull/60";
