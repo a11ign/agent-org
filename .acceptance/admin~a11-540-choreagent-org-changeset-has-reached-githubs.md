@@ -6,7 +6,7 @@ set -e
 test "$(grep -rn 'contents/.changeset' src scripts plugins .github host | wc -l)" = 0
 test "$(git ls-files '.changeset/*.md' | wc -l)" -lt 1000
 P=$(mktemp -d); cp -r src/packaging/fixtures/project-tree/. "$P"; sed -i "s|@@PROJECT@@|$P|" "$P/.agent-org/host.json"; git -C "$P" init -q; git -C "$P" add -A; git -C "$P" -c user.name=ci -c user.email=ci@localhost commit -q -m fixture
-A11Y_PRIVATE_TMP_BASE="$(mktemp -d)" AGENT_ORG_HOST="$P/.agent-org/host.json" npx rstest run --config scripts/rstest/rstest.config.ts plugins/github/rows/health-rows.test.ts src/packaging/changeset-sweep-gone.test.ts src/packaging/changeset-sweep-workflow.test.ts src/org-health-release-failed.test.ts
+A11Y_PRIVATE_TMP_BASE="$(mktemp -d)" AGENT_ORG_HOST="$P/.agent-org/host.json" npx rstest run --config scripts/rstest/rstest.config.ts plugins/github/rows/health-rows.test.ts src/packaging/changeset-sweep-gone.test.ts src/packaging/changeset-sweep-workflow.test.ts src/packaging/changeset-sweep-run.test.ts src/org-health-release-failed.test.ts
 ```
 
 Consumer-declaration: none -- `changesetNamesOf` keeps its name and arguments and now returns `string[]` (it was `any`); no host file key or contract version changes.
