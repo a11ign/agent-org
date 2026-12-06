@@ -36,10 +36,9 @@ test("A11-374: a conflict round does not use up the cap: a run at its 3 rounds s
   assert.equal(roundsLeft(at(asked)), false, "the cap is where it was");
 });
 
-test("A11-374: any other round at the cap is handed back as before: a round that answers a review counts", () => {
-  const handed = feedbackRound(queueOf(watched({ rounds: MAX_FEEDBACK_ROUNDS })), "A11-1", "New review feedback on x.", 9);
-  assert.equal(at(handed).phase, "finished");
-  assert.match(at(handed).handedBack ?? "", /keep getting feedback/);
+test("A11-374: any other round at the cap goes where the cap sends it, to the deciding agent (A11-495): a round that answers a review counts", () => {
+  const capped = feedbackRound(queueOf(watched({ rounds: MAX_FEEDBACK_ROUNDS })), "A11-1", "New review feedback on x.", 9);
+  assert.deepEqual([at(capped).handedBack, at(capped).capRound, at(capped).rounds], [undefined, { latest: "New review feedback on x." }, MAX_FEEDBACK_ROUNDS]);
   const counted = feedbackRound(queueOf(watched({ rounds: 1 })), "A11-1", "New review feedback on x.\nA conflict.", 9);
   assert.equal(at(counted).rounds, 2, "a round for a review and a conflict together counts");
 });
@@ -52,7 +51,7 @@ test("A11-374: a conflict at the base the last conflict round was started at cou
   const stuck = conflictRound(queueOf({ ...at(first), phase: "finished", review: [PULL], rounds: MAX_FEEDBACK_ROUNDS } as Entry), "A11-1", "Conflict.", 11, on("base-1"));
   assert.equal(at(stuck).phase, "finished", "and at the cap no round is queued");
   const capped = feedbackRound(queueOf({ ...watched({ rounds: MAX_FEEDBACK_ROUNDS, conflictBase: { [URL_A]: "base-1" } }) }), "A11-1", "A conflict.", 12, undefined, { conflictOnly: on("base-1") });
-  assert.match(at(capped).handedBack ?? "", /keep getting feedback/, "a watched run is handed back there");
+  assert.deepEqual([at(capped).handedBack, at(capped).capRound?.latest], [undefined, "A conflict."], "a watched run goes to the cap round's deciding agent there (A11-495)");
   assert.equal(conflictRoundLeft(at(first), on("base-2")), true, "a base that moved earns one");
   const atCap = { ...at(first), rounds: MAX_FEEDBACK_ROUNDS } as Entry;
   assert.equal(conflictRoundLeft(atCap, on("base-2")), true, "even at the cap");

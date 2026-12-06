@@ -128,14 +128,15 @@ test("A11-250: a look that holds no decisions (written before they were kept) is
   assert.equal(reviewer.started.length, 1, "its decisions are unknown, so a change to them is not seen");
 });
 
-test("A11-250: a run with no round left is handed to a person when the Decisions change, and starts no reviewer", async () => {
+test("A11-250: a run with no round left goes to the cap round's deciding agent when the Decisions change (A11-495), not to a person, and starts no reviewer", async () => {
   const { reviewer, pool, entry, answered } = await blockedRun({ rounds: MAX_FEEDBACK_ROUNDS });
   answered();
   await pool.reviewNewHeads();
   await pool.reviewNewHeads();
   assert.equal(reviewer.started.length, 1);
   assert.equal(entry().rounds, MAX_FEEDBACK_ROUNDS);
-  assert.match(entry().handedBack ?? "", /a11ign-reviewer's block on .*pull\/1 at h1 was answered by a change to the ticket's Decisions, and the board does not review it again/);
+  assert.equal(entry().handedBack, undefined);
+  assert.match(entry().capRound?.latest ?? "", /a11ign-reviewer's block on .*pull\/1 at h1 was answered by a change to the ticket's Decisions, and the board does not review it again/);
 });
 
 test("A11-250: a run that is still in its round is not re-reviewed for a Decisions change until the round has ended", async () => {

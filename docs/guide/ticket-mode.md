@@ -304,6 +304,13 @@ Ticket mode is two services, both on `127.0.0.1`:
   running ticket also writes into is sent back once by the planner's Stop hook, naming the narrower paths, and refused on the board as Needs you when it still does. A file claim is never
   refused: two tickets that name one file share it, and the overlap wait puts them in turn. The list is written beside the brief (`claims-given.json`) so the brief, the hook and the board judge
   the plan against what the planner was shown.
+- **At the round cap, a deciding agent and not a person (A11-343, A11-495).** After the board's own 3 rounds on a run it watches, the next feedback, red
+  check, conflict or answered block starts the round cap's deciding agent: a fresh agent with no session, briefed with the rounds, the feedback, the
+  ticket's Decisions and the open blockers, that changes no code. It records a Decision and the board starts one more round of the worker with it, marks
+  the run as waiting on a named ticket, or escalates with an item of the escalation list. It starts whether or not the machine sets `tickets.planner`.
+  On a machine whose tracker takes no plans (no `tickets.plan`, or a tracker that cannot attach one) its brief asks for the decision alone, and an
+  amended plan it writes anyway is ignored with a log line. Past the third time the board asks it about one run, it may no longer start another round. A run the board does not watch
+  (parked on a question, crashed, with no outcome) is still handed back at the cap, and Respond to review starts the count again.
 - **A conflict round is not a round of the board's own (A11-374).** The board's own rounds on one pull request are capped (three between a person's approvals); a round that only resolves a conflict with a base that other merges moved answers no review, so it counts toward no cap. A conflict at the base the last conflict round was started at counts, since that is the worker's own failure to resolve it. A conflict round's reason reads "Conflict <n> on #<pr>:", and from the 4th conflict on one pull request the feedback names the pull requests it keeps colliding with.
 - **Start anyway, for an overlap.** A run Blocked only on such an overlap, and on no ticket that blocks it, offers Start anyway. It
   starts beside the run it overlapped, the board says so on its row ("Started anyway: it overlapped NBF-1 #12 on src/pool.ts; a person
@@ -421,6 +428,7 @@ never rebases or force-pushes the run's branch, and the worker is told not to do
 a conflict, with a pull request open in the blocker's repository), the conflict is recorded and that round starts: its worker merges the base in, keeps both
 changes, re-runs the checks and pushes, the same round as for any pull request that conflicts with its base. Until then the board says "Resolving a conflict
 with NBF-1 in <file>". Elsewhere (a draft, say) the conflict is not recorded, and the next sweep tries the merge again; an approval round merges the base in
-first. A conflict its worker resolved by merging the blocker's branch in by hand is cleared by the next sweep. Past the board's round cap the run is handed
-back with the conflict named, and Respond to review starts the round. When the blocker merges, its stacked pull request is retargeted to the default branch
+first. A conflict its worker resolved by merging the blocker's branch in by hand is cleared by the next sweep. Past the board's round cap a run the board
+watches goes to the round cap's deciding agent, like any other trigger at the cap (see below); one it does not watch is handed back with the conflict
+named, and Respond to review starts the round. When the blocker merges, its stacked pull request is retargeted to the default branch
 (A11-106).
