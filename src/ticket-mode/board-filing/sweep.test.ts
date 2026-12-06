@@ -189,6 +189,15 @@ test("A11-554: a ticket closed in the last 7 days that names the target covers i
   assert.equal(old.filed().length, 1);
 });
 
+test("A11-554: a tracker that cannot date its closed tickets has none cover an item, however old: the item is filed", async () => {
+  const board = boardOf({ over: (tracker) => ({ closedTickets: undefined, search: async (text, options) => tracker.search!(text, options) }) });
+  board.tracker.seed(fakeTicket("A11-21", { title: `Pull ${PULL}`, status: "Done", statusType: "completed" }));
+  board.tracker.closeAt("A11-21", "completed", T0 + 7 * HOUR - 400 * DAY);
+  board.signal(stalledSignal(PULL));
+  await seenThenAfter(board, 7);
+  assert.equal(board.filed().length, 1, "a close of unknown age is no cover");
+});
+
 test("A11-554: a search that fails files nothing for that item, and the next pass asks again", async () => {
   let fails = true;
   const board = boardOf({ over: (tracker) => ({ search: async (text, options) => { if (fails) throw new Error("Linear answered 503"); return tracker.search!(text, options); } }) });

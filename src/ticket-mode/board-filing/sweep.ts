@@ -274,13 +274,13 @@ class FilingPass {
   }
 
   /**
-   * The key of a ticket closed in the last 7 days that names `text`, else null. A tracker that cannot list its closed tickets covers `text` with any closed ticket that names it.
+   * The key of a ticket closed in the last 7 days that names `text`, else null. A tracker that cannot list its closed tickets (`closedTickets`) cannot date a close, so none of its closed tickets covers `text`.
    * @param text the target or title
    */
   private async closedCovering(text: string): Promise<string | null> {
     const { source } = this.ctx;
     const closed = (await source.search!(text, { closed: true })).filter((ticket) => namedIn(ticket, text));
-    if (closed.length === 0 || source.closedTickets === undefined) return closed[0]?.key ?? null;
+    if (closed.length === 0 || source.closedTickets === undefined) return null;
     const recent = new Set((await source.closedTickets(this.at)).filter(({ closedAt }) => this.at - closedAt < WINDOW_MS).map(({ key }) => key));
     return closed.find(({ key }) => recent.has(key))?.key ?? null;
   }
