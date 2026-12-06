@@ -719,7 +719,7 @@ test("A11-559: labelled() asks for the label as a variable and for the backlog a
 });
 
 test("A11-559: labelledQuery takes the label as a variable and filters on the backlog and unstarted state types alone", () => {
-  assert.ok(labelledQuery().includes("labels: { name: { eq: $label } }"), "the label is a variable, matched whatever its case");
+  assert.ok(labelledQuery().includes("labels: { name: { eqIgnoreCase: $label } }"), "the label is a variable, matched whatever its case");
   assert.ok(labelledQuery().includes('state: { type: { in: ["backlog", "unstarted"] } }'), "and the state filter is these two types");
   assert.ok(!labelledQuery().includes("Ticket mode"), "no label is written into the text");
 });
