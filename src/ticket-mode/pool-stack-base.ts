@@ -27,6 +27,12 @@ function baseKeyOf(entry: Entry, branch: string): string | undefined {
 }
 
 /**
+ * Whether the base of the run `entry`'s pull request may be moved now: it is finished, or it is a plan step stacked on the step before it (A11-557), whose pull request is open while the step still runs and whose base the board moves
+ * the moment the step below merges. Only the base is moved for a run that is not finished: its notes, restack and stack merge wait for it to finish. PURE.
+ */
+export const mayMoveBase = (entry: Entry): boolean => entry.phase === "finished" || entry.stepBase !== undefined;
+
+/**
  * The pull requests of the run `entry`'s stack below it, in the stack's repository, which `stack` names: those of its blocker `blocker`, or, for a plan step stacked on the open pull request of the step before it (A11-557), that one pull request, which no ticket on the board owns. PURE.
  */
 export function basePullsOf(entry: Entry, stack: StackBaseRecord, blocker: Entry | undefined): readonly string[] {

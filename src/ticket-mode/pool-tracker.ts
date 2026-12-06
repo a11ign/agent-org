@@ -10,7 +10,7 @@ import { completableRuns, MAX_FEEDBACK_ROUNDS, recordPullStates, recordRetargets
 import { SETTLED, type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import { earlyCompletions } from "./queue/queue-next-step.ts";
 import { queueSteps } from "./pool-step-stack.ts";
-import { basePullsOf, stackBaseOf } from "./pool-stack-base.ts";
+import { basePullsOf, mayMoveBase, stackBaseOf } from "./pool-stack-base.ts";
 import { afterMergeDue, afterMergeUnposted, markAfterMergePosted, markAfterMergeUnposted, recordAfterMerge } from "./queue/queue-after-merge.ts";
 import { moveOutcomeHeads } from "./queue/queue-pull-heads.ts";
 import { log, messageOf, update } from "./pool-state.ts";
@@ -276,9 +276,9 @@ async function retargetEach(ctx: PoolContext): Promise<void> {
   };
   for (const listed of store.get().entries) {
     let entry = listed;
-    // Only a finished run is asked: the board shows its note on a finished run alone, and a run that is not finished is not written to here. Only a run
+    // Only a finished run is asked, or a step stacked on the open step before it (`mayMoveBase`): the board shows its note on a finished run alone, and a run that is not finished is not written to here. Only a run
     // stacked on a blocker's branch has a base the board moves; any other pull request's base is the worker's own, and is left as it is.
-    if (entry.phase !== "finished") continue;
+    if (!mayMoveBase(entry)) continue;
     const stacked = new Set([...stackBlockersOf(entry).flatMap(({ branch }) => (branch ? [branch] : [])), ...(entry.stepBase === undefined ? [] : [entry.stepBase.branch])]);
     const urls = openPulls(entry).map(({ url }) => url);
     if (urls.length === 0) continue;

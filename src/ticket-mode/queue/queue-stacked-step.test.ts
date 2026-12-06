@@ -174,15 +174,15 @@ test("A11-557: the sweep queues nothing while step 1's checks are red, and queue
 const STEP_2_BRANCH = `${BRANCH}-step-2`;
 const MOVED = "b".repeat(40);
 
-/** Step 1's pull request (#1) merged, step 2's (#2) based on step 1's branch, and step 2's finished run, which records `stepBase` of what it is built on, when it does. */
-function retargetWorld(stepBase: Record<string, unknown> | undefined) {
+/** Step 1's pull request (#1) merged, step 2's (#2) based on step 1's branch, and step 2's finished run, which records `stepBase` of what it is built on, when it does. `over` sets fields of that run over those, such as a run that is still running. */
+function retargetWorld(stepBase: Record<string, unknown> | undefined, over: Record<string, unknown> = {}) {
   const host = createFakeCodeHost();
   host.seedPull(`a11ign/${REPO}`, 811, { head: BRANCH, state: "merged" });
   host.seedPull(`a11ign/${REPO}`, 812, { head: STEP_2_BRANCH, base: BRANCH, files: ["src/step-two.ts"] });
   host.pullAt(STEP_TWO_PR)!.head = MOVED;
   const run = {
     ticket: { key: "NBF-1", branch: STEP_2_BRANCH }, phase: "finished", plannedRepo: REPO, outcome: { kind: "ready-pr", prs: [{ repo: REPO, url: STEP_TWO_PR }] }, pullStates: { [STEP_TWO_PR]: "open" },
-    ...(stepBase === undefined ? {} : { stepBase }),
+    ...(stepBase === undefined ? {} : { stepBase }), ...over,
   } as unknown as Entry;
   let queue = queueOf(run);
   const ctx = { settings: { planner: null }, codeHost: host, store: { get: () => queue, set: (next: Queue) => { queue = next; } }, now: () => 1_000_000, stackMergeAsked: new Map(), restacked: new Map(), restackSaid: new Set<string>(), rebasing: new Set<string>() } as unknown as PoolContext;
@@ -196,4 +196,16 @@ test("A11-557: when step 1 merges, step 2's pull request is retargeted to the de
   const { host, sweep } = retargetWorld({ step: 1, repo: REPO, url: STEP_ONE_PR, branch: BRANCH, head: HEAD, ended: "merged" });
   await sweep();
   assert.equal(host.pullAt(STEP_TWO_PR)!.base, "main", "its base moved to the default branch");
+});
+
+test("A11-557: a step that is still running when step 1 merges has its pull request retargeted, a run with no step base does not", async () => {
+  const running = { phase: "running", outcome: undefined, opened: [{ repo: REPO, url: STEP_TWO_PR }] };
+  const ended = { step: 1, repo: REPO, url: STEP_ONE_PR, branch: BRANCH, head: HEAD, ended: "merged" };
+  const without = retargetWorld(undefined, running);
+  await without.sweep();
+  assert.equal(without.host.pullAt(STEP_TWO_PR)!.base, BRANCH, "BASE: a running run that records no step base is left alone");
+  const { host, sweep, run } = retargetWorld(ended, running);
+  await sweep();
+  assert.equal(host.pullAt(STEP_TWO_PR)!.base, "main", "a running step's pull request is moved to the default branch");
+  assert.equal(run().phase, "running", "and the run itself is not touched");
 });
