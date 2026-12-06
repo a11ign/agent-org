@@ -30,7 +30,7 @@ const CAP_WORDS: Readonly<Record<"planner" | "decided" | "waiting" | "resumed", 
 
 const ANSWER_WORDS: Readonly<Record<AnsweredBy, string>> = { respond: "Respond", approve: "approval", talk: "Talk to it", answer: "the board's answer", terminal: "the run's own terminal" };
 
-const REQUEUE_WORDS: Readonly<Record<RequeueWhy, string>> = { retry: "a retry", "next-step": "the next plan step", update: "an update", replan: "the plan written again", blocker: "a wait on another ticket", "ci-budget": "its CI budget", "conflict-round": "after its conflict round", restart: "a restart before its agent opened", "crash-retry": "an automatic retry after a network error", "network-recovered": "an automatic restart once the network was back", rerouted: "a move to the repository the worker named", "cycle-broken": "the planner breaking a wait cycle", fallback: "an automatic fallback instead of a stop for a person" };
+const REQUEUE_WORDS: Readonly<Record<RequeueWhy, string>> = { retry: "a retry", "next-step": "the next plan step", update: "an update", replan: "the plan written again", blocker: "a wait on another ticket", "ci-budget": "its CI budget", "conflict-round": "after its conflict round", restart: "a restart before its agent opened", "crash-retry": "an automatic retry after a network error", "network-recovered": "an automatic restart once the network was back", rerouted: "a move to the repository the worker named", "cycle-broken": "the planner breaking a wait cycle", fallback: "an automatic fallback instead of a stop for a person", choice: "a new model or effort" };
 
 /** The colour of a base-merge row: violet while the board merges the base in, as a pull request opened, and amber for a round, a wait or the cap, as a round is. */
 const BASE_MERGE_TONES: Readonly<Record<BaseMergeStep, DotTone>> = { merging: "violet", behind: "violet", round: "amber", waiting: "amber", capped: "amber", held: "amber" };
@@ -96,7 +96,8 @@ function rowOf(event: TimelineEvent, { now, startedAt, newest, going, canceled, 
     case "outcome-unread": return { text: "Its tokens could not be read: no outcome record for this round", when: joined(ago, event.reason, note), tone: "red" };
     case "dismissed": return { text: "Dismissed", when: ago, tone: "grey" };
     case "removed": return { text: "Removed", when: ago, tone: "grey" };
-    case "requeued": return { text: "Queued again", when: joined(ago, REQUEUE_WORDS[event.why]), tone: "grey" };
+    case "requeued": if (event.why === "choice" && event.from !== undefined && event.to !== undefined) return { text: `Model changed from ${event.from.model}/${event.from.effort} to ${event.to.model}/${event.to.effort}${event.next === true ? " (from its next round)" : ""}`, when: ago, tone: "grey" };
+      return { text: "Queued again", when: joined(ago, REQUEUE_WORDS[event.why]), tone: "grey" };
   }
 }
 
