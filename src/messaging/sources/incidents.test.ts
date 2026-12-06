@@ -46,9 +46,9 @@ describe("trunk red, held down for 30 minutes (done-when 1)", () => {
   async function observedAfter(...minutes: number[]) {
     const run = messenger();
     const red = [trunkRun("failure", NOW), trunkRun("success", NOW - HOUR)];
-    for (const m of minutes) {
-      run.set(NOW + m * MINUTE);
-      await run.tick(trunkRedEvents(red, NOW + m * MINUTE));
+    for (const minute of minutes) {
+      run.set(NOW + minute * MINUTE);
+      await run.tick(trunkRedEvents(red, NOW + minute * MINUTE));
     }
     return run;
   }

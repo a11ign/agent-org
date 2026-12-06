@@ -226,9 +226,9 @@ export function staleWaitReading({ now, stale }: {
  */
 export function waitWithoutReasonReading({ now, bare, manual = 0 }: { now: number; bare: { item: { kind: string; number: number; repoKey?: string; }; fields: string[]; quietSince: number | null; atOnce?: boolean; }[] | null; manual?: number; }): Reading {
   if (bare === null) return unknown(SIGNALS.WAIT_WITHOUT_REASON, "the rows and pull requests carrying waits could not be read");
-  const quiet = bare.flatMap((b) => {
-    const trippedAt = bareTrippedAt(b, now);
-    return trippedAt === null ? [] : [{ ...b, trippedAt }];
+  const quiet = bare.flatMap((wait) => {
+    const trippedAt = bareTrippedAt(wait, now);
+    return trippedAt === null ? [] : [{ ...wait, trippedAt }];
   }).sort((a, b) => a.trippedAt - b.trippedAt);
   if (quiet.length === 0) {
     const undated = bare.filter((b) => b.quietSince === null);

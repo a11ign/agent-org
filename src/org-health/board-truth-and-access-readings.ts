@@ -124,7 +124,7 @@ export type CircleRow = { number: number, body?: string, blockedBy?: { nodes?: {
 export type ShelvedCircle = { row: number, pr: string, waits: string, declared: string };
 
 const nameOf = (pr: CirclePr) => (pr.repo === undefined ? `#${pr.number}` : `#${pr.number} in ${pr.repo}`);
-const labelNames = (pr: CirclePr) => (pr.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+const labelNames = (pr: CirclePr) => (pr.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
 
 /**
  * #4401: A ROW SHELVED BY B4 AGAINST A PULL REQUEST THAT WAITS ON THAT ROW IS A CIRCLE, and nobody could claim either end of it. Measured 2026-10-09: #4372 was shelved on 71 ticks,

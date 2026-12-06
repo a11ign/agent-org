@@ -68,8 +68,8 @@ describe("secrets are dropped (done-when 2)", () => {
 });
 
 // ---- #3442: the #2913 live miss, and the class it belongs to
-// X is an obviously fake value and NOT the one the chairman sent: the repository must never hold that.
-const X = "zq-fake-value-0";
+// FAKE_VALUE is an obviously fake value and NOT the one the chairman sent: the repository must never hold that.
+const FAKE_VALUE = "zq-fake-value-0";
 const ZERO_WIDTH = "​";
 
 /** @param {string} text @returns {string} the same text in full-width letters, which NFKC folds back */
@@ -79,10 +79,10 @@ const splitFirstWord = (text: string): string => `${text.slice(0, 3)}${ZERO_WIDT
 /** @param {string} text @returns {string[]} the plain spelling and the two dressed-up ones */
 const spellings = (text: string): string[] => [text, splitFirstWord(text), fullWidth(text)];
 
-/** The real miss's family, each with the value `X` and the credential word in the place the sentence puts it. */
+/** The real miss's family, each with the value `FAKE_VALUE` and the credential word in the place the sentence puts it. */
 const REAL_MISS_FAMILY = [
-  `My password is: ${X}`, `password is ${X}`, `password: ${X}`, `password = ${X}`, `pw: ${X}`, `pwd=${X}`,
-  `here's my password ${X}`, `my password ${X}`, `${X} is my password`,
+  `My password is: ${FAKE_VALUE}`, `password is ${FAKE_VALUE}`, `password: ${FAKE_VALUE}`, `password = ${FAKE_VALUE}`, `pw: ${FAKE_VALUE}`, `pwd=${FAKE_VALUE}`,
+  `here's my password ${FAKE_VALUE}`, `my password ${FAKE_VALUE}`, `${FAKE_VALUE} is my password`,
 ];
 
 /** One of each known shape of the row's list 2, assembled from parts so this file holds no contiguous token. */
@@ -108,22 +108,22 @@ const KNOWN_SHAPES = {
 
 describe("#3442: a credential typed in plain words is dropped, in every spelling of the real miss", () => {
   test("the live miss itself: `My password is: <X>` is a drop (the colon after `is` ended the old pattern)", () => {
-    assert.equal(classifyText(`My password is: ${X}`).verdict, VERDICT.drop);
+    assert.equal(classifyText(`My password is: ${FAKE_VALUE}`).verdict, VERDICT.drop);
   });
 
   test("the whole family of the real miss, plain and dressed up with a zero-width character and in full-width letters", () => {
     assert.equal(REAL_MISS_FAMILY.length, 9, "the family is the row's nine, and this count is the positive control for the loop below");
-    for (const text of REAL_MISS_FAMILY.flatMap(spellings)) assert.equal(verdictOf(text), VERDICT.drop, `not dropped: ${text.replace(X, "<X>")}`);
+    for (const text of REAL_MISS_FAMILY.flatMap(spellings)) assert.equal(verdictOf(text), VERDICT.drop, `not dropped: ${text.replace(FAKE_VALUE, "<X>")}`);
   });
 
   test("every separator the row names: is, was, are, a colon, =, a dash, an arrow, or only whitespace, with up to two filler words", () => {
     const sentences = [
-      `password was ${X}`, `passwords are ${X}`, `password - ${X}`, `password -> ${X}`, `password => ${X}`, `passphrase: ${X}`, `passwd=${X}`,
-      `pass: ${X}`, `pin: 4821`, `pin 4821`, `token -> ${X}`, `login: ${X}`, `credentials are ${X}`, `api key ${X}`, `private key: ${X}`,
-      `the password is now ${X}`, `my password is actually: ${X}`, `password to the box is ${X}`, `the password for the server is ${X}`,
-      `DB_PASSWORD=${X}`, `Password:\n${X}`, `here is my password ${X}, please keep it`,
+      `password was ${FAKE_VALUE}`, `passwords are ${FAKE_VALUE}`, `password - ${FAKE_VALUE}`, `password -> ${FAKE_VALUE}`, `password => ${FAKE_VALUE}`, `passphrase: ${FAKE_VALUE}`, `passwd=${FAKE_VALUE}`,
+      `pass: ${FAKE_VALUE}`, `pin: 4821`, `pin 4821`, `token -> ${FAKE_VALUE}`, `login: ${FAKE_VALUE}`, `credentials are ${FAKE_VALUE}`, `api key ${FAKE_VALUE}`, `private key: ${FAKE_VALUE}`,
+      `the password is now ${FAKE_VALUE}`, `my password is actually: ${FAKE_VALUE}`, `password to the box is ${FAKE_VALUE}`, `the password for the server is ${FAKE_VALUE}`,
+      `DB_PASSWORD=${FAKE_VALUE}`, `Password:\n${FAKE_VALUE}`, `here is my password ${FAKE_VALUE}, please keep it`,
     ];
-    for (const text of sentences) assert.equal(verdictOf(text), VERDICT.drop, `not dropped: ${text.replace(X, "<X>")}`);
+    for (const text of sentences) assert.equal(verdictOf(text), VERDICT.drop, `not dropped: ${text.replace(FAKE_VALUE, "<X>")}`);
   });
 
   test("a plain lowercase word is a credential after a strong word and a separator, as it was before", () => {
@@ -131,7 +131,7 @@ describe("#3442: a credential typed in plain words is dropped, in every spelling
   });
 
   test("the value first: `<X> is my password` and its neighbours; a pronoun is not a value", () => {
-    for (const text of [`${X} is my password`, `${X} was the passphrase`, `hunter is my password`, `${X} is my new pin`]) assert.equal(verdictOf(text), VERDICT.drop, text);
+    for (const text of [`${FAKE_VALUE} is my password`, `${FAKE_VALUE} was the passphrase`, `hunter is my password`, `${FAKE_VALUE} is my new pin`]) assert.equal(verdictOf(text), VERDICT.drop, text);
     for (const text of ["that is my password", "this is the secret", "it was my pin"]) assert.equal(verdictOf(text), VERDICT.forward, text);
   });
 });
@@ -183,15 +183,15 @@ describe("#3442: the unsure tier is withheld, and 'not a secret' releases it and
   });
 
   test("'not a secret' beside a definite shape is still a drop: every keyed form and every known shape", () => {
-    const keyed = [...REAL_MISS_FAMILY, `my secret is ${X}`, `the secret: ${X}`];
+    const keyed = [...REAL_MISS_FAMILY, `my secret is ${FAKE_VALUE}`, `the secret: ${FAKE_VALUE}`];
     for (const text of [...keyed, ...Object.values(KNOWN_SHAPES)]) {
-      assert.equal(verdictOf(`${text} not a secret`), VERDICT.drop, `released: ${text.replace(X, "<X>").slice(0, 24)}`);
-      assert.equal(verdictOf(`not a secret: ${text}`), VERDICT.drop, `released: ${text.replace(X, "<X>").slice(0, 24)}`);
+      assert.equal(verdictOf(`${text} not a secret`), VERDICT.drop, `released: ${text.replace(FAKE_VALUE, "<X>").slice(0, 24)}`);
+      assert.equal(verdictOf(`not a secret: ${text}`), VERDICT.drop, `released: ${text.replace(FAKE_VALUE, "<X>").slice(0, 24)}`);
     }
   });
 
   test("a definite shape beside an unsure token is a drop (the stronger verdict wins)", () => {
-    assert.equal(verdictOf(`${MIXED_TOKEN} password: ${X}`), VERDICT.drop);
+    assert.equal(verdictOf(`${MIXED_TOKEN} password: ${FAKE_VALUE}`), VERDICT.drop);
   });
 });
 

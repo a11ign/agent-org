@@ -309,21 +309,21 @@ describe("chairman-watch makes only read calls (done-when 5)", () => {
 
   test("a full pass (the summary) reaches only the three list reads, and sends the summary", async () => {
     const fixture = readOnlyFixture(goodReads());
-    const w = watched({ github: fixture.github });
-    const result = await w.pass();
+    const rig = watched({ github: fixture.github });
+    const result = await rig.pass();
     assert.deepEqual(result.failures, [], "no write was attempted: the fixture throws on one and the source would have failed");
     assert.deepEqual([...new Set(fixture.touched)].sort(), READ_METHODS.filter((name) => name !== "issueComments").sort(), "the three list reads were used, and no comments were read");
-    assert.equal(w.provider.sent.length, 1, "the summary alone");
+    assert.equal(rig.provider.sent.length, 1, "the summary alone");
   });
 
   test("A11-502: the watch has no request source, so a needs:chairman row sends nothing", async () => {
     const fixture = readOnlyFixture(goodReads());
     assert.equal((await fixture.github.issuesLabelled({ label: NEEDS_CHAIRMAN })).length, 1, "POSITIVE CONTROL: the fixture does carry a labelled row with a complete brief");
-    const w = watched({ github: fixture.github });
-    await w.pass();
-    assert.deepEqual(w.provider.sent.map((message: { text: string; }) => message.text.split("\n")[0]).filter((first: string) => first.startsWith("What is happening")), [], "no request alert was sent");
-    assert.deepEqual(readLedgerLines(w.path).filter((line) => String(line.key).startsWith("request:")), [], "nor recorded as one");
-    assert.equal(readLedgerLines(w.path).filter((line) => line.kind === "source-note").length, 0, "and no refusal was noted for it");
+    const rig = watched({ github: fixture.github });
+    await rig.pass();
+    assert.deepEqual(rig.provider.sent.map((message: { text: string; }) => message.text.split("\n")[0]).filter((first: string) => first.startsWith("What is happening")), [], "no request alert was sent");
+    assert.deepEqual(readLedgerLines(rig.path).filter((line) => String(line.key).startsWith("request:")), [], "nor recorded as one");
+    assert.equal(readLedgerLines(rig.path).filter((line) => line.kind === "source-note").length, 0, "and no refusal was noted for it");
   });
 
   // A11-160, step 8: the reader's `issueComments`, `redPulls`, `api` and the connection reads (`issuesLabelled`, `mergedPullsSince`) are the code host's operations. The argument lists they build, the paging and the allowlist
@@ -452,15 +452,15 @@ describe("a source that fails is skipped for the tick, and the others run", () =
   test("a source that fails is skipped for the tick, the others run, and the failure is returned and logged", async () => {
     const broken: Source = { name: "broken", observe: async () => { throw new Error("HTTP 502"); } };
     const fixture = readOnlyFixture(goodReads());
-    const w = watched({ github: fixture.github });
+    const rig = watched({ github: fixture.github });
     const logged: string[] = [];
     const later = () => Date.parse("2026-10-02T09:10:00Z");
-    const result = await runWatch({ github: fixture.github, provider: w.provider, ledger: createLedger({ path: w.path, now: later }), now: later, repo: REPO, summary: null,
+    const result = await runWatch({ github: fixture.github, provider: rig.provider, ledger: createLedger({ path: rig.path, now: later }), now: later, repo: REPO, summary: null,
       sources: [broken, briefSource(REPO, () => [row(2885)])], log: (line) => logged.push(line) });
     assert.equal(result.failures.length, 1);
     assert.match(result.failures[0], /^broken: .*HTTP 502/);
     assert.ok(logged.some((line) => /broken: .*HTTP 502/.test(line)));
-    assert.equal(w.provider.sent.length, 1, "the source after the broken one still sent");
+    assert.equal(rig.provider.sent.length, 1, "the source after the broken one still sent");
   });
 
   test("a source's note is logged ONCE per distinct reason across many passes", async () => {
@@ -498,7 +498,7 @@ describe("main", () => {
     const { root, home } = checkout({ tracker: [{ key: "", repo: REPO }] });
     const trap = new Proxy({}, { get() { throw new Error("a reader was touched"); } });
     const sink = quiet();
-    const code = await main({ root, home, env: {}, github: trap, providers: { telegram: () => { throw new Error("a provider was built"); } }, out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
+    const code = await main({ root, home, env: {}, github: trap, providers: { telegram: () => { throw new Error("a provider was built"); } }, out: (line) => sink.out.push(line), err: (line) => sink.err.push(line) });
     assert.equal(code, 0);
     assert.deepEqual(sink, { out: [], err: [] });
     assert.throws(() => readFileSync(defaultLedgerPath(home)), /ENOENT/);
@@ -509,7 +509,7 @@ describe("main", () => {
     const provider = createFakeProvider({ capabilities: { edit: false, pin: false } });
     const sink = quiet();
     const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github: readOnlyFixture(goodReads()).github, providers: { telegram: () => provider },
-      now: () => Date.parse("2026-10-02T09:00:00Z"), out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
+      now: () => Date.parse("2026-10-02T09:00:00Z"), out: (line) => sink.out.push(line), err: (line) => sink.err.push(line) });
     assert.equal(code, 0, sink.err.join("\n"));
     assert.equal(provider.sent.length, 1);
     assert.equal(readLedgerLines(defaultLedgerPath(home)).length, 1);
@@ -519,7 +519,7 @@ describe("main", () => {
   test("with no account declared it refuses to start (#1967): a person's credentials are never the fallback", async () => {
     const { root, home } = checkout(ON);
     const sink = quiet();
-    const code = await main({ root, home, env: {}, providers: { telegram: () => createFakeProvider({ capabilities: { edit: false, pin: false } }) }, out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
+    const code = await main({ root, home, env: {}, providers: { telegram: () => createFakeProvider({ capabilities: { edit: false, pin: false } }) }, out: (line) => sink.out.push(line), err: (line) => sink.err.push(line) });
     assert.equal(code, 2);
     assert.match(sink.err.join("\n"), /no GitHub account is declared/);
     assert.equal(await main({ root, home, env: { HERDR_WORKSPACE_ID: "w9" }, github: readOnlyFixture(goodReads()).github, providers: { telegram: () => createFakeProvider({ capabilities: { edit: false, pin: false } }) },
@@ -529,7 +529,7 @@ describe("main", () => {
   test("a provider this program cannot build is named, and exits 1 (what the service template promised host:check would show)", async () => {
     const { root, home } = checkout(ON);
     const sink = quiet();
-    const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github: readOnlyFixture(goodReads()).github, providers: {}, out: () => {}, err: (l) => sink.err.push(l) });
+    const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github: readOnlyFixture(goodReads()).github, providers: {}, out: () => {}, err: (line) => sink.err.push(line) });
     assert.equal(code, 1);
     assert.match(sink.err.join("\n"), /no implementation of it yet \(row 3/);
   });
@@ -537,7 +537,7 @@ describe("main", () => {
   test("a malformed `messaging` key is a named refusal (exit 2), never a silent off", async () => {
     const { root, home } = checkout({ ...ON, messaging: { provider: "telegram" } });
     const sink = quiet();
-    assert.equal(await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, out: () => {}, err: (l) => sink.err.push(l) }), 2);
+    assert.equal(await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, out: () => {}, err: (line) => sink.err.push(line) }), 2);
     assert.match(sink.err.join("\n"), /messaging/);
   });
 

@@ -18,22 +18,22 @@ export type YieldSeed = { asker: number; tracker: string; otherRepo: string; bod
 
 export function holdYieldWorld(world: YieldWorld, { asker, tracker, otherRepo, bodyOf, askerFiles }: YieldSeed): WatchedCall[] {
   const host = createFakeCodeHost();
-  const w = host.rowsWorld;
-  w.repo = tracker;
+  const rowsWorld = host.rowsWorld;
+  rowsWorld.repo = tracker;
   const labelled = world.labelled ?? {};
   const claimed = new Map((world.claimed ?? []).map((row) => [row.number, row]));
   for (const number of new Set([asker, ...Object.keys(labelled).map(Number), ...claimed.keys()])) {
     const row = claimed.get(number);
     const labels = [...(number === asker ? ["ready"] : []), ...(number in labelled ? ["priority:chairman"] : []), ...(row === undefined ? [] : ["in-progress"])];
     const body = number === asker ? bodyOf(askerFiles) : row === undefined ? "" : bodyOf(...row.files);
-    w.rows.set(number, fakeRow(w, number, { title: "A row", labels, body, blockedBy: number === asker ? world.blockedBy ?? [] : [] }));
+    rowsWorld.rows.set(number, fakeRow(rowsWorld, number, { title: "A row", labels, body, blockedBy: number === asker ? world.blockedBy ?? [] : [] }));
   }
   for (const [number, actor] of Object.entries(labelled)) {
-    w.gate.events.set(Number(number), actor === null ? new Error("HTTP 502") : [{ event: "labeled", label: "priority:chairman", actor, at: "2026-10-10T08:00:00Z" }]);
+    rowsWorld.gate.events.set(Number(number), actor === null ? new Error("HTTP 502") : [{ event: "labeled", label: "priority:chairman", actor, at: "2026-10-10T08:00:00Z" }]);
   }
-  w.rules.otherRepos.set(otherRepo, new Map((world.prs ?? []).map((pr) => [pr.number, { number: pr.number, body: pr.closes === undefined ? "" : `Closes ${tracker}#${pr.closes}\n`, headRefName: `agent/x-${pr.number}`,
+  rowsWorld.rules.otherRepos.set(otherRepo, new Map((world.prs ?? []).map((pr) => [pr.number, { number: pr.number, body: pr.closes === undefined ? "" : `Closes ${tracker}#${pr.closes}\n`, headRefName: `agent/x-${pr.number}`,
     labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-10T08:00:00Z", comments: [], files: [pr.path] }])));
-  if (world.claimedUnreadable) w.failures.set("readClaimedRows", new Error("HTTP 502"));
+  if (world.claimedUnreadable) rowsWorld.failures.set("readClaimedRows", new Error("HTTP 502"));
   const watched = watchedRows(host);
   substituteCodeHost(watched.host);
   return watched.calls;

@@ -136,8 +136,8 @@ export type ReviewJudge = Readonly<{
 export type CodeHostPolicy = Readonly<{
   /** The checks of a pull request, from the rollup of its runs and contexts, that are red, each with when it failed (epoch ms, or NaN). */
   redChecksOf(pr: Readonly<{ rollup: readonly unknown[]; labels: readonly unknown[] }>): readonly Readonly<{ name: string; failedAt: number }>[];
-  /** Whether check run `a` is at least as new as `b`, which decides the newest run of a check name. */
-  isAtLeastAsNew(a: Readonly<Record<string, unknown>>, b: Readonly<Record<string, unknown>>): boolean;
+  /** Whether check run `candidate` is at least as new as `baseline`, which decides the newest run of a check name. */
+  isAtLeastAsNew(candidate: Readonly<Record<string, unknown>>, baseline: Readonly<Record<string, unknown>>): boolean;
   review(): ReviewJudge;
   /**
    * The identities core writes and reads the review claim's commit status as (A11-172), each with the code host role it acts as, the access it needs (`write` to post a claim and its release, `read` to

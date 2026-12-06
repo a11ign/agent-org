@@ -71,8 +71,8 @@ export function closingClaimReasons(closes: { number: number; title?: string; la
 export function applyAllowClaimedClose(verdict: { reasons: string[]; }, closes: { number: number; labels: string[]; }[], allowClaimedClose: string | null): { overridden: string[]; remaining: string[]; } {
   const covered = allowClaimedClose ? claimedCloseCoveredBy(closes, allowClaimedClose) : new Set();
   const issueNumberOf = (reason: string) => {
-    const m = /^WOULD CLOSE #(\d+)/.exec(reason);
-    return m ? Number(m[1]) : null;
+    const match = /^WOULD CLOSE #(\d+)/.exec(reason);
+    return match ? Number(match[1]) : null;
   };
   const isCoveredCollision = (reason: string) =>
     reasonKind(reason) === "CLAIMED_BY_ANOTHER_SESSION" && covered.has(issueNumberOf(reason));

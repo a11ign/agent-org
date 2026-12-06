@@ -100,11 +100,11 @@ describe("the clock reads the zone's own rules (done-when 3)", () => {
 
   test("the summary is BUILT at those instants and not a minute before, on both sides of the spring change", async () => {
     for (const [early, onTime] of [["2026-03-28T07:59:00Z", "2026-03-28T08:00:00Z"], ["2026-03-30T06:59:00Z", "2026-03-30T07:00:00Z"]]) {
-      const w = world(at(early));
-      assert.deepEqual((await w.tick(at(early))).events, [], `${early}: before the time`);
-      assert.equal(w.provider.sent.length, 0);
-      assert.equal((await w.tick(at(onTime))).events.length, 1, `${onTime}: at the time`);
-      assert.equal(w.provider.sent.length, 1);
+      const rig = world(at(early));
+      assert.deepEqual((await rig.tick(at(early))).events, [], `${early}: before the time`);
+      assert.equal(rig.provider.sent.length, 0);
+      assert.equal((await rig.tick(at(onTime))).events.length, 1, `${onTime}: at the time`);
+      assert.equal(rig.provider.sent.length, 1);
     }
   });
 
@@ -126,26 +126,26 @@ describe("the clock reads the zone's own rules (done-when 3)", () => {
 
 describe("once per local date, and silent (done-when 3)", () => {
   test("many ticks through the day send one summary, and it is silent", async () => {
-    const w = world(at("2026-10-02T06:50:00Z"));
-    for (let minute = 0; minute < 14 * 60; minute += 5) await w.tick(at("2026-10-02T06:50:00Z") + minute * MINUTE);
-    assert.equal(w.provider.sent.length, 1);
-    assert.equal(w.provider.sent[0].silent, true, "the summary is the one silent message");
+    const rig = world(at("2026-10-02T06:50:00Z"));
+    for (let minute = 0; minute < 14 * 60; minute += 5) await rig.tick(at("2026-10-02T06:50:00Z") + minute * MINUTE);
+    assert.equal(rig.provider.sent.length, 1);
+    assert.equal(rig.provider.sent[0].silent, true, "the summary is the one silent message");
   });
 
   test("the next local date is a new summary, with its own key", async () => {
-    const w = world(at("2026-10-02T07:00:00Z"));
-    const first = await w.tick(at("2026-10-02T07:00:00Z"));
-    await w.tick(at("2026-10-02T12:00:00Z"));
-    const second = await w.tick(at("2026-10-03T07:05:00Z"));
-    assert.equal(w.provider.sent.length, 2);
+    const rig = world(at("2026-10-02T07:00:00Z"));
+    const first = await rig.tick(at("2026-10-02T07:00:00Z"));
+    await rig.tick(at("2026-10-02T12:00:00Z"));
+    const second = await rig.tick(at("2026-10-03T07:05:00Z"));
+    assert.equal(rig.provider.sent.length, 2);
     assert.equal(first.events[0].key, summaryKey("2026-10-02"));
     assert.equal(second.events[0].key, "summary:2026-10-03");
   });
 
   test("the day of the autumn change is one summary though its 01:00-02:00 hour happens twice", async () => {
-    const w = world(at("2026-10-25T00:00:00Z"));
-    for (let minute = 0; minute < 24 * 60; minute += 5) await w.tick(at("2026-10-25T00:00:00Z") + minute * MINUTE);
-    assert.equal(w.provider.sent.length, 1);
+    const rig = world(at("2026-10-25T00:00:00Z"));
+    for (let minute = 0; minute < 24 * 60; minute += 5) await rig.tick(at("2026-10-25T00:00:00Z") + minute * MINUTE);
+    assert.equal(rig.provider.sent.length, 1);
   });
 
   test("a restart after it was sent does not send it again (the ledger is the memory)", async () => {
@@ -162,10 +162,10 @@ describe("once per local date, and silent (done-when 3)", () => {
   });
 
   test("a machine that was off at 08:00 still owes the day's summary, stamped with the time it was actually read", async () => {
-    const w = world(at("2026-10-02T14:00:00Z"));
-    await w.tick(at("2026-10-02T14:00:00Z"));
-    assert.equal(w.provider.sent.length, 1);
-    assert.match(w.provider.sent[0].text, /\(as of 14:00Z\)/);
+    const rig = world(at("2026-10-02T14:00:00Z"));
+    await rig.tick(at("2026-10-02T14:00:00Z"));
+    assert.equal(rig.provider.sent.length, 1);
+    assert.match(rig.provider.sent[0].text, /\(as of 14:00Z\)/);
   });
 
   test("before the time the reader is not even asked: no read is made for a summary that cannot be sent", async () => {
@@ -178,9 +178,9 @@ describe("once per local date, and silent (done-when 3)", () => {
 
 describe("every number is read, not typed (done-when 4)", () => {
   test("a fixture reader returning 3 ready rows yields '3', and each count comes from its own read", async () => {
-    const w = world(at("2026-10-02T07:00:00Z"));
-    await w.tick(at("2026-10-02T07:00:00Z"));
-    const text = w.provider.sent[0].text;
+    const rig = world(at("2026-10-02T07:00:00Z"));
+    await rig.tick(at("2026-10-02T07:00:00Z"));
+    const text = rig.provider.sent[0].text;
     assert.match(text, /^Daily summary 2026-10-02 \(as of 07:00Z\)\n/);
     assert.match(text, /^Waiting on you: 2$/m);
     assert.match(text, /^Ready rows: 3$/m);
@@ -224,12 +224,12 @@ describe("every number is read, not typed (done-when 4)", () => {
 
   test("when EVERY read fails nothing is emitted, and the next tick tries again", async () => {
     const down = async () => { throw new Error("GitHub is down"); };
-    const w = world(at("2026-10-02T07:00:00Z"));
-    const failed = await w.tick(at("2026-10-02T07:00:00Z"), reader({ issuesLabelled: down, mergedPullsSince: down, redPulls: down }));
+    const rig = world(at("2026-10-02T07:00:00Z"));
+    const failed = await rig.tick(at("2026-10-02T07:00:00Z"), reader({ issuesLabelled: down, mergedPullsSince: down, redPulls: down }));
     assert.deepEqual(failed.events, []);
-    assert.equal(w.provider.sent.length, 0);
-    await w.tick(at("2026-10-02T07:05:00Z"));
-    assert.equal(w.provider.sent.length, 1, "POSITIVE CONTROL: once GitHub answers, the day's summary goes");
+    assert.equal(rig.provider.sent.length, 0);
+    await rig.tick(at("2026-10-02T07:05:00Z"));
+    assert.equal(rig.provider.sent.length, 1, "POSITIVE CONTROL: once GitHub answers, the day's summary goes");
   });
 
   test("the stalled count is by the row's own `updatedAt`, and a row with no usable time is not counted as stalled", async () => {
