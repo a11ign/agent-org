@@ -279,7 +279,7 @@ async function retargetEach(ctx: PoolContext): Promise<void> {
     // Only a finished run is asked, or a step stacked on the open step before it (`mayMoveBase`): the board shows its note on a finished run alone, and a run that is not finished is not written to here. Only a run
     // stacked on a blocker's branch has a base the board moves; any other pull request's base is the worker's own, and is left as it is.
     if (!mayMoveBase(entry)) continue;
-    const stacked = new Set([...stackBlockersOf(entry).flatMap(({ branch }) => (branch ? [branch] : [])), ...(entry.stepBase === undefined ? [] : [entry.stepBase.branch])]);
+    const stacked = new Set([...stackBlockersOf(entry).flatMap(({ branch }) => (branch ? [branch] : [])), ...(entry.stepBase === undefined ? [] : [entry.stepBase.branch]), ...(entry.stackBase === undefined ? [] : [entry.stackBase.branch])]);
     const urls = openPulls(entry).map(({ url }) => url);
     if (urls.length === 0) continue;
     const previous = entry.retargets ?? {};

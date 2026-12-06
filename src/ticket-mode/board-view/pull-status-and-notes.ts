@@ -5,6 +5,7 @@ import { isNotMerging, isReadyToMerge, waitsOnlyOnReview } from "./pull-readines
 import { overlapWait, type OverlapWait } from "./overlap-hold.ts";
 import { holdsNote, reservationNote, reservedBy } from "./overlap-reserve.ts";
 import { stepNamed } from "./plan-steps.ts";
+import { blockerStepOf, chainedStepWait, isStackFullAt, openPullIn } from "./chained-step.ts";
 import { parsePull } from "./pull-url.ts";
 import { isStoppedFor, neverFinishes, repoOf, sequencedBlockers, stackBlockersOf, ticketWaitEnded, waitEndsIn } from "./waits-on.ts";
 import type { OverlapStackRecord } from "./overlap-stack.ts";
@@ -55,7 +56,7 @@ export type StackBase = Readonly<{ key: string; url: string | null; repo: string
 export function stackedOn(entry: ViewEntry, entries: readonly ViewEntry[]): StackBase[] {
   if (entry.phase === "finished") return [];
   return stackBlockersOf(entry, entries).flatMap((blocker) => {
-    const base = isDoneFor(entry, blocker, entries) ? null : stackBaseOf(entry, blocker);
+    const base = isDoneFor(entry, blocker, entries) ? null : stackBaseOf(entry, blocker, entries);
     return base === null ? [] : [base];
   });
 }
@@ -64,16 +65,20 @@ export function stackedOn(entry: ViewEntry, entries: readonly ViewEntry[]): Stac
  * What a run stacks on for `blocker`, or null when it waits for it. A blocker is stackable in the run's repository when its branch is pushed there (`head`) or
  * it has an open pull request there, since a pull request is not needed for a branch to be built on. It is not when the planner said to wait for it to merge
  * (`waitMerged`), when it is canceled or a duplicate (it holds nothing, and its branch is not built on: the run starts on the default branch), when its pull requests have all merged (its work is on the default branch), or when no
- * repository is planned or defaulted for the run. PURE.
+ * repository is planned or defaulted for the run. A blocker BETWEEN PLAN STEPS (A11-557, `chained-step.ts`) has merged pull requests for its earlier steps, which do not let it go: its current step's branch is stacked on. Given `entries`, the board's runs,
+ * a blocker that is itself stacked on an unmerged pull request is not stacked on either, since a stack is at most two deep. PURE.
  */
-export function stackBaseOf(entry: ViewEntry, blocker: ViewBlocker): StackBase | null {
+export function stackBaseOf(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[] = []): StackBase | null {
   const repo = repoOf(entry);
   if (repo === null || !blocker.branch || waitsToMerge(entry, blocker)) return null;
-  if (neverFinishes(blocker.state) || pullsMerged(blocker)) return null;
-  const url = Object.entries(blocker.pulls ?? {}).find(([pull, state]) => state === "open" && repoOfPull(pull) === repo)?.[0] ?? null;
+  if (neverFinishes(blocker.state) || isMergedAway(blocker, entries) || isStackFullAt(blocker, entries)) return null;
+  const url = openPullIn(blocker, repo);
   const head = blocker.head ?? null;
   return url === null && head === null ? null : { key: blocker.key, url, repo, branch: blocker.branch, head };
 }
+
+/** Whether the blocker `blocker` is done with its pull requests, over the runs `entries`: they have merged ({@link pullsMerged}) and its run is not on a later plan step, whose branch is stacked on (A11-557). */
+const isMergedAway = (blocker: ViewBlocker, entries: readonly ViewEntry[]): boolean => pullsMerged(blocker) && blockerStepOf(blocker, entries) === null;
 
 /**
  * Whether a blocker's pull requests have merged: at least one has, and none is still open. Linear completes a ticket on a merge only where its
@@ -205,9 +210,12 @@ function liveWord(run: Omit<ViewEntry, "talkFrom">): string {
 function blockerWait(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): string {
   if (isStoppedFor(entry, blocker)) return `Waits for ${blocker.key} to be done: its worker waits on it`;
   if (isCrashedBlocker(entry, blocker, entries)) return crashedWait(blocker.key);
+  const repo = repoOf(entry);
+  const chained = repo === null ? null : chainedStepWait(blocker, repo, entries);
+  if (chained !== null) return chained;
   const held = holdReason(entry, blocker, entries);
   if (held !== null) return `Waits for ${blocker.key} (${held})`;
-  if (repoOf(entry) === null) return `Waits for ${blocker.key}: no repository is planned for this ticket, so it cannot stack`;
+  if (repo === null) return `Waits for ${blocker.key}: no repository is planned for this ticket, so it cannot stack`;
   return `Waits for ${blocker.key} to push its branch`;
 }
 
@@ -224,7 +232,7 @@ function blockerWait(entry: ViewEntry, blocker: ViewBlocker, entries: readonly V
 export function waitsOn(entry: ViewEntry, entries: readonly ViewEntry[]): ViewBlocker[] {
   // The planner's round for a wait cycle waits on nothing: it is there to decide which blocker its ticket's run stops waiting on, so its blockers add no wait and no cycle edge (A11-497).
   if (entry.cycleRound !== undefined) return [];
-  return sequencedBlockers(entry).filter((blocker) => (isStoppedFor(entry, blocker) ? !ticketWaitEnded(blocker.state) : !isBroken(entry, blocker) && !isDoneFor(entry, blocker, entries) && stackBaseOf(entry, blocker) === null));
+  return sequencedBlockers(entry).filter((blocker) => (isStoppedFor(entry, blocker) ? !ticketWaitEnded(blocker.state) : !isBroken(entry, blocker) && !isDoneFor(entry, blocker, entries) && stackBaseOf(entry, blocker, entries) === null));
 }
 
 /**

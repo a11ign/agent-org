@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+A ticket chained on a blocker that is between plan steps starts on the blocker's current step instead of waiting for the whole ticket to be done. The blocker's earlier steps have merged and its run is queued, running or in review for a later step: the chained run stacks on that step's open pull request, or on its branch once pushed, and its card reads `Stacked on A11-523 #812`. With neither, the card says `Waits for A11-523 to push step 12's branch`, in place of `Waits for A11-523 (queued)`. The board records the branch of the step the blocker is on in the run's blockers (`<ticket branch>-step-<n>` from step 2), and the base it moves a stacked pull request off is the one the run was started on, so the pull request is retargeted to the default branch when that step merges. A stack is at most two deep across tickets too: a run is not stacked on a blocker whose own pull request is stacked on an unmerged one, and its card says `Waits for A11-523's stack to shorten: a stack is at most 2 deep`. A blocker the planner marked as waiting for its merge still waits.
