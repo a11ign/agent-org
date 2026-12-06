@@ -70,6 +70,7 @@ import type { PullNow } from "./pull-now-command.ts";
 import { bodyHash } from "./standoff-body-hash.ts";
 import { decisionsStop } from "./decisions-stop.ts";
 import { DECISIONS_ROUND_FILE } from "./decisions-files.ts";
+import { parseStandoffDecision } from "./standoff-decision.ts";
 import { STANDOFF_DECISION_FILE, STANDOFF_PLANNER_FILE, STANDOFF_ROUND_FILE } from "./standoff-files.ts";
 import { CAP_DECISION_FILE, CAP_PLANNER_FILE } from "./cap-files.ts";
 import { CYCLE_DECISION_FILE, CYCLE_PLANNER_FILE } from "./cycle-files.ts";
@@ -534,16 +535,15 @@ function standoffStop(ticketDir: string, { text }: OutcomeRead, io: StopIo): Jud
   return io.exists(round) ? unchangedStop(round, io) : null;
 }
 
-/** The refusal of a stand-off planner's `reviewed` that has no usable decision, or null when it has one. */
+/** The refusal of the deciding agent's `reviewed` for a stand-off that has no usable decision (A11-290, A11-553), or null when it has one: the board's own rule for the file (`standoff-decision.ts`) judges it. */
 function plannerDecisionStop(ticketDir: string, io: StopIo): Judgment | null {
   const file = join(ticketDir, STANDOFF_DECISION_FILE);
+  const planDir = join(ticketDir, PLAN_DIR);
   const judge = (text: string): string | null => {
-    const { decision, reason } = JSON.parse(text) as { decision?: unknown; reason?: unknown };
-    if (decision !== "amended" && decision !== "upheld") return `${file} needs decision: "amended" or "upheld"`;
-    if (typeof reason !== "string" || reason.trim() === "") return `${file} needs a reason, in words`;
-    return decision === "amended" && io.planNames(join(ticketDir, PLAN_DIR)).length === 0 ? `${file} says amended, but the plan folder ${join(ticketDir, PLAN_DIR)} holds no amended plan file` : null;
+    const read = parseStandoffDecision(text, file, { dir: planDir, files: io.planNames(planDir).length });
+    return typeof read === "string" ? read : null;
   };
-  return decisionFileStop(file, io, { missing: "this is the planner's round for a stand-off", hint: '`{ "decision": "amended" | "upheld", "reason": "<one or two sentences>" }`', judge });
+  return decisionFileStop(file, io, { missing: "this is the deciding agent's round for a stand-off", hint: '`{ "decision": "amended" | "upheld" | "overridden", "reason": "<one or two sentences, quoting the evidence you read>" }`', judge });
 }
 
 /**

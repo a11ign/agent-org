@@ -7,6 +7,7 @@
 import { pullLabel } from "../ticket-mode/board-view/pull-label.ts";
 import { runStatus } from "../ticket-mode/board-view/pull-status-and-notes.ts";
 import type { DecisionWritten } from "../ticket-mode/decision-route.ts";
+import type { QueuedChoice } from "../ticket-mode/queue/queue-rechoose.ts";
 import { openPulls } from "../ticket-mode/board-view/view-types-and-filters.ts";
 import { type Args, CONFIRM_SCHEMA, confirmRefusal, KEY_SCHEMA, keyArg, keysArg, objectSchema, optionalFlag, optionalText, textArg } from "./args.ts";
 import type { BoardClient } from "./board-client.ts";
@@ -53,7 +54,8 @@ export function actionTools(deps: ActionDeps): Tool[] {
     actionTool({ name: "queue", title: "Queue tickets", annotations: CHANGES,
       inputSchema: objectSchema({ keys: { type: "array", items: KEY_SCHEMA, minItems: 1 }, model: { type: "string", description: "the model; the person's saved choice when left out" },
         effort: { type: "string", description: "the effort; the person's saved choice when left out" }, plan: { type: "boolean", description: "plan unplanned tickets first, as the page does (default true)" } }, ["keys"]),
-      description: "Queue tickets on the board as the page's Queue does, on the person's saved model and effort unless named. The board refuses a ticket another instance holds, and says why." }, (args) => queueTickets(deps, args)),
+      description: "Queue tickets on the board as the page's Queue does, on the person's saved model and effort unless named. A ticket already on the board is queued again on the model and effort named (with neither named it keeps its own): a queued one changes now, a running or finished one from its next round, "
+        + "and the answer says which, from what the board recorded. The board refuses a ticket another instance holds, and says why." }, (args) => queueTickets(deps, args)),
     ...RUN_ACTIONS.map(({ name, title, done, description }) => actionTool({ name, title, description, annotations: CHANGES, inputSchema: KEY_ONLY }, (args) => runAction(deps, keyArg(args), name, done))),
     actionTool({ name: "stop", title: "Stop a run", annotations: DESTROYS, inputSchema: KEY_CONFIRM,
       description: "Stop a run that is under way, as the card's Stop does. Needs confirm: true." }, async (args) => {
@@ -114,13 +116,40 @@ async function remove(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
   return runAction(deps, key, "remove", "removed");
 }
 
-/** `queue(keys, model?, effort?, plan?)`: queue tickets as the page's Queue does, on the person's saved choice unless named. */
+/** `queue(keys, model?, effort?, plan?)`: queue tickets as the page's Queue does, on the person's saved choice unless named; a ticket already on the board is queued again on it, unless neither is named: the saved choice is for new tickets, and one already there keeps its own (A11-543). */
 async function queueTickets(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
   const keys = keysArg(args);
-  const choice = await choiceFor(deps, { model: optionalText(args, "model"), effort: optionalText(args, "effort") });
+  const named = { model: optionalText(args, "model"), effort: optionalText(args, "effort") };
+  const choice = await choiceFor(deps, named);
   const plan = optionalFlag(args, "plan") ?? true;
-  const queue = await deps.board.send("/api/queue", { keys, model: choice.model, effort: choice.effort, plan });
-  return { text: `queued ${keys.join(", ")} on ${choice.model} at ${choice.effort} effort${plan ? ", planned first where unplanned" : ""}${keys.map((key) => phaseAfter(queue, key)).join("")}` };
+  const keepExisting = named.model === undefined && named.effort === undefined;
+  const queue = await deps.board.send("/api/queue", { keys, model: choice.model, effort: choice.effort, plan, ...(keepExisting ? { keepExisting } : {}) });
+  const choices = queuedChoices(queue);
+  if (choices === null) return { text: `the board did not say what it recorded for ${keys.join(", ")}; read ticket(<key>, detail) to check${keys.map((key) => phaseAfter(queue, key)).join("")}` };
+  return { text: `${queuedWords(choices, plan ? ", planned first where unplanned" : "")}${choices.map(({ key }) => phaseAfter(queue, key)).join("")}` };
+}
+
+/** What the board's `answer` to a queue says it recorded for each key, or null when it says none (an older board): the tool's answer is read from it, never filled in from the request. PURE. */
+function queuedChoices(answer: unknown): readonly QueuedChoice[] | null {
+  const { choices } = (answer ?? {}) as { choices?: unknown };
+  return Array.isArray(choices) && choices.length > 0 ? (choices as readonly QueuedChoice[]) : null;
+}
+
+/** The sentences for `choices`, as the board recorded them: the keys it added together (each group ends with `plannedNote`), then one for each key already on the board, which says whether its model changed, changes from its next round, or stayed. PURE. */
+function queuedWords(choices: readonly QueuedChoice[], plannedNote: string): string {
+  const said = (each: QueuedChoice): string => `${each.model} at ${each.effort} effort`;
+  const added = choices.filter(({ outcome }) => outcome === "queued");
+  const groups = [...new Set(added.map(said))].map((words) => `queued ${added.filter((each) => said(each) === words).map(({ key }) => key).join(", ")} on ${words}${plannedNote}`);
+  return [...groups, ...choices.flatMap((each) => queuedAgainWords(each))].join("; ");
+}
+
+/** The sentence for one key that was already on the board, or none for a key `choice` says was added. PURE. */
+function queuedAgainWords(choice: QueuedChoice): string[] {
+  const { key, outcome, model, effort, from } = choice;
+  const was = from === undefined ? "" : `${from.model} at ${from.effort} effort`;
+  if (outcome === "changed") return [`${key} was queued on ${was}; now ${model} at ${effort}`];
+  if (outcome === "next-round") return [`${key}'s current round is on ${was}; ${model} at ${effort} applies from its next round`];
+  return outcome === "unchanged" ? [`${key} is already queued on ${model} at ${effort} effort; nothing changed`] : [];
 }
 
 /** The model and effort to queue on: each as named, else the person's saved choice, which is read only when one is not named. */

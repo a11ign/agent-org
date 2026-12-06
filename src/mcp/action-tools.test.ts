@@ -17,7 +17,7 @@ const ROUTES: Routes = {
   "GET /api/session-asks": { at: NOW, asks: [A11_256_ASK, { ...A11_256_ASK, key: "A11-300", ask: "first" }, { ...A11_256_ASK, key: "A11-300", ask: "second" }] },
   "POST /api/session-asks/A11-256/answer": (body) => (body.ask === A11_256_ASK.ask ? [200, { key: "A11-256", ask: body.ask, result: body.result }]
     : [409, { error: "A11-256 is not waiting on that ask: send it exactly as GET /api/session-asks listed it" }]),
-  "POST /api/queue": queueOf([{ ...A11_232, ticket: { ...A11_232.ticket, key: "A11-800" } }]),
+  "POST /api/queue": { ...queueOf([{ ...A11_232, ticket: { ...A11_232.ticket, key: "A11-800" } }]), choices: [{ key: "A11-800", outcome: "queued", model: "sonnet", effort: "high" }] },
   "POST /api/queue/A11-231/retry": QUEUED_AGAIN,
   "POST /api/queue/A11-390/respond": queueOf([{ ...PR_2017_RUN, phase: "queued" }]),
   "POST /api/queue/A11-390/approve": queueOf([PR_2017_RUN]),
@@ -62,7 +62,7 @@ testEach("answer_session_ask refuses what does not match an ask, in the board's 
 
 test("queue sends the keys on the person's saved choice, planned first as the page queues", async () => {
   const { text, calls } = await act("queue", { keys: ["A11-800"] });
-  assert.deepEqual(posts(calls), [{ method: "POST", path: "/api/queue", body: { keys: ["A11-800"], model: "sonnet", effort: "high", plan: true } }]);
+  assert.deepEqual(posts(calls), [{ method: "POST", path: "/api/queue", body: { keys: ["A11-800"], model: "sonnet", effort: "high", plan: true, keepExisting: true } }]);
   assert.equal(text, "queued A11-800 on sonnet at high effort, planned first where unplanned; A11-800 is now queued (blocked)");
 });
 
@@ -159,4 +159,31 @@ testEach("add_decision refuses in the board's words or its own", [
 test("stop, remove and pause are marked destructive; the rest are not", () => {
   const destructive = actionTools({ board: fakeBoard({}) }).filter(({ annotations }) => annotations?.destructiveHint === true).map(({ name }) => name);
   assert.deepEqual(destructive, ["stop", "remove", "pause"]);
+});
+
+/** A fake board whose `/api/queue` answers `choices`, as the board records them (A11-543). */
+const queueAnswering = (choices: unknown): Routes => ({ ...ROUTES, "POST /api/queue": { ...queueOf([A11_232]), ...(choices === undefined ? {} : { choices }) } });
+const QUEUED_ON = { key: "A11-232", outcome: "changed", model: "sonnet", effort: "high", from: { model: "opus", effort: "medium" } };
+
+test("A11-543: queue answers a change from the record: the old choice and the new", async () => {
+  const { text } = await act("queue", { keys: ["A11-232"], model: "sonnet", effort: "high" }, queueAnswering([QUEUED_ON]));
+  assert.equal(text, "A11-232 was queued on opus at medium effort; now sonnet at high; A11-232 is now queued (blocked)");
+});
+
+test("A11-543: queue answers a running ticket that the change applies from its next round", async () => {
+  const { text } = await act("queue", { keys: ["A11-232"], model: "sonnet", effort: "high" }, queueAnswering([{ ...QUEUED_ON, outcome: "next-round" }]));
+  assert.match(text, /^A11-232's current round is on opus at medium effort; sonnet at high applies from its next round/);
+});
+
+test("A11-543: queue answers an equal choice as nothing changed, and a mix of added and changed keys in one answer", async () => {
+  const same = await act("queue", { keys: ["A11-232"], model: "sonnet", effort: "high" }, queueAnswering([{ key: "A11-232", outcome: "unchanged", model: "sonnet", effort: "high" }]));
+  assert.match(same.text, /^A11-232 is already queued on sonnet at high effort; nothing changed/);
+  const mixed = await act("queue", { keys: ["A11-232", "A11-800"], model: "sonnet", effort: "high", plan: false }, queueAnswering([QUEUED_ON, { key: "A11-800", outcome: "queued", model: "sonnet", effort: "high" }]));
+  assert.match(mixed.text, /^queued A11-800 on sonnet at high effort; A11-232 was queued on opus at medium effort; now sonnet at high/);
+});
+
+test("A11-543: queue names no model when the board's answer holds no choices", async () => {
+  const { text } = await act("queue", { keys: ["A11-232"], model: "sonnet", effort: "high" }, queueAnswering(undefined));
+  assert.equal(text, "the board did not say what it recorded for A11-232; read ticket(<key>, detail) to check; A11-232 is now queued (blocked)");
+  assert.doesNotMatch(text, /sonnet|opus/);
 });
