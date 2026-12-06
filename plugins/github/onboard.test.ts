@@ -11,7 +11,7 @@ const LISTED = "gh stack  github/gh-stack  v0.2.1\n";
 const WORKERS: PluginSettings = { gh: { workers: "/home/agent/workers" } };
 
 /** A `gh` whose extension is listed once `install` has run (when it succeeds), recording each call's environment and command. */
-function machine(install: ExecResult, listedAtFirst = false) {
+function machine(install: ExecResult, { listedAtFirst = false }: { listedAtFirst?: boolean } = {}) {
   let listed = listedAtFirst;
   const calls: { command: string; env: ExecOptions["env"] }[] = [];
   const exec = (_file: string, args: readonly string[], options?: ExecOptions): ExecResult => {
@@ -43,7 +43,7 @@ test("A11-106: onboard installs the stack extension for the workers' account whe
 });
 
 test("A11-106: onboard does not install the stack extension again where it is listed", async () => {
-  const { calls, step } = machine({ status: 0, stdout: "", stderr: "" }, true);
+  const { calls, step } = machine({ status: 0, stdout: "", stderr: "" }, { listedAtFirst: true });
   const answer = await run({}, step());
   assert.deepEqual(calls.map(({ command }) => command), ["extension list"], "a listed extension is not installed again");
   assert.deepEqual(answer, { ok: true, detail: "the github/gh-stack extension is installed (v0.2.1), which a worker links a stacked pull request with", summary: "GitHub stacked pull requests ready" });
@@ -66,7 +66,7 @@ test("A11-145: a host that sets stack to false is not asked for the stack extens
 test("A11-106: update keeps the extension present: said when it was installed, said as an error when it could not be, and nothing when it is there", () => {
   const installed = machine({ status: 0, stdout: "", stderr: "" });
   assert.deepEqual(keep(WORKERS, installed.deps), [{ ok: true, detail: "installed the github/gh-stack extension (v0.2.1)" }]);
-  const there = machine({ status: 0, stdout: "", stderr: "" }, true);
+  const there = machine({ status: 0, stdout: "", stderr: "" }, { listedAtFirst: true });
   assert.deepEqual(keep(WORKERS, there.deps), []);
   assert.deepEqual(there.calls.map(({ command }) => command), ["extension list"]);
   const failing = machine({ status: 1, stdout: "", stderr: "no network" });
@@ -74,7 +74,7 @@ test("A11-106: update keeps the extension present: said when it was installed, s
 });
 
 test("A11-106: update keeps the extension whatever the stack setting says, as it always did", () => {
-  const { calls, deps } = machine({ status: 0, stdout: "", stderr: "" }, true);
+  const { calls, deps } = machine({ status: 0, stdout: "", stderr: "" }, { listedAtFirst: true });
   keep({ stack: false }, deps);
   assert.deepEqual(calls.map(({ command }) => command), ["extension list"]);
 });

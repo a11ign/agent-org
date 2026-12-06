@@ -49,7 +49,7 @@ process.exit(1);
   if (on) env.SWEEP_RETRY_TRANSIENT = "1";
   else delete env.SWEEP_RETRY_TRANSIENT;
   const run = spawnSync(process.execPath, [SWEEP], { cwd: dir, encoding: "utf8", env: env as NodeJS.ProcessEnv });
-  const listed = existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter((l) => l === "list").length : 0;
+  const listed = existsSync(calls) ? readFileSync(calls, "utf8").split("\n").filter((line) => line === "list").length : 0;
   return { run, listed };
 }
 

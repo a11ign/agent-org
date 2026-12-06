@@ -312,7 +312,7 @@ test("A11-365: a list that cannot be read whole is no snapshot: a page with no p
   assert.equal(await read(listed({ hasNextPage: true, endCursor: 7 })), null);
   assert.equal(await read(listed({ hasNextPage: false }, [pull("o/r", 1), { number: 2 }])), null, "a pull request that has no state is not left out of the list");
   assert.equal(await read(listed({ hasNextPage: false }, [pull("o/r", 1), null])), null);
-  const second = (page: string) => { let page1 = true; return createPullSnapshots({ gh: async () => { const now = page1 ? listed({ hasNextPage: true, endCursor: "c1" }) : page; page1 = false; return now; } }).snapshot("o/r"); };
+  const second = (page: string) => { let onFirstPage = true; return createPullSnapshots({ gh: async () => { const now = onFirstPage ? listed({ hasNextPage: true, endCursor: "c1" }) : page; onFirstPage = false; return now; } }).snapshot("o/r"); };
   assert.equal((await second(listed({ hasNextPage: false })))?.pulls.size, 1, "POSITIVE CONTROL: two whole pages are one list");
   assert.equal(await second(listed(undefined)), null, "a later page that cannot be read makes the whole list unknown, not the part read");
 });

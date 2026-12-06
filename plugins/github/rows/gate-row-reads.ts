@@ -93,7 +93,7 @@ export type RowForPromotion = { labels: string[]; state: string; body: string; b
 /** The facts a `Ready-when-unblocked` promotion decides on. THROWS when the read is refused. */
 export function rowForPromotion({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RowForPromotion {
   const read = JSON.parse(run(["issue", "view", String(number), "--repo", repo, "--json", "labels,state,body,blockedBy"]));
-  return { labels: (read.labels ?? []).map((l: any) => String(l.name)), state: String(read.state), body: String(read.body ?? ""), blockedBy: read.blockedBy ?? {} };
+  return { labels: (read.labels ?? []).map((label: any) => String(label.name)), state: String(read.state), body: String(read.body ?? ""), blockedBy: read.blockedBy ?? {} };
 }
 
 /** One page of the tracker's issue events, newest first, projected to what the milestone clock reads. Answers GitHub's own parse; the gate refuses what is not a list. */

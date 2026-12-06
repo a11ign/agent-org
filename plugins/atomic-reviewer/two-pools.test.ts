@@ -41,7 +41,7 @@ function twoPoolsOf(root: string) {
   const status = new Map<string, string>();
   const spawns: string[] = [];
   const pool = (instance: string) => poolOf({ instance, github, status, spawns, clock, root });
-  return { clock, github, status, spawns, a: pool("pool-a"), b: pool("pool-b") };
+  return { clock, github, status, spawns, poolA: pool("pool-a"), poolB: pool("pool-b") };
 }
 
 /**
@@ -110,44 +110,44 @@ function herdrOf(status: Map<string, string>) {
 
 test("A11-149: two pools against one fake pull request start one reviewer, and the second says which instance holds the head", async () => {
   await loadReviewerGate();
-  const { github, spawns, a, b } = twoPoolsOf(tmpDir("review-claim-pools-"));
-  await reviewNewHeads(a);
-  await reviewNewHeads(b);
-  await reviewNewHeads(b);
-  await reviewNewHeads(a);
+  const { github, spawns, poolA, poolB } = twoPoolsOf(tmpDir("review-claim-pools-"));
+  await reviewNewHeads(poolA);
+  await reviewNewHeads(poolB);
+  await reviewNewHeads(poolB);
+  await reviewNewHeads(poolA);
   assert.deepEqual(spawns, ["reviewer-7"], "one reviewer is started across both pools, however often each sweeps");
   assert.equal(github.statuses.length, 1, "one claim is on the head");
-  assert.match(pullReviewText(b.pullReads.get(PR_URL)!), /^not reviewed: another instance \(`pool-a`\) holds the review of .* at h1 since /, "the second pool says who holds it");
-  assert.equal(pullReviewText(a.pullReads.get(PR_URL)!), "reviewing", "the first pool shows its own reviewer");
+  assert.match(pullReviewText(poolB.pullReads.get(PR_URL)!), /^not reviewed: another instance \(`pool-a`\) holds the review of .* at h1 since /, "the second pool says who holds it");
+  assert.equal(pullReviewText(poolA.pullReads.get(PR_URL)!), "reviewing", "the first pool shows its own reviewer");
 });
 
 test("A11-149: a claim its instance never finished is held until the lease ends, then taken over, and the board says so", async () => {
   await loadReviewerGate();
-  const { clock, status, spawns, a, b } = twoPoolsOf(tmpDir("review-claim-takeover-"));
-  await reviewNewHeads(a);
+  const { clock, status, spawns, poolA, poolB } = twoPoolsOf(tmpDir("review-claim-takeover-"));
+  await reviewNewHeads(poolA);
   status.delete("reviewer-7");   // pool-a's reviewer is gone, and it never posted a verdict
   clock.now += LEASE - 60_000;
-  await reviewNewHeads(b);
+  await reviewNewHeads(poolB);
   assert.deepEqual(spawns, ["reviewer-7"], "a live claim holds the head a minute before its lease ends");
   clock.now += 60_000;
-  await reviewNewHeads(b);
+  await reviewNewHeads(poolB);
   assert.deepEqual(spawns, ["reviewer-7", "reviewer-7"], "at the lease the claim is taken over, and pool-b starts its reviewer");
-  assert.equal(pullReviewText(b.pullReads.get(PR_URL)!), "reviewing (took over the claim of pool-a, 60 min old with no verdict)");
-  await reviewNewHeads(b);
-  assert.equal(pullReviewText(b.pullReads.get(PR_URL)!), "reviewing (took over the claim of pool-a, 60 min old with no verdict)", "the board keeps saying so while the head is the same");
+  assert.equal(pullReviewText(poolB.pullReads.get(PR_URL)!), "reviewing (took over the claim of pool-a, 60 min old with no verdict)");
+  await reviewNewHeads(poolB);
+  assert.equal(pullReviewText(poolB.pullReads.get(PR_URL)!), "reviewing (took over the claim of pool-a, 60 min old with no verdict)", "the board keeps saying so while the head is the same");
   assert.equal(spawns.length, 2, "and nothing else is started");
 });
 
 test("A11-149: a reviewer that cannot start gives its claim up, so another instance starts the head at once, not at the lease", async () => {
   await loadReviewerGate();
-  const { clock, github, spawns, b } = twoPoolsOf(tmpDir("review-claim-release-"));
+  const { clock, github, spawns, poolB } = twoPoolsOf(tmpDir("review-claim-release-"));
   const refusing = poolOf({ instance: "pool-a", github, status: new Map(), spawns, clock, root: tmpDir("review-claim-refusing-"), refuseSpawn: "herdr refused to start the reviewer" });
   await reviewNewHeads(refusing);
   assert.match(pullReviewText(refusing.pullReads.get(PR_URL)!), /herdr refused to start the reviewer/, "the refusal is said on the board");
   assert.equal(github.statuses.at(-1)?.description.startsWith("released by pool-a at "), true, "its claim is released on GitHub");
-  await reviewNewHeads(b);
+  await reviewNewHeads(poolB);
   assert.deepEqual(spawns, ["reviewer-7"], "the other instance starts its reviewer without waiting for the lease");
-  assert.equal(pullReviewText(b.pullReads.get(PR_URL)!), "reviewing");
+  assert.equal(pullReviewText(poolB.pullReads.get(PR_URL)!), "reviewing");
 });
 
 /** One pool alone on its GitHub, over a pull request whose claim GitHub refuses to write, with a second pull request held by `RIVAL` when `rival`; the gate is loaded first. */

@@ -128,8 +128,8 @@ function deps(place: HostPlaceReading, installed: string | null, mint: (role: st
 }
 
 test("A11-172: the reviewer App's installation without Commit statuses write fails `commit statuses reviewer`, naming the App and the exact permission to grant", async () => {
-  const { deps: d } = claimDeps(PLACED, renderedFor("scheduler", "reviewer"), (role) => grantOf(role === "reviewer" ? { contents: "read", statuses: "read" } : { statuses: "read" }, `a11ign-${role}`));
-  const rows = await byName(settingsOf("scheduler", "reviewer"), d);
+  const { deps: pluginDeps } = claimDeps(PLACED, renderedFor("scheduler", "reviewer"), (role) => grantOf(role === "reviewer" ? { contents: "read", statuses: "read" } : { statuses: "read" }, `a11ign-${role}`));
+  const rows = await byName(settingsOf("scheduler", "reviewer"), pluginDeps);
   assert.equal(rows["commit statuses reviewer"].ok, false);
   assert.equal(rows["commit statuses reviewer"].detail, `the a11ign-reviewer App's installation has no "Commit statuses" write permission (it has: read)`);
   assert.equal(rows["commit statuses reviewer"].fix, `grant the a11ign-reviewer App "Commit statuses: Read and write" (Repository permissions) and accept the change on its installation (https://github.com/organizations/a11ign/settings/installations/a11ign-reviewer), then run \`agent-org doctor\``);
@@ -156,8 +156,8 @@ test("A11-172: each identity passes with the write permission, and the row says 
 });
 
 test("A11-172: the permission is read from the installation and never tried: no token is minted for it, and the minter is asked for `permissions` once per identity", async () => {
-  const { deps: d, ran } = claimDeps(PLACED, renderedFor("scheduler", "reviewer"), (role) => grantOf({ statuses: "write" }, `a11ign-${role}`));
-  await wrapperChecks(settingsOf("scheduler", "reviewer"), d);
+  const { deps: pluginDeps, ran } = claimDeps(PLACED, renderedFor("scheduler", "reviewer"), (role) => grantOf({ statuses: "write" }, `a11ign-${role}`));
+  await wrapperChecks(settingsOf("scheduler", "reviewer"), pluginDeps);
   const permissionCalls = ran.filter((call) => call[2] === "permissions");
   assert.deepEqual(permissionCalls.map((call) => call[3]), ["reviewer", "scheduler"], "one dry read per identity the claim uses, in core's order");
   assert.ok(ran.every((call) => call[0] !== "gh"), "and no gh call tries a write");
@@ -178,8 +178,8 @@ test("A11-172: an installation that cannot be read fails its row with the reason
 });
 
 test("A11-172: a ticket-only host, which loads no gate and so starts no reviewer, has no claim and no commit status row, though its Apps are still asked to mint", async () => {
-  const { deps: d, ran } = claimDeps({ kind: "no-project" }, null, () => grantOf({ statuses: "read" }, "a11ign-x"));
-  const rows = await wrapperChecks(settingsOf("scheduler", "reviewer"), d);
+  const { deps: pluginDeps, ran } = claimDeps({ kind: "no-project" }, null, () => grantOf({ statuses: "read" }, "a11ign-x"));
+  const rows = await wrapperChecks(settingsOf("scheduler", "reviewer"), pluginDeps);
   assert.deepEqual(rows.map(({ name }) => name), ["gh wrapper", "app token scheduler", "app token reviewer"]);
   assert.equal(ran.some((call) => call[2] === "permissions"), false, "and no installation is read");
 });
