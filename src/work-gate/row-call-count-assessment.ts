@@ -22,8 +22,8 @@ export function rowCallCountAssessedCalls(comments: any[]): number | null {
   if (newest === undefined) return null;
   const match = ASSESSED_CALLS.exec(String(newest.body));
   if (match === null) return null;
-  const n = Number(match[1]);
-  return Number.isFinite(n) ? n : null;
+  const assessedCalls = Number(match[1]);
+  return Number.isFinite(assessedCalls) ? assessedCalls : null;
 }
 
 /**

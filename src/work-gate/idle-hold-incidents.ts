@@ -34,7 +34,7 @@ type Raw = { number: number; labels?: unknown[]; body?: unknown; comments?: unkn
 /** The `owner/repo` a pull request is in: only a keyed one carries its own, the rest are the first repository's (`readRefFacts` keys the open lists the same way). */
 const repoOf = (pr: Raw, repo: string): string => (pr.repoKey && pr.repo ? pr.repo : repo);
 
-const labelNames = (pr: Raw): string[] => (pr.labels ?? []).map((l) => String((l as { name?: unknown } | null)?.name ?? l));
+const labelNames = (pr: Raw): string[] => (pr.labels ?? []).map((label) => String((label as { name?: unknown } | null)?.name ?? label));
 
 /**
  * THE INCIDENTS OF ONE TICK, from the pull requests it read and the facts its wait read gathered. `prs` is every open pull request the wait read saw (the first repository's and the keyed

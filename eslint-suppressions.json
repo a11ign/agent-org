@@ -30987,14 +30987,8 @@
     "clean-code-book/max-block-statements": {
       "count": 10
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
-    },
     "complexity": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 3
     },
     "jsdoc/check-param-names": {
       "count": 19
@@ -31025,14 +31019,8 @@
     "clean-code-book/max-block-statements": {
       "count": 11
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "complexity": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 2
     },
     "jsdoc/check-param-names": {
       "count": 7
@@ -31091,9 +31079,6 @@
     },
     "complexity": {
       "count": 2
-    },
-    "id-denylist": {
-      "count": 3
     },
     "jsdoc/check-param-names": {
       "count": 9
@@ -31160,9 +31145,6 @@
     "clean-code-book/max-block-statements": {
       "count": 12
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "clean-code-book/no-complex-condition": {
       "count": 2
     },
@@ -31198,12 +31180,6 @@
     "clean-code-book/max-block-statements": {
       "count": 5
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 2
-    },
     "jsdoc/check-param-names": {
       "count": 1
     },
@@ -31226,9 +31202,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 8
-    },
-    "id-denylist": {
-      "count": 6
     },
     "jsdoc/check-param-names": {
       "count": 1
@@ -31994,9 +31967,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "max-lines-per-function": {
       "count": 3
     }
@@ -32024,12 +31994,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 13
     },
     "max-lines-per-function": {
       "count": 4
@@ -32061,9 +32025,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 7
-    },
-    "id-denylist": {
-      "count": 2
     },
     "max-lines-per-function": {
       "count": 6
@@ -32097,12 +32058,6 @@
       "count": 43
     },
     "clean-code-book/max-block-statements": {
-      "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
       "count": 2
     },
     "jsdoc/check-param-names": {
@@ -32173,12 +32128,6 @@
     "clean-code-book/max-block-statements": {
       "count": 4
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
-    },
-    "id-denylist": {
-      "count": 5
-    },
     "jsdoc/check-param-names": {
       "count": 3
     },
@@ -32205,9 +32154,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
     "jsdoc/check-param-names": {
       "count": 4
     },
@@ -32224,9 +32170,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 3
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     },
     "jsdoc/check-param-names": {
       "count": 1
@@ -32261,9 +32204,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 4
     },
     "jsdoc/check-param-names": {
       "count": 2
@@ -32330,12 +32270,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 10
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
-    },
-    "id-denylist": {
-      "count": 13
     },
     "max-lines-per-function": {
       "count": 4
@@ -32437,9 +32371,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 6
-    },
     "max-params": {
       "count": 1
     }
@@ -32483,9 +32414,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 3
     },
     "max-lines-per-function": {
       "count": 2
@@ -32558,9 +32486,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 5
     }
   },
   "src/work-gate/org-health-suppression.test.ts": {
@@ -32569,9 +32494,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 2
-    },
-    "id-denylist": {
-      "count": 11
     },
     "jsdoc/no-types": {
       "count": 2
@@ -32590,9 +32512,6 @@
     "clean-code-book/max-block-statements": {
       "count": 5
     },
-    "id-denylist": {
-      "count": 2
-    },
     "max-lines-per-function": {
       "count": 2
     },
@@ -32609,15 +32528,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 6
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 12
     }
   },
   "src/work-gate/org-health.ts": {
@@ -32638,9 +32548,6 @@
     },
     "complexity": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 22
     },
     "jsdoc/check-param-names": {
       "count": 12
@@ -32709,9 +32616,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "complexity": {
       "count": 1
     },
@@ -32740,12 +32644,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
-    },
-    "clean-code-book/no-number-series-names": {
-      "count": 1
     },
     "complexity": {
       "count": 5
@@ -32792,9 +32690,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 13
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -32867,9 +32762,6 @@
     "complexity": {
       "count": 1
     },
-    "id-denylist": {
-      "count": 2
-    },
     "jsdoc/check-param-names": {
       "count": 3
     },
@@ -32896,12 +32788,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
-    "id-denylist": {
-      "count": 2
-    },
     "jsdoc/check-param-names": {
       "count": 1
     }
@@ -32915,9 +32801,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 10
     },
     "max-depth": {
       "count": 1
@@ -32949,12 +32832,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 15
-    },
-    "id-denylist": {
-      "count": 6
     }
   },
   "src/work-gate/route-outcome-pass.ts": {
@@ -32988,9 +32865,6 @@
       "count": 4
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
       "count": 1
     },
     "jsdoc/no-types": {
@@ -33027,9 +32901,6 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 2
     },
-    "clean-code-book/no-flag-argument": {
-      "count": 2
-    },
     "max-params": {
       "count": 1
     }
@@ -33040,9 +32911,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 7
-    },
-    "id-denylist": {
-      "count": 4
     }
   },
   "src/work-gate/scope-added-orders.ts": {
@@ -33065,20 +32933,11 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
     }
   },
   "src/work-gate/shared-file-orders-recheck.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 3
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
     }
   },
   "src/work-gate/shared-file-orders.ts": {
@@ -33087,12 +32946,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 20
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 3
     },
     "jsdoc/check-param-names": {
       "count": 4
@@ -33185,12 +33038,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 13
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 3
     },
     "jsdoc/check-param-names": {
       "count": 1

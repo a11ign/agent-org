@@ -31,7 +31,7 @@ const prOf = (number: number, paths: string[], over: Partial<Pr> & { session?: s
     labels: session === null ? [] : [{ name: `session:${session}` }], body: "", comments: [], mergeStateStatus: "CLEAN", statusCheckRollup: [], reviewDecision: null,
     isDraft: false, ...rest };
 };
-const ordersOf = (prs: Pr[], recheck: boolean): Order[] => sharedFileOrders(prs, () => undefined, { recheck }) as Order[];
+const ordersOf = (prs: Pr[], { recheck }: { recheck: boolean }): Order[] => sharedFileOrders(prs, () => undefined, { recheck }) as Order[];
 const quiet = () => undefined;
 
 const OFF = false;
@@ -40,8 +40,8 @@ const ON = true;
 test(`(1) ${RECHECK_FLAG}: a hold whose overlap has gone is released -- #148 dropped the shared file, #149 still holds behind it`, () => {
   // #149 was held behind #148 on `src/shared.ts`; #148 has since dropped that file, so the two share nothing and the hold is not a sequence
   const prs = () => [prOf(148, ["src/a.ts"]), prOf(149, ["src/shared.ts"], { labels: [{ name: "session:worker-149" }, HOLD], body: WAIT })];
-  assert.deepEqual(ordersOf(prs(), OFF), [], "off: today's ordering, which reads the hold and says nothing");
-  const [release, ...rest] = ordersOf(prs(), ON);
+  assert.deepEqual(ordersOf(prs(), { recheck: OFF }), [], "off: today's ordering, which reads the hold and says nothing");
+  const [release, ...rest] = ordersOf(prs(), { recheck: ON });
   assert.equal(rest.length, 0, "one order, to the owner of the held pull request");
   assert.equal(release.session, "worker-149");
   assert.equal(release.subject, "pr-149");
@@ -53,21 +53,21 @@ test(`(1) ${RECHECK_FLAG}: a hold whose overlap has gone is released -- #148 dro
 
 test(`(1) the CONTROL: the same hold with the overlap still there is still a sequence, and is not released`, () => {
   const prs = [prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"], { labels: [{ name: "session:worker-149" }, HOLD], body: WAIT })];
-  assert.deepEqual(ordersOf(prs, ON), [], "sequenced and overlapping: nothing to say, the hold is doing its job");
+  assert.deepEqual(ordersOf(prs, { recheck: ON }), [], "sequenced and overlapping: nothing to say, the hold is doing its job");
 });
 
 test("(1) the CONTROL: a hold with no wait on the pull request ahead is nobody's sequence, so it is not released", () => {
   const prs = [prOf(148, ["src/a.ts"]), prOf(149, ["src/shared.ts"], { labels: [{ name: "session:worker-149" }, HOLD], body: "Waiting-for: merged #999" })];
-  assert.deepEqual(ordersOf(prs, ON), [], "a wait for some OTHER pull request is not the one that held it");
+  assert.deepEqual(ordersOf(prs, { recheck: ON }), [], "a wait for some OTHER pull request is not the one that held it");
 });
 
 test(`(2) ${RECHECK_FLAG}: the approved, green pull request goes first, although it was opened later`, () => {
   // #148 is not approved; #149 (opened later) is approved and green and changes the same file, so #148 is the one told to hold
   const prs = () => [prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"], APPROVED)];
-  const [off] = ordersOf(prs(), OFF);
+  const [off] = ordersOf(prs(), { recheck: OFF });
   assert.equal(off.session, "worker-149", "off: the later number is told to hold, whatever its approval");
   assert.match(off.prompt, /#148, which is ahead of it \(opened first\)/);
-  const orders = ordersOf(prs(), ON);
+  const orders = ordersOf(prs(), { recheck: ON });
   assert.equal(orders.length, 1, "one order, to the pull request that is NOT approved");
   assert.equal(orders[0].session, "worker-148");
   assert.equal(orders[0].subject, "pr-148");
@@ -78,7 +78,7 @@ test(`(2) ${RECHECK_FLAG}: the approved, green pull request goes first, although
 
 test("(2) the CONTROL: an approval on RED checks is not approved and green, so the number still decides", () => {
   const prs = [prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"], { reviewDecision: "APPROVED", statusCheckRollup: RED })];
-  const orders = ordersOf(prs, ON);
+  const orders = ordersOf(prs, { recheck: ON });
   assert.equal(orders.length, 1);
   assert.equal(orders[0].session, "worker-149", "the later number still holds: nothing about #149 is green");
   assert.match(orders[0].prompt, /\(opened first\)/);
@@ -86,8 +86,8 @@ test("(2) the CONTROL: an approval on RED checks is not approved and green, so t
 
 test("(2) the CONTROL: two approved pull requests overlapping keep the number order, since neither is ahead by approval", () => {
   const prs = () => [prOf(148, ["src/shared.ts"], APPROVED), prOf(149, ["src/shared.ts"], APPROVED)];
-  assert.deepEqual(ordersOf(prs(), ON), ordersOf(prs(), OFF));
-  assert.equal(ordersOf(prs(), ON)[0].session, "worker-149");
+  assert.deepEqual(ordersOf(prs(), { recheck: ON }), ordersOf(prs(), { recheck: OFF }));
+  assert.equal(ordersOf(prs(), { recheck: ON })[0].session, "worker-149");
 });
 
 type DirtyOrders = { off: Order; on: Order };
@@ -116,15 +116,15 @@ const DIRTY_CHECKS: { name: string; check: (orders: DirtyOrders) => void }[] = [
   },
 ];
 
-testEach(`(3) ${RECHECK_FLAG}: a pull request GitHub reports DIRTY against main is told to rebase now, and is not held`, DIRTY_CHECKS, (c) => {
+testEach(`(3) ${RECHECK_FLAG}: a pull request GitHub reports DIRTY against main is told to rebase now, and is not held`, DIRTY_CHECKS, (dirtyCheck) => {
   const prs = () => [prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"], { mergeStateStatus: "DIRTY" })];
-  const [off] = ordersOf(prs(), OFF);
-  const [on] = ordersOf(prs(), ON);
-  c.check({ off, on });
+  const [off] = ordersOf(prs(), { recheck: OFF });
+  const [on] = ordersOf(prs(), { recheck: ON });
+  dirtyCheck.check({ off, on });
 });
 
 test("(3) the CONTROL: a pull request that is not DIRTY is still held, with the flag on", () => {
-  const [on] = ordersOf([prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"])], ON);
+  const [on] = ordersOf([prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts"])], { recheck: ON });
   assert.match(on.prompt, /Do not rebase onto `main` yet and do not ask for a review; hold behind it/);
 });
 
@@ -148,6 +148,6 @@ test(`(4) ${RECHECK_FLAG} OFF is today's ordering byte for byte, on every fixtur
 
 test(`(4) ${RECHECK_FLAG} ON changes nothing for an ordinary overlap that nobody holds, approves or marks DIRTY`, () => {
   const prs = () => [prOf(148, ["src/a.ts", "src/shared.ts"]), prOf(149, ["src/shared.ts", "src/b.ts"])];
-  assert.deepEqual(ordersOf(prs(), ON), ordersOf(prs(), OFF));
-  assert.equal(ordersOf(prs(), ON).length, 1);
+  assert.deepEqual(ordersOf(prs(), { recheck: ON }), ordersOf(prs(), { recheck: OFF }));
+  assert.equal(ordersOf(prs(), { recheck: ON }).length, 1);
 });

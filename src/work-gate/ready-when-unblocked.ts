@@ -32,7 +32,7 @@ export type ReadyResult = { promoted: number[], kept: { number: number, reason: 
 /** @returns does the row declare that it is complete except for its edges */
 export const declaresReadyWhenUnblocked = (body: unknown): boolean => DECLARATION.test(String(body ?? ""));
 
-const labelsOf = (row: any): string[] => (row?.labels ?? []).map((l: any) => String(l?.name ?? l));
+const labelsOf = (row: any): string[] => (row?.labels ?? []).map((label: any) => String(label?.name ?? label));
 
 /**
  * PROMOTE EVERY CLEARED ROW THAT DECLARED `Ready-when-unblocked: yes` AND STILL PASSES. A row without the line is not mentioned at all (today's order for it is unchanged). A failure on one row is an
@@ -47,7 +47,7 @@ export function promoteReadyWhenUnblocked({ clearings, notStartable, now }: { cl
       const why = tryPromote(clearing, io, notStartable, now);
       if (why === null) {
         result.promoted.push(number);
-        clearing.row.labels = [READY_LABEL, ...labelsOf(clearing.row).filter((l) => l !== BACKLOG_LABEL)].map((name) => ({ name }));
+        clearing.row.labels = [READY_LABEL, ...labelsOf(clearing.row).filter((label) => label !== BACKLOG_LABEL)].map((name) => ({ name }));
       } else result.kept.push({ number, reason: why });
     } catch (error) {
       result.errors.push({ number, message: error instanceof Error ? error.message.split("\n")[0] : String(error) });
@@ -74,9 +74,9 @@ function tryPromote({ row }: { row: any; }, io: ReadyIo, notStartable: readonly 
  */
 function notPromotable(number: number, live: LiveRow, notStartable: readonly string[], now: number): string | null {
   if (live.state !== "OPEN") return `#${number} is ${live.state}`;
-  const standing = [CLAIM_LABEL, READY_LABEL, PARKED, NEEDS_CHAIRMAN_LABEL, ...notStartable].filter((l) => live.labels.includes(l));
-  const answer = live.labels.find((l) => l.startsWith(ANSWER_PREFIX));
-  if (standing.length > 0 || answer) return `it now carries ${[...standing, ...(answer ? [answer] : [])].map((l) => `\`${l}\``).join(", ")}`;
+  const standing = [CLAIM_LABEL, READY_LABEL, PARKED, NEEDS_CHAIRMAN_LABEL, ...notStartable].filter((label) => live.labels.includes(label));
+  const answer = live.labels.find((label) => label.startsWith(ANSWER_PREFIX));
+  if (standing.length > 0 || answer) return `it now carries ${[...standing, ...(answer ? [answer] : [])].map((label) => `\`${label}\``).join(", ")}`;
   if (!live.labels.includes(BACKLOG_LABEL)) return `it no longer carries \`${BACKLOG_LABEL}\``;
   if (!declaresReadyWhenUnblocked(live.body)) return "its body no longer declares `Ready-when-unblocked: yes`";
   const waiting = waitingOn({ labels: live.labels.map((name) => ({ name })), body: live.body, blockedBy: live.blockedBy }, undefined, now);

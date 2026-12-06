@@ -394,7 +394,7 @@ function answerFromOpenRows(whole: string, { label, limit, fields }: OpenRowsLis
   let rows: any;
   try { rows = JSON.parse(whole); } catch { return undefined; }
   if (!Array.isArray(rows) || rows.length >= OPEN_ROWS_LIMIT) return undefined;
-  const hasLabel = (row: any) => Array.isArray(row?.labels) && row.labels.some((l: any) => l?.name === label);
+  const hasLabel = (row: any) => Array.isArray(row?.labels) && row.labels.some((rowLabel: any) => rowLabel?.name === label);
   const matched = rows.filter(hasLabel);
   if (matched.length > limit) return undefined;
   const node = (row: any) => Object.fromEntries(fields.map((field) => [field, field === "labels" ? { nodes: row.labels } : row[field]]));

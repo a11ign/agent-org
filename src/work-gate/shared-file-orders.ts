@@ -59,7 +59,7 @@ export function sharedFileOrders(prs: any[], say: (line: string) => void = (line
     discriminator: string; prompt: string; causeKey: string;
 }[] {
   const compared = (prs ?? []).flatMap((pr) => comparedOf(pr, say));
-  return [...groupByRepo(compared).values()].flatMap((group) => ordersWithin(group, recheck));
+  return [...groupByRepo(compared).values()].flatMap((group) => ordersWithin(group, { recheck }));
 }
 
 /** @returns none when the list is not the whole of the pull request's files */
@@ -84,26 +84,27 @@ function groupByRepo(compared: Compared[]) {
 
 /**
  * @param group one repository's pull requests
- * @param recheck #1165, `RECHECK_FLAG` on: the sequencing is read against the CURRENT state, every tick, so it cannot go stale.
+ * @param options the one choice this pass makes
+ * @param options.recheck #1165, `RECHECK_FLAG` on: the sequencing is read against the CURRENT state, every tick, so it cannot go stale.
  *   (2) an approved, green pull request is ahead of an overlapping one whatever its number; (1) a hold whose overlap has gone is released,
  *   and (3) a DIRTY pull request is told to rebase, which `orderFor` says. OFF: ahead is the lower number, and a hold is never looked at again.
  */
-function ordersWithin(group: Compared[], recheck: boolean) {
-  const ascending = [...group].sort((a, b) => rankOf(a, recheck) - rankOf(b, recheck) || Number(a.pr.number) - Number(b.pr.number));
-  return ascending.flatMap((later, i) => {
-    const earlier = ascending.slice(0, i);
+function ordersWithin(group: Compared[], { recheck }: { recheck: boolean }) {
+  const ascending = [...group].sort((a, b) => rankOf(a, { recheck }) - rankOf(b, { recheck }) || Number(a.pr.number) - Number(b.pr.number));
+  return ascending.flatMap((later, index) => {
+    const earlier = ascending.slice(0, index);
     const overlaps = earlier.map((ahead) => overlapOf(ahead, later)).filter((o) => o !== null);
     const unsequenced = (overlaps as Overlap[]).filter((o) => !sequencedBehind(later.pr, o.ahead.pr));
     const released = recheck ? earlier.filter((ahead) => overlapOf(ahead, later) === null && sequencedBehind(later.pr, ahead.pr)) : [];
     return [
-      ...(unsequenced.length === 0 ? [] : [orderFor(later.pr, unsequenced, recheck)]),
+      ...(unsequenced.length === 0 ? [] : [orderFor(later.pr, unsequenced, { recheck })]),
       ...(released.length === 0 ? [] : [releaseOrderFor(later.pr, released)]),
     ];
   });
 }
 
 /** 0 sorts ahead: with the flag on, an approved, green pull request; otherwise every pull request is one rank and the number decides. */
-const rankOf = (entry: Compared, recheck: boolean) => (recheck && approvedAndGreen(entry.pr) ? 0 : 1);
+const rankOf = (entry: Compared, { recheck }: { recheck: boolean }) => (recheck && approvedAndGreen(entry.pr) ? 0 : 1);
 
 /**
  * GitHub's approval, and the gate's own "can go first" reading of this pull request (`mergeCandidates`: not a draft, not held, its checks
@@ -126,7 +127,7 @@ function sequencedBehind(pr: any, ahead: any) {
 }
 
 /** @param recheck #1165: a DIRTY pull request is told to rebase NOW, not to hold, and an approved one ahead of it is named as such */
-function orderFor(pr: any, overlaps: Overlap[], recheck: boolean) {
+function orderFor(pr: any, overlaps: Overlap[], { recheck }: { recheck: boolean }) {
   const { session: labelled, source } = ownerOfPr(pr);
   const unowned = source === "ceo";
   const byBot = source === "dependency-bot";

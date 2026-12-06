@@ -481,8 +481,8 @@ export function installFailed({ fs, path, repoRoot, declared, missing }: TreeIns
  * not declare is still a refusal, because the tree would not be reviewable for a reason `checks` cannot make up for.
  */
 export function unpublishedDeclared(err: unknown, declared: string[]): string[] | null {
-  const e = (err as any);
-  const text = [e?.stdout, e?.stderr, e?.message].map((part) => (part === undefined || part === null ? "" : String(part))).join("\n");
+  const failure = (err as any);
+  const text = [failure?.stdout, failure?.stderr, failure?.message].map((part) => (part === undefined || part === null ? "" : String(part))).join("\n");
   const codes = text.match(/ERR_PNPM_[A-Z0-9_]+/g) ?? [];
   if (codes.length === 0 || codes.some((code) => code !== "ERR_PNPM_FETCH_404")) return null;
   // Either line pnpm prints for it: `<name> is not in the npm registry` or `GET <registry>/<name with / as %2F>: Not Found`.

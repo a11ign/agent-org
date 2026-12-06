@@ -341,9 +341,9 @@ export function endSeatRuns(ledgerPath: string, session: string) {
  */
 export function undelivered<T extends {causeKey: string}>(orders: T[], delivered: Set<string>): T[] {
   const seen: Set<string> = new Set();
-  return orders.filter((o) => {
-    if (delivered.has(o.causeKey) || seen.has(o.causeKey)) return false;
-    seen.add(o.causeKey);
+  return orders.filter((order) => {
+    if (delivered.has(order.causeKey) || seen.has(order.causeKey)) return false;
+    seen.add(order.causeKey);
     return true;
   });
 }
@@ -352,7 +352,7 @@ export function undelivered<T extends {causeKey: string}>(orders: T[], delivered
  * One order per line, as `work-gate` writes them. A malformed line is a refusal, never a skipped order.
  */
 export function parseOrders(text: string): { session: string; causeKey: string; prompt: string; }[] {
-  return text.split("\n").filter((l) => l.trim() !== "").map((line) => {
+  return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
     const order = JSON.parse(line);
     if (typeof order.session !== "string" || typeof order.causeKey !== "string"
       || typeof order.prompt !== "string") {

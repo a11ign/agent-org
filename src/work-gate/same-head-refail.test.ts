@@ -43,7 +43,7 @@ const FIRST = [run(666, "FAILURE", 10)];
 const SECOND = [run(666, "FAILURE", 10), run(667, "FAILURE", 20)];
 const THIRD = [...SECOND, run(668, "TIMED_OUT", 30)];
 
-const ordersOf = (rollup: unknown[], sameHeadRefail?: boolean) => perPullRequestOrders([prOf(rollup)], null, null,
+const ordersOf = (rollup: unknown[], { sameHeadRefail }: { sameHeadRefail?: boolean } = {}) => perPullRequestOrders([prOf(rollup)], null, null,
   { nowMs: NOW, identities: {} as never, ...(sameHeadRefail === undefined ? {} : { sameHeadRefail }) }) as Order[];
 const red = (orders: Order[]) => orders.filter((order) => order.cause === "pr-checks-failing");
 
@@ -51,42 +51,42 @@ test("(1) FLAG OFF, today's code: the re-fail at the same head has the first fai
   const [first] = red(ordersOf(FIRST));
   assert.equal(first.causeKey, KEY, "POSITIVE CONTROL: the first failure is ordered, under the documented key");
   for (const off of [undefined, false]) {
-    const [again] = red(ordersOf(SECOND, off));
+    const [again] = red(ordersOf(SECOND, { sameHeadRefail: off }));
     assert.equal(again.causeKey, first.causeKey, "so the delivered ledger, which is keyed on it, has already delivered it: `wake-same-head-refail.test.ts` runs that ledger");
   }
 });
 
 test("(2) FLAG ON: the re-fail is its own key, reaches the same owner through the ledger, and says it is the same head failing again", () => {
-  const [first] = red(ordersOf(FIRST, true));
-  const [again] = red(ordersOf(SECOND, true));
+  const [first] = red(ordersOf(FIRST, { sameHeadRefail: true }));
+  const [again] = red(ordersOf(SECOND, { sameHeadRefail: true }));
   assert.equal(again.causeKey, `${KEY}/refail-1`);
   assert.equal(again.session, first.session, "the same owner");
   assert.notEqual(again.causeKey, first.causeKey, "a key the ledger does not have (`wake-same-head-refail.test.ts` runs the ledger itself)");
   assert.match(again.prompt, /FAILED AGAIN at this same head: 1 earlier run of `suite` failed here/);
   assert.match(again.prompt, /`suite`/, "names the check that failed twice");
   assert.doesNotMatch(first.prompt, /FAILED AGAIN/, "the first failure's words are today's");
-  const [third] = red(ordersOf(THIRD, true));
+  const [third] = red(ordersOf(THIRD, { sameHeadRefail: true }));
   assert.equal(third.causeKey, `${KEY}/refail-2`, "a third failure is a third order, and a TIMED_OUT run counts as a failure");
 });
 
 test("(3) FLAG ON: the first failure's order is today's byte for byte, and so is every key of a head that has not failed twice", () => {
-  assert.deepEqual(ordersOf(FIRST, true), ordersOf(FIRST, false));
+  assert.deepEqual(ordersOf(FIRST, { sameHeadRefail: true }), ordersOf(FIRST, { sameHeadRefail: false }));
   const pending = [run(666, "FAILURE", 10), { ...run(667, "SUCCESS", 20), conclusion: "", status: "IN_PROGRESS" }];
-  assert.deepEqual(ordersOf(pending, true), ordersOf(pending, false), "an earlier failure and a rerun still running: nothing is settled red, nothing is ordered either way");
+  assert.deepEqual(ordersOf(pending, { sameHeadRefail: true }), ordersOf(pending, { sameHeadRefail: false }), "an earlier failure and a rerun still running: nothing is settled red, nothing is ordered either way");
 });
 
 test("(4) FLAG ON: a CANCELLED earlier run is not a failure that was reported, so the first red after it is a first failure", () => {
-  const [order] = red(ordersOf([run(666, "CANCELLED", 10), run(667, "FAILURE", 20)], true));
+  const [order] = red(ordersOf([run(666, "CANCELLED", 10), run(667, "FAILURE", 20)], { sameHeadRefail: true }));
   assert.equal(order.causeKey, KEY);
-  const [other] = red(ordersOf([run(666, "FAILURE", 10, "lint"), run(667, "FAILURE", 20)], true));
+  const [other] = red(ordersOf([run(666, "FAILURE", 10, "lint"), run(667, "FAILURE", 20)], { sameHeadRefail: true }));
   assert.equal(other.causeKey, KEY, "an earlier failure of ANOTHER check is not this check failing again");
 });
 
 test("(5) decide passes the reading through, and the flag's reader follows `machinery:flag`", () => {
   // prOwnerRouting pinned OFF: an omitted reading is the host's `prs.ownerRouting` (#1325), ON here, and the fixture PR has no `isCrossRepository: false`, so it reads as outside and its red is withheld.
-  const keyOf = (sameHeadRefail: boolean) => red(decide({ prs: [prOf(SECOND)], readyRows: [], nowMs: NOW, sameHeadRefail, prOwnerRouting: false }) as Order[])[0].causeKey;
-  assert.equal(keyOf(true), `${KEY}/refail-1`, "on");
-  assert.equal(keyOf(false), KEY, "off");
+  const keyOf = ({ sameHeadRefail }: { sameHeadRefail: boolean }) => red(decide({ prs: [prOf(SECOND)], readyRows: [], nowMs: NOW, sameHeadRefail, prOwnerRouting: false }) as Order[])[0].causeKey;
+  assert.equal(keyOf({ sameHeadRefail: true }), `${KEY}/refail-1`, "on");
+  assert.equal(keyOf({ sameHeadRefail: false }), KEY, "off");
   const dir = tmpDir("same-head-refail-flag-");
   const read = () => readReenqueueState(dir, quiet);
   assert.equal(sameHeadRefailFlagOn({ asked: undefined }, read), false, "POSITIVE CONTROL: no state file reads OFF");

@@ -714,8 +714,8 @@ function evidenceWaitUnexplained(pr: any, now: number) {
   const since = Date.parse(String(pr.awaitingSince ?? ""));
   if (Number.isNaN(since) || !Array.isArray(pr.comments)) return false;
   if (now - since <= AWAITING_EVIDENCE_QUIET_MS) return false;
-  return !pr.comments.some((c: any) => {
-    const at = Date.parse(String(c?.createdAt ?? ""));
+  return !pr.comments.some((comment: any) => {
+    const at = Date.parse(String(comment?.createdAt ?? ""));
     return Number.isNaN(at) || at > since;
   });
 }

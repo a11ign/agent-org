@@ -96,43 +96,43 @@ function runWindow(body: string, facts: Facts | ((minute: number) => Facts), dir
 // --- the excuse holds while its condition is unmet
 
 test("#1183 an UNMET Waiting-for excuses the holder: read `waiting` naming the condition, no order, and no ledger line", () => withDir((dir) => {
-  const r = runWindow(`Ready.\n\n${WAITING}\n`, factsOf("open"), dir);
-  assert.deepEqual(r.orders, [], "no nudge and no release while the condition stands");
-  assert.ok(r.readings.length > 0, "the holder WAS read (not vacuous): the tick evaluated it every minute");
-  assert.ok(r.readings.every((x) => x.kind === "waiting" && x.waiting === `Waiting-for: merged #${PARENT}`),
-    `every reading is \`waiting\` on the declared condition: ${JSON.stringify([...new Set(r.readings.map((x) => `${x.kind}:${x.waiting}`))])}`);
-  assert.deepEqual(r.entries, [], "a holder that declared its wait writes NO claimed-worker-stalled line");
+  const windowRun = runWindow(`Ready.\n\n${WAITING}\n`, factsOf("open"), dir);
+  assert.deepEqual(windowRun.orders, [], "no nudge and no release while the condition stands");
+  assert.ok(windowRun.readings.length > 0, "the holder WAS read (not vacuous): the tick evaluated it every minute");
+  assert.ok(windowRun.readings.every((x) => x.kind === "waiting" && x.waiting === `Waiting-for: merged #${PARENT}`),
+    `every reading is \`waiting\` on the declared condition: ${JSON.stringify([...new Set(windowRun.readings.map((x) => `${x.kind}:${x.waiting}`))])}`);
+  assert.deepEqual(windowRun.entries, [], "a holder that declared its wait writes NO claimed-worker-stalled line");
 }));
 
 test("#1183 a holder with work and an UNMET Waiting-for is read `waiting`, never released", () => withDir((dir) => {
-  const r = runWindow(WAITING, factsOf("open"), dir, withWork);
-  assert.ok(r.readings.length > 0, "read every minute");
-  assert.ok(r.readings.every((x) => x.kind === "waiting"), "the work it holds keeps it `waiting`, as it does for every declared wait");
-  assert.deepEqual(r.orders.filter((o) => o.order.release !== undefined), [], "and nothing is released");
+  const windowRun = runWindow(WAITING, factsOf("open"), dir, withWork);
+  assert.ok(windowRun.readings.length > 0, "read every minute");
+  assert.ok(windowRun.readings.every((x) => x.kind === "waiting"), "the work it holds keeps it `waiting`, as it does for every declared wait");
+  assert.deepEqual(windowRun.orders.filter((o) => o.order.release !== undefined), [], "and nothing is released");
 }));
 
 // --- the controls: the same row with no line, and with the condition met
 
 test("#1183 CONTROL: the same holder with NO Waiting-for line is nudged at the figure, and ledgered once it is released unanswered", () => withDir((dir) => {
-  const r = runWindow("Ready.\n", factsOf("open"), dir);
-  assert.equal(firstOrderMinute(r), NUDGE_AT, "nudged at the figure: the stall clock, untouched by the wait");
-  assert.equal(r.entries.length, 1, "and the one unanswered nudge is one ledger line");
+  const windowRun = runWindow("Ready.\n", factsOf("open"), dir);
+  assert.equal(firstOrderMinute(windowRun), NUDGE_AT, "nudged at the figure: the stall clock, untouched by the wait");
+  assert.equal(windowRun.entries.length, 1, "and the one unanswered nudge is one ledger line");
 }));
 
 test("#1183 the condition MET: the same row with the Waiting-for line is nudged at the SAME minute as the control, and ledgered the same", () => withDir((dir) => {
   const control = runWindow("Ready.\n", factsOf("open"), join(dir, "control"));
-  const r = runWindow(WAITING, factsOf("merged"), dir);
-  assert.equal(firstOrderMinute(r), firstOrderMinute(control), "nudged at the control's minute: a met condition lifts the excuse the same tick");
-  assert.equal(r.entries.length, 1, "and the unanswered nudge is ledgered as the control's is");
+  const windowRun = runWindow(WAITING, factsOf("merged"), dir);
+  assert.equal(firstOrderMinute(windowRun), firstOrderMinute(control), "nudged at the control's minute: a met condition lifts the excuse the same tick");
+  assert.equal(windowRun.entries.length, 1, "and the unanswered nudge is ledgered as the control's is");
 }));
 
 test("#1183 a condition that becomes TRUE while the holder is quiet lifts the excuse the same tick it flips", () => withDir((dir) => {
-  const r = runWindow(WAITING, (minute) => factsOf(minute < FLIP ? "open" : "merged"), dir);
+  const windowRun = runWindow(WAITING, (minute) => factsOf(minute < FLIP ? "open" : "merged"), dir);
   // THE EXCUSE LIFTS AT THE FLIP: the holder's first idle reading is that tick, and the stopped-claimant grace runs from the first idle tick, as it
   // does from minute 0 for a holder with no line (the control). So the nudge is `FLIP + NUDGE_AT`, never the figure while the condition stood.
-  assert.equal(firstOrderMinute(r), FLIP + NUDGE_AT, "nudged the grace after the flip, which is when the holder is first read idle");
+  assert.equal(firstOrderMinute(windowRun), FLIP + NUDGE_AT, "nudged the grace after the flip, which is when the holder is first read idle");
   assert.ok(FLIP > NUDGE_AT, "the flip is after the figure, so the excuse is what held the nudge back");
-  assert.ok(r.readings.filter((x) => x.minute < FLIP).every((x) => x.kind === "waiting"), "read `waiting` for every minute before the flip");
+  assert.ok(windowRun.readings.filter((x) => x.minute < FLIP).every((x) => x.kind === "waiting"), "read `waiting` for every minute before the flip");
 }));
 
 // --- an UNKNOWN condition is not an excuse
@@ -146,9 +146,9 @@ test("#1183 an UNKNOWN condition (manual, an unread reference, an unreadable lin
   ];
   for (const [body, facts] of cases) {
     withDir((dir) => {
-      const r = runWindow(body, facts, dir);
-      assert.equal(firstOrderMinute(r), NUDGE_AT, `\`${body}\` with ${facts === null ? "no facts" : "the facts it cannot read"} is NOT an excuse`);
-      assert.ok(r.readings.every((x) => x.kind !== "waiting"), `\`${body}\` is never read as \`waiting\``);
+      const windowRun = runWindow(body, facts, dir);
+      assert.equal(firstOrderMinute(windowRun), NUDGE_AT, `\`${body}\` with ${facts === null ? "no facts" : "the facts it cannot read"} is NOT an excuse`);
+      assert.ok(windowRun.readings.every((x) => x.kind !== "waiting"), `\`${body}\` is never read as \`waiting\``);
     });
   }
 });

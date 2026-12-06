@@ -162,7 +162,7 @@ function touchesOwnedLanePath(files: string[], lane: { paths: string[]; except?:
  * below reads this return the same way.
  */
 function pipelineLane(): { owner: string; paths: string[]; except?: string[]; } | null {
-  return loadLanes()?.lanes.find((l) => l.lane === "the pipeline") ?? null;
+  return loadLanes()?.lanes.find((laneEntry) => laneEntry.lane === "the pipeline") ?? null;
 }
 
 /**
@@ -185,12 +185,12 @@ export const CODEOWNER_REVIEW_APPROVED_ONLY_ENV = "AGENT_ORG_CODEOWNER_REVIEW_AP
 function ownerHasReviewed(pr: any, login: string, seat: string): boolean {
   const approvedOnly = process.env[CODEOWNER_REVIEW_APPROVED_ONLY_ENV] === "1";
   const head = typeof pr.headRefOid === "string" ? pr.headRefOid : "";
-  return (pr.reviews ?? []).some((r: any) => {
-    if (!isOwnersReview(r, login, seat)) return false;
-    if (approvedOnly) return r?.state === "APPROVED";
-    const at = typeof r?.commit?.oid === "string" ? r.commit.oid : "";
-    if (at !== "" && head !== "") return (r?.state === "APPROVED" || r?.state === "CHANGES_REQUESTED") && at === head;
-    return r?.state === "APPROVED";
+  return (pr.reviews ?? []).some((review: any) => {
+    if (!isOwnersReview(review, login, seat)) return false;
+    if (approvedOnly) return review?.state === "APPROVED";
+    const at = typeof review?.commit?.oid === "string" ? review.commit.oid : "";
+    if (at !== "" && head !== "") return (review?.state === "APPROVED" || review?.state === "CHANGES_REQUESTED") && at === head;
+    return review?.state === "APPROVED";
   });
 }
 

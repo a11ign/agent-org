@@ -54,7 +54,7 @@ function claimed({ body = BODY, comments = [record({ scope: CLAIMED_HASH })], la
   { body?: unknown; comments?: string[] | null; labels?: string[]; number?: number; extra?: Record<string, unknown> } = {}) {
   const openRows = [{ number, body, labels: labels.map((name) => ({ name })), ...extra }];
   const claimedComments = comments === null ? null : [{ number, comments: comments.map((b) => ({ body: b, createdAt: "2026-10-10T09:00:00Z" })) }];
-  const holderOf = (row: { labels?: ({ name?: string } | string)[] }) => String((row.labels ?? []).map((l) => (typeof l === "string" ? l : l.name)).find((n) => String(n).startsWith("session:")) ?? "").slice(8) || null;
+  const holderOf = (row: { labels?: ({ name?: string } | string)[] }) => String((row.labels ?? []).map((label) => (typeof label === "string" ? label : label.name)).find((n) => String(n).startsWith("session:")) ?? "").slice(8) || null;
   return { openRows: openRows as never, claimedComments: claimedComments as never, holderOf: holderOf as never };
 }
 const LIMIT = 10;

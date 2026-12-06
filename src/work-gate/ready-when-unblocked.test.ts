@@ -40,11 +40,11 @@ function tick(setup: Parameters<typeof world>[0]) {
 function world({ rows, live = {}, merged = {}, refuse = {}, fail = [] }: { rows: any[]; live?: Record<number, { labels?: string[]; body?: string; state?: string; blockedBy?: any; }>; merged?: Record<number, { number: number; mergedAt: string; }>; refuse?: Record<number, string>; fail?: string[]; }) {
   const calls: string[] = [];
   const io: import("./ready-when-unblocked.ts").ReadyIo = {
-    read: (n) => {
-      calls.push(`read ${n}`);
-      if (fail.includes("read")) throw new Error(`HTTP 502 on read #${n}`);
-      const row = rows.find((r) => r.number === n);
-      return { labels: live[n]?.labels ?? row.labels.map((l: any) => l.name), state: live[n]?.state ?? "OPEN", body: live[n]?.body ?? row.body, blockedBy: live[n]?.blockedBy ?? row.blockedBy };
+    read: (rowNumber) => {
+      calls.push(`read ${rowNumber}`);
+      if (fail.includes("read")) throw new Error(`HTTP 502 on read #${rowNumber}`);
+      const row = rows.find((r) => r.number === rowNumber);
+      return { labels: live[rowNumber]?.labels ?? row.labels.map((label: any) => label.name), state: live[rowNumber]?.state ?? "OPEN", body: live[rowNumber]?.body ?? row.body, blockedBy: live[rowNumber]?.blockedBy ?? row.blockedBy };
     },
     mergedClosers: (n) => { calls.push(`mergedClosers ${n}`); return merged[n] ? [merged[n]] : []; },
     promote: (n) => { calls.push(`promote ${n}`); return refuse[n] ? { ok: false, refusal: refuse[n] } : { ok: true }; },
@@ -124,9 +124,9 @@ const REOPENED_EDGE_CHECKS: { name: string; check: (run: ReopenedRun) => void }[
   },
 ];
 
-testEach("AN EDGE THAT REOPENED SINCE THE TICK READ IT IS A WAIT AGAIN: the fresh read's `blockedBy` is what decides, not the tick's snapshot", REOPENED_EDGE_CHECKS, (c) => {
+testEach("AN EDGE THAT REOPENED SINCE THE TICK READ IT IS A WAIT AGAIN: the fresh read's `blockedBy` is what decides, not the tick's snapshot", REOPENED_EDGE_CHECKS, (edgeCheck) => {
   const reopened = { nodes: [{ number: 1, state: "OPEN" }] };
-  c.check(tick({ rows: [tickRow(10)], live: { 10: { blockedBy: reopened } } }));
+  edgeCheck.check(tick({ rows: [tickRow(10)], live: { 10: { blockedBy: reopened } } }));
 });
 
 test("a `Not-before:` still in the future is not promoted, whether the tick saw it or only the fresh read did", () => {
