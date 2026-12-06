@@ -24958,14 +24958,11 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/no-complex-condition": {
-      "count": 1
-    },
     "max-depth": {
       "count": 1
     },
     "max-lines-per-function": {
-      "count": 2
+      "count": 1
     }
   },
   "src/ticket-mode/pool-check-runs.test.ts": {
@@ -26439,7 +26436,7 @@
       "count": 8
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 130
+      "count": 128
     },
     "clean-code-book/max-block-statements": {
       "count": 19
@@ -27213,7 +27210,7 @@
       "count": 10
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 13
+      "count": 11
     },
     "max-params": {
       "count": 2
@@ -27362,7 +27359,7 @@
       "count": 21
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 152
+      "count": 151
     },
     "clean-code-book/no-complex-condition": {
       "count": 2
