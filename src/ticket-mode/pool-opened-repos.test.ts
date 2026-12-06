@@ -7,7 +7,7 @@ import { poolFixture } from "./pool-fixture.ts";
 import { herdrName } from "./pool.ts";
 import { ticketDir, ticketFolder } from "./ticket-paths.ts";
 import { loadReviewerGate } from "./reviewer-port.ts";
-import { repositoriesOfTicket, splitOpened } from "./pool-opened-repos.ts";
+import { repositoriesOfTicket, sameCheckouts, splitOpened } from "./pool-opened-repos.ts";
 import { OPENED_FILE } from "./worker-files.ts";
 
 const NAME = herdrName("NBF-1");
@@ -69,7 +69,7 @@ test("A11-550: recording https://github.com/x/nbl-ui-netbox/pull/1 for a ticket 
   assert.deepEqual(run.heldUrls(), [REAL.url], "only the real address is the run's");
   await run.pass();
   await run.pass();
-  const said = run.logged.filter((text) => text.includes(FIXTURE.url));
+  const said = run.logged.join("").split("\n").filter((text) => text.includes(FIXTURE.url));
   assert.equal(said.length, 1, "the refusal is said once for the run and the address, not on every watch");
   assert.match(said[0], /NBF-1: https:\/\/github\.com\/x\/nbl-ui-netbox\/pull\/1 is in the record of pull requests the run opened, but x\/nbl-ui-netbox is not a repository this machine has a clone of, so the board does not watch it/);
   assert.deepEqual(run.heldUrls(), [REAL.url], "and it is still not the run's after more watches");
@@ -92,4 +92,15 @@ test("A11-550: a ticket that names no repository yet watches the address of any 
   run.record(FIXTURE, TOOLCHAIN);
   await run.pass();
   assert.deepEqual(run.heldUrls(), [TOOLCHAIN.url]);
+});
+
+test("A11-550: two keys of the host's clones that name one folder are one repository of the ticket, so a pull request in `.github` is the ticket's whose worktree is `github`", () => {
+  const clones = { ".github": "/repos/github", github: "/repos/github", toolchain: "/repos/toolchain" };
+  assert.deepEqual(sameCheckouts(clones, ["github"]), ["github", ".github"]);
+  assert.deepEqual(sameCheckouts(clones, ["toolchain"]), ["toolchain"]);
+  assert.deepEqual(sameCheckouts(clones, ["gone"]), ["gone"], "a key the host does not list is kept as it is");
+  const dotGithub = { repo: "a11ign/.github", url: "https://github.com/a11ign/.github/pull/9" };
+  const mapped = (repository: string) => (repository === "a11ign/.github" ? ".github" : undefined);
+  assert.deepEqual(splitOpened([dotGithub], ["github"], mapped).refused.map(({ pull }) => pull), [dotGithub], "by key alone it is refused");
+  assert.deepEqual(splitOpened([dotGithub], sameCheckouts(clones, ["github"]), mapped).kept, [dotGithub], "by checkout it is kept");
 });

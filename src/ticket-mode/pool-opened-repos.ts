@@ -15,6 +15,8 @@ import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 /** The pull requests of a record split by whether the board watches them, and why not for the others. */
 export type OpenedSplit = Readonly<{ kept: readonly OpenedPull[]; refused: readonly Readonly<{ pull: OpenedPull; why: string }>[] }>;
 
+type Clones = PoolContext["settings"]["clones"];
+
 /** The clone key of a repository (`owner/name`) on this host, or undefined when it is none. */
 export type CloneMapper = (repository: string) => string | undefined;
 
@@ -35,7 +37,7 @@ export async function watchableOpened(ctx: PoolContext, entry: Entry, pulls: rea
 /** {@link splitOpened} of `pulls` over `entry`'s repositories, or null (said once in `ctx`'s log) when the host's clones cannot be mapped to repositories. */
 async function splitOrUnchecked(ctx: PoolContext, entry: Entry, pulls: readonly OpenedPull[]): Promise<OpenedSplit | null> {
   try {
-    return splitOpened(pulls, repositoriesOfTicket(entry), await hostMapper(ctx));
+    return splitOpened(pulls, sameCheckouts(ctx.settings.clones, repositoriesOfTicket(entry)), await hostMapper(ctx));
   } catch (err) {
     sayOnce(ctx, `${entry.ticket.key}: unchecked`, `${entry.batch ?? entry.ticket.key}: the repositories of the pull requests it opened could not be mapped to this machine's clones (${messageOf(err).split("\n")[0]}), so they were not checked and are watched`);
     return null;
@@ -45,6 +47,12 @@ async function splitOrUnchecked(ctx: PoolContext, entry: Entry, pulls: readonly 
 /** The clones a ticket works in: the clones of its worktrees (`repos`), and the ones its plan (`plannedRepo`) and its project (`projectRepo`) name, when they are set. PURE. */
 export const repositoriesOfTicket = ({ repos, plannedRepo, projectRepo }: Pick<Entry, "repos" | "plannedRepo" | "projectRepo">): readonly string[] =>
   [...new Set([...repos, ...(plannedRepo === null || plannedRepo === undefined ? [] : [plannedRepo]), ...(projectRepo === null || projectRepo === undefined ? [] : [projectRepo])])];
+
+/** `keys` and every other key of `clones` that names the same checkout: a host may list one folder under two keys (`.github` and `github`), and a pull request is in the ticket's repository whichever of them the board maps its address to. PURE. */
+export function sameCheckouts(clones: Clones, keys: readonly string[]): readonly string[] {
+  const paths = new Set(keys.flatMap((key) => (clones[key] === undefined ? [] : [clones[key]])));
+  return [...new Set([...keys, ...Object.keys(clones).filter((key) => paths.has(clones[key]))])];
+}
 
 /**
  * Split `pulls` into those the board watches and those it refuses. `cloneOf` answers the clone key a repository (`owner/name`) is the checkout of on this host, or undefined when it is none. A pull request is refused when its repository is no

@@ -80,6 +80,6 @@ function signalOf(key: string, urls: ReadonlyMap<string, Run>): readonly BoardSi
     kind: "unread-pull", key,
     reason: `${key}: ${labels} could not be read for ${watches} watches running; the board cannot see its reviews or checks`,
     since: Math.min(...stale.map(([, run]) => run.since)),
-    act: `no board action: check the address in the run's record of opened pull requests; remove it if it is not the run's, then retry(key: "${key}")`,
+    act: `no board action: check the address in the run's record of opened pull requests and in its outcome; remove it if it is not the run's, then retry(key: "${key}")`,
   }];
 }

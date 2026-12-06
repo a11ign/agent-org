@@ -47,7 +47,7 @@ test("A11-550: a recorded pull request unread for 7 watches running is one unrea
   assert.equal(item.key, "NBF-1");
   assert.equal(item.reason, "NBF-1: a11ign/toolchain #60 could not be read for 7 watches running; the board cannot see its reviews or checks");
   assert.equal(item.since, T0 + 5 * MIN, "since the first watch that could not read it");
-  assert.match(item.act, /^no board action: check the address in the run's record of opened pull requests; remove it if it is not the run's, then retry\(key: "NBF-1"\)$/);
+  assert.match(item.act, /^no board action: check the address in the run's record of opened pull requests and in its outcome; remove it if it is not the run's, then retry\(key: "NBF-1"\)$/);
   await run.watches(3);
   assert.equal(run.listed()[0].reason, "NBF-1: a11ign/toolchain #60 could not be read for 10 watches running; the board cannot see its reviews or checks", "the count goes on");
 });
@@ -80,7 +80,7 @@ test("A11-550: the signal is cleared by a read that works, and by a run that lea
   assert.deepEqual(moved.listed(), [], "a run that is not finished has no pull request to watch");
 });
 
-test("A11-550: a restart clears the count and the signal an earlier start left, and nothing is written to the signals before a pull request is unread", async () => {
+test("A11-550: a restart clears the count and the signal an earlier start left, and no file is written before a pull request is unread", async () => {
   const run = finishedRun();
   assert.equal(existsSync(boardSignalsPath(run.settings.stateDir)), false);
   await run.watches(UNREAD_WATCHES);

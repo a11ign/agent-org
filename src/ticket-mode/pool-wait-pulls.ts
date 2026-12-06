@@ -35,6 +35,7 @@ export async function recordOpenedPulls(ctx: PoolContext, entry: Entry): Promise
   const { pulls: recorded, problem } = readOpenedRecord(runPlace(ctx, entry).dir);
   sayOnce(ctx, entry, problem);
   const opened = await watchableOpened(ctx, entry, recorded);
+  if (ctx.store.get().entries.find((each) => each.ticket.key === entry.ticket.key)?.phase !== "running") return;
   const held = new Set((entry.opened ?? []).map(({ url }) => url));
   if (opened.every(({ url }) => held.has(url))) return;
   updateEach(ctx, runMembers(ctx, entry), (queue, key) => recordOpened(queue, key, opened));
