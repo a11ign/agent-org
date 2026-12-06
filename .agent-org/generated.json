@@ -1,0 +1,7 @@
+{
+  "generated": [
+    { "path": "eslint-suppressions.json", "regenerate": "npx eslint --no-error-on-unmatched-pattern --prune-suppressions src scripts plugins ui" },
+    { "path": "pnpm-lock.yaml", "regenerate": "pnpm install --lockfile-only" },
+    { "path": "ui/pnpm-lock.yaml", "regenerate": "pnpm --dir ui install --lockfile-only" }
+  ]
+}
