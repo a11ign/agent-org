@@ -76,7 +76,7 @@ const FYI_RIDE_BYTES = 16 * 1024;
  * ids come back keyed by the order's causeKey so the caller retires them only when `deliver` records that order as sent. An order that is refused,
  * deferred or re-routed to a different seat carries nothing away: its FYIs stay held for the next tick.
  */
-export function ridingGateOrders<O extends {session: string, causeKey: string, prompt: string}, F extends {id: string, session: string, prompt: string, queuedAt?: number}>(orders: readonly O[], held: readonly F[], now: number = Date.now()): { orders: O[]; rides: Map<string, string[]>; } {
+export function ridingGateOrders<GateOrder extends {session: string, causeKey: string, prompt: string}, F extends {id: string, session: string, prompt: string, queuedAt?: number}>(orders: readonly GateOrder[], held: readonly F[], now: number = Date.now()): { orders: GateOrder[]; rides: Map<string, string[]>; } {
   const rides: Map<string, string[]> = new Map();
   const taken = new Set();
   const carrying = orders.map((order) => {
@@ -155,15 +155,15 @@ export function handoffBacklog(handoffs: readonly { session: string; queuedAt?: 
       session: string; waiting: number; oldestMs: number; stale: number;
       decisions: number;
   }> = new Map();
-  for (const h of handoffs) {
-    const waited = Math.max(0, now - Number(h.queuedAt ?? now));
-    const row = bySession.get(h.session)
-      ?? { session: h.session, waiting: 0, oldestMs: 0, stale: 0, decisions: 0 };
+  for (const handoff of handoffs) {
+    const waited = Math.max(0, now - Number(handoff.queuedAt ?? now));
+    const row = bySession.get(handoff.session)
+      ?? { session: handoff.session, waiting: 0, oldestMs: 0, stale: 0, decisions: 0 };
     row.waiting += 1;
-    if (declaresDecision(h)) row.decisions += 1;
+    if (declaresDecision(handoff)) row.decisions += 1;
     row.oldestMs = Math.max(row.oldestMs, waited);
     if (waited >= HANDOFF_STALE_MS) row.stale += 1;
-    bySession.set(h.session, row);
+    bySession.set(handoff.session, row);
   }
   return [...bySession.values()]
     .sort((a, b) => b.oldestMs - a.oldestMs || a.session.localeCompare(b.session));
@@ -188,11 +188,11 @@ export function backlogReport(backlog: readonly {
         decisions?: number;
     }[], agents: readonly { label: string; }[] | null = null): string[] {
   if (backlog.length === 0) return [];
-  const lines = backlog.map((b) => `QUEUE BACKLOG ${b.session}: ${b.waiting} authored order(s) waiting, `
-    + `oldest ${waitedFor(b.oldestMs)}`
-    + (b.stale > 0 ? `, ${b.stale} over ${Math.round(HANDOFF_STALE_MS / 3_600_000)}h` : "")
-    + (b.decisions ? `, ${b.decisions} declared as asking for a decision` : "")
-    + (agents !== null && isAbsent(b.session, agents) ? `, NO workspace is labelled "${b.session}"` : "")
+  const lines = backlog.map((sessionBacklog) => `QUEUE BACKLOG ${sessionBacklog.session}: ${sessionBacklog.waiting} authored order(s) waiting, `
+    + `oldest ${waitedFor(sessionBacklog.oldestMs)}`
+    + (sessionBacklog.stale > 0 ? `, ${sessionBacklog.stale} over ${Math.round(HANDOFF_STALE_MS / 3_600_000)}h` : "")
+    + (sessionBacklog.decisions ? `, ${sessionBacklog.decisions} declared as asking for a decision` : "")
+    + (agents !== null && isAbsent(sessionBacklog.session, agents) ? `, NO workspace is labelled "${sessionBacklog.session}"` : "")
     + "\n");
   const worst = backlog[0];
   if (worst.stale === 0) return lines;
@@ -331,10 +331,10 @@ export function fitBatch<T extends {prompt: string, queuedAt?: number}>(handoffs
   const queue = [...handoffs].sort(oldestFirst);
   const take: T[] = [];
   let used = BATCH_WRAPPER_BYTES;
-  for (const h of queue) {
-    const size = chargeFor(h, queue.length, now, labelBytes);
+  for (const order of queue) {
+    const size = chargeFor(order, queue.length, now, labelBytes);
     if (take.length > 0 && used + size > budget) break;
-    take.push(h);
+    take.push(order);
     used += size;
   }
   return { take, held: queue.slice(take.length) };
@@ -355,10 +355,10 @@ export function fitBatch<T extends {prompt: string, queuedAt?: number}>(handoffs
  * `handoffBatches` -> `fitBatch` -- always supplies the real width, which is itself pinned by a test
  * against the delivered argv rather than by this sentence.
  */
-function chargeFor(h: { prompt: string; queuedAt?: number; decision?: boolean; }, queued: number, now: number, labelBytes: number) {
-  return Buffer.byteLength(h.prompt, "utf8")
-    + expansionBytes(h.prompt, labelBytes)
-    + Buffer.byteLength(orderHeading(h, queued - 1, queued, now), "utf8")
+function chargeFor(order: { prompt: string; queuedAt?: number; decision?: boolean; }, queued: number, now: number, labelBytes: number) {
+  return Buffer.byteLength(order.prompt, "utf8")
+    + expansionBytes(order.prompt, labelBytes)
+    + Buffer.byteLength(orderHeading(order, queued - 1, queued, now), "utf8")
     + ORDER_SEPARATOR_BYTES;
 }
 
@@ -378,10 +378,10 @@ function chargeFor(h: { prompt: string; queuedAt?: number; decision?: boolean; }
  * order without having read the list still sees what it is. The tag is part of this string, so
  * {@link chargeFor} charges it by construction.
  */
-export function orderHeading(h: { prompt: string; queuedAt?: number; decision?: boolean; }, index: number, total: number, now: number) {
-  const tag = declaresDecision(h) ? " (DECISION)" : "";
+export function orderHeading(order: { prompt: string; queuedAt?: number; decision?: boolean; }, index: number, total: number, now: number) {
+  const tag = declaresDecision(order) ? " (DECISION)" : "";
   return `--- ORDER ${index + 1} of ${total}${tag}, queued `
-    + `${waitedFor(now - Number(h.queuedAt ?? now))} ago ---\n`;
+    + `${waitedFor(now - Number(order.queuedAt ?? now))} ago ---\n`;
 }
 
 /**

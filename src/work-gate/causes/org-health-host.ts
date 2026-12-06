@@ -34,11 +34,11 @@ export function diskHeadroomTick({ read = diskHeadroom, log = (line) => process.
   }
 }
 
-function describeLow(f: import("../../disk-headroom.ts").LowFinding) {
-  const amount = f.resource === "bytes"
-    ? `${(f.free / BYTES_PER_GIB).toFixed(1)} GiB of ${(f.total / BYTES_PER_GIB).toFixed(1)} GiB`
-    : `${f.free.toLocaleString("en-US")} of ${f.total.toLocaleString("en-US")}`;
-  return `${f.mounts.join(" + ")}  FREE ${f.resource.toUpperCase()}: ${amount} (${(f.fraction * 100).toFixed(1)}%)`;
+function describeLow(finding: import("../../disk-headroom.ts").LowFinding) {
+  const amount = finding.resource === "bytes"
+    ? `${(finding.free / BYTES_PER_GIB).toFixed(1)} GiB of ${(finding.total / BYTES_PER_GIB).toFixed(1)} GiB`
+    : `${finding.free.toLocaleString("en-US")} of ${finding.total.toLocaleString("en-US")}`;
+  return `${finding.mounts.join(" + ")}  FREE ${finding.resource.toUpperCase()}: ${amount} (${(finding.fraction * 100).toFixed(1)}%)`;
 }
 
 /**

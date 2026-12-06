@@ -36,23 +36,23 @@ export function epicOrders(epics: any[], readyRows: any[]): {
   // not a defect; it becomes the org's most urgent question only when there is nothing else to pick up.
   if (readyRows.length > 0) return [];
   const unfiled = unfiledEpics(epics);
-  return unfiled.slice(0, MAX_ROW_ORDERS_PER_TICK).map((e: any) => ({
+  return unfiled.slice(0, MAX_ROW_ORDERS_PER_TICK).map((epic: any) => ({
     session: "product-manager",
     cause: "epic-unfiled",
-    subject: `epic-${subjectRef(e.repoKey, e.number)}`,
-    discriminator: subjectRef(e.repoKey, e.number),
-    prompt: `NOTHING IS READY AND ${subjectMention(e)}${e.title ? ` (${e.title})` : ""} IS AN OPEN EPIC WITH NO `
+    subject: `epic-${subjectRef(epic.repoKey, epic.number)}`,
+    discriminator: subjectRef(epic.repoKey, epic.number),
+    prompt: `NOTHING IS READY AND ${subjectMention(epic)}${epic.title ? ` (${epic.title})` : ""} IS AN OPEN EPIC WITH NO `
       + "SUB-ISSUES. An epic with no children is not a container -- it is work nobody has filed, and it "
       + "is invisible to every other cause because `epic` means NOT PICKABLE.\n"
       + "Split it into rows an engineer can claim (a Region, an Acceptance, a done-when), using "
-      + `\`gh issue edit <child> --parent ${e.number}\` so the link is DATA rather than prose. An epic `
+      + `\`gh issue edit <child> --parent ${epic.number}\` so the link is DATA rather than prose. An epic `
       + "waiting on a decision or a release is correctly whole: say so on it and move on -- leaving it "
       + "whole and recording why is a valid answer, and READ ITS OWN RECENT COMMENTS FIRST -- a durable "
       + "reason recorded there stands until something about this epic itself changes, not just until the "
       + "next unrelated epic gets filed.\n"
       + "PREFER THE ONES THE FLEET CAN ALREADY SERVE. The fleet is the org's scarcest resource and it "
       + "sits idle when capture work is unfiled; a `fleet-gated` epic is where the idle capacity is.",
-    causeKey: `product-manager/epic-unfiled/epic-${subjectRef(e.repoKey, e.number)}`,
+    causeKey: `product-manager/epic-unfiled/epic-${subjectRef(epic.repoKey, epic.number)}`,
   }));
 }
 
@@ -133,25 +133,25 @@ export function finishedEpicOrders(epics: any[]): {
     session: string; cause: string; subject: string; discriminator: string;
     prompt: string; causeKey: string;
 }[] {
-  return finishedEpics(epics).slice(0, MAX_ROW_ORDERS_PER_TICK).map((e: any) => ({
+  return finishedEpics(epics).slice(0, MAX_ROW_ORDERS_PER_TICK).map((epic: any) => ({
     session: "product-manager",
     cause: "epic-finished",
-    subject: `epic-${subjectRef(e.repoKey, e.number)}`,
-    discriminator: subjectRef(e.repoKey, e.number),
-    prompt: `${subjectMention(e)}${e.title ? ` (${e.title})` : ""} IS AN OPEN EPIC WHOSE EVERY CHILD IS CLOSED `
-      + `(${e?.subIssuesSummary?.completed ?? 0} of ${e?.subIssuesSummary?.total ?? 0}).\n`
-      + doneWhenNote(e.body)
+    subject: `epic-${subjectRef(epic.repoKey, epic.number)}`,
+    discriminator: subjectRef(epic.repoKey, epic.number),
+    prompt: `${subjectMention(epic)}${epic.title ? ` (${epic.title})` : ""} IS AN OPEN EPIC WHOSE EVERY CHILD IS CLOSED `
+      + `(${epic?.subIssuesSummary?.completed ?? 0} of ${epic?.subIssuesSummary?.total ?? 0}).\n`
+      + doneWhenNote(epic.body)
       + "TWO ANSWERS, AND THE ORDER DOES NOT PRESUME WHICH. Either the line of work is FINISHED -- close "
       + "the epic -- or the next tranche of children has simply never been filed, which is the more "
       + "valuable answer because it is unfiled WORK, invisible to every other cause since `epic` means "
       + "NOT PICKABLE. File those rows (a Region, an Acceptance, a done-when) with "
-      + `\`gh issue edit <child> --parent ${e.number}\`.\n`
+      + `\`gh issue edit <child> --parent ${epic.number}\`.\n`
       + "WHY THIS IS NOT BOOKKEEPING: a finished epic left open is counted as backlog by everything that "
       + "counts backlog, so the backlog reads deeper than it is -- which is how the org runs out of "
       + "work without anyone noticing.\n"
       + "RECORD THE ANSWER ON THE EPIC either way, and READ ITS OWN RECENT COMMENTS FIRST: a durable "
       + "reason recorded there stands until something about THIS epic changes.",
-    causeKey: `product-manager/epic-finished/epic-${subjectRef(e.repoKey, e.number)}`,
+    causeKey: `product-manager/epic-finished/epic-${subjectRef(epic.repoKey, epic.number)}`,
   }));
 }
 
@@ -181,9 +181,9 @@ export function finishedEpicOrders(epics: any[]): {
  */
 export function finishedEpics(epics: any[], today: string = todayIso()) {
   return (epics ?? [])
-    .filter((e) => {
-      const total = e?.subIssuesSummary?.total ?? 0;
-      return total > 0 && (e?.subIssuesSummary?.completed ?? 0) === total;
+    .filter((epic) => {
+      const total = epic?.subIssuesSummary?.total ?? 0;
+      return total > 0 && (epic?.subIssuesSummary?.completed ?? 0) === total;
     })
     .filter((e) => waitingOn(e, today) === null);
 }
@@ -219,7 +219,7 @@ function doneWhenNote(body: string | null | undefined) {
     return "THIS EPIC HAS NO `## Done-when` SECTION, so there is nothing recorded to check the closed children against.\n";
   }
   return "ITS OWN DONE-WHEN -- answer EACH line (met, or what is left), not only \"are the children closed\":\n"
-    + `${lines.map((l) => `  > ${l}`).join("\n")}\n`;
+    + `${lines.map((line) => `  > ${line}`).join("\n")}\n`;
 }
 
 /**
@@ -228,13 +228,13 @@ function doneWhenNote(body: string | null | undefined) {
  */
 export function doneWhenLines(body: string | null | undefined): string[] {
   const lines = String(body ?? "").split(/\r\n|\r|\n/);
-  const start = lines.findIndex((l) => /^\s*#{1,6}\s+done[- ]when\b/i.test(l));
+  const start = lines.findIndex((line) => /^\s*#{1,6}\s+done[- ]when\b/i.test(line));
   if (start === -1) return [];
   const rest = lines.slice(start + 1);
-  const end = rest.findIndex((l) => /^\s*#{1,6}\s/.test(l));
+  const end = rest.findIndex((line) => /^\s*#{1,6}\s/.test(line));
   return (end === -1 ? rest : rest.slice(0, end))
-    .map((l) => l.trim())
-    .filter((l) => l !== "" && !l.startsWith("```"))
+    .map((line) => line.trim())
+    .filter((line) => line !== "" && !line.startsWith("```"))
     .slice(0, DONE_WHEN_MAX_LINES)
-    .map((l) => (l.length > DONE_WHEN_MAX_LINE_CHARS ? `${l.slice(0, DONE_WHEN_MAX_LINE_CHARS)}...` : l));
+    .map((line) => (line.length > DONE_WHEN_MAX_LINE_CHARS ? `${line.slice(0, DONE_WHEN_MAX_LINE_CHARS)}...` : line));
 }

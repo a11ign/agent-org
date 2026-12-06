@@ -805,8 +805,8 @@ function reviewBlockedSetOrder(blocked: { number: number; repoKey?: string; code
  * a11ign#3199: THE SENTENCE A LIFTED REFUSAL ADDS TO ITS LINE. Nobody owes rework for it (it was posted for a check that has since cleared at an equal
  * patch, a defect that was in the base), so the set order must not read as one more refusal to chase: its reviewer seat is asked by `draft-awaiting-verdict`.
  */
-function liftedNote(b: { refusalLifted?: boolean; }) {
-  return b.refusalLifted === true
+function liftedNote(refused: { refusalLifted?: boolean; }) {
+  return refused.refusalLifted === true
     ? " [LIFTED: posted while a check failed, and none fails at this head with the same patch; no rework is owed -- a fresh review from its reviewer seat is the remedy]"
     : "";
 }
@@ -815,15 +815,15 @@ function liftedNote(b: { refusalLifted?: boolean; }) {
  * One labelled pull request's order, to the session on its label. PER PULL REQUEST, where the set order is one
  * for the set: this is one author's one branch, and a set order would wake them about work that is not theirs.
  */
-function ownedReviewBlockedOrder(b: { number: number; repoKey?: string; code: string; session?: string | null; head?: string; refusedAt?: string | null; patchUnchanged?: boolean | null; }) {
-  const session = String(b.session);
+function ownedReviewBlockedOrder(blocked: { number: number; repoKey?: string; code: string; session?: string | null; head?: string; refusedAt?: string | null; patchUnchanged?: boolean | null; }) {
+  const session = String(blocked.session);
   return {
     session,
     cause: "pr-review-blocked",
-    subject: `pr-${subjectRef(b.repoKey, b.number)}`,
-    discriminator: b.code,
-    prompt: refusedPrompt(b),
-    causeKey: `${session}/pr-review-blocked/pr-${subjectRef(b.repoKey, b.number)}/${b.code}`,
+    subject: `pr-${subjectRef(blocked.repoKey, blocked.number)}`,
+    discriminator: blocked.code,
+    prompt: refusedPrompt(blocked),
+    causeKey: `${session}/pr-review-blocked/pr-${subjectRef(blocked.repoKey, blocked.number)}/${blocked.code}`,
   };
 }
 
@@ -832,43 +832,43 @@ function ownedReviewBlockedOrder(b: { number: number; repoKey?: string; code: st
  * refusal posted at a head the author had already fixed). Three readings, and the third is not the first:
  * the refusal is at the current head, at an OLDER head, or the payload named no commit at all.
  */
-function refusedPrompt(b: {
+function refusedPrompt(refused: {
         number: number; repo?: string; repoKey?: string; head?: string; refusedAt?: string | null; patchUnchanged?: boolean | null;
         refusalLifted?: boolean;
     }) {
-  const head = b.head ?? "";
+  const head = refused.head ?? "";
   const short = (oid: string) => oid.slice(0, 8);
   let fact;
-  if (!b.refusedAt || !head) {
+  if (!refused.refusedAt || !head) {
     fact = "The payload names no commit for the refusing review, or no head: read it with "
-      + `\`gh api repos/${b.repo ?? REPO}/pulls/${b.number}/reviews\` and compare its \`commit_id\` against \`headRefOid\` `
+      + `\`gh api repos/${refused.repo ?? REPO}/pulls/${refused.number}/reviews\` and compare its \`commit_id\` against \`headRefOid\` `
       + "before doing anything.";
-  } else if (b.refusedAt === head) {
+  } else if (refused.refusedAt === head) {
     fact = `The refusal was posted AT the current head \`${short(head)}\`: it is live and the rework is yours.`;
-  } else if (b.refusalLifted === true) {
+  } else if (refused.refusalLifted === true) {
     // a11ign#3199: A VERDICT IS VALID FOR A PATCH ON A BASE. The refusal was posted while a check failed, and none fails at this head, so what it
     // refused was not in the patch (a11ign#3154: a defect on `main`). There is no rework to do and nobody to do it: a fresh look is the only thing that lifts it.
-    fact = `The refusal was posted at \`${short(b.refusedAt)}\` while a check was failing, and the head is now \`${short(head)}\` with none failing: `
+    fact = `The refusal was posted at \`${short(refused.refusedAt)}\` while a check was failing, and the head is now \`${short(head)}\` with none failing: `
       + "what it refused was not in this patch, so there is no rework to do. Only a newer review lifts it, so "
-      + `ask \`${reviewerSeat(b)}\` for a fresh look at the head (\`pnpm run prompt:session ${reviewerSeat(b)} "${subjectMention(b)} ..."\`; `
+      + `ask \`${reviewerSeat(refused)}\` for a fresh look at the head (\`pnpm run prompt:session ${reviewerSeat(refused)} "${subjectMention(refused)} ..."\`; `
       + "a QUEUED exit 2 is delivery, do not retry).";
-  } else if (b.patchUnchanged === true) {
+  } else if (refused.patchUnchanged === true) {
     // #3045: A HEAD WITH THE SAME PATCH IS THE SAME WORK. The refusal stands at it exactly as at the head it was posted at, so there is no
     // new work for `reviewer-<n>` to look at and nothing to ask for: the rework is the author's.
-    fact = `The refusal was posted at \`${short(b.refusedAt)}\` and the head is now \`${short(head)}\`, but the PATCH is unchanged since: `
+    fact = `The refusal was posted at \`${short(refused.refusedAt)}\` and the head is now \`${short(head)}\`, but the PATCH is unchanged since: `
       + "what the review refused is still what this pull request does, so the refusal stands at the same work, the rework is yours, "
-      + `and a re-ask of \`${reviewerSeat(b)}\` is not owed. Only a changed patch earns a fresh look.`;
+      + `and a re-ask of \`${reviewerSeat(refused)}\` is not owed. Only a changed patch earns a fresh look.`;
   } else {
-    fact = `The refusal was posted at \`${short(b.refusedAt)}\` and the head is now \`${short(head)}\`: `
+    fact = `The refusal was posted at \`${short(refused.refusedAt)}\` and the head is now \`${short(head)}\`: `
       + "you pushed after it, and the refusal STILL STANDS. A push does not clear it; only a newer review "
-      + `does, so ask \`${reviewerSeat(b)}\` for a fresh look at the head (\`pnpm run prompt:session `
-      + `${reviewerSeat(b)} "${subjectMention(b)} ..."\`; a QUEUED exit 2 is delivery, do not retry).`;
+      + `does, so ask \`${reviewerSeat(refused)}\` for a fresh look at the head (\`pnpm run prompt:session `
+      + `${reviewerSeat(refused)} "${subjectMention(refused)} ..."\`; a QUEUED exit 2 is delivery, do not retry).`;
   }
-  const ownership = b.refusalLifted === true && b.refusedAt !== head
+  const ownership = refused.refusalLifted === true && refused.refusedAt !== head
     ? "It carries your session label, so asking is yours."
     : "It carries your session label, so the rework is yours. Read what the review names and fix that. "
       + "If you believe the refusal is wrong, that is an escalation to `product-manager`, not a call you make here.";
-  return `${subjectMention(b)} is green on every required check and NOT held, and a reviewer's `
+  return `${subjectMention(refused)} is green on every required check and NOT held, and a reviewer's `
     + "`CHANGES_REQUESTED` is holding it.\n"
     + `${fact}\n${ownership}`;
 }
@@ -1054,7 +1054,7 @@ export function failingChecksOrder(pr: any, required: string[] | null = null, ba
   if (reviewGateOf(pr, required) !== null) return null;
   const head = String(pr.headRefOid ?? "");
   if (!head) return null;
-  const head8 = head.slice(0, 8);
+  const shortHead = head.slice(0, 8);
   // `ownerOfPr` IS TOTAL (#2941): an unlabelled red PR is still a stalled PR, and its last answer is a session that can act.
   const { session } = ownerOfPr(pr);
   if (redOnlyFromAHold(pr) || redWhileWaiting(pr)) return null;
@@ -1064,12 +1064,12 @@ export function failingChecksOrder(pr: any, required: string[] | null = null, ba
   return {
     session,
     ...(session === DEAD_OWNER_FALLBACK ? {}
-      : { fallback: DEAD_OWNER_FALLBACK, fallbackOnlyIfAbsent: true, fallbackPrompt: deadOwnerPrompt({ pr, head8, session, conflicting }) }),
+      : { fallback: DEAD_OWNER_FALLBACK, fallbackOnlyIfAbsent: true, fallbackPrompt: deadOwnerPrompt({ pr, head8: shortHead, session, conflicting }) }),
     cause: "pr-checks-failing",
     subject: `pr-${subjectRef(pr.repoKey, pr.number)}`,
-    discriminator: head8,
-    prompt: failingChecksPrompt({ pr, head8, blocking, baseTip, conflicting, nowMs: Date.now(), refailed }),
-    causeKey: `${session}/pr-checks-failing/pr-${subjectRef(pr.repoKey, pr.number)}/${head8}${conflicting ? "/conflicting" : ""}${refails > 0 ? `/refail-${refails}` : ""}`,
+    discriminator: shortHead,
+    prompt: failingChecksPrompt({ pr, head8: shortHead, blocking, baseTip, conflicting, nowMs: Date.now(), refailed }),
+    causeKey: `${session}/pr-checks-failing/pr-${subjectRef(pr.repoKey, pr.number)}/${shortHead}${conflicting ? "/conflicting" : ""}${refails > 0 ? `/refail-${refails}` : ""}`,
   };
 }
 

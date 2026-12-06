@@ -87,7 +87,7 @@ function readEjectionRun(number: number, removedAt: string | null, run: (args: s
  * `null` when the log names none: "the log did not say" is a different report from "no subtest failed".
  */
 function failingSubtestsOf(log: string): string[] | null {
-  const lines = log.split("\n").map((l) => l.replace(/^.*?\t.*?\t/, "").replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z /, ""));
+  const lines = log.split("\n").map((line) => line.replace(/^.*?\t.*?\t/, "").replace(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z /, ""));
   const { notOkLines } = summarizeTestLog(lines.join("\n"));
   const names = [...new Set(notOkLines.map(testIdentity))];
   return names.length === 0 ? null : names.slice(0, MAX_EJECTION_SUBTESTS);

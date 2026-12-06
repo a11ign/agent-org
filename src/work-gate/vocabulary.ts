@@ -176,7 +176,7 @@ export const MAX_ROW_ORDERS_PER_TICK = 8;
 /** The label `ceo` created for "offer this row before others"; `offerOrder` reads it (#2296). */
 export const PRIORITY_LABEL = "priority";
 
-export const labelsOf = (x: any): string[] => (x?.labels ?? []).map((l: any) => String(l?.name ?? l));
+export const labelsOf = (x: any): string[] => (x?.labels ?? []).map((label: any) => String(label?.name ?? label));
 
 /**
  * Every open PR the gate is ALLOWED TO COMPARE AGAINST, in `fileOverlapReason`'s shape.
@@ -208,14 +208,14 @@ export const labelsOf = (x: any): string[] => (x?.labels ?? []).map((l: any) => 
  */
 export function comparablePrFiles(prs: any[], { trackerRepo }: { trackerRepo?: string; } = {}): { number: number; files: string[]; changedFiles: number; closes: number[]; held: boolean; repo?: string; repoKey?: string; }[] {
   return prs
-    .map((p) => ({
-      number: Number(p?.number),
-      changedFiles: Number(p?.changedFiles),
-      files: (p?.files ?? []).map((f: any) => String(f?.path ?? f)),
-      closes: declaredClosedRows(p?.body, { ...(p?.repo === undefined ? {} : { prRepo: p.repo }), ...(trackerRepo === undefined ? {} : { trackerRepo }) }),
+    .map((pr) => ({
+      number: Number(pr?.number),
+      changedFiles: Number(pr?.changedFiles),
+      files: (pr?.files ?? []).map((f: any) => String(f?.path ?? f)),
+      closes: declaredClosedRows(pr?.body, { ...(pr?.repo === undefined ? {} : { prRepo: pr.repo }), ...(trackerRepo === undefined ? {} : { trackerRepo }) }),
       // #2493: the other half of the exclusion `fileOverlapReason` reads -- a `hold:` label on the PR.
-      held: holdersOf(labelsOf(p)).length > 0,
-      ...(p?.repo === undefined ? {} : { repo: String(p.repo), repoKey: String(p.repoKey ?? "") }),
+      held: holdersOf(labelsOf(pr)).length > 0,
+      ...(pr?.repo === undefined ? {} : { repo: String(pr.repo), repoKey: String(pr.repoKey ?? "") }),
     }))
     .filter((p) => Number.isInteger(p.changedFiles) && p.files.length === p.changedFiles);
 }

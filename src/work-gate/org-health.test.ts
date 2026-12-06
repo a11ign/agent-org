@@ -29,19 +29,19 @@ function world(rows: Record<number, Fixture>, { refuse = [] as number[], listsCl
   const log: string[] = [];
   const host = createFakeCodeHost();
   const code = host.rowsWorld;
-  for (const [n, r] of Object.entries(rows)) {
-    const number = Number(n);
-    const newest = r.comments.map((c) => c.createdAt).sort().at(-1);
-    code.rows.set(number, fakeRow(code, number, { state: r.state === "closed" ? "CLOSED" : "OPEN", createdAt: newest, updatedAt: newest, closedAt: r.state === "closed" ? newest : null,
-      comments: r.comments.map((c, id) => ({ id: id + 1, body: c.body, createdAt: c.createdAt, author: c.login ?? "a11ign-ai-leads" })) }));
-    if (r.labelEvents) code.gate.events.set(number, r.labelEvents.map((e) => ({ event: "labeled" as const, label: e.label, actor: e.actor, at: e.createdAt })));
+  for (const [rowKey, fixtureRow] of Object.entries(rows)) {
+    const number = Number(rowKey);
+    const newest = fixtureRow.comments.map((c) => c.createdAt).sort().at(-1);
+    code.rows.set(number, fakeRow(code, number, { state: fixtureRow.state === "closed" ? "CLOSED" : "OPEN", createdAt: newest, updatedAt: newest, closedAt: fixtureRow.state === "closed" ? newest : null,
+      comments: fixtureRow.comments.map((c, id) => ({ id: id + 1, body: c.body, createdAt: c.createdAt, author: c.login ?? "a11ign-ai-leads" })) }));
+    if (fixtureRow.labelEvents) code.gate.events.set(number, fixtureRow.labelEvents.map((e) => ({ event: "labeled" as const, label: e.label, actor: e.actor, at: e.createdAt })));
   }
   const readState = host.rows!.rowStateAndNewestComment;
   host.rows!.rowStateAndNewestComment = (request) => (refuse.includes(request.number) ? null : readState(request));
   const listed = host.rows!.issuesSinceOf;
   if (!listsClosed) host.rows!.issuesSinceOf = (request) => listed(request).filter((issue: { state: string }) => issue.state !== "closed");
   substituteCodeHost(host);
-  const posts = (): string[] => [...code.rows.values()].flatMap((row) => row.labels.filter((l) => l.startsWith("answer:")).map((l) => `${row.number} labels[]=${l}`));
+  const posts = (): string[] => [...code.rows.values()].flatMap((row) => row.labels.filter((label) => label.startsWith("answer:")).map((label) => `${row.number} labels[]=${label}`));
   const run = (args: string[]): string => { throw new Error(`every read here is the code host's, not a gh: ${args.join(" ")}`); };
   const post = ({ readProse, repo, run: r, now }: any) => { readProse({ repo, run: r, now }); return "posted"; };
   const agents = () => [{ label: "orchestrator", status: "idle" }];
@@ -49,11 +49,13 @@ function world(rows: Record<number, Fixture>, { refuse = [] as number[], listsCl
   return { posts, log, read };
 }
 
-/** A comment of `product-manager`'s that hands off in prose (a finding after its 15-minute grace) and, when `asks`, asks `orchestrator` something. */
-const handoff = (asks: boolean, minutesAgo = HANDOFF_AGE) => ({
-  body: `product-manager, to orchestrator: the corpus read goes to orchestrator${asks ? "; does the lab corpus carry protocol 21 captures?" : "."}`,
+const handoffEnding = (ending: string, minutesAgo: number) => ({
+  body: `product-manager, to orchestrator: the corpus read goes to orchestrator${ending}`,
   createdAt: AT(minutesAgo),
 });
+/** A comment of `product-manager`'s that hands off in prose (a finding after its 15-minute grace) and asks `orchestrator` something; `reportingHandoff` asks nothing. */
+const askingHandoff = (minutesAgo = HANDOFF_AGE) => handoffEnding("; does the lab corpus carry protocol 21 captures?", minutesAgo);
+const reportingHandoff = (minutesAgo = HANDOFF_AGE) => handoffEnding(".", minutesAgo);
 
 const LABELLED = 7;
 const CLOSED = 8;
@@ -62,39 +64,39 @@ const REPLAYED = 10;
 const UNREAD = 11;
 
 test("an open row whose newest comment asks the session is labelled; the closed row, the plain report, the replayed question and the unreadable row are not", () => {
-  const w = world({
-    [LABELLED]: { comments: [handoff(true)] },
-    [CLOSED]: { state: "closed", comments: [handoff(true)] },
-    [REPORT]: { comments: [handoff(false)] },
-    [REPLAYED]: { comments: [handoff(true)], labelEvents: [{ label: "answer:product-manager", createdAt: AT(30), actor: "a11ign-ai-leads" }] },
-    [UNREAD]: { comments: [handoff(true)] },
+  const host = world({
+    [LABELLED]: { comments: [askingHandoff()] },
+    [CLOSED]: { state: "closed", comments: [askingHandoff()] },
+    [REPORT]: { comments: [reportingHandoff()] },
+    [REPLAYED]: { comments: [askingHandoff()], labelEvents: [{ label: "answer:product-manager", createdAt: AT(30), actor: "a11ign-ai-leads" }] },
+    [UNREAD]: { comments: [askingHandoff()] },
   }, { refuse: [UNREAD] });
-  w.read();
-  assert.deepEqual(w.posts(), [`${LABELLED} labels[]=answer:product-manager`]);
-  for (const n of [CLOSED, REPORT, REPLAYED, UNREAD]) assert.ok(w.log.some((line) => line.includes(`#${n}:`)), `#${n} is refused ON THE LOG, so a skipped label is a reading`);
-  assert.match(w.log.find((l) => l.includes(`#${CLOSED}:`)) ?? "", /closed row/);
-  assert.match(w.log.find((l) => l.includes(`#${REPORT}:`)) ?? "", /asks nothing/);
-  assert.match(w.log.find((l) => l.includes(`#${REPLAYED}:`)) ?? "", /already labelled/);
-  assert.match(w.log.find((l) => l.includes(`#${UNREAD}:`)) ?? "", /could not be read/);
+  host.read();
+  assert.deepEqual(host.posts(), [`${LABELLED} labels[]=answer:product-manager`]);
+  for (const n of [CLOSED, REPORT, REPLAYED, UNREAD]) assert.ok(host.log.some((line) => line.includes(`#${n}:`)), `#${n} is refused ON THE LOG, so a skipped label is a reading`);
+  assert.match(host.log.find((line) => line.includes(`#${CLOSED}:`)) ?? "", /closed row/);
+  assert.match(host.log.find((line) => line.includes(`#${REPORT}:`)) ?? "", /asks nothing/);
+  assert.match(host.log.find((line) => line.includes(`#${REPLAYED}:`)) ?? "", /already labelled/);
+  assert.match(host.log.find((line) => line.includes(`#${UNREAD}:`)) ?? "", /could not be read/);
 });
 
 test("a closed row is not labelled even when the guard would otherwise allow it: the state, not the comment, decides", () => {
-  const w = world({ [CLOSED]: { state: "closed", comments: [handoff(true)] } });
-  w.read();
-  assert.deepEqual(w.posts(), []);
+  const host = world({ [CLOSED]: { state: "closed", comments: [askingHandoff()] } });
+  host.read();
+  assert.deepEqual(host.posts(), []);
 });
 
 test("the newest comment is read from the row, not from the day's org comments: a later answer by anyone withdraws the question", () => {
   const answered = { body: "orchestrator: yes, protocol 21 is in the corpus.", createdAt: AT(10), login: "someone" };
-  const w = world({ [LABELLED]: { comments: [handoff(true), answered] } });
-  w.read();
-  assert.deepEqual(w.posts(), []);
-  assert.match(w.log.join("\n"), /asks nothing/);
+  const host = world({ [LABELLED]: { comments: [askingHandoff(), answered] } });
+  host.read();
+  assert.deepEqual(host.posts(), []);
+  assert.match(host.log.join("\n"), /asks nothing/);
 });
 
 test("a closed row the issues listing already shows closed raises no finding at all, so it is neither labelled nor refused on the log", () => {
-  const w = world({ [LABELLED]: { comments: [handoff(true)] }, [CLOSED]: { state: "closed", comments: [handoff(true)] } }, { listsClosed: true });
-  w.read();
-  assert.deepEqual(w.posts(), [`${LABELLED} labels[]=answer:product-manager`], "CONTROL: the open row is labelled");
-  assert.ok(!w.log.some((line) => line.includes(`#${CLOSED}:`)));
+  const host = world({ [LABELLED]: { comments: [askingHandoff()] }, [CLOSED]: { state: "closed", comments: [askingHandoff()] } }, { listsClosed: true });
+  host.read();
+  assert.deepEqual(host.posts(), [`${LABELLED} labels[]=answer:product-manager`], "CONTROL: the open row is labelled");
+  assert.ok(!host.log.some((line) => line.includes(`#${CLOSED}:`)));
 });

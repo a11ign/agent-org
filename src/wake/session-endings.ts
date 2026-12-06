@@ -315,8 +315,8 @@ export function holderOf(ref: number, run: (args: string[]) => string = defaultG
   try {
     const read = rows().issueStateAndLabelsOf({ repo: REPO, number: ref, run });
     if (read === null) return { open: false, sessions: [] };
-    const sessions = read.labels.filter((l) => l.startsWith(SESSION_PREFIX))
-      .map((l) => l.slice(SESSION_PREFIX.length)).sort();
+    const sessions = read.labels.filter((label) => label.startsWith(SESSION_PREFIX))
+      .map((label) => label.slice(SESSION_PREFIX.length)).sort();
     return { open: read.open, sessions };
   } catch {
     return null;
@@ -736,7 +736,7 @@ export function escalatedKeys(path: string, read: (p: any, enc: any) => any = re
 export function endedRuns(emitted: string[], path: string, { read = readFileSync, write = writeFileSync }: { read?: typeof readFileSync; write?: typeof writeFileSync; } = {}): string[] {
   let previous: string[] = [];
   try {
-    previous = String(read(path, "utf8")).split("\n").map((l) => l.trim()).filter(Boolean);
+    previous = String(read(path, "utf8")).split("\n").map((line) => line.trim()).filter(Boolean);
   } catch (err) {
     if ((err as any)?.code !== "ENOENT") throw err;
   }

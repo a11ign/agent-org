@@ -29,7 +29,7 @@ function harness() {
   const said: string[] = [];
   const paths = suppressionPaths(dir);
   const tick = (/** @type {any[]} */ orders: any[], /** @type {number} */ now: number) => quietOrgHealth(orders, { now, dir, log: (line) => said.push(line) });
-  const logLines = () => (existsSync(paths.log) ? readFileSync(paths.log, "utf8").trim().split("\n").map((l) => JSON.parse(l)) : []);
+  const logLines = () => (existsSync(paths.log) ? readFileSync(paths.log, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
   return { dir, said, paths, tick, logLines };
 }
 
@@ -37,7 +37,7 @@ test("a page class is delivered on first sight; the same (class, key) inside the
   const { tick, logLines, said } = harness();
   assert.equal(tick([order("api-pool-low", "a11ign-ai-workers/graphql")], T0).length, 1, "POSITIVE: first sight wakes");
   assert.equal(tick([order("api-pool-low", "a11ign-ai-workers/graphql")], T0 + 5 * 60_000).length, 0, "the same key five minutes later does not");
-  assert.deepEqual(logLines().map((l) => [l.class, l.key, l.count, l.at, l.why]),
+  assert.deepEqual(logLines().map((entry) => [entry.class, entry.key, entry.count, entry.at, entry.why]),
     [["api-pool-low", "a11ign-ai-workers/graphql", 1, new Date(T0 + 5 * 60_000).toISOString(), "inside the window"]]);
   assert.equal(tick([order("api-pool-low", "a11ign-ai-workers/graphql")], T0 + 10 * 60_000).length, 0);
   assert.equal(logLines().at(-1).count, 2, "the count rises with each suppression");
@@ -119,7 +119,7 @@ test("only org-health orders to ceo are touched: another cause for ceo and the s
   assert.deepEqual(out[0], mine[1], "product-manager's order is untouched");
   assert.equal(out.length, 2, "the digest class to ceo is held");
   assert.match(out[1].prompt, /^a green PR\n\nORG-HEALTH DIGEST[^]*`overdue`/, "and ceo's PR order is the one that carries its digest");
-  assert.deepEqual(logLines().map((l) => [l.class, l.why]), [["overdue", "digest class"]], "the held order is logged; the two passed through are not");
+  assert.deepEqual(logLines().map((entry) => [entry.class, entry.why]), [["overdue", "digest class"]], "the held order is logged; the two passed through are not");
 });
 
 test("a class in no table is delivered (a new detector is loud), and the failure to read or write state delivers every order and says so", () => {
@@ -131,7 +131,7 @@ test("a class in no table is delivered (a new detector is loud), and the failure
   dirs.push(blocked);
   mkdirSync(join(blocked, "org-health-suppression.json"));
   const orders = [order("overdue", "pr#1")];
-  assert.deepEqual(quietOrgHealth(orders, { now: T0, dir: blocked, log: (l) => said.push(l) }), orders, "FAIL OPEN: the order is delivered");
+  assert.deepEqual(quietOrgHealth(orders, { now: T0, dir: blocked, log: (line) => said.push(line) }), orders, "FAIL OPEN: the order is delivered");
   assert.match(said.join(""), /org-health-suppression: (cannot read|could not run)/);
 });
 

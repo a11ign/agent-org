@@ -171,7 +171,7 @@ export function digestText(state: State, now: number, where: { log: string; }): 
 /** The log keeps its newest half when it passes the cap, so a standing signal cannot fill the disk. */
 function capLog(path: string) {
   if (statSync(path).size <= LOG_CAP_BYTES) return;
-  const lines = readFileSync(path, "utf8").split("\n").filter((l) => l !== "");
+  const lines = readFileSync(path, "utf8").split("\n").filter((line) => line !== "");
   writeFileSync(path, `${lines.slice(Math.floor(lines.length / 2)).join("\n")}\n`);
 }
 

@@ -27,7 +27,7 @@ export function agedBacklogOrders(promotableRows: any[], now: number = Date.now(
     .filter(({ ageMs }) => Number.isFinite(ageMs) && ageMs > AGED_BACKLOG_MS)
     .sort((a, b) => b.ageMs - a.ageMs);
   const named = aged.map(({ row, ageMs }) => `${subjectMention(row)} (${standingText(ageMs)}${row.title ? `, ${row.title}` : ""})`);
-  return aged.slice(0, MAX_ROW_ORDERS_PER_TICK).map(({ row, ageMs }, i) => ({
+  return aged.slice(0, MAX_ROW_ORDERS_PER_TICK).map(({ row, ageMs }, index) => ({
     session: "product-manager",
     cause: "backlog-aged-unpromoted",
     subject: `row-${subjectRef(row.repoKey, row.number)}`,
@@ -38,7 +38,7 @@ export function agedBacklogOrders(promotableRows: any[], now: number = Date.now(
       + "owner has nothing Ready, and `ready-queue-empty` only on an empty shelf.\n"
       + `PROMOTE IT, OR RECORD WHY NOT AS DATA: a \`${READY_LABEL}\` label is the promotion; a wait goes in a FIELD (\`--add-blocked-by <n>\`, `
       + `\`Not-before: YYYY-MM-DDTHH:MM:SSZ\`, \`${ANSWER_PREFIX}<session>\`), which clears itself and stops this being asked.`
-      + (named.length > 1 ? `\nALSO AGED (${named.length - 1}): ${named.filter((_, j) => j !== i).slice(0, MAX_ROW_ORDERS_PER_TICK).join("; ")}.` : ""),
+      + (named.length > 1 ? `\nALSO AGED (${named.length - 1}): ${named.filter((_, j) => j !== index).slice(0, MAX_ROW_ORDERS_PER_TICK).join("; ")}.` : ""),
     causeKey: `product-manager/backlog-aged-unpromoted/row-${subjectRef(row.repoKey, row.number)}`,
   }));
 }
@@ -104,13 +104,13 @@ export function laneBacklogOrders(promotableRows: any[], readyRows: any[]) {
  */
 function backlogOrders(owner: string | readonly string[], mine: any[]) {
   const names = Array.isArray(owner) ? owner : [(owner as string)];
-  return names.flatMap((name) => mine.slice(0, MAX_ROW_ORDERS_PER_TICK).map((r: any) => ({
+  return names.flatMap((name) => mine.slice(0, MAX_ROW_ORDERS_PER_TICK).map((row: any) => ({
     session: name,
     cause: "lane-backlog-unpromoted",
-    subject: `row-${subjectRef(r.repoKey, r.number)}`,
-    discriminator: subjectRef(r.repoKey, r.number),
-    prompt: `${subjectMention(r)} is an open backlog row you own and there is NOTHING Ready among your rows.`
-      + (laneOwnerOf(r) === name
+    subject: `row-${subjectRef(row.repoKey, row.number)}`,
+    discriminator: subjectRef(row.repoKey, row.number),
+    prompt: `${subjectMention(row)} is an open backlog row you own and there is NOTHING Ready among your rows.`
+      + (laneOwnerOf(row) === name
         ? " It carries your lane: nobody else may promote it."
         : " It carries `fleet-gated`, which ROUTES rather than blocks -- the acceptance needs the fleet"
           + " or the lab, which you run. Check the fleet is up (`pnpm run fleet:status`) first; this row"
@@ -122,8 +122,8 @@ function backlogOrders(owner: string | readonly string[], mine: any[]) {
       + "about THIS row changes, not until an unrelated row moves (#1799).\n"
       + "RECORD THE ANSWER ON THE ROW, whatever it is. A decision that exists only in your terminal is "
       + "one the org cannot see: the next reader finds an untouched row and re-derives it from scratch.\n"
-      + alsoOwned(mine, r),
-    causeKey: `${name}/lane-backlog-unpromoted/row-${subjectRef(r.repoKey, r.number)}`,
+      + alsoOwned(mine, row),
+    causeKey: `${name}/lane-backlog-unpromoted/row-${subjectRef(row.repoKey, row.number)}`,
   })));
 }
 

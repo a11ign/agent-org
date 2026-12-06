@@ -82,7 +82,7 @@ export function reviewerAuthTick({ orders, dir = REVIEWER_STATE_DIR, authFile = 
   const appended = attempt(() => {
     if (lines.length > 0) {
       mkdirSync(dirname(ledgerPath), { recursive: true });
-      appendFileSync(ledgerPath, lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
+      appendFileSync(ledgerPath, lines.map((entry) => `${JSON.stringify(entry)}\n`).join(""));
     }
   });
   if (!appended.ok) log(`reviewer-auth: could not append ${ledgerPath} (${String((appended.error as any)?.message ?? appended.error).split("\n")[0]}) -- the order below is unaffected.\n`);
@@ -115,7 +115,7 @@ export function herdrPaneReader(run: (args: string[]) => string): (session: stri
 
 function readRefreshLedger(path: string, read: (path: string, enc: "utf8") => string = readFileSync) {
   try {
-    return String(read(path, "utf8")).split("\n").filter((l) => l.trim() !== "").map((l) => JSON.parse(l));
+    return String(read(path, "utf8")).split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line));
   } catch {
     return [];
   }
@@ -138,13 +138,13 @@ export function refreshLedgerLines({ ledger, lastRefresh, live, failures, now }:
   const iso = new Date(lastRefresh).toISOString();
   const at = new Date(now).toISOString();
   const lines = [];
-  const known = ledger.some((l) => l.type === "refresh" && l.lastRefresh === iso);
-  const hadOtherRefresh = ledger.some((l) => l.type === "refresh");
+  const known = ledger.some((entry) => entry.type === "refresh" && entry.lastRefresh === iso);
+  const hadOtherRefresh = ledger.some((entry) => entry.type === "refresh");
   if (!known) lines.push({ type: "refresh", at, lastRefresh: iso, live: live.length, liveSessions: live,
     firstRecorded: !hadOtherRefresh });
-  for (const f of failures) {
-    if (ledger.some((l) => l.type === "failure" && l.lastRefresh === iso && l.session === f.session)) continue;
-    lines.push({ type: "failure", at, lastRefresh: iso, session: f.session, signals: f.signals });
+  for (const failure of failures) {
+    if (ledger.some((entry) => entry.type === "failure" && entry.lastRefresh === iso && entry.session === failure.session)) continue;
+    lines.push({ type: "failure", at, lastRefresh: iso, session: failure.session, signals: failure.signals });
   }
   return lines;
 }

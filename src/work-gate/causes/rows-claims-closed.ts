@@ -126,7 +126,7 @@ export function closedClaimDebris(rows: ClosedLabelRow[], agents: { label: strin
   const kept: { number: number; holders: string[]; repo?: string; }[] = [];
   for (const row of rows) {
     const labels = labelsOf(row);
-    const holders = labels.filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length))
+    const holders = labels.filter((label) => label.startsWith(SESSION_PREFIX)).map((label) => label.slice(SESSION_PREFIX.length))
       .filter((name) => agents.some((a) => a.label === name && a.paneless !== true && holdsClosedRow(name, row.closedAt, nowMs, a.status)));
     const at = row.repo === undefined ? {} : { repo: row.repo };
     if (holders.length > 0) kept.push({ number: row.number, holders, ...at });

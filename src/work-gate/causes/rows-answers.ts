@@ -14,8 +14,8 @@ import { MAX_ROW_ORDERS_PER_TICK, REFUSAL_REASON_CHARS, REVIEWER_REGISTRY_FILE, 
  * the verb already says and which a long `--search` fills the cut with, so that line is the last choice and not the first.
  */
 const reasonOf = (err: unknown): string => {
-  const e = err as { stderr?: unknown; message?: unknown } | null;
-  const lines = [e?.stderr, e?.message ?? err].flatMap((text) => String(text ?? "").split("\n")).map((line) => line.trim()).filter(Boolean);
+  const failure = err as { stderr?: unknown; message?: unknown } | null;
+  const lines = [failure?.stderr, failure?.message ?? err].flatMap((text) => String(text ?? "").split("\n")).map((line) => line.trim()).filter(Boolean);
   return (lines.find((line) => !line.startsWith("Command failed:")) ?? lines[0] ?? "no message").slice(0, REFUSAL_REASON_CHARS);
 };
 
@@ -189,7 +189,7 @@ function dropGoneLabels(row: any, isGone: (session: string) => boolean, say: (li
       + "(it is absent from herdr and a teardown recorded its ending), so the order would have no addressee (#2609).\n");
   }
   return goneLabels.length === 0 ? row
-    : { ...row, labels: (row.labels ?? []).filter((l: any) => !goneLabels.includes(l?.name ?? l)) };
+    : { ...row, labels: (row.labels ?? []).filter((label: any) => !goneLabels.includes(label?.name ?? label)) };
 }
 
 /**
@@ -242,7 +242,7 @@ function evidenceText(path: string, read: typeof readFileSync): string {
 
 /** @returns an unparseable line is skipped: it cannot establish an ending */
 function evidenceLines(path: string, read: typeof readFileSync): any[] {
-  return evidenceText(path, read).split("\n").filter((l) => l.trim() !== "").flatMap((line) => {
+  return evidenceText(path, read).split("\n").filter((line) => line.trim() !== "").flatMap((line) => {
     try {
       return [JSON.parse(line)];
     } catch {
@@ -285,17 +285,17 @@ export function rowsOwingAnswers({ openRows, openPrs, closedRows }: { openRows: 
 export function blockedReferentOrders(rows: any[], readyRows: any[], today: string = todayIso()) {
   if (readyRows.length > 0) return [];
   return blockedWithoutReferent(rows, today).slice(0, MAX_ROW_ORDERS_PER_TICK)
-    .map((r: any) => ({
+    .map((row: any) => ({
       session: "product-manager",
       cause: "blocked-unexaminable",
-      subject: `row-${subjectRef(r.repoKey, r.number)}`,
-      discriminator: subjectRef(r.repoKey, r.number),
-      prompt: `${subjectMention(r)}${r.title ? ` (${r.title})` : ""} is labelled \`${BLOCKED_LABEL}\` and names NOTHING a `
+      subject: `row-${subjectRef(row.repoKey, row.number)}`,
+      discriminator: subjectRef(row.repoKey, row.number),
+      prompt: `${subjectMention(row)}${row.title ? ` (${row.title})` : ""} is labelled \`${BLOCKED_LABEL}\` and names NOTHING a `
         + "machine can check -- no `blockedBy` edge, no `Not-before:` line. NOTHING IN THIS ORG CAN SEE "
         + `IT: \`${BLOCKED_LABEL}\` is filtered out before any cause runs, so only a person re-reading the row can `
         + "ever lift it.\n"
         + "Read it and do ONE of three things: record the real blocker as data "
-        + "(`gh issue edit " + `${r.number}` + " --add-blocked-by <n>`, or a `Not-before: YYYY-MM-DD` "
+        + "(`gh issue edit " + `${row.number}` + " --add-blocked-by <n>`, or a `Not-before: YYYY-MM-DD` "
         + `line in the body); or REMOVE the \`${BLOCKED_LABEL}\` label if the condition has already become true; `
         + "or, if the wait is real and neither of those two can express it, say on the row IN ONE LINE "
         + "what would clear it and who would notice, AND ADD A `Not-before:` FOR WHEN IT SHOULD NEXT BE "
@@ -308,7 +308,7 @@ export function blockedReferentOrders(rows: any[], readyRows: any[], today: stri
         + "quiet forever and not be asked every two hours. Pick the date by when you would want to know "
         + "if nothing had changed.\n"
         + "THE CONDITION HAS OFTEN ALREADY CLEARED: check that first.",
-      causeKey: `product-manager/blocked-unexaminable/row-${subjectRef(r.repoKey, r.number)}`,
+      causeKey: `product-manager/blocked-unexaminable/row-${subjectRef(row.repoKey, row.number)}`,
     }));
 }
 
@@ -334,8 +334,8 @@ export function blockedReferentOrders(rows: any[], readyRows: any[], today: stri
  * which is exactly how these eleven got to be a day stale with the queue empty behind them.
  */
 export function blockedWithoutReferent(rows: any[], today: string = todayIso()) {
-  return (rows ?? []).filter((r) => labelsOf(r).includes(BLOCKED_LABEL)
-    && waitingOn(r, today) === null
+  return (rows ?? []).filter((row) => labelsOf(row).includes(BLOCKED_LABEL)
+    && waitingOn(row, today) === null
     // `needs:chairman` IS A REFERENT, AND OMITTING IT MADE THIS CAUSE LOOP.
     //
     // It names a person, it is machine-readable, `chairman-blocked` already routes it, and removing it
@@ -349,7 +349,7 @@ export function blockedWithoutReferent(rows: any[], today: string = todayIso()) 
     // still carried `blocked` and still named nothing checkable, SO THE CAUSE FIRED AGAIN -- and would
     // have forever. It cost one turn rather than one every two hours only because `product-manager`
     // recognised its own prior comment and declined to re-post.
-    && !labelsOf(r).includes(CHAIRMAN_LABEL));
+    && !labelsOf(row).includes(CHAIRMAN_LABEL));
 }
 
 /**

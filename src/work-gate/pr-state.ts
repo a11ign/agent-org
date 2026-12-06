@@ -37,8 +37,8 @@ export function checksSettledGreen(rollup: any[] | null | undefined): boolean | 
   return !rollup.some((c) => bad.includes(conclusionOf(c)));
 }
 
-export function stillRunning(c: any) {
-  const status = String(c?.status ?? "").toUpperCase();
+export function stillRunning(check: any) {
+  const status = String(check?.status ?? "").toUpperCase();
   return status === "IN_PROGRESS" || status === "QUEUED" || status === "PENDING";
 }
 

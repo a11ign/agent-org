@@ -610,8 +610,8 @@ export function spawnClaimer({ exec = defaultExec, exists = existsSync, worktree
  * verdict, so the FIRST line names the snapshot and not the refusal.
  */
 export function verdictLine(output: string) {
-  const lines = output.split("\n").map((l) => l.trim()).filter(Boolean);
-  const found = lines.find((l) => /NOT CLAIMED|REFUSED|COULD NOT|PARTIALLY WRITTEN|fatal:|error:/i.test(l));
+  const lines = output.split("\n").map((line) => line.trim()).filter(Boolean);
+  const found = lines.find((line) => /NOT CLAIMED|REFUSED|COULD NOT|PARTIALLY WRITTEN|fatal:|error:/i.test(line));
   return (found ?? lines[lines.length - 1] ?? "no output").slice(0, REFUSAL_EXCERPT * 2);
 }
 

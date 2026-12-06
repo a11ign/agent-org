@@ -223,9 +223,9 @@ const STUCK_SUBJECT = /\/(?:(?:row|pr|epic)-(?:([a-z][\w-]*)#)?(\d+)|trunk-([a-z
  * repository's red with no pull request. `null` when it names none.
  */
 export function stuckSubjectOf(causeKey: string): { repoKey: string; number: number | null; sha8: string | null; } | null {
-  const m = STUCK_SUBJECT.exec(String(causeKey ?? ""));
-  if (m === null) return null;
-  return { repoKey: m[1] ?? m[3] ?? "", number: m[2] === undefined ? null : Number(m[2]), sha8: m[4] ?? null };
+  const match = STUCK_SUBJECT.exec(String(causeKey ?? ""));
+  if (match === null) return null;
+  return { repoKey: match[1] ?? match[3] ?? "", number: match[2] === undefined ? null : Number(match[2]), sha8: match[4] ?? null };
 }
 
 /**
@@ -266,7 +266,7 @@ export const ESCALATION_LABEL = `${ANSWER_PREFIX}ceo`;
  * AND A CLEARED CAUSE IS ASKED AGAIN, ONCE ({@link reaskCleared}): an `ALREADY ESCALATED` key whose label was removed an hour ago and is still true.
  * A FILED row has no number here: its answer closes it ({@link closeAnsweredRow}, #622) and the closed row is what {@link reaskFiledRow} reads (#656).
  */
-export function escalateStuck(stuck: string[], run: (args: string[]) => string = guardedGh, log: (line: string) => void = (l) => process.stderr.write(l),
+export function escalateStuck(stuck: string[], run: (args: string[]) => string = guardedGh, log: (line: string) => void = (line) => process.stderr.write(line),
   { escalated = new Set(), record = () => {}, unavailable = () => null, repoOf = codeRepositoryOf, ask = null, boardOf = primaryBoard }: {
       escalated?: Set<string>; record?: (key: string) => void; unavailable?: (label: string) => string | null; repoOf?: (repoKey: string) => string | null;
       ask?: Asker | null; boardOf?: () => Board | null;
@@ -791,7 +791,7 @@ function spareEntries(path: string | URL): { addresses: string[]; families: { pr
 export function spareInstances(agents: { label: string; }[], path: string | URL = roleBriefPath("sessions.json").absolute): string[] {
   const { addresses, families } = spareEntries(path);
   const labels = agents.map((a) => a.label);
-  return [...new Set([...addresses, ...labels.filter((l) => familyMember(l, families) !== null)])];
+  return [...new Set([...addresses, ...labels.filter((label) => familyMember(label, families) !== null)])];
 }
 
 /**

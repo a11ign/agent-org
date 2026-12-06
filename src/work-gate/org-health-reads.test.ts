@@ -88,7 +88,7 @@ test("the effect step releases each held lift once per holder, in the order the 
   const { lifts, remaining } = liftableWaits(stale, NOW, new Set([REPO]));
   const asked: [number, string][] = [];
   const said: string[] = [];
-  const left = applyHoldLifts({ lifts, remaining }, { release: (n: number, s: string) => { asked.push([n, s]); return true; }, log: (l: string) => said.push(l) });
+  const left = applyHoldLifts({ lifts, remaining }, { release: (n: number, s: string) => { asked.push([n, s]); return true; }, log: (line: string) => said.push(line) });
   assert.deepEqual(asked, [[3155, "ceo"], [3155, "orchestrator"]], "one release per holder, in the holder order the read named");
   assert.equal(said.length, 1, "one line for the one pull request that lifted");
   assert.match(said[0], /^DID lift-hold pr-.* \(ceo, orchestrator\)/);
@@ -99,7 +99,7 @@ test("a release that fails keeps its stale wait in `remaining`, after the waits 
   const stale = staleOf(heldPr(["hold:ceo"], ["closed #3220"]), { "#3220": resolved("closed") });
   const { lifts, remaining } = liftableWaits(stale, NOW, new Set([REPO]));
   const said: string[] = [];
-  const left = applyHoldLifts({ lifts, remaining }, { release: () => false, log: (l: string) => said.push(l) });
+  const left = applyHoldLifts({ lifts, remaining }, { release: () => false, log: (line: string) => said.push(line) });
   assert.equal(left.length, 1, "the failed lift is ordered to a session instead");
   assert.deepEqual(said, [], "no lift is logged for a release that did not hold");
 });
@@ -108,11 +108,11 @@ test("`liftResolvedHolds` is the read step then the effect step, the same calls,
   const stale = staleOf(heldPr(["hold:ceo", "answer:ceo"], ["closed #3220"]), { "#3220": resolved("closed") });
   const viaComposed: [number, string][] = [];
   const logComposed: string[] = [];
-  const composed = liftResolvedHolds(stale, { now: NOW, release: (n: number, s: string) => { viaComposed.push([n, s]); return true; }, log: (l: string) => logComposed.push(l), declared: new Set([REPO]) });
+  const composed = liftResolvedHolds(stale, { now: NOW, release: (n: number, s: string) => { viaComposed.push([n, s]); return true; }, log: (line: string) => logComposed.push(line), declared: new Set([REPO]) });
   const viaSplit: [number, string][] = [];
   const logSplit: string[] = [];
   const { lifts, remaining } = liftableWaits(stale, NOW, new Set([REPO]));
-  const split = applyHoldLifts({ lifts, remaining }, { release: (n: number, s: string) => { viaSplit.push([n, s]); return true; }, log: (l: string) => logSplit.push(l) });
+  const split = applyHoldLifts({ lifts, remaining }, { release: (n: number, s: string) => { viaSplit.push([n, s]); return true; }, log: (line: string) => logSplit.push(line) });
   assert.deepEqual(viaComposed, viaSplit);
   assert.deepEqual(logComposed, logSplit);
   assert.deepEqual(composed, split);
@@ -146,7 +146,7 @@ test("POSITIVE CONTROL: the effect step, `postBoardTruth`, is caught by the same
   const rec = recorder();
   const audit = readBoardTruthAudit({ openRowsRead: [OPEN_ROW], claimedComments: [], waitFacts: null, now: NOW }, { repo: REPO, run: noRunner, agents: () => [] });
   const logged: string[] = [];
-  postBoardTruth({ ...audit, unread: [] }, { now: NOW, repo: REPO, run: noRunner, post: postDaysTable, log: (l: string) => logged.push(l) });
+  postBoardTruth({ ...audit, unread: [] }, { now: NOW, repo: REPO, run: noRunner, post: postDaysTable, log: (line: string) => logged.push(line) });
   assert.ok(rec.writes().length > 0, `the day's table was the effect the watch caught: ${logged.join(" | ")}`);
   assert.deepEqual(rec.writes().map((call) => call.op), ["commentOnIssue"], "posted as a comment on the record row");
   assert.match(rec.writes()[0].request.body, /^### Board against reality/);
