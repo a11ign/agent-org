@@ -11,6 +11,7 @@
 import { loadLedger, WINDOW_MS } from "../board-filing/ledger.ts";
 import { readSearch } from "../../mcp/board-reads.ts";
 import type { BoardClient } from "../../mcp/board-client.ts";
+import { firstLine } from "../decision-route.ts";
 import type { OperatorItem } from "./items.ts";
 
 /** How long a key the search did not find open is left alone. */
@@ -25,40 +26,50 @@ export type FiledReads = Readonly<{ board: BoardClient; stateDir: string; onBoar
 /** A ticket the filing ledger records as filed. */
 type Filing = Readonly<{ key: string; filedAt: number }>;
 
+/** What `filedUnqueued` found: the items, and, for each read that failed, one sentence saying so: a failed read is never read as "none filed". */
+export type Filed = Readonly<{ items: OperatorItem[]; failures: string[] }>;
+
+/** What checking one filing came to: its item, or why it could not be checked. Neither when the tracker does not find it open. */
+type Checked = Readonly<{ item?: OperatorItem; failure?: string }>;
+
 /**
  * The `filed-unqueued` items: each ticket the filing ledger records as filed in the last 7 days, not on the board, that the tracker's search finds open and not held by another instance, oldest filing first. A ledger that cannot be
- * read, or a search that fails, gives none for that read: the board's own filer says a ledger it cannot read. `reads` holds the board, the ledger's folder, the board's keys, the clock and the memory.
+ * read, or a search that fails, gives a failure sentence for that read and no item from it: it is not read as no filings, and a failed search is not remembered as "not open". `reads` holds the board, the ledger's folder, the board's keys,
+ * the clock and the memory.
  */
-export async function filedUnqueued(reads: FiledReads): Promise<OperatorItem[]> {
-  const items = await Promise.all(recentFilings(reads).map((filing) => itemOf(reads, filing)));
-  return items.flatMap((item) => (item === null ? [] : [item]));
+export async function filedUnqueued(reads: FiledReads): Promise<Filed> {
+  const listed = recentFilings(reads);
+  if ("failure" in listed) return { items: [], failures: [listed.failure] };
+  const checked = await Promise.all(listed.filings.map((filing) => itemOf(reads, filing)));
+  return { items: checked.flatMap(({ item }) => (item === undefined ? [] : [item])), failures: checked.flatMap(({ failure }) => (failure === undefined ? [] : [failure])) };
 }
 
-/** The item for `filing` when the tracker finds its ticket open, else null, remembering in `reads` that it was not found so it is left alone for {@link RECHECK_MS}. */
-async function itemOf(reads: FiledReads, filing: Filing): Promise<OperatorItem | null> {
+/** The item for `filing` when the tracker finds its ticket open, nothing when it does not (remembered in `reads` so it is left alone for {@link RECHECK_MS}), or the failure when the search fails (not remembered, so the next turn asks again). */
+async function itemOf(reads: FiledReads, filing: Filing): Promise<Checked> {
   const { board, now, notOpen } = reads;
-  if ((notOpen.get(filing.key) ?? 0) > now) return null;
-  const found = await openTicket(board, filing.key);
-  if (found === null) notOpen.set(filing.key, now + RECHECK_MS);
-  return found === null ? null : { kind: "filed-unqueued", key: filing.key, reason: `${filing.key} "${found.title}" was filed by the board or a worker and is not queued`, since: filing.filedAt, act: `queue(keys: ["${filing.key}"]) on the saved choice` };
+  if ((notOpen.get(filing.key) ?? 0) > now) return {};
+  const search = await openTicket(board, filing.key);
+  if ("failure" in search) return { failure: `${filing.key}: ${search.failure}` };
+  if (search.open === null) notOpen.set(filing.key, now + RECHECK_MS);
+  return search.open === null ? {} : { item: { kind: "filed-unqueued", key: filing.key, reason: `${filing.key} "${search.open.title}" was filed by the board or a worker and is not queued`, since: filing.filedAt, act: `queue(keys: ["${filing.key}"]) on the saved choice` } };
 }
 
-/** The tickets the filing ledger in `stateDir` records within 7 days of `now` that are not in `onBoard`, oldest first, each once. A ledger that cannot be read gives none. */
-function recentFilings({ stateDir, now, onBoard }: FiledReads): Filing[] {
+/** The tickets the filing ledger in `stateDir` records within 7 days of `now` that are not in `onBoard`, oldest first, each once; or why the ledger could not be read. */
+function recentFilings({ stateDir, now, onBoard }: FiledReads): Readonly<{ filings: Filing[] }> | Readonly<{ failure: string }> {
   try {
     const entries = Object.values(loadLedger(stateDir).filed).filter(({ key, filedAt }) => now - filedAt < WINDOW_MS && !onBoard.has(key));
-    return [...new Map(entries.sort((a, b) => a.filedAt - b.filedAt).map((entry) => [entry.key, entry])).values()];
-  } catch {
-    return [];
+    return { filings: [...new Map(entries.sort((a, b) => a.filedAt - b.filedAt).map((entry) => [entry.key, entry])).values()] };
+  } catch (error) {
+    return { failure: `the filing ledger could not be read: ${firstLine(error)}` };
   }
 }
 
-/** The ticket `key` names when the tracker's search, asked through `board`, finds it open and free for this board, else null; a search that fails reads as none. */
-async function openTicket(board: BoardClient, key: string): Promise<{ title: string } | null> {
+/** The ticket `key` names when the tracker's search, asked through `board`, finds it open and free for this board (`open` is null when it does not), or why the search failed. */
+async function openTicket(board: BoardClient, key: string): Promise<Readonly<{ open: { title: string } | null }> | Readonly<{ failure: string }>> {
   try {
     const found = (await readSearch(board, key)).find((each) => each.key === key);
-    return found === undefined || found.taken !== undefined || ENDED.has(found.statusType ?? "") ? null : { title: found.title };
-  } catch {
-    return null;
+    return { open: found === undefined || found.taken !== undefined || ENDED.has(found.statusType ?? "") ? null : { title: found.title } };
+  } catch (error) {
+    return { failure: `the tracker's search failed: ${firstLine(error)}` };
   }
 }

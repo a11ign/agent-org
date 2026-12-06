@@ -90,9 +90,10 @@ function due(cfg: OperatorSettings, ledger: OperatorLedger, now: number): boolea
 /** The list of `turn`, sorted, said once, and the session over what is offered, when anything is. */
 async function work(turn: Turn): Promise<void> {
   const { deps, memory, ledger, now } = turn;
-  const { items, queue } = await listOf(turn);
+  const { items, queue, failures } = await listOf(turn);
   const sorted = await sortItems(items, { ledger, now, redPullsOf: (key) => redPullsOf(queue, key), isBotPull: botPullReader(deps.board) });
-  sayOnce(deps, memory, sorted.routed);
+  sayOnce(turn, sorted.routed.map(routedLine), isRoutedLine);
+  sayOnce(turn, failures.map(failureLine), isFailureLine);
   if (sorted.offered.length > 0) return start(turn, sorted.offered, sorted.routed);
   sayIdleOnce(deps, memory);
 }
@@ -110,12 +111,13 @@ async function start(turn: Turn, offered: readonly Offered[], routed: readonly R
 }
 
 /** The chairman's list over the board's own reads, with the operator's `filed-unqueued` items, and the queue it was worked out from, for `turn`'s `deps`, `memory` and `now`. The health and signals reads may fail, as `needs_attention` lets them; the others throw. */
-async function listOf({ deps, memory, now }: Turn): Promise<Readonly<{ items: OperatorItem[]; queue: QueueRead }>> {
+async function listOf({ deps, memory, now }: Turn): Promise<Readonly<{ items: OperatorItem[]; queue: QueueRead; failures: string[] }>> {
   const { board } = deps;
   const [asks, queue, health, signals] = await Promise.all([readAsks(board), readQueue(board), orNull(readHealth(board)), orNull(readBoardSignals(board))]);
   const listed: OperatorItem[] = attentionItems({ asks: asks.asks, queue, health, signals: signals?.signals ?? null }, now);
   const onBoard = new Set(queue.entries.map(({ ticket }) => ticket.key));
-  return { items: [...listed, ...(await filedUnqueued({ board, stateDir: deps.stateDir, onBoard, now, notOpen: memory.notOpen }))], queue };
+  const filed = await filedUnqueued({ board, stateDir: deps.stateDir, onBoard, now, notOpen: memory.notOpen });
+  return { items: [...listed, ...filed.items], queue, failures: filed.failures };
 }
 
 /** `read`'s answer, or null when it fails. */
@@ -152,10 +154,15 @@ const routedLine = (each: Routed): string => `operator: ${nameOf(each)}: routed 
 /** Whether `said` is a line of a route, which `memory` forgets once the item has left the list. PURE. */
 const isRoutedLine = (said: string): boolean => said.startsWith("operator: ") && said.includes(": routed to the chairman");
 
-/** Says each of `routed` through `deps` once, as the `memory` remembers: said again only after the item has left the list. */
-function sayOnce(deps: OperatorDeps, memory: Memory, routed: readonly Routed[]): void {
-  const lines = routed.map(routedLine);
-  [...memory.said].filter((said) => isRoutedLine(said) && !lines.includes(said)).forEach((gone) => memory.said.delete(gone));
+/** The line that says a read of the filed tickets failed, with the `failure` sentence. PURE. */
+const failureLine = (failure: string): string => `operator: filed tickets could not be checked: ${failure}`;
+
+/** Whether `said` is a line of a failed read of the filed tickets, which `memory` forgets once the read works again. PURE. */
+const isFailureLine = (said: string): boolean => said.startsWith("operator: filed tickets could not be checked: ");
+
+/** Says each of `lines` through the `deps` of `turn` once, as its `memory` remembers: a line of the kind `isOwn` names is said again only after it has stopped being true. */
+function sayOnce({ deps, memory }: Turn, lines: readonly string[], isOwn: (said: string) => boolean): void {
+  [...memory.said].filter((said) => isOwn(said) && !lines.includes(said)).forEach((gone) => memory.said.delete(gone));
   lines.filter((line) => !memory.said.has(line)).forEach((line) => {
     memory.said.add(line);
     deps.log(line);

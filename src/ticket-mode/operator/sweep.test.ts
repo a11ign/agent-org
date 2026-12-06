@@ -13,7 +13,7 @@ import type { ExecResult } from "../../plugins/manifest.ts";
 import type { ViewEntry } from "../board-view/view-types-and-filters.ts";
 import { DEFAULT_OPERATOR, type OperatorSettings } from "../settings.ts";
 import { kindsOf } from "../board-log-kinds.ts";
-import { saveLedger as saveFilingLedger, EMPTY_LEDGER as EMPTY_FILING, withFiled } from "../board-filing/ledger.ts";
+import { saveLedger as saveFilingLedger, EMPTY_LEDGER as EMPTY_FILING, ledgerPath as filingLedgerPath, withFiled } from "../board-filing/ledger.ts";
 import { type OperatorDeps, operatorSweep } from "./sweep.ts";
 import { type Entry } from "./order.ts";
 import { ledgerPath, loadLedger, type OperatorLedger, saveLedger } from "./ledger.ts";
@@ -188,6 +188,42 @@ test("a filed ticket already on the board, or one the search does not find open,
   const asked: string[] = [];
   await operatorSweep({ settings: () => DEFAULT_OPERATOR, stateDir, board, now: () => NOW, log: () => {}, ask: async (prompt) => { asked.push(prompt); return { status: 0, stdout: "", stderr: "" }; } })();
   assert.deepEqual(asked, []);
+});
+
+/** A sweep over `stateDir`'s filing ledger and the fake board of `extra` routes and `entries`, with the lines it says and the prompts it asks. */
+function filedSweep(stateDir: string, extra: Routes, entries: readonly ViewEntry[] = []) {
+  const { board } = setup({ extra, entries });
+  const lines: string[] = [];
+  const asked: string[] = [];
+  const sweep = operatorSweep({ settings: () => DEFAULT_OPERATOR, stateDir, board, now: () => NOW, log: (line) => lines.push(line), ask: async (prompt) => { asked.push(prompt); return { status: 0, stdout: "", stderr: "" }; } });
+  return { sweep, board, lines, asked };
+}
+
+test("a filing ledger that cannot be read is said once as a failed read, not read as no filings, and the other items are still offered", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "operator-filing-"));
+  dirs.push(stateDir);
+  writeFileSync(filingLedgerPath(stateDir), "{ not json");
+  const { sweep, lines, asked } = filedSweep(stateDir, {}, [CRASHED]);
+  await sweep();
+  await sweep();
+  assert.match(asked[0], /\[crashed\] A11-2/);
+  assert.equal(lines.filter((line) => /^operator: filed tickets could not be checked: the filing ledger could not be read: /.test(line)).length, 1, lines.join("\n"));
+});
+
+test("a failed search is said, not remembered as not open: the next turn asks the tracker again, and queues the ticket once it answers", async () => {
+  const stateDir = mkdtempSync(join(tmpdir(), "operator-filing-"));
+  dirs.push(stateDir);
+  saveFilingLedger(stateDir, withFiled(EMPTY_FILING, "stalled:A11-77", { key: "A11-9", now: NOW - 5 * HOUR, counted: true }));
+  let down = true;
+  const found = [{ key: "A11-9", title: "stalled: A11-77", status: "Todo", statusType: "unstarted", project: null }];
+  const { sweep, board, lines, asked } = filedSweep(stateDir, { "GET /api/search?q=A11-9": async () => (down ? [503, { error: "tracker down" }] : [200, found]) });
+  await sweep();
+  assert.ok(lines.includes("operator: filed tickets could not be checked: A11-9: the tracker's search failed: tracker down"), lines.join("\n"));
+  assert.deepEqual(asked, []);
+  down = false;
+  await sweep();
+  assert.equal(board.calls.filter(({ path }) => path === "/api/search?q=A11-9").length, 2);
+  assert.match(asked[0], /\[filed-unqueued\] A11-9/);
 });
 
 test("cost is logged per run: the ledger's record carries the result's total_cost_usd and the end line names it", async () => {
