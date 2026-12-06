@@ -70,19 +70,16 @@ export function pullStall(pull: PullTarget, limit: Limit): BoardSignal | null {
 }
 
 /**
- * The last event of a pull request, from the host's view of it (`ReviewState.view`): the newer of its `updatedAt` (which moves on a push, a review, a comment and a label) and each check's start and end, the rule `lastActivityMs` of
+ * The last event of a pull request, from the host's view of it (`ReviewState.view`): the newer of its `updatedAt` (which moves on a push, a review, a comment and a label) and each check's start and end (`checkEvents`, which the code host's view carries), the rule `lastActivityMs` of
  * the work gate uses. Null when the view has no `updatedAt` that reads as a time: then nothing is known of it. PURE.
  * @param view the host's view of the pull request
  */
 export function pullLastEvent(view: Readonly<Record<string, unknown>>): LastEvent | null {
   const updated = timeOf(view.updatedAt);
   if (updated === null) return null;
-  const checks = Array.isArray(view.statusCheckRollup) ? (view.statusCheckRollup as readonly Record<string, unknown>[]) : [];
-  const events = checks.flatMap((check) => {
-    const name = String(check?.name ?? check?.context ?? "a check");
-    return [{ at: timeOf(check?.completedAt), what: `check ${name} completed` }, { at: timeOf(check?.startedAt), what: `check ${name} started` }];
-  });
-  return newest([{ at: updated, what: "pull request updated" }, ...events.filter((event): event is LastEvent => event.at !== null)]);
+  const checks = Array.isArray(view.checkEvents) ? (view.checkEvents as readonly Record<string, unknown>[]) : [];
+  const events = checks.flatMap(({ name, event, at }) => (typeof at === "number" ? [{ at, what: `check ${String(name)} ${String(event)}` }] : []));
+  return newest([{ at: updated, what: "pull request updated" }, ...events]);
 }
 
 /**

@@ -53,7 +53,7 @@ test("A11-552: an open pull request no ticket holds, 5 h without an event, is on
 });
 
 test("A11-552: a pull request 2 h without an event is not listed, and a check that completed 1 h ago is an event", async () => {
-  const { ctx, stateDir } = boardOf(world({ urls: [FREE, OTHER], states: { [FREE]: pullState(2 * HOUR), [OTHER]: pullState(5 * HOUR, { checks: [{ name: "gate", startedAt: new Date(NOW - 2 * HOUR).toISOString(), completedAt: new Date(NOW - HOUR).toISOString() }] }) } }));
+  const { ctx, stateDir } = boardOf(world({ urls: [FREE, OTHER], states: { [FREE]: pullState(2 * HOUR), [OTHER]: pullState(5 * HOUR, { checkEvents: [{ name: "gate", event: "completed", at: NOW - HOUR }] }) } }));
   await sync(ctx);
   assert.deepEqual(stalled(stateDir), []);
 });

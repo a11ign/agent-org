@@ -135,9 +135,9 @@ const URL5 = "https://github.com/a11ign/a11ign/pull/5755";
 
 test("A11-552: a pull request's last event is the newest of its updatedAt and each check's start and end", () => {
   assert.deepEqual(pullLastEvent({ updatedAt: hostTime(5 * HOUR) }), { at: NOW - 5 * HOUR, what: "pull request updated" });
-  const checks = [{ name: "gate", startedAt: hostTime(2 * HOUR), completedAt: hostTime(HOUR) }, { name: "suite", startedAt: hostTime(4 * HOUR), completedAt: "0001-01-01T00:00:00Z" }];
-  assert.deepEqual(pullLastEvent({ updatedAt: hostTime(5 * HOUR), statusCheckRollup: checks }), { at: NOW - HOUR, what: "check gate completed" });
-  assert.equal(pullLastEvent({ statusCheckRollup: checks }), null, "no updatedAt says nothing of it");
+  const checkEvents = [{ name: "gate", event: "started", at: NOW - 2 * HOUR }, { name: "gate", event: "completed", at: NOW - HOUR }, { name: "suite", event: "started", at: NOW - 4 * HOUR }];
+  assert.deepEqual(pullLastEvent({ updatedAt: hostTime(5 * HOUR), checkEvents }), { at: NOW - HOUR, what: "check gate completed" });
+  assert.equal(pullLastEvent({ checkEvents }), null, "no updatedAt says nothing of it");
   assert.equal(pullLastEvent({ updatedAt: "yesterday" }), null);
 });
 

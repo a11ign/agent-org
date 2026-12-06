@@ -36,11 +36,11 @@ export const queueWith = (queue: Queue, held: Partial<Pick<Queue, "max" | "pause
 export const hostTime = (ago: number): string => new Date(NOW - ago).toISOString();
 
 /**
- * A pull request's review state as the host reads it: updated `updatedAgo` ms before {@link NOW}, with `checks` of its rollup, by an author `trust` says is or is not the org's own.
+ * A pull request's review state as the host reads it: updated `updatedAgo` ms before {@link NOW}, with `checkEvents` in its view, by an author `trust` says is or is not the org's own.
  * @param updatedAgo how long before {@link NOW} it was updated
- * @param over the fields of the state, and `checks` and `isDraft` of its view, that differ from a pull request of the org's own that is ready
+ * @param over the fields of the state, and `checkEvents` and `isDraft` of its view, that differ from a pull request of the org's own that is ready
  */
-export const pullState = (updatedAgo: number, over: Partial<ReviewState> & Readonly<{ checks?: readonly Record<string, unknown>[]; isDraft?: boolean }> = {}): ReviewState => {
-  const { checks = [], isDraft = false, ...state } = over;
-  return { head: "abcdef1234567890", trust: "inside", settled: true, reviews: [], view: { updatedAt: hostTime(updatedAgo), isDraft, statusCheckRollup: checks }, ...state };
+export const pullState = (updatedAgo: number, over: Partial<ReviewState> & Readonly<{ checkEvents?: readonly Record<string, unknown>[]; isDraft?: boolean }> = {}): ReviewState => {
+  const { checkEvents = [], isDraft = false, ...state } = over;
+  return { head: "abcdef1234567890", trust: "inside", settled: true, reviews: [], view: { updatedAt: hostTime(updatedAgo), isDraft, checkEvents }, ...state };
 };
