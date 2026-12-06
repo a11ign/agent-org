@@ -222,7 +222,7 @@ function stampsOf(entry: Entry, logged: RunEvent | undefined, now: number): Last
   const stamps: readonly (LastEvent | null)[] = [
     logged === undefined ? null : { at: logged.at, what: eventWords(logged) },
     entry.queuedAt === undefined ? null : { at: entry.queuedAt, what: "queued" },
-    entry.startedAt === undefined ? null : { at: entry.startedAt, what: "started" },
+    entry.startedAt === undefined ? null : { at: entry.startedAt, what: "start" },
     entry.working === undefined ? null : { at: entry.working.at, what: "working note" },
     entry.resume === undefined ? null : { at: entry.resume.at, what: "resume prompt" },
     entry.phase === "running" ? { at: entry.idleSince ?? now, what: "pane active" } : null,
@@ -231,7 +231,7 @@ function stampsOf(entry: Entry, logged: RunEvent | undefined, now: number): Last
 }
 
 /**
- * A run-log event in words: its kind, and the cause, step or pull request it names where it has one (`round (feedback)`, `pr-opened a11ign/a11ign #12`). PURE.
+ * A run-log event in words: its kind, and the cause, step or pull request it names where it has one (`round (feedback)`, `pr-opened owner/repo #12`). PURE.
  * @param event one entry of a run's log
  */
 export function eventWords(event: RunEvent): string {
