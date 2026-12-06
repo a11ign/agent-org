@@ -206,7 +206,7 @@ test("A11-150: a record a rebase wrote is read as a merge: its failed head is me
 });
 
 test("A11-150: a conflicting merge's round is started with a conflict line for each pull request, which the round reads as a conflict, and the blocker and its files", () => {
-  const feedback = conflictFeedback(["https://github.com/x/r/pull/1"], { key: "NBF-1", branch: "nbf-1-fit" }, ["src/install/doctor.ts"]);
+  const feedback = conflictFeedback(["https://github.com/x/r/pull/1"], { key: "NBF-1", branch: "nbf-1-fit" }, { files: ["src/install/doctor.ts"] });
   assert.equal(feedback, "https://github.com/x/r/pull/1 conflicts with its base branch nbf-1-fit.\nMerging NBF-1's branch `nbf-1-fit` conflicted in src/install/doctor.ts.");
   assert.equal(conflictsIn(feedback), "https://github.com/x/r/pull/1 conflicts with its base branch nbf-1-fit.", "the round names its conflict as one");
 });

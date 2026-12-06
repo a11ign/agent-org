@@ -25,6 +25,10 @@ import { log, messageOf } from "./pool-state.ts";
 import { type FailedRead, queueStep, type QueueEvent, type QueuePull, type QueueRound, type QueueStep, type ReadJob } from "./pr-state-machine.ts";
 import { stackMergeRequestOf } from "./stack-merge.ts";
 import { conflictLine } from "./worker-files.ts";
+import { queueRegenerationWords } from "./generated-files/conflict-words.ts";
+import type { Generated } from "./generated-files/declared.ts";
+import { generatedOf } from "./generated-files/read.ts";
+import { openPulls } from "./board-view/view-types-and-filters.ts";
 import { attempt } from "../lib/attempt.ts";
 
 export { HOLD_AFTER, MAX_REARMS } from "./pr-state-machine.ts";
@@ -134,7 +138,7 @@ async function answerPull(ctx: PoolContext, entry: Entry, pull: Pull, known: Que
   let step = queueStep(seen, { on: "watch", known });
   for (;;) {
     for (const line of step.say ?? []) log(`${entry.ticket.key}: ${line}`);
-    if (step.do === "answer") return { ...briefOf(pull, step.round), record: step.record };
+    if (step.do === "answer") return { ...briefOf(pull, step.round, generatedOf(ctx, repoOfPull(entry, pull))), record: step.record };
     step = queueStep(seen, await perform(ctx, entry, pull.url, step));
   }
 }
@@ -232,19 +236,23 @@ async function armBotRefusal(ctx: PoolContext, url: string): Promise<string | nu
   }
 }
 
-/** The lines of the round the machine started, as a fix round or as a conflict round. PURE. */
-function briefOf(pull: Pull, round: QueueRound | undefined): Pick<PullAnswer, "feedback" | "conflict"> {
+/** The lines of the round the machine started for `round` on `pull`, as a fix round or as a conflict round; a conflict round names the `generated` files of the pull request's repository (A11-558). PURE. */
+function briefOf(pull: Pull, round: QueueRound | undefined, generated: readonly Generated[]): Pick<PullAnswer, "feedback" | "conflict"> {
   if (round === undefined) return {};
-  if (round.kind === "conflict") return { conflict: conflictBrief(pull, round.removal) };
+  if (round.kind === "conflict") return { conflict: conflictBrief(pull, round.removal, generated) };
   const { removal, failure, jobs, prior } = round.seen;
   const read = { own: jobs.filter(({ check }) => check.infrastructure === null), infrastructure: jobs.filter(({ check }) => check.infrastructure !== null) };
   return { feedback: failedBrief(pull, removal, failure, read, { rearms: round.rearms, willRearm: round.willRearm, earlier: prior }) };
 }
 
-/** The brief of a round for a removal because the pull request conflicts with its base: the sentence a conflict round is recognised by (`conflictLine`), then why the queue named it. PURE. */
-function conflictBrief({ url, read }: Pull, removal: QueueRemoval): string {
+/** The clone name of the repository the open `pull` of the run `entry` is in, as the run records it: the key the generated files are kept under; empty when the run does not list it. PURE. */
+const repoOfPull = (entry: Entry, pull: Pull): string => openPulls(entry).find(({ url }) => url === pull.url)?.repo ?? "";
+
+/** The brief of a round for the `removal` of `pull` because it conflicts with its base: the sentence a conflict round is recognised by (`conflictLine`), then why the queue named it, then, where the repository declares `generated` files, how to resolve a conflict in them (A11-558). PURE. */
+function conflictBrief({ url, read }: Pull, removal: QueueRemoval, generated: readonly Generated[]): string {
   const base = read.base ?? "its base branch";
-  return [conflictLine(url, read.base), `The merge queue removed it at ${timeOf(removal.at)} because of it (${removal.reason}). Merge ${base} in, resolve the conflict, and push.`].join("\n");
+  const regenerate = queueRegenerationWords(generated);
+  return [conflictLine(url, read.base), `The merge queue removed it at ${timeOf(removal.at)} because of it (${removal.reason}). Merge ${base} in, resolve the conflict, and push.`, ...(regenerate === null ? [] : [regenerate])].join("\n");
 }
 
 /** The brief of a round for a removal after a failed `merge_group` run: what happened, which jobs failed and where, and what to do. PURE. */

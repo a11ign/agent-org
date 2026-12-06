@@ -122,6 +122,8 @@ export type ViewEntry = Readonly<{
    * paths and no pull request claims these (`claimOf`).
    */
   regionPaths?: readonly string[];
+  /** The files its repositories declare generated (`<repo>:<path>`, A11-558), as the board last read them: no claim of this run counts them for overlap (`countsForOverlap`). Unset until read, and where no repository declares any. */
+  generated?: readonly string[];
   /** The commit the run's own branch is at on the remote of the repository it works in, once the board read it pushed there (A11-374): what a queued run that overlaps this one builds on while this one has no pull request. */
   pushed?: Readonly<{ repo: string; head: string }>;
   /**
