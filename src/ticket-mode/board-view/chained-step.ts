@@ -6,16 +6,20 @@ import { openPulls, type ViewBlocker, type ViewEntry } from "./view-types-and-fi
 import { stackBlockersOf, waitEndsIn } from "./waits-on.ts";
 
 /**
- * What the card says of a queued run held back by its blocker `blocker` in the repository `repo`, over the runs `entries`, as the stack on it cannot be built (A11-557), or null when something else holds it. A TICKET CHAINED ON A BLOCKER BETWEEN PLAN STEPS
- * does not wait for the blocker to be done: it stacks on the branch of the step the blocker is on, as on any blocker with a branch to build on. The blocker has a pull request or a pushed branch to build on (`stackable`) but is itself stacked on an unmerged
- * pull request, which would make the stack three deep: `Waits for A11-523's stack to shorten: a stack is at most 2 deep`. Or the blocker is between steps and has neither: `Waits for A11-523 to push step 12's branch`, in place of the `(queued)` that says nothing
- * of what ends the wait. Like the rest of `board-view/`, this is sent to the browser as one script. PURE.
+ * What the card says of a queued run held back by its blocker `blocker` that has a pull request or a pushed branch to build on, over the runs `entries` (A11-557), or null when the depth of the stack is not what holds it. A TICKET CHAINED ON A BLOCKER BETWEEN PLAN
+ * STEPS does not wait for the blocker to be done: it stacks on the branch of the step the blocker is on, as on any blocker with a branch to build on. A blocker that is itself stacked on an unmerged pull request would make the stack three deep:
+ * `Waits for A11-523's stack to shorten: a stack is at most 2 deep`. Like the rest of `board-view/`, this is sent to the browser as one script. PURE.
  */
-export function chainedStepWait(blocker: ViewBlocker, repo: string, entries: readonly ViewEntry[]): string | null {
-  const stackable = openPullIn(blocker, repo) !== null || blocker.head !== undefined;
-  if (stackable && isStackFullAt(blocker, entries)) return `Waits for ${blocker.key}'s stack to shorten: a stack is at most 2 deep`;
+export const stackDepthWait = (blocker: ViewBlocker, entries: readonly ViewEntry[]): string | null =>
+  isStackFullAt(blocker, entries) ? `Waits for ${blocker.key}'s stack to shorten: a stack is at most 2 deep` : null;
+
+/**
+ * What the card says of a queued run held back by its blocker `blocker` that has no pull request or pushed branch to build on, over the runs `entries` (A11-557), or null when the blocker is not between plan steps: `Waits for A11-523 to push step 12's branch`, in place of
+ * the `(queued)` that says nothing of what ends the wait. PURE.
+ */
+export function pushStepWait(blocker: ViewBlocker, entries: readonly ViewEntry[]): string | null {
   const step = blockerStepOf(blocker, entries);
-  return !stackable && step !== null && blocker.branch !== undefined ? `Waits for ${blocker.key} to push step ${step}'s branch` : null;
+  return step !== null && blocker.branch !== undefined ? `Waits for ${blocker.key} to push step ${step}'s branch` : null;
 }
 
 /** The open pull request of `blocker` in the repository `repo`, or null when it has none there. PURE. */

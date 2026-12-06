@@ -132,3 +132,24 @@ test("A11-557: a chained ticket's pull request, built on the blocker's step bran
   await sweep();
   assert.equal(host.pullAt(CURRENT_STEP_PR)!.base, "main", "the branch it was started on merged: its base moved to the default branch");
 });
+
+test("A11-557: the depth limit holds a run not stacked on the blocker yet, and keeps a stack the run was started on, or overlaps", () => {
+  const read = [trackerBlocker({ pulls: { [MERGED_STEP_PR]: "merged", [CURRENT_STEP_PR]: "open" } })];
+  const stackedOnStep = { step: 11, repo: REPO, url: MERGED_STEP_PR, branch: STEP_11_BRANCH, head: HEAD };
+  const blocker = blockerRun({ stepBase: stackedOnStep });
+  const unstarted = readBy(read, blocker, chained());
+  assert.deepEqual(baseOf(unstarted), [], "POSITIVE CONTROL: a run not stacked on it yet waits");
+  const started = readBy(read, blocker, chained({ stackBase: { key: "A11-523", repo: REPO, branch: STEP_12_BRANCH, sha: HEAD } }));
+  assert.deepEqual(baseOf(started).map(({ key }) => key), ["A11-523"], "a run started on the blocker's branch stays stacked on it when the blocker is stacked in turn");
+  const overlapping = readBy(read, blocker, chained({ overlapStack: { key: "A11-523", repo: REPO, branch: STEP_12_BRANCH, head: HEAD, url: CURRENT_STEP_PR, shared: null, others: [] } }));
+  assert.deepEqual(baseOf(overlapping).map(({ key }) => key), ["A11-523"], "and so does a run that overlaps it, as the overlap decided");
+});
+
+test("A11-557: a blocker that is no step of a plan is held by the depth limit as well, and says its own hold first when its merged pull requests are unread", () => {
+  const below = { key: "A11-519", state: "started", status: "In Progress", branch: "a11-519-x", pulls: { [fakePullUrl(SLUG, 700)]: "open" } };
+  const single = { ticket: { key: "A11-523", branch: FIRST_BRANCH }, phase: "finished", plannedRepo: REPO, blockers: [below] } as unknown as Entry;
+  const open = readBy([trackerBlocker({ pulls: { [CURRENT_STEP_PR]: "open" } })], single, chained());
+  assert.equal(waitNote(chainedOf(open), open.entries), "Waits for A11-523's stack to shorten: a stack is at most 2 deep", "three tickets deep: the third waits");
+  const merged = recordHeads(readBy([trackerBlocker({ pulls: { [CURRENT_STEP_PR]: "merged" } })], single, chained()), new Map([["A11-528", new Map([["A11-523", HEAD]])]]));
+  assert.equal(waitNote(chainedOf(merged), merged.entries), "Waits for A11-523 (its merged pull requests are not read yet)", "a merged blocker is no base: the card says what holds it, not the stack");
+});

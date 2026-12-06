@@ -5,7 +5,7 @@ import { isNotMerging, isReadyToMerge, waitsOnlyOnReview } from "./pull-readines
 import { overlapWait, type OverlapWait } from "./overlap-hold.ts";
 import { holdsNote, reservationNote, reservedBy } from "./overlap-reserve.ts";
 import { stepNamed } from "./plan-steps.ts";
-import { blockerStepOf, chainedStepWait, isStackFullAt, openPullIn } from "./chained-step.ts";
+import { blockerStepOf, isStackFullAt, openPullIn, pushStepWait, stackDepthWait } from "./chained-step.ts";
 import { parsePull } from "./pull-url.ts";
 import { isStoppedFor, neverFinishes, repoOf, sequencedBlockers, stackBlockersOf, ticketWaitEnded, waitEndsIn } from "./waits-on.ts";
 import type { OverlapStackRecord } from "./overlap-stack.ts";
@@ -69,9 +69,18 @@ export function stackedOn(entry: ViewEntry, entries: readonly ViewEntry[]): Stac
  * a blocker that is itself stacked on an unmerged pull request is not stacked on either, since a stack is at most two deep. PURE.
  */
 export function stackBaseOf(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[] = []): StackBase | null {
+  return isTooDeepFor(entry, blocker, entries) ? null : buildableBase(entry, blocker, entries);
+}
+
+/** Whether a stack on `blocker` would be three deep for the run `entry`, over the runs `entries` (A11-557): the blocker is stacked on an unmerged pull request, and the run is not stacked on it already (its recorded base, or the run it overlaps), which it keeps. PURE. */
+const isTooDeepFor = (entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): boolean =>
+  entry.stackBase?.key !== blocker.key && entry.overlapStack?.key !== blocker.key && isStackFullAt(blocker, entries);
+
+/** What {@link stackBaseOf} makes of `blocker` for the run `entry`, over the runs `entries`, before the depth of the stack is judged ({@link isTooDeepFor}), or null when it has no branch to build on there. PURE. */
+function buildableBase(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): StackBase | null {
   const repo = repoOf(entry);
   if (repo === null || !blocker.branch || waitsToMerge(entry, blocker)) return null;
-  if (neverFinishes(blocker.state) || isMergedAway(blocker, entries) || isStackFullAt(blocker, entries)) return null;
+  if (neverFinishes(blocker.state) || isMergedAway(blocker, entries)) return null;
   const url = openPullIn(blocker, repo);
   const head = blocker.head ?? null;
   return url === null && head === null ? null : { key: blocker.key, url, repo, branch: blocker.branch, head };
@@ -210,12 +219,11 @@ function liveWord(run: Omit<ViewEntry, "talkFrom">): string {
 function blockerWait(entry: ViewEntry, blocker: ViewBlocker, entries: readonly ViewEntry[]): string {
   if (isStoppedFor(entry, blocker)) return `Waits for ${blocker.key} to be done: its worker waits on it`;
   if (isCrashedBlocker(entry, blocker, entries)) return crashedWait(blocker.key);
-  const repo = repoOf(entry);
-  const chained = repo === null ? null : chainedStepWait(blocker, repo, entries);
+  const chained = buildableBase(entry, blocker, entries) === null ? pushStepWait(blocker, entries) : stackDepthWait(blocker, entries);
   if (chained !== null) return chained;
   const held = holdReason(entry, blocker, entries);
   if (held !== null) return `Waits for ${blocker.key} (${held})`;
-  if (repo === null) return `Waits for ${blocker.key}: no repository is planned for this ticket, so it cannot stack`;
+  if (repoOf(entry) === null) return `Waits for ${blocker.key}: no repository is planned for this ticket, so it cannot stack`;
   return `Waits for ${blocker.key} to push its branch`;
 }
 
