@@ -67,6 +67,7 @@ test("the `tickets` block and `stateDir` override the defaults", () => {
     pick: "assigned",
     stallMinutes: 30,
     stallTimeoutHours: { run: 3, pull: 3 },
+    filing: { afterHours: 6, dailyCap: 10 },
     suggestMinSample: 20,
     evalTokenCap: 300_000_000,
     ciBudgetMinutes: 300,
@@ -360,6 +361,26 @@ test("A11-552: tickets.stallTimeoutHours refuses 0, a negative number, a value t
     assert.equal(refusedAt({ pull: bad }), "tickets.stallTimeoutHours.pull", `pull: ${String(bad)}`);
   }
   for (const shape of [3, "3", null, [], { runs: 3 }, { run: 3, other: 1 }]) assert.equal(refusedAt(shape), "tickets.stallTimeoutHours", JSON.stringify(shape));
+});
+
+test("A11-554: tickets.filing defaults to 6 hours and 10 tickets a day, and each is set on its own", () => {
+  assert.deepEqual(parseTicketSettings({ clones }, "/home/me").filing, { afterHours: 6, dailyCap: 10 });
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { filing: { afterHours: 1.5 } } }, "/home/me").filing, { afterHours: 1.5, dailyCap: 10 }, "a fraction of an hour is a number of hours");
+  assert.deepEqual(parseTicketSettings({ clones, tickets: { filing: { dailyCap: 0 } } }, "/home/me").filing, { afterHours: 6, dailyCap: 0 }, "0 is the cap that files nothing");
+});
+
+test("A11-554: tickets.filing refuses 0 hours, a cap that is no whole number of 0 or more, and a shape that is no { afterHours, dailyCap }, each by its name", () => {
+  const refusedAt = (filing: unknown): string | null => {
+    try {
+      parseTicketSettings({ clones, tickets: { filing } }, "/home/me");
+      return null;
+    } catch (err) {
+      return err instanceof TicketSettingsRefusal ? err.field : String(err);
+    }
+  };
+  for (const bad of [0, -1, "6", null, Number.NaN, Number.POSITIVE_INFINITY, true]) assert.equal(refusedAt({ afterHours: bad }), "tickets.filing.afterHours", `afterHours: ${String(bad)}`);
+  for (const bad of [-1, 1.5, "10", null, Number.NaN, true]) assert.equal(refusedAt({ dailyCap: bad }), "tickets.filing.dailyCap", `dailyCap: ${String(bad)}`);
+  for (const shape of [6, "6", null, [], { hours: 6 }, { afterHours: 6, other: 1 }]) assert.equal(refusedAt(shape), "tickets.filing", JSON.stringify(shape));
 });
 
 // A11-90: the longest the hourly auto-update waits for a live run, in whole hours.

@@ -13,7 +13,8 @@ The ticket's outcome is the job. Its out-of-scope list names separate work, and 
 When you find a problem on the path of your change, in the code the ticket's user journey runs through or in the files you change:
 
 - Fix it in this pull request when the fix is in the same package, with a test that fails without it.
-- Otherwise, name it under \`## Found on the path\` in the pull request body: what it is, where it is, and what it leaves open. A note under "Decisions made without a person" alone is not enough.
+- Otherwise, it is outside this ticket. Search the open tickets first, with your read-only tracker connector's search and the finding's own words. Then write it to \`found-on-path.json\` in your ticket's folder, beside \`outcome.json\`: an array of at most 3 objects, \`{ "title": "<one line>", "description": "<markdown: what, where, evidence>", "existing": "<KEY>" | null, "escalation": "<id>" | null }\`. Set \`existing\` to the key of an open ticket that already covers the defect, and \`escalation\` to the id of the escalation list's item when the defect is in one of its areas. The board files the ticket for you through the tracker and relates it to yours, and queues nothing: you never call a tracker write tool, and you never file one by hand.
+- Also name it under \`## Found on the path\` in the pull request body: what it is, where it is, what it leaves open, and the words "filed through found-on-path.json". A note under "Decisions made without a person" alone is not enough.
 
 Never leave the code worse than you found it. A cost that moves to another step of the journey, such as from opening a page to its first click, has not been removed, and the outcome is not met.
 
