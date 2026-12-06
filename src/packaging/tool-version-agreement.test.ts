@@ -41,7 +41,7 @@ const NEWEST_FRESH = NOW - 5 * MINUTE;
 
 type Fact = Parameters<typeof agreement>[0]["runners"][number];
 const tool = (version: string | null, extra: object = {}): Fact => ({ kind: "tool", runner: "tool checkout /host/agent-org", version, ...extra });
-const worktree = (path: string, resolved: string | null, declared = true): Fact => ({ kind: "worktree", runner: path, resolved, declared });
+const worktree = (path: string, resolved: string | null, { declared = true }: { declared?: boolean } = {}): Fact => ({ kind: "worktree", runner: path, resolved, declared });
 const ci = (version: string | null): Fact => ({ kind: "ci", runner: "last completed ci.yml run on main (#1)", version });
 const read = (runners: Fact[], over: { tags?: string[] | null; newestCutAt?: number | null } = {}) =>
   agreement({ now: NOW, tags: TAGS, newestCutAt: NEWEST_OLD, runners, cycleMs: CYCLE, ...over });
@@ -90,10 +90,10 @@ test("(4) a worktree resolving 0.7.8 names that worktree's path; none gives no s
   assert.equal(behind.signals[0].kind, "worktree");
 
   // BEFORE the removal row the project's `main` still declares the dependency: nothing resolved is nothing to read.
-  assert.deepEqual(read([worktree("/w/none", null, true)]).signals, []);
+  assert.deepEqual(read([worktree("/w/none", null, { declared: true })]).signals, []);
   // AFTER it (`declared: false`): still no signal for none, and a signal for a copy that RETURNED -- even one at the newest tag, and even when the newest tag is brand new.
-  assert.deepEqual(read([worktree("/w/none", null, false)]).signals, []);
-  const returned = read([worktree("/w/back", "0.22.0", false)], { newestCutAt: NEWEST_FRESH });
+  assert.deepEqual(read([worktree("/w/none", null, { declared: false })]).signals, []);
+  const returned = read([worktree("/w/back", "0.22.0", { declared: false })], { newestCutAt: NEWEST_FRESH });
   assert.equal(returned.signals.length, 1, "a resolved copy where none is expected is the signal, whatever its version");
   assert.equal(returned.readings[0].verdict, "returned");
   assert.equal(returned.signals[0].runner, "/w/back");

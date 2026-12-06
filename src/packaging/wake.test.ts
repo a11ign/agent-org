@@ -363,21 +363,21 @@ const ROW_ORDER = {
 const NOBODY = agents({ ceo: "working", "product-manager": "working" });
 
 test("#1952 ACCEPTANCE: deliver STARTS a process when no engineer exists, and the order reaches it", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const recorded: string[] = [];
-  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run, record: (k) => recorded.push(k) });
+  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run, record: (k) => recorded.push(k) });
 
-  assert.deepEqual(h.said("workspace create"),
+  assert.deepEqual(herdr.said("workspace create"),
     [`--session org workspace create --label worker-capture --no-focus --env GH_CONFIG_DIR=/home/agent/workers/gh --env AGENT_ORG_HOST=${hostConfigPath()}`],
     "the pane comes from a workspace created for the role, and `--no-focus` keeps the tick off the display");
-  assert.deepEqual(h.said("agent start"),
+  assert.deepEqual(herdr.said("agent start"),
     ["--session org agent start worker-capture --kind claude --pane wB:p1 -- --model sonnet --effort high "
       + `--dangerously-skip-permissions --disallowedTools ${PER_ROW_DISALLOWED_TOOLS.join(",")} --autocompact `
       + `${AUTOCOMPACT_WINDOW_TOKENS} --settings ${WORKER_SETTINGS_PATH}`],
     "the pane id is the one `workspace create` just answered with, and the model/effort are the CAUSE's -- "
     + "the standing six carry neither, which is the argument only spawning answers (#1950, correction 3)");
-  assert.equal(h.said("agent prompt").length, 1, "the started process is given the order");
-  assert.ok(h.said("agent prompt")[0].includes("You are `worker-capture`"),
+  assert.equal(herdr.said("agent prompt").length, 1, "the started process is given the order");
+  assert.ok(herdr.said("agent prompt")[0].includes("You are `worker-capture`"),
     "addressed() is the same line a standing session gets -- a spawned one must not be told less");
   assert.deepEqual(got.sent, ["worker-capture <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
@@ -388,9 +388,9 @@ test("#1952 ACCEPTANCE: deliver STARTS a process when no engineer exists, and th
 test("#1952: the name is a LIVE ADDRESS, because `session:<name>` is an address arm-pr refuses off-list", () => {
   // #2505: the roster `route` walks is EMPTY (the standing three are retired), so the first absent role no longer
   // decides the name -- the row does, and `worker-2131` is a member of the spare family `sessions.json` declares.
-  const h = recordingHerdr();
-  deliver([ROW_ORDER], NOBODY, [], { run: h.run });
-  const name = h.said("agent start")[0].split(" ")[4];
+  const herdr = recordingHerdr();
+  deliver([ROW_ORDER], NOBODY, [], { run: herdr.run });
+  const name = herdr.said("agent start")[0].split(" ")[4];
   assert.equal(name, "worker-2131", "named for the row, never a pick");
   // THE CLAIMABILITY PROPERTY, against the file that decides it. `arm-pr`'s `isLiveSession` reads this file's `live`
   // names AND its family, and refuses a `session:` label outside them, and B2 caps one row in build per NAME -- so a
@@ -401,20 +401,20 @@ test("#1952: the name is a LIVE ADDRESS, because `session:<name>` is an address 
 });
 
 test("#1952: a session that is FREE is still prompted, never replaced by a fresh process", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const free = agents({ "worker-capture": "working", "worker-judge": "idle", "worker-tooling": "working" });
-  const got = deliver([ROW_ORDER], free, ROSTER, { run: h.run });
+  const got = deliver([ROW_ORDER], free, ROSTER, { run: herdr.run });
   // Positive control for this emptiness: the ACCEPTANCE test above, which starts one from the same order.
-  assert.deepEqual(h.said("workspace create"), [], "beside the standing path means route is asked FIRST");
+  assert.deepEqual(herdr.said("workspace create"), [], "beside the standing path means route is asked FIRST");
   assert.deepEqual(got.sent, ["worker-judge <- engineers/ready-row-unclaimed/2131"],
     "and the standing delivery is unchanged -- no STARTED clause, because nothing was started");
-  assert.equal(h.said("/clear").length, 1, "a standing session is still cleared before its order");
+  assert.equal(herdr.said("/clear").length, 1, "a standing session is still cleared before its order");
 });
 
 test("#1952: a STARTED process is not cleared -- there is nothing in it to clear", () => {
-  const h = recordingHerdr();
-  deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run });
-  assert.deepEqual(h.said("/clear"), [],
+  const herdr = recordingHerdr();
+  deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run });
+  assert.deepEqual(herdr.said("/clear"), [],
     "a process two seconds old has only its own prefix, and `/clear` costs a prompt, a wait and "
     + `${CLEAR_SETTLE_MS}ms of settle to reach a floor the spawn started at`);
 });
@@ -422,9 +422,9 @@ test("#1952: a STARTED process is not cleared -- there is nothing in it to clear
 test("#1952: only the pilot's cause may start a process, and any other refusal is left WORDED AS IT WAS", () => {
   const busy = agents({ "worker-capture": "working", "worker-judge": "working", "worker-tooling": "working" });
   for (const cause of ["pr-checks-failing", "blocker-cleared", undefined]) {
-    const h = recordingHerdr();
-    const got = deliver([{ ...ROW_ORDER, cause }], busy, ROSTER, { run: h.run });
-    assert.deepEqual(h.said("workspace create"), [], `"${cause}" is not a pilot cause`);
+    const herdr = recordingHerdr();
+    const got = deliver([{ ...ROW_ORDER, cause }], busy, ROSTER, { run: herdr.run });
+    assert.deepEqual(herdr.said("workspace create"), [], `"${cause}" is not a pilot cause`);
     assert.deepEqual(got.refused, [`${ROW_ORDER.causeKey}: no engineer is idle (worker-capture=working, `
       + "worker-judge=working, worker-tooling=working)"],
       "an order that was never a candidate must not have a sentence about spawning added to its refusal");
@@ -433,10 +433,10 @@ test("#1952: only the pilot's cause may start a process, and any other refusal i
 });
 
 test("#1952: an order addressed to a NAMED session never starts one, whatever its cause", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const named = { ...ROW_ORDER, session: "orchestrator" };
-  const got = deliver([named], agents({ orchestrator: "working" }), ROSTER, { run: h.run });
-  assert.deepEqual(h.said("workspace create"), []);
+  const got = deliver([named], agents({ orchestrator: "working" }), ROSTER, { run: herdr.run });
+  assert.deepEqual(herdr.said("workspace create"), []);
   assert.deepEqual(got.refused, [`${ROW_ORDER.causeKey}: "orchestrator" is working`],
     "a lane-owned ready row is one session's work; the pilot is the engineer POOL");
   assert.equal(isPilotOrder(named), false);
@@ -450,10 +450,10 @@ test("#1952: a busy, blocked or agentless role's ADDRESS is never lent to a seco
     // the pool no longer ends at the three, so what is refused here is a process under a held label. #2469: the
     // family's address is the ROW's (`worker-2131`), not the lowest free counter.
     assert.deepEqual(spawnableRole(ROW_ORDER, held, ROSTER), { role: "worker-2131" });
-    const h = recordingHerdr();
-    assert.deepEqual(deliver([ROW_ORDER], held, ROSTER, { run: h.run }).sent,
+    const herdr = recordingHerdr();
+    assert.deepEqual(deliver([ROW_ORDER], held, ROSTER, { run: herdr.run }).sent,
       ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
-    assert.deepEqual(h.said("workspace create").filter((line) => /--label worker-(capture|judge|tooling) /.test(line)), [],
+    assert.deepEqual(herdr.said("workspace create").filter((line) => /--label worker-(capture|judge|tooling) /.test(line)), [],
       `a ${status} role's label is not reused`);
   }
   // The one state that IS lent, so the three refusals above are not vacuous.
@@ -524,22 +524,22 @@ test("#2279: the roster FOLLOWS THE FILE it is given -- names, order and role fi
 });
 
 test("#2279 ACCEPTANCE: with all three standing engineers WORKING, `deliver` STARTS a process under worker-<row>", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const standingBusy = agents(Object.fromEntries(STANDING.map((r) => [r, "working"])));
-  const got = deliver([ROW_ORDER], standingBusy, REAL_ROSTER, { run: h.run });
+  const got = deliver([ROW_ORDER], standingBusy, REAL_ROSTER, { run: herdr.run });
 
-  assert.deepEqual(h.said("workspace create"),
+  assert.deepEqual(herdr.said("workspace create"),
     [`--session org workspace create --label worker-2131 --no-focus --env GH_CONFIG_DIR=/home/agent/workers/gh --env AGENT_ORG_HOST=${hostConfigPath()}`]);
-  assert.equal(h.said("agent start").length, 1);
-  assert.ok(h.said("agent start")[0].startsWith("--session org agent start worker-2131 --kind claude "));
+  assert.equal(herdr.said("agent start").length, 1);
+  assert.ok(herdr.said("agent start")[0].startsWith("--session org agent start worker-2131 --kind claude "));
   assert.deepEqual(got.sent, ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
 });
 
 test("#2279 / #2469: a counter-named spare holding a process does not move the NEXT one's name -- it is the row's", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const held = agents({ ...Object.fromEntries(STANDING.map((r) => [r, "working"])), "worker-4": "working" });
-  const got = deliver([ROW_ORDER], held, REAL_ROSTER, { run: h.run });
+  const got = deliver([ROW_ORDER], held, REAL_ROSTER, { run: herdr.run });
   assert.deepEqual(got.sent, ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
 });
 
@@ -547,22 +547,22 @@ test("#2403: every address held, INCLUDING worker-4 to worker-8, starts worker-<
   // Was #2279's POSITIVE CONTROL for the ceiling: the same order and roster with the five spares all holding a
   // process was REFUSED, and the text named the list as the ceiling. The chairman ruled on 2026-09-24 that the
   // pool has none, so the same fixture now allocates the next number and the refusal text is gone.
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const everyone = agents(Object.fromEntries([...REAL_ROSTER, ...SPARES].map((r) => [r, "working"])));
-  const got = deliver([ROW_ORDER], everyone, REAL_ROSTER, { run: h.run });
+  const got = deliver([ROW_ORDER], everyone, REAL_ROSTER, { run: herdr.run });
 
   assert.deepEqual(got.sent, ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
-  assert.equal(h.said("workspace create").length, 1);
-  assert.ok(h.said("workspace create")[0].includes("--label worker-2131 "));
+  assert.equal(herdr.said("workspace create").length, 1);
+  assert.ok(herdr.said("workspace create")[0].includes("--label worker-2131 "));
 });
 
 test("#1952: at most one process per tick, and the second order says so rather than going quiet", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const second = { ...ROW_ORDER, causeKey: "engineers/ready-row-unclaimed/2132" };
-  const got = deliver([ROW_ORDER, second], NOBODY, ROSTER, { run: h.run });
+  const got = deliver([ROW_ORDER, second], NOBODY, ROSTER, { run: herdr.run });
   assert.equal(MAX_SPAWNS_PER_TICK, 1);
-  assert.equal(h.said("agent start").length, 1, "a partial roster read must not start the whole roster");
+  assert.equal(herdr.said("agent start").length, 1, "a partial roster read must not start the whole roster");
   assert.deepEqual(got.sent, ["worker-capture <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, [`${second.causeKey}: no engineer is idle (worker-capture=working, `
     + "worker-judge=absent, worker-tooling=absent), and this tick has already started 1 "
@@ -573,9 +573,9 @@ test("#1952: at most one process per tick, and the second order says so rather t
 });
 
 test("#1952 TEARDOWN: a refused `agent start` closes the workspace it opened, and says which", () => {
-  const h = recordingHerdr((said) => said.includes("agent start"));
-  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run });
-  assert.deepEqual(h.said("workspace close"), ["--session org workspace close wB"],
+  const herdr = recordingHerdr((said) => said.includes("agent start"));
+  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run });
+  assert.deepEqual(herdr.said("workspace close"), ["--session org workspace close wB"],
     "an abandoned pane carries the ROLE's label and reports `agent_status: unknown`, which WAKEABLE "
     + "excludes and spawnableRole refuses -- so leaving it removes that engineer from the org for good");
   assert.deepEqual(got.sent, []);
@@ -597,29 +597,29 @@ test("#1952 TEARDOWN: a workspace naming no pane is closed too, and an unparseab
 });
 
 test("#1952 TEARDOWN: a close that FAILS is reported, never swallowed -- it needs a hand", () => {
-  const h = recordingHerdr((said) => said.includes("agent start") || said.includes("workspace close"));
-  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run });
-  assert.equal(h.said("workspace close").length, 1, "the close was attempted");
+  const herdr = recordingHerdr((said) => said.includes("agent start") || said.includes("workspace close"));
+  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run });
+  assert.equal(herdr.said("workspace close").length, 1, "the close was attempted");
   assert.match(got.refused[0], /could NOT be closed/);
   assert.match(got.refused[0], /close it by hand, or that role reads `unknown`/);
   assert.deepEqual(got.sent, []);
 });
 
 test("#1952: a started process whose PROMPT is refused is left running, and the cause stays unspent", () => {
-  const h = recordingHerdr((said) => said.includes("agent prompt"));
+  const herdr = recordingHerdr((said) => said.includes("agent prompt"));
   const recorded: string[] = [];
-  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run, record: (k) => recorded.push(k) });
-  assert.deepEqual(h.said("workspace close"), [],
+  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run, record: (k) => recorded.push(k) });
+  assert.deepEqual(herdr.said("workspace close"), [],
     "it is a healthy idle session under a roster label -- closing it throws away a working engineer");
   assert.deepEqual(recorded, [], "an unrecorded causeKey is re-offered, and the ordinary route will place it");
   assert.match(got.refused[0], /herdr refused the prompt to "worker-capture"/);
 });
 
 test("#1952: the capped cause still reaches MAX_DELIVERIES rather than starting a process forever", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const counts = new Map([[ROW_ORDER.causeKey, MAX_DELIVERIES]]);
-  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: h.run, counts });
-  assert.deepEqual(h.said("workspace create"), [],
+  const got = deliver([ROW_ORDER], NOBODY, ROSTER, { run: herdr.run, counts });
+  assert.deepEqual(herdr.said("workspace create"), [],
     "the stuck cap is read BEFORE the target, so a cause nobody acts on cannot spend a process a tick");
   assert.equal(got.stuck.length, 1);
 });
@@ -854,9 +854,9 @@ test("every delivery CLEARS the session's context before prompting it", () => {
 
 test("a REFUSED clear still delivers -- expensive beats undelivered -- and is reported on the DELIVERED line, not as UNDELIVERED (#3546)", () => {
   const calls: string[][] = [];
-  const run = (a: string[]) => {
-    calls.push(a);
-    if (a[5] === "/clear") throw new Error("agent_blocked");
+  const run = (args: string[]) => {
+    calls.push(args);
+    if (args[5] === "/clear") throw new Error("agent_blocked");
     return "";
   };
   const { sent, refused } = deliver([{ session: "reviewer", causeKey: "k", prompt: "p" }],
@@ -1153,7 +1153,7 @@ afterEach(() => forgetActivation());
 test("a stuck cause labels its row answer:ceo", () => {
   const world = forge(1234, 1235);
   const out: string[] = [];
-  const labelled = escalateStuck(["ceo/lane-backlog-unpromoted/row-1234: delivered 6 times"], undefined, (l: string) => out.push(l));
+  const labelled = escalateStuck(["ceo/lane-backlog-unpromoted/row-1234: delivered 6 times"], undefined, (line: string) => out.push(line));
   assert.deepEqual(labelled, [1234]);
   assert.deepEqual(world.rows.get(1234)?.labels, ["answer:ceo"], "the stuck cause's row, and only it, carries the label");
   assert.deepEqual(world.rows.get(1235)?.labels, [], "another row is left alone");
@@ -1165,7 +1165,7 @@ test("a causeKey naming no row is reported, never guessed at", () => {
   // labelling none, so it says so and moves on.
   const world = forge(0, 1234);
   const out: string[] = [];
-  const labelled = escalateStuck(["ceo/chairman-blocked/0: delivered 6 times"], undefined, (l: string) => out.push(l));
+  const labelled = escalateStuck(["ceo/chairman-blocked/0: delivered 6 times"], undefined, (line: string) => out.push(line));
   assert.deepEqual(labelled, []);
   assert.match(out.join(""), /names no row/);
   assert.deepEqual([...world.rows.values()].map((row) => row.labels), [[], []], "no row of the tracker was labelled");
@@ -1184,7 +1184,7 @@ test("a refused label is reported, never swallowed", () => {
   const world = forge(9);
   world.failures.set("addLabelToRow", new Error("HTTP 403: forbidden"));
   const out: string[] = [];
-  const labelled = escalateStuck(["x/y/row-9: delivered 6 times"], undefined, (l: string) => out.push(l));
+  const labelled = escalateStuck(["x/y/row-9: delivered 6 times"], undefined, (line: string) => out.push(line));
   assert.match(out.join(""), /COULD NOT ESCALATE #9: HTTP 403/);
   assert.deepEqual(labelled, [], "a row that could not be labelled is not reported as escalated");
   assert.deepEqual(world.rows.get(9)?.labels, []);
@@ -1331,9 +1331,9 @@ test("the reviewer's own reproduction: an append DURING the drop survives it", (
   const onDisk: string[] = [JSON.stringify(HANDOFF)];
   const racer = { id: "handoff/ceo/deadbeef", session: "ceo", prompt: "later", queuedAt: 2_000 };
   dropHandoffs("/q", [HANDOFF.id], {
-    write: ((_p: string, d: string) => {
+    write: ((_p: string, data: string) => {
       onDisk.push(JSON.stringify(racer));   // the author's append, landing mid-drop
-      onDisk.push(d.trim());
+      onDisk.push(data.trim());
     }) as never,
   });
 
@@ -1438,15 +1438,15 @@ test("an empty stdin is NOT a quiet tick while an order is queued", () => {
 // exactly ONE of the 57 per tick and refused the other 56 -- one order every two minutes against an
 // inbox filling faster than that.
 
-/** `n` orders for one session, `gap` minutes apart, oldest first -- the shape that actually occurred. */
-function backlogOf(session: string, n: number, now: number, gap = 10): {
+/** `count` orders for one session, `gap` minutes apart, oldest first -- the shape that actually occurred. */
+function backlogOf(session: string, count: number, now: number, gap = 10): {
   id: string; session: string; prompt: string; queuedAt: number;
 }[] {
-  return Array.from({ length: n }, (_, i) => ({
-    id: `handoff/${session}/${String(i).padStart(4, "0")}`,
+  return Array.from({ length: count }, (_, index) => ({
+    id: `handoff/${session}/${String(index).padStart(4, "0")}`,
     session,
-    prompt: `report ${i}`,
-    queuedAt: now - (n - i) * gap * 60_000,
+    prompt: `report ${index}`,
+    queuedAt: now - (count - index) * gap * 60_000,
   }));
 }
 
@@ -1708,9 +1708,9 @@ test("A NAMED TARGET IS CHARGED EXACTLY; THE ENGINEER POOL IS CHARGED AT ITS WID
   assert.equal(targetLabelBytes("reviewer-2"), "reviewer-2".length,
     "a named session renders its own name and nothing else");
   assert.equal(targetLabelBytes("engineers", ROSTER),
-    Math.max(...ROSTER.map((l) => l.length)),
+    Math.max(...ROSTER.map((label) => label.length)),
     "the pool renders whichever roster member is free, so it is charged at the widest of them");
-  assert.ok(Math.max(...ROSTER.map((l) => l.length)) > "engineers".length,
+  assert.ok(Math.max(...ROSTER.map((label) => label.length)) > "engineers".length,
     "and the roster really is wider than the pool's own name, so the line above is not a tautology");
   assert.equal(targetLabelBytes("engineers", []), "<you>".length,
     "an empty roster charges no expansion: with no engineer to route to, `deliver` refuses the batch "
@@ -2020,11 +2020,11 @@ test("#2226: eligibility is read ONCE per session per tick, and for the session 
 });
 
 test("#2226: `deliver` skips the refused engineer, wakes the eligible one, and names the skip when none", () => {
-  const h = recordingHerdr();
-  const got = deliver([ROW_ORDER], ALL_IDLE, ROSTER, { run: h.run, ineligibleReason: (l) => VERDICTS[l] });
+  const herdr = recordingHerdr();
+  const got = deliver([ROW_ORDER], ALL_IDLE, ROSTER, { run: herdr.run, ineligibleReason: (label) => VERDICTS[label] });
   assert.deepEqual(got.sent, ["worker-tooling <- engineers/ready-row-unclaimed/2131"]);
-  assert.equal(h.said("agent prompt").length, 2, "one /clear and one order, both to the ELIGIBLE session");
-  assert.ok(h.said("agent prompt").every((line) => line.includes("worker-tooling")), "never to a refused one");
+  assert.equal(herdr.said("agent prompt").length, 2, "one /clear and one order, both to the ELIGIBLE session");
+  assert.ok(herdr.said("agent prompt").every((line) => line.includes("worker-tooling")), "never to a refused one");
 
   const none = recordingHerdr();
   const idle = agents({ "worker-capture": "idle", "worker-judge": "idle", "worker-tooling": "idle" });
@@ -2039,10 +2039,10 @@ test("#2226: `deliver` skips the refused engineer, wakes the eligible one, and n
 
 test("#2226 (5): a POOL delivery records its RECIPIENT; a named one records nothing extra", () => {
   const recorded: [string, string | undefined][] = [];
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   deliver([ROW_ORDER, { ...ROW_ORDER, session: "orchestrator", causeKey: "orchestrator/x/1" }],
     agents({ "worker-judge": "idle", orchestrator: "idle" }), ROSTER,
-    { run: h.run, record: (key, recipient) => recorded.push([key, recipient]) });
+    { run: herdr.run, record: (key, recipient) => recorded.push([key, recipient]) });
   assert.deepEqual(recorded, [["engineers/ready-row-unclaimed/2131", "worker-judge"], ["orchestrator/x/1", undefined]]);
 });
 
@@ -2096,22 +2096,22 @@ function forge(...numbers: number[]): FakeRowsWorld {
 
 test("#2226: `deliver` handed the DEFAULT eligibility refuses the engineer that holds a row in build, says why, and records nothing", () => {
   holdsRowInBuild();
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const recorded: string[] = [];
   const got = deliver([{ ...ROW_ORDER, session: "engineers" }], agents({ "worker-judge": "idle" }), ["worker-judge"],
-    { run: h.run, record: (key) => recorded.push(key), ineligibleReason: engineerEligibility({ warn: () => {} }), claimable: () => "held" });
+    { run: herdr.run, record: (key) => recorded.push(key), ineligibleReason: engineerEligibility({ warn: () => {} }), claimable: () => "held" });
   assert.match(got.refused.join("\n"), /engineers\/ready-row-unclaimed\/2131: no engineer is idle and allowed to claim \(worker-judge=holds #1926 in build\)/,
     `the refusal must carry B2's verdict; got ${JSON.stringify(got.refused)}`);
   assert.deepEqual(got.sent, []);
-  assert.deepEqual(h.said("agent prompt"), [], "no order reaches a session that will refuse it");
+  assert.deepEqual(herdr.said("agent prompt"), [], "no order reaches a session that will refuse it");
   assert.deepEqual(recorded, [], "and nothing was recorded as delivered, so the next tick re-offers it");
 });
 
 test("#2226: the same default eligibility OFFERS the order to an engineer that holds nothing", () => {
   forge();
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const got = deliver([{ ...ROW_ORDER, session: "engineers" }], agents({ "worker-judge": "idle" }), ["worker-judge"],
-    { run: h.run, ineligibleReason: engineerEligibility({ warn: () => {} }) });
+    { run: herdr.run, ineligibleReason: engineerEligibility({ warn: () => {} }) });
   assert.deepEqual(got.sent, ["worker-judge <- engineers/ready-row-unclaimed/2131"], "positive control: the verdict above is the held row's, not a refusal of everything");
 });
 
@@ -2223,7 +2223,7 @@ const UNKNOWN_PROMPT = "Sent to you by `ceo` (reply on the row):\n\nThe review o
 type UnknownSeat = { label: string; status: string; };
 
 /** One tick of the drop, reading the queue the way the tick does, so a drop made on one tick is not there on the next. */
-function unknownTick(queuePath: string, agents: UnknownSeat[], now: number, paused = false) {
+function unknownTick(queuePath: string, agents: UnknownSeat[], now: number, { paused = false }: { paused?: boolean } = {}) {
   // `post` is the `run` the drop hands the code host's `commentOnRow`; the fake ignores it and writes the comment to the row (A11-160, step 9).
   return dropUnknownHandoffs(readHandoffs(queuePath), { agents, roster: [], isLead: () => false, holder: () => null,
     post: () => "", queuePath, paused, now });
@@ -2250,7 +2250,7 @@ test("an order for a session the org does not know is dropped at the bound, with
     const told = world.rows.get(1325)?.comments ?? [];
     assert.equal(told.length, 1, "the row it carried is told once");
     assert.ok(told[0].body.includes(`Order ${order.id} was written for "worker-agent-org-1325"`), `and the comment says which order was dropped: ${told[0].body}`);
-    const records = readFileSync(queuePath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const records = readFileSync(queuePath, "utf8").trim().split("\n").map((raw) => JSON.parse(raw));
     const record = records[records.length - 1];
     assert.equal(record.dropped, order.id, "the drop is a record, not a delivery");
     assert.equal(record.prompt, UNKNOWN_PROMPT, "the record carries the text, so the drop loses none");
@@ -2273,7 +2273,7 @@ test("an order for a WORKING session is not dropped, however long it waits, and 
     assert.deepEqual(busy.lines, []);
     const late = UNKNOWN_NOW + 6 * UNKNOWN_SESSION_MS;
     unknownTick(queuePath, [], late);
-    const paused = unknownTick(queuePath, [], late + UNKNOWN_SESSION_MS, true);
+    const paused = unknownTick(queuePath, [], late + UNKNOWN_SESSION_MS, { paused: true });
     assert.deepEqual(paused.kept.map((h) => h.id), [order.id], "an account paused by the limit keeps every order, even one unknown past the bound");
     assert.deepEqual(world.rows.get(1325)?.comments, [], "nothing is said on a row about an order that is kept");
   } finally {

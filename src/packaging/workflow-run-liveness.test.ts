@@ -31,54 +31,54 @@ const green = () => REQUIRED.map((name) => ({
 test("THE #118 CASE: a commit with no associated pull request at all is NOT TESTED", () => {
   // The exact incident this row was filed against — a commit reaching main outside the PR flow, so
   // branch protection's required checks never had anything to run against.
-  const v = commitLiveness({ sha: SHA, pulls: [], required: REQUIRED, runs: null });
-  assert.equal(v.code, EXIT.NOT_TESTED);
-  assert.equal(v.pr, null);
-  assert.match(v.reasons[0], /NO ASSOCIATED PULL REQUEST/);
-  assert.match(v.reasons[0], /outside the PR flow/);
+  const liveness = commitLiveness({ sha: SHA, pulls: [], required: REQUIRED, runs: null });
+  assert.equal(liveness.code, EXIT.NOT_TESTED);
+  assert.equal(liveness.pr, null);
+  assert.match(liveness.reasons[0], /NO ASSOCIATED PULL REQUEST/);
+  assert.match(liveness.reasons[0], /outside the PR flow/);
 });
 
 test("a commit whose PR ran every required context is TESTED", () => {
-  const v = commitLiveness({
+  const liveness = commitLiveness({
     sha: SHA, pulls: [{ number: 200, headRefOid: "deadbeef00" }], required: REQUIRED, runs: green(),
   });
-  assert.equal(v.code, EXIT.TESTED, `expected TESTED, got: ${v.reasons.join(" | ")}`);
-  assert.equal(v.pr, 200);
-  assert.deepEqual(v.reasons, []);
+  assert.equal(liveness.code, EXIT.TESTED, `expected TESTED, got: ${liveness.reasons.join(" | ")}`);
+  assert.equal(liveness.pr, 200);
+  assert.deepEqual(liveness.reasons, []);
 });
 
 test("a commit whose PR has ZERO check runs is NOT TESTED — #148's shape, generalised", () => {
   // `runs: []`, not `null` — the PR exists and GitHub was successfully asked, and the answer was
   // "nothing, ever". This is the state that reads as CLEAN in `mergeStateStatus`.
-  const v = commitLiveness({
+  const liveness = commitLiveness({
     sha: SHA, pulls: [{ number: 148, headRefOid: "d5c2436601abcdef" }], required: REQUIRED, runs: [],
   });
-  assert.equal(v.code, EXIT.NOT_TESTED);
-  assert.equal(v.pr, 148);
-  assert.match(v.reasons[0], /NO CHECK RUNS EXIST/);
-  assert.match(v.reasons[0], /pull request #148/, "the finding must name which PR to go and look at");
+  assert.equal(liveness.code, EXIT.NOT_TESTED);
+  assert.equal(liveness.pr, 148);
+  assert.match(liveness.reasons[0], /NO CHECK RUNS EXIST/);
+  assert.match(liveness.reasons[0], /pull request #148/, "the finding must name which PR to go and look at");
 });
 
 test("a commit whose PR is missing one required context is NOT TESTED, and names it", () => {
   const runs = green().filter((r) => r.name !== "changeset");
-  const v = commitLiveness({
+  const liveness = commitLiveness({
     sha: SHA, pulls: [{ number: 210, headRefOid: "cafefeed01" }], required: REQUIRED, runs,
   });
-  assert.equal(v.code, EXIT.NOT_TESTED);
-  assert.match(v.reasons[0], /REQUIRED CONTEXT NEVER RAN: changeset/);
+  assert.equal(liveness.code, EXIT.NOT_TESTED);
+  assert.match(liveness.reasons[0], /REQUIRED CONTEXT NEVER RAN: changeset/);
 });
 
 test("more than one associated pull request: the most recently opened one decides", () => {
   // A revert can re-land an earlier PR's diff and get associated with both. The one that actually
   // produced THIS push is the higher-numbered one -- an older PR's stale, possibly-empty run list must
   // not be read as this commit's own testedness.
-  const v = commitLiveness({
+  const liveness = commitLiveness({
     sha: SHA,
     pulls: [{ number: 90, headRefOid: "old00000" }, { number: 205, headRefOid: "new00000" }],
     required: REQUIRED, runs: green(),
   });
-  assert.equal(v.code, EXIT.TESTED, `expected TESTED (PR #205's runs), got: ${v.reasons.join(" | ")}`);
-  assert.equal(v.pr, 205, "the higher PR number is the one that produced this push");
+  assert.equal(liveness.code, EXIT.TESTED, `expected TESTED (PR #205's runs), got: ${liveness.reasons.join(" | ")}`);
+  assert.equal(liveness.pr, 205, "the higher PR number is the one that produced this push");
 });
 
 test("`[]` AND `null` ARE DIFFERENT ANSWERS for pulls, exactly as they are for runs in merge-guard", () => {

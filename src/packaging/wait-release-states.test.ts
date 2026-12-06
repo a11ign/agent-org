@@ -35,28 +35,28 @@ test("a scoped package parses (the LAST @ splits the dist-tag), and malformed sp
 });
 
 test("published: holds when the dist-tag names a version, not when it is absent, and null when the registry was not read", () => {
-  const w = wait("published a11ign@next");
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { latest: "0.1.0", next: "0.3.0" } })), true);
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { latest: "0.1.0" } })), false);
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { next: "" } })), false, "an empty version is not a version");
-  assert.equal(conditionHolds(w, facts({})), null);
-  assert.equal(conditionHolds(w, facts()), null, "facts with no release read at all");
-  assert.equal(conditionHolds(w, facts({ "npm:other": { next: "1.0.0" } })), null, "another package's tags say nothing");
+  const releaseWait = wait("published a11ign@next");
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { latest: "0.1.0", next: "0.3.0" } })), true);
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { latest: "0.1.0" } })), false);
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { next: "" } })), false, "an empty version is not a version");
+  assert.equal(conditionHolds(releaseWait, facts({})), null);
+  assert.equal(conditionHolds(releaseWait, facts()), null, "facts with no release read at all");
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:other": { next: "1.0.0" } })), null, "another package's tags say nothing");
 });
 
 test("latest = next: holds only when both name the SAME version", () => {
-  const w = wait("a11ign latest = next");
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { latest: "0.3.0", next: "0.3.0" } })), true);
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { latest: "0.1.0", next: "0.3.0" } })), false);
-  assert.equal(conditionHolds(w, facts({ "npm:a11ign": { next: "0.3.0" } })), false, "no latest yet");
-  assert.equal(conditionHolds(w, facts({})), null);
+  const releaseWait = wait("a11ign latest = next");
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { latest: "0.3.0", next: "0.3.0" } })), true);
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { latest: "0.1.0", next: "0.3.0" } })), false);
+  assert.equal(conditionHolds(releaseWait, facts({ "npm:a11ign": { next: "0.3.0" } })), false, "no latest yet");
+  assert.equal(conditionHolds(releaseWait, facts({})), null);
 });
 
 test("tagged: true and false are READ answers; an unread tag is null, never false", () => {
-  const w = wait("tagged v0");
-  assert.equal(conditionHolds(w, facts({ "tag:v0": true })), true);
-  assert.equal(conditionHolds(w, facts({ "tag:v0": false })), false);
-  assert.equal(conditionHolds(w, facts({})), null);
+  const releaseWait = wait("tagged v0");
+  assert.equal(conditionHolds(releaseWait, facts({ "tag:v0": true })), true);
+  assert.equal(conditionHolds(releaseWait, facts({ "tag:v0": false })), false);
+  assert.equal(conditionHolds(releaseWait, facts({})), null);
 });
 
 test("readReleaseFacts reads each distinct fact once, leaves a failed read OUT, and honours its bound", () => {

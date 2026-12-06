@@ -28,19 +28,19 @@ const scratch = () => {
 };
 
 // The legacy file: an append-only log, a corrected copy appended after the stored one.
-const A = event("a", { tokens: 1 });
-const B = event("b", { tokens: 2 });
-const C = event("c", { tokens: 3 }, "wake");
-const A2 = event("a", { tokens: 10 });
+const EVENT_A = event("a", { tokens: 1 });
+const EVENT_B = event("b", { tokens: 2 });
+const EVENT_C = event("c", { tokens: 3 }, "wake");
+const EVENT_A_CORRECTED = event("a", { tokens: 10 });
 
 test("appending a differing copy of an id leaves ONE line for that id on disk, and readStore returns the same events as the log it replaces", () => {
   const { dir, store } = scratch();
-  write(store, [A, B, C]);
+  write(store, [EVENT_A, EVENT_B, EVENT_C]);
   const oracle = join(dir, "oracle.ndjson"); // what the append-only log gave: the copy appended, readStore taking the last of each id
-  write(oracle, [A, B, C, A2]);
+  write(oracle, [EVENT_A, EVENT_B, EVENT_C, EVENT_A_CORRECTED]);
   assert.deepEqual(idsOnDisk(oracle), ["a", "b", "c", "a"], "positive control: the log keeps the superseded line, which is the defect");
   const open = openStore(store);
-  assert.deepEqual(appendToStore(open, [A2]), { added: 0, superseded: 1, skipped: 0 });
+  assert.deepEqual(appendToStore(open, [EVENT_A_CORRECTED]), { added: 0, superseded: 1, skipped: 0 });
   assert.deepEqual(idsOnDisk(store), ["b", "c", "a"], "each id once, `a` at the position of its last copy");
   assert.deepEqual(readStore(store), readStore(oracle));
   assert.deepEqual(readStore(store).map((e) => (e as any).tokens), [2, 3, 10]);
@@ -49,20 +49,20 @@ test("appending a differing copy of an id leaves ONE line for that id on disk, a
 
 test("negative control: appending only new ids leaves the earlier lines byte-for-byte as they were, and the file is not replaced", () => {
   const { store } = scratch();
-  write(store, [A, B]);
+  write(store, [EVENT_A, EVENT_B]);
   const before = readFileSync(store);
   const inode = statSync(store).ino;
   const open = openStore(store);
-  assert.deepEqual(appendToStore(open, [C, B]), { added: 1, superseded: 0, skipped: 1 });
+  assert.deepEqual(appendToStore(open, [EVENT_C, EVENT_B]), { added: 1, superseded: 0, skipped: 1 });
   const after = readFileSync(store);
   assert.ok(after.subarray(0, before.length).equals(before), "the earlier bytes are unchanged");
-  assert.equal(after.subarray(before.length).toString("utf8"), line(C));
+  assert.equal(after.subarray(before.length).toString("utf8"), line(EVENT_C));
   assert.equal(statSync(store).ino, inode, "an append, not a rewrite: the same file");
 });
 
 test("a store already holding an id twice has it once after the first superseding append", () => {
   const { store } = scratch();
-  write(store, [A, B, A2, C]);
+  write(store, [EVENT_A, EVENT_B, EVENT_A_CORRECTED, EVENT_C]);
   assert.deepEqual(idsOnDisk(store), ["a", "b", "a", "c"]);
   const open = openStore(store);
   appendToStore(open, [event("b", { tokens: 20 })]);
@@ -76,7 +76,7 @@ const RECEIVER = event("from-receiver", { tokens: 99 }, "api_request");
 for (const stage of ["scanned", "written"] as RewriteStage[]) {
   test(`a line appended by a second writer while a rewrite runs (after it ${stage === "scanned" ? "read the file" : "wrote the temp file"}) is still in the file afterwards, once`, () => {
     const { dir, store } = scratch();
-    write(store, [A, B, A2]);
+    write(store, [EVENT_A, EVENT_B, EVENT_A_CORRECTED]);
     let fired = 0;
     const count = rewriteStore(store, { during: (at) => {
       if (at !== stage) return;
@@ -92,7 +92,7 @@ for (const stage of ["scanned", "written"] as RewriteStage[]) {
 
 test("a line a second writer appended to the OLD file after the rename (it had the file open) is carried to the new one", () => {
   const { store } = scratch();
-  write(store, [A, A2, B]);
+  write(store, [EVENT_A, EVENT_A_CORRECTED, EVENT_B]);
   const receiver = openSync(store, "a"); // the receiver's `appendFileSync` opened the file before the rename and writes after it
   try {
     rewriteStore(store, { during: (at) => {
@@ -106,7 +106,7 @@ test("a line a second writer appended to the OLD file after the rename (it had t
 
 test("a line the second writer is still writing (no newline yet) is not copied half: the rewrite waits for its end", async () => {
   const { store } = scratch();
-  write(store, [A, A2]);
+  write(store, [EVENT_A, EVENT_A_CORRECTED]);
   const whole = line(RECEIVER);
   const half = Math.floor(whole.length / 2);
   let writer: ReturnType<typeof spawn> | undefined;
@@ -124,7 +124,7 @@ test("a line the second writer is still writing (no newline yet) is not copied h
 
 test("a rewrite that finds the file replaced under it by another rewrite starts again from the new file, and loses nothing of it", () => {
   const { store } = scratch();
-  write(store, [A, B, A2]);
+  write(store, [EVENT_A, EVENT_B, EVENT_A_CORRECTED]);
   let replaced = false;
   const count = rewriteStore(store, { during: (at) => {
     if (at !== "written" || replaced) return;
@@ -139,7 +139,7 @@ test("a rewrite that finds the file replaced under it by another rewrite starts 
 
 test("a store whose last line is not a line (no newline, never completed) is refused and left as it was", () => {
   const { dir, store } = scratch();
-  writeFileSync(store, `${line(A)}${line(A2)}{"id":"half`);
+  writeFileSync(store, `${line(EVENT_A)}${line(EVENT_A_CORRECTED)}{"id":"half`);
   const before = readFileSync(store);
   assert.throws(() => rewriteStore(store), /ends in a line with no newline/);
   assert.ok(readFileSync(store).equals(before));
@@ -211,7 +211,7 @@ test("compact-store on three copies of one id and two of another leaves lines eq
 
 test("compact-store on a store with nothing to remove writes no backup and does not rewrite", () => {
   const { dir, store } = scratch();
-  write(store, [A, B]);
+  write(store, [EVENT_A, EVENT_B]);
   const inode = statSync(store).ino;
   const run = cli(dir, "--store", store);
   assert.equal(run.status, 0, run.err);

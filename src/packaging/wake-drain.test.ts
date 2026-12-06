@@ -140,35 +140,35 @@ test("#2324: a spare is never marked drained", () => {
 });
 
 test("#2324 (1) ACCEPTANCE: all three standing engineers IDLE and drained -> `deliver` starts a spare, prompting no standing one", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const drained = activeDrain({ cycles: "x", read: reading(""), sessions: DRAINED_SESSIONS });
-  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: h.run, ...drainDeps(drained) });
+  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: herdr.run, ...drainDeps(drained) });
 
   assert.deepEqual(got.sent, ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
   assert.deepEqual(got.refused, []);
-  assert.equal(h.said("agent prompt").length, 1);
-  assert.ok(h.said("agent prompt")[0].includes("agent prompt worker-2131 "), "the one prompt went to the spare");
-  assert.deepEqual(h.said("/clear"), [], "no standing engineer was cleared, let alone prompted");
+  assert.equal(herdr.said("agent prompt").length, 1);
+  assert.ok(herdr.said("agent prompt")[0].includes("agent prompt worker-2131 "), "the one prompt went to the spare");
+  assert.deepEqual(herdr.said("/clear"), [], "no standing engineer was cleared, let alone prompted");
 });
 
 test("#2324 (1) POSITIVE CONTROL: the same fixture with the `drain` field REMOVED prompts the idle standing engineer", () => {
   const dir = mkdtempSync(join(tmpdir(), "wake-drain-"));
   try {
-    const h = recordingHerdr();
+    const herdr = recordingHerdr();
     const drained = activeDrain({ cycles: "x", read: reading(""), sessions: withoutDrainField(dir) });
     assert.deepEqual(drained, [], "nothing else changed: the field is the only difference");
-    const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: h.run, ...drainDeps(drained) });
+    const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: herdr.run, ...drainDeps(drained) });
 
     assert.deepEqual(got.sent, ["worker-capture <- engineers/ready-row-unclaimed/2131"],
       "the first idle standing engineer takes it, exactly as before this row");
-    assert.deepEqual(h.said("workspace create"), [], "and nothing was spawned");
+    assert.deepEqual(herdr.said("workspace create"), [], "and nothing was spawned");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("#2324: with every spare taken, the drained three are STILL not offered the row, and the refusal names the drain", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   // #2403: the spares are a FAMILY, so the five that hold a process are named here, not read off the roster.
   const spares = ["worker-4", "worker-5", "worker-6", "worker-7", "worker-8"];
   const everyone = agents(Object.fromEntries([...DRAINED_ROSTER, ...spares].map((r) => [r, STANDING.includes(r) ? "idle" : "working"])));
@@ -178,9 +178,9 @@ test("#2324: with every spare taken, the drained three are STILL not offered the
   assert.match(String((routed as { refusal: string }).refusal), /no engineer is idle and allowed to claim \(worker-capture=drained \(#2324\), worker-judge=drained \(#2324\), worker-tooling=drained \(#2324\), worker-4=working/);
   assert.ok(String((routed as { refusal: string }).refusal).includes(DRAINED_SEEN));
 
-  const got = deliver([ROW_ORDER], everyone, DRAINED_ROSTER, { run: h.run, ...drainDeps(drainedRoles(DRAINED_SESSIONS)) });
+  const got = deliver([ROW_ORDER], everyone, DRAINED_ROSTER, { run: herdr.run, ...drainDeps(drainedRoles(DRAINED_SESSIONS)) });
   assert.deepEqual(got.sent, ["worker-2131 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
-  assert.ok(h.said("agent prompt").every((line) => line.includes("worker-2131")),
+  assert.ok(herdr.said("agent prompt").every((line) => line.includes("worker-2131")),
     "the row falls to the new instance, never to a drained engineer");
 });
 
@@ -194,10 +194,10 @@ test("#2324: a drained role is never SPAWNED INTO either, even when its own proc
 });
 
 test("#2324 (2): a drained role holding a row still receives the orders about THAT row; only a new-row order skips it", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const aboutItsRow = { session: "worker-judge", cause: "review-verdict", causeKey: "worker-judge/review-verdict/2100",
     prompt: "PR #2100 has CHANGES_REQUESTED." };
-  const got = deliver([aboutItsRow, ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: h.run, ...drainDeps(drainedRoles(DRAINED_SESSIONS)) });
+  const got = deliver([aboutItsRow, ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: herdr.run, ...drainDeps(drainedRoles(DRAINED_SESSIONS)) });
 
   assert.deepEqual(got.sent, [
     "worker-judge <- worker-judge/review-verdict/2100",
@@ -214,13 +214,13 @@ test("#2324: drainInForce -- in force until the NEWEST line fails, and an empty 
 });
 
 test("#2324 (4) ACCEPTANCE: with the last ledger line `clean: false` the same fixture prompts the standing engineer", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const lifted = activeDrain({ cycles: "x", read: reading(`${CLEAN_CYCLE}\n${FAILED}\n`), sessions: DRAINED_SESSIONS });
   assert.deepEqual(lifted, [], "the drain lifted itself: nobody edited sessions.json");
-  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: h.run, ...drainDeps(lifted) });
+  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: herdr.run, ...drainDeps(lifted) });
 
   assert.deepEqual(got.sent, ["worker-capture <- engineers/ready-row-unclaimed/2131"]);
-  assert.deepEqual(h.said("workspace create"), []);
+  assert.deepEqual(herdr.said("workspace create"), []);
   // ...and it is the LEDGER that decided, not the roster: the same file with a clean last line drains again.
   assert.deepEqual(activeDrain({ cycles: "x", read: reading(`${FAILED}\n${CLEAN_CYCLE}\n`), sessions: DRAINED_SESSIONS }), STANDING);
 });
@@ -261,9 +261,9 @@ function claimWorld({ edge = "OPEN", prFiles = ["packages/agent-org/src/wake.ts"
 }
 
 const SPAWNING = (claimable: (o: { causeKey: string }) => string | null) => {
-  const h = recordingHerdr();
-  const got = deliver([ROW_ORDER], NOBODY, ["worker-4"], { run: h.run, claimable });
-  return { h, got };
+  const herdr = recordingHerdr();
+  const got = deliver([ROW_ORDER], NOBODY, ["worker-4"], { run: herdr.run, claimable });
+  return { herdr, got };
 };
 
 /** A `herdr` that records every call and answers `workspace create` as the live org did on 2026-09-23. */
@@ -289,25 +289,25 @@ test("#2324: rowOfOrder reads the row from the pool order's causeKey, and only f
 
 test("#2324 (5) ACCEPTANCE: an open blockedBy edge starts NO spawn, and the refusal names the #1886 check", () => {
   const { claimable } = claimWorld({ edge: "OPEN" });
-  const { h, got } = SPAWNING(claimable());
+  const { herdr, got } = SPAWNING(claimable());
 
-  assert.deepEqual(h.said("workspace create"), [], "no pane was opened for a row the claim would refuse");
+  assert.deepEqual(herdr.said("workspace create"), [], "no pane was opened for a row the claim would refuse");
   assert.deepEqual(got.sent, []);
   assert.match(got.refused[0], /no spawn: #2131 would be refused at the claim by the `blockedBy` check \(#1886\): blocked by still-open #2323/);
 });
 
 test("#2324 (5) POSITIVE CONTROL: the same row with the edge CLOSED spawns", () => {
   const { claimable } = claimWorld({ edge: "CLOSED", prFiles: [] });
-  const { h, got } = SPAWNING(claimable());
+  const { herdr, got } = SPAWNING(claimable());
   assert.deepEqual(got.sent, ["worker-4 <- engineers/ready-row-unclaimed/2131 (STARTED sonnet/high)"]);
-  assert.equal(h.said("workspace create").length, 1);
+  assert.equal(herdr.said("workspace create").length, 1);
 });
 
 test("#2324 (5): a Region that overlaps an open PR's files starts NO spawn, and the refusal names the B4 check", () => {
   const { claimable } = claimWorld({ edge: "NONE" });
-  const { h, got } = SPAWNING(claimable());
+  const { herdr, got } = SPAWNING(claimable());
 
-  assert.deepEqual(h.said("workspace create"), []);
+  assert.deepEqual(herdr.said("workspace create"), []);
   assert.match(got.refused[0], /no spawn: #2131 would be refused at the claim by the file-overlap check \(B4\): overlaps #2300, which already touches: packages\/agent-org\/src\/wake\.ts/);
 });
 
@@ -382,7 +382,7 @@ function readThroughStubGh(refuse: string | null) {
     Object.assign(process.env, { PATH: `${dir}:${saved.PATH ?? ""}`, STUB_LOG: join(dir, "stamps"), STUB_EXPECT: String(repos.length), STUB_SLOW: repos[0], STUB_REFUSE: refuse ?? "" });
     const said: string[] = [];
     const verdict = spawnClaimability({ warn: (line) => said.push(line) })({ causeKey: "engineers/ready-row-unclaimed/2131" });
-    const stamps = readFileSync(join(dir, "stamps"), "utf8").trim().split("\n").map((l) => l.split(" "))
+    const stamps = readFileSync(join(dir, "stamps"), "utf8").trim().split("\n").map((line) => line.split(" "))
       .map(([what, repo, at]) => ({ what, repo, at: Number(at) }));
     return { verdict, said, stamps, repos };
   } finally {
@@ -445,9 +445,9 @@ test("#2324: an order whose row cannot be read is refused rather than spawned fo
 });
 
 test("#2324: an order the standing path takes is never prechecked -- the precheck is the SPAWN's, not `route`'s", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   let asked = 0;
-  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: h.run, claimable: () => { asked += 1; return "no"; } });
+  const got = deliver([ROW_ORDER], ALL_IDLE, DRAINED_ROSTER, { run: herdr.run, claimable: () => { asked += 1; return "no"; } });
   assert.deepEqual(got.sent, ["worker-capture <- engineers/ready-row-unclaimed/2131"]);
   assert.equal(asked, 0, "no lookup was paid for an order a standing engineer took");
 });
@@ -524,11 +524,11 @@ const noGh = (cmd: string): string => {
 /** A row that satisfies the issue template and names no file, so the claim's other checks have nothing to refuse and the drain is the one under test. */
 const ROW_BODY = "## Region\n\nNo file declared here.\n\n## Acceptance\n\n```bash\ntrue\n```\n\n## Open-check\n\nTRUE ALREADY\n";
 
-const claimAs = (session: string, drained: string[], alreadyMine = false) => {
-  readyRow(session, alreadyMine);
+const claimAs = (session: string, drained: string[], { alreadyMine = false }: { alreadyMine?: boolean } = {}) => {
+  readyRow(session, { alreadyMine });
   return claimRow(2324, session, { run: noGh as never, moveStatus: () => ({ moved: true }), drained });
 };
-function readyRow(session: string, alreadyMine: boolean) {
+function readyRow(session: string, { alreadyMine }: { alreadyMine: boolean }) {
   const host = createFakeCodeHost();
   host.rowsWorld.repo = REPO;
   const row = fakeRow(host.rowsWorld, 2324, { title: "A row", body: ROW_BODY, labels: ["ready", ...(alreadyMine ? [`session:${session}`, "in-progress"] : [])], onBoard: true });
@@ -538,7 +538,7 @@ function readyRow(session: string, alreadyMine: boolean) {
 }
 
 test("#2324 (3) ACCEPTANCE: `claimRow` by a drained role is refused, naming the drain, and NOTHING is written", () => {
-  const row = readyRow("worker-judge", false);
+  const row = readyRow("worker-judge", { alreadyMine: false });
   const got = claimRow(2324, "worker-judge", { run: noGh as never, moveStatus: () => ({ moved: true }), drained: STANDING });
   assert.equal(got.claimed, false);
   assert.match((got as { reason: string }).reason, /worker-judge is DRAINED/);
@@ -548,7 +548,7 @@ test("#2324 (3) ACCEPTANCE: `claimRow` by a drained role is refused, naming the 
 test("#2324 (3) POSITIVE CONTROLS through `claimRow`: a spare claims, an empty drain claims, and a drained role RESUMING its own row claims", () => {
   assert.equal(claimAs("worker-4", STANDING).claimed, true, "a spare is not drained");
   assert.equal(claimAs("worker-judge", []).claimed, true, "the same drained role once the drain lifted");
-  assert.equal(claimAs("worker-judge", STANDING, true).claimed, true,
+  assert.equal(claimAs("worker-judge", STANDING, { alreadyMine: true }).claimed, true,
     "a row the role already holds is not a NEW row: resuming dispatched -> started must keep working");
 });
 

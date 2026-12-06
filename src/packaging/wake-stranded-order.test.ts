@@ -89,8 +89,8 @@ test("an order that names a row is RE-ADDRESSED to the live session holding it, 
   assert.equal(waiting[0].decision, true, "an ask stays an ask");
   assert.match(waiting[0].prompt, /Re-addressed by the tick: this was written for "worker-12", which has ended/);
   assert.match(waiting[0].prompt, /Sent to you by `product-manager`/, "and the original author still travels in it");
-  const log = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  const drop = log.find((l) => l.dropped);
+  const log = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const drop = log.find((line) => line.dropped);
   assert.equal(drop.reroutedTo, "worker-14", "the record says where it went");
   assert.equal(drop.prompt, null, "and does not copy a text that lives on in the new entry");
   assert.match(out.lines.join(""), /RE-ADDRESSED[^\n]*held by live "worker-14"/);

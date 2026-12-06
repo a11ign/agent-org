@@ -214,15 +214,15 @@ function host() {
 }
 
 test("settling: a batch is written once the oldest wake is old enough, a wake in a whole hour is told, one in an hour the store is short of is `null`", () => {
-  const h = host();
+  const hostFiles = host();
   const young = Date.parse("2026-10-10T12:00:05Z") + SETTLE_AFTER_MS - 1;
-  const early = settleWakeOutcomes({ store: h.store, ghLedgers: [h.ledger], promptLogs: h.logs, now: young });
+  const early = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [hostFiles.ledger], promptLogs: hostFiles.logs, now: young });
   assert.equal(early.settled, 0, "the oldest is not three hours old: nothing is written");
   assert.ok(early.pending >= 2, "but the batch is known");
-  assert.equal(h.read().a.outcome, undefined, "and the store is as it was");
+  assert.equal(hostFiles.read().a.outcome, undefined, "and the store is as it was");
 
-  const done = settleWakeOutcomes({ store: h.store, ghLedgers: [h.ledger], promptLogs: h.logs, now: Date.parse("2026-10-10T18:00:00Z") });
-  const wakes = h.read();
+  const done = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [hostFiles.ledger], promptLogs: hostFiles.logs, now: Date.parse("2026-10-10T18:00:00Z") });
+  const wakes = hostFiles.read();
   assert.equal(wakes.a.outcome, "no-op");
   assert.equal(wakes.a.runId, "run-a");
   assert.equal(wakes.a2.outcome, "no-op", "hour 12 is whole: a call-less wake in it is a told no-op");
@@ -231,21 +231,21 @@ test("settling: a batch is written once the oldest wake is old enough, a wake in
   assert.equal(wakes.b2.outcome, undefined, "no turn in the store: nothing to read");
   assert.deepEqual([done.settled, done.noOp, done.unknown, done.failed], [3, 2, 1, []]);
   assert.equal(done.countedHours, 1);
-  assert.equal(settleWakeOutcomes({ store: h.store, ghLedgers: [h.ledger], promptLogs: h.logs, now: Date.parse("2026-10-10T19:00:00Z") }).settled, 0, "a second run changes nothing");
+  assert.equal(settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [hostFiles.ledger], promptLogs: hostFiles.logs, now: Date.parse("2026-10-10T19:00:00Z") }).settled, 0, "a second run changes nothing");
 });
 
 test("settling: the production readability scan ends for the final wake of a session (no wake after it) and a wake with no readable start is `null`, not whole", () => {
-  const h = host();
+  const hostFiles = host();
   const at = (time: string) => Date.parse(time);
   // `a` closes on `a2`, `b` on `b2`; `z` is a session's LAST wake with a turn, so nothing bounds its window but its own last turn. Its hour (12) is whole in the ledger.
-  appendToStore(h.store, [
+  appendToStore(hostFiles.store, [
     { ...wake("z", 0, "pm"), at: at("2026-10-10T12:10:00Z") }, { ...turn("z", 0, { transcript: "run-z", session: "pm" }), at: at("2026-10-10T12:11:00Z") },
     { ...wake("n", 0, "qa"), at: Number.NaN }, { ...turn("n", 0, { transcript: "run-n", session: "qa" }), at: at("2026-10-10T12:12:00Z") },
   ] as TraceEvent[]);
   const started = Date.now();
-  const done = settleWakeOutcomes({ store: h.store, ghLedgers: [h.ledger], promptLogs: h.logs, now: at("2026-10-10T18:00:00Z") });
+  const done = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [hostFiles.ledger], promptLogs: hostFiles.logs, now: at("2026-10-10T18:00:00Z") });
   assert.ok(Date.now() - started < 5_000, "the scan is bounded by the wake's own last turn");
-  const wakes = h.read();
+  const wakes = hostFiles.read();
   assert.equal(wakes.z.outcome, "no-op", "a final wake in a whole hour is told, with the same scan the ingest runs");
   assert.equal(wakes.z.runId, "run-z");
   assert.equal(wakes.n.outcome, null, "a wake whose start is not a time is never read as a whole hour");
@@ -253,20 +253,20 @@ test("settling: the production readability scan ends for the final wake of a ses
 });
 
 test("settling: a host with no ledger file writes nothing, so its wakes print under `null` and a store with duplicate ids is not compacted behind the detector's back", () => {
-  const h = host();
-  const bare = settleWakeOutcomes({ store: h.store, ghLedgers: [join(h.dir, "gh", "absent.tsv")], promptLogs: h.logs, now: Date.parse("2026-10-10T18:00:00Z") });
+  const hostFiles = host();
+  const bare = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [join(hostFiles.dir, "gh", "absent.tsv")], promptLogs: hostFiles.logs, now: Date.parse("2026-10-10T18:00:00Z") });
   assert.deepEqual([bare.settled, bare.pending, bare.failed], [0, 0, []]);
-  assert.equal(h.read().a.outcome, undefined);
+  assert.equal(hostFiles.read().a.outcome, undefined);
 });
 
 test("settling: a `prompt:session` log that cannot be read derives nothing and says so; an unreadable ledger is the ledger report's failure, not this one's", () => {
-  const h = host();
+  const hostFiles = host();
   const now = Date.parse("2026-10-10T18:00:00Z");
-  mkdirSync(join(h.dir, "a-directory"));
-  const bad = settleWakeOutcomes({ store: h.store, ghLedgers: [h.ledger], promptLogs: [join(h.dir, "a-directory")], now });
+  mkdirSync(join(hostFiles.dir, "a-directory"));
+  const bad = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [hostFiles.ledger], promptLogs: [join(hostFiles.dir, "a-directory")], now });
   assert.equal(bad.settled, 0);
   assert.match(bad.failed.join("\n"), /prompt:session log cannot be read/);
-  const ledgerless = settleWakeOutcomes({ store: h.store, ghLedgers: [join(h.dir, "a-directory")], promptLogs: h.logs, now });
+  const ledgerless = settleWakeOutcomes({ store: hostFiles.store, ghLedgers: [join(hostFiles.dir, "a-directory")], promptLogs: hostFiles.logs, now });
   assert.deepEqual([ledgerless.settled, ledgerless.failed], [0, []]);
-  assert.equal(h.read().a.outcome, undefined, "no wake was told from the sources that did read");
+  assert.equal(hostFiles.read().a.outcome, undefined, "no wake was told from the sources that did read");
 });

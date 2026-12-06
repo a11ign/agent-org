@@ -76,11 +76,11 @@ function repository() {
   const dir = tmpDir("ui-asset-git-");
   const git = (...args: string[]): string => execFileSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", ...args], { cwd: dir, env: GIT_ENV, encoding: "utf8" }).trim();
   git("init", "--quiet", "--initial-branch=main");
-  let n = 0;
+  let commitCount = 0;
   /** A commit on the current HEAD, and its sha. */
   const commit = (label: string): string => {
-    n += 1;
-    writeFileSync(join(dir, "file.txt"), `${label} ${n}\n`);
+    commitCount += 1;
+    writeFileSync(join(dir, "file.txt"), `${label} ${commitCount}\n`);
     git("add", "-A");
     git("commit", "--quiet", "-m", label);
     return git("rev-parse", "HEAD");

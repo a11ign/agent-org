@@ -58,38 +58,38 @@ const red = (over: Partial<Red> = {}): Red => ({
 test("OWN failure: one order naming the test, the run and the merge, saying FIX FORWARD", () => {
   const orders = trunkRedOrders(red());
   assert.equal(orders.length, 1);
-  const [o] = orders;
-  assert.equal(o.cause, "trunk-red");
-  assert.ok(CAUSES.includes(o.cause), "an order whose cause the gate cannot emit is rejected by wake");
-  assert.match(o.prompt, new RegExp(TEST.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the failing test");
-  assert.ok(o.prompt.includes(RUN_URL), "the run");
-  assert.ok(o.prompt.includes("#2372") && o.prompt.includes(SHA.slice(0, 8)), "the merge, by PR and by sha");
-  assert.match(o.prompt, /FIX FORWARD -- DO NOT REVERT/);
-  assert.match(o.prompt, /THIS MERGE'S OWN/);
-  assert.equal(o.session, "worker-tooling", "the session that merged it holds the context");
-  assert.equal(o.fallback, "engineers", "and a way out when that session cannot be woken");
+  const [order] = orders;
+  assert.equal(order.cause, "trunk-red");
+  assert.ok(CAUSES.includes(order.cause), "an order whose cause the gate cannot emit is rejected by wake");
+  assert.match(order.prompt, new RegExp(TEST.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the failing test");
+  assert.ok(order.prompt.includes(RUN_URL), "the run");
+  assert.ok(order.prompt.includes("#2372") && order.prompt.includes(SHA.slice(0, 8)), "the merge, by PR and by sha");
+  assert.match(order.prompt, /FIX FORWARD -- DO NOT REVERT/);
+  assert.match(order.prompt, /THIS MERGE'S OWN/);
+  assert.equal(order.session, "worker-tooling", "the session that merged it holds the context");
+  assert.equal(order.fallback, "engineers", "and a way out when that session cannot be woken");
 });
 
 test("INHERITED failure: the order is STILL emitted, to the pool, and says nothing is this merge's own", () => {
-  const [o] = trunkRedOrders(red({ recheck: "fail", parentFailingTests: [TEST, "an unrelated live-data flake"] }));
-  assert.ok(o, "an inherited red is still red -- the ruling says nothing about it is the merged PR's, not that it waits");
-  assert.equal(o.session, "engineers", "waking a PR's author for a failure they did not cause is the old misattribution");
-  assert.equal(o.fallback, undefined, "the pool is already the widest address");
-  assert.match(o.prompt, /INHERITED/);
-  assert.match(o.prompt, /FIX FORWARD -- DO NOT REVERT/);
-  assert.ok(o.prompt.includes(TEST));
+  const [order] = trunkRedOrders(red({ recheck: "fail", parentFailingTests: [TEST, "an unrelated live-data flake"] }));
+  assert.ok(order, "an inherited red is still red -- the ruling says nothing about it is the merged PR's, not that it waits");
+  assert.equal(order.session, "engineers", "waking a PR's author for a failure they did not cause is the old misattribution");
+  assert.equal(order.fallback, undefined, "the pool is already the widest address");
+  assert.match(order.prompt, /INHERITED/);
+  assert.match(order.prompt, /FIX FORWARD -- DO NOT REVERT/);
+  assert.ok(order.prompt.includes(TEST));
 });
 
 test("a DISJOINT parent failure (#1359, the 2026-09-13 live-data flake) is still THIS merge's own", () => {
   // The real incident: the push failed test 722 (the README quickstart guard); the parent re-check failed
   // too, but on two live-data tests this push never touched. A bare "the parent fails" flag called it
   // inherited and refused; the shared-test comparison is what tells the two apart.
-  const a = attributionOf({ recheck: "fail", pushFailingTests: [TEST],
+  const ownAttribution = attributionOf({ recheck: "fail", pushFailingTests: [TEST],
     parentFailingTests: ["fetchLabels against the real #55, live", "#771 ACCEPTANCE, LIVE"] });
-  assert.equal(a.kind, "own");
-  const b = attributionOf({ recheck: "fail", pushFailingTests: [TEST, "x"], parentFailingTests: [TEST, "y"] });
-  assert.equal(b.kind, "inherited", "ONE shared test among several is still the same failure");
-  assert.deepEqual(b.shared, [TEST]);
+  assert.equal(ownAttribution.kind, "own");
+  const inheritedAttribution = attributionOf({ recheck: "fail", pushFailingTests: [TEST, "x"], parentFailingTests: [TEST, "y"] });
+  assert.equal(inheritedAttribution.kind, "inherited", "ONE shared test among several is still the same failure");
+  assert.deepEqual(inheritedAttribution.shared, [TEST]);
 });
 
 test("UNKNOWN is its own answer, never folded into either: it still wakes the merge's session, and says so", () => {
@@ -98,28 +98,28 @@ test("UNKNOWN is its own answer, never folded into either: it still wakes the me
     { recheck: "fail" as const, pushFailingTests: null, parentFailingTests: ["x"] },
     { recheck: "fail" as const, pushFailingTests: ["x"], parentFailingTests: null },
   ]) assert.equal(attributionOf(facts).kind, "unknown", JSON.stringify(facts));
-  const [o] = trunkRedOrders(red({ recheck: "unknown" }));
-  assert.equal(o.session, "worker-tooling");
-  assert.match(o.prompt, /COULD NOT SAY/);
+  const [order] = trunkRedOrders(red({ recheck: "unknown" }));
+  assert.equal(order.session, "worker-tooling");
+  assert.match(order.prompt, /COULD NOT SAY/);
 });
 
 test("a `trunkGate`-only failure (the silent-undo guard) is red too, and names the job when no test can be named", () => {
-  const [o] = trunkRedOrders(red({ failedJobs: ["trunkGate"], failingTests: null }));
-  assert.match(o.prompt, /`trunkGate`/);
-  assert.match(o.prompt, /no failing test could be named/);
+  const [order] = trunkRedOrders(red({ failedJobs: ["trunkGate"], failingTests: null }));
+  assert.match(order.prompt, /`trunkGate`/);
+  assert.match(order.prompt, /no failing test could be named/);
 });
 
 test("a merge with no identifiable PR goes to the pool, keyed on the sha", () => {
-  const [o] = trunkRedOrders(red({ originPr: null }));
-  assert.equal(o.session, "engineers");
-  assert.equal(o.subject, `trunk-${SHA.slice(0, 8)}`);
-  assert.ok(o.causeKey.includes(SHA.slice(0, 8)));
+  const [order] = trunkRedOrders(red({ originPr: null }));
+  assert.equal(order.session, "engineers");
+  assert.equal(order.subject, `trunk-${SHA.slice(0, 8)}`);
+  assert.ok(order.causeKey.includes(SHA.slice(0, 8)));
 });
 
 test("the causeKey names the merged PR, so wake's STUCK breaker can label it needs:chairman if nobody fixes it", () => {
-  const [o] = trunkRedOrders(red());
-  assert.match(o.causeKey, /\/pr-2372\//, "wake's `stuckRowOf` reads /pr-<n>/ out of the key");
-  assert.equal(o.causeKey, `worker-tooling/trunk-red/pr-2372/${SHA.slice(0, 8)}`);
+  const [order] = trunkRedOrders(red());
+  assert.match(order.causeKey, /\/pr-2372\//, "wake's `stuckRowOf` reads /pr-<n>/ out of the key");
+  assert.equal(order.causeKey, `worker-tooling/trunk-red/pr-2372/${SHA.slice(0, 8)}`);
 });
 
 test("main is not red: no order", () => {
@@ -129,24 +129,24 @@ test("main is not red: no order", () => {
 // --- 2. the session that merged it is gone: any idle engineer ---
 
 test("MERGED SESSION GONE -> an idle engineer, through wake's own router", () => {
-  const [o] = trunkRedOrders(red({ originPr: { number: 9, title: "t", session: "worker-5" } }));
+  const [order] = trunkRedOrders(red({ originPr: { number: 9, title: "t", session: "worker-5" } }));
   const roster = ["worker-capture", "worker-judge", "worker-tooling"];
   // `worker-5` was a spare instance: its workspace ended with its row, so herdr does not list it.
-  const routed = routeWithFallback(o, [{ label: "worker-capture", status: "working" },
+  const routed = routeWithFallback(order, [{ label: "worker-capture", status: "working" },
     { label: "worker-judge", status: "idle" }, { label: "worker-tooling", status: "working" }], roster);
   assert.deepEqual(routed, { label: "worker-judge" });
 });
 
 test("a session that CAN be woken is never bypassed for the pool", () => {
-  const [o] = trunkRedOrders(red());
-  const routed = routeWithFallback(o, [{ label: "worker-tooling", status: "idle" },
+  const [order] = trunkRedOrders(red());
+  const routed = routeWithFallback(order, [{ label: "worker-tooling", status: "idle" },
     { label: "worker-judge", status: "idle" }], ["worker-judge", "worker-tooling"]);
   assert.deepEqual(routed, { label: "worker-tooling" });
 });
 
 test("nobody at all: the refusal names BOTH the session and the fallback, and nothing is delivered", () => {
-  const [o] = trunkRedOrders(red());
-  const routed = routeWithFallback(o, [{ label: "worker-tooling", status: "working" }], ["worker-tooling"]);
+  const [order] = trunkRedOrders(red());
+  const routed = routeWithFallback(order, [{ label: "worker-tooling", status: "working" }], ["worker-tooling"]);
   assert.ok("refusal" in routed);
   assert.match(String((routed as { refusal: string }).refusal), /worker-tooling.*fallback "engineers"/s);
 });
@@ -255,9 +255,9 @@ test("END TO END with a fake gh: a red run yields the order, with the failing te
   assert.deepEqual(found.failingTests, [TEST]);
   assert.equal(found.recheck, "pass");
   assert.equal(found.originPr?.session, "worker-tooling");
-  const [o] = trunkRedOrders(found);
-  assert.equal(o.session, "worker-tooling");
-  assert.ok(o.prompt.includes(TEST) && o.prompt.includes(RUN_URL) && o.prompt.includes("#2372"));
+  const [order] = trunkRedOrders(found);
+  assert.equal(order.session, "worker-tooling");
+  assert.ok(order.prompt.includes(TEST) && order.prompt.includes(RUN_URL) && order.prompt.includes("#2372"));
   // The recheck job's annotations are read by the JOB'S id -- an Actions job id is its check-run id.
   assert.ok(gh.calls.includes(`annotationsOfCheckRun ${PRIMARY_TRUNK.repo} 503`));
 });
@@ -300,9 +300,9 @@ test("failingTestsFromJobLog reads a REAL gh run view --log-failed excerpt, time
 
 test("THE POLICY: other PRs keep merging onto a red main; the fix goes first by its ORDER; no queue jump is built", () => {
   assert.deepEqual({ ...RED_TRUNK_POLICY }, { othersKeepMerging: true, fixOrderIsFirst: true, fixPrJumpsQueue: false });
-  const [o] = trunkRedOrders(red());
-  assert.match(o.prompt, /Other pull requests KEEP MERGING/, "the order says what the policy is, so the fixer is not left to guess");
-  assert.match(o.prompt, /outranks every other/);
+  const [order] = trunkRedOrders(red());
+  assert.match(order.prompt, /Other pull requests KEEP MERGING/, "the order says what the policy is, so the fixer is not left to guess");
+  assert.match(order.prompt, /outranks every other/);
 });
 
 // --- 5. nothing reverts ---
@@ -319,10 +319,10 @@ test("the revert script is GONE from the tool, and the guard that reverts nothin
 });
 
 test("no order a session can be handed tells it to revert -- only to NOT revert", () => {
-  for (const r of [red(), red({ recheck: "fail", parentFailingTests: [TEST] }), red({ recheck: "unknown" }),
+  for (const scenario of [red(), red({ recheck: "fail", parentFailingTests: [TEST] }), red({ recheck: "unknown" }),
     red({ originPr: null, failedJobs: ["trunkGate"], failingTests: null })]) {
-    const [o] = trunkRedOrders(r);
-    const stripped = o.prompt.replace(/DO NOT REVERT|Nothing reverts a merge[^\n]*\n/g, "");
+    const [order] = trunkRedOrders(scenario);
+    const stripped = order.prompt.replace(/DO NOT REVERT|Nothing reverts a merge[^\n]*\n/g, "");
     assert.doesNotMatch(stripped.replace(/not `git revert`[^.]*\./g, ""), /\brevert (the|this) (merge|push)\b/i);
   }
 });

@@ -118,9 +118,9 @@ function decideReviewedDraft(n: number, comments: { body: string }[]) {
   return decide({ prs: [draft(n, GREEN, comments)], readyRows: [] });
 }
 
-/** @param n PR number @param rollup its checks @param comments its comments */
-function draft(n: number, rollup: unknown[], comments: { body: string }[] = []) {
-  return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
+/** @param prNumber PR number @param rollup its checks @param comments its comments */
+function draft(prNumber: number, rollup: unknown[], comments: { body: string }[] = []) {
+  return { number: prNumber, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
     author: { login: "worker-judge" }, comments, labels: [] };
 }
 
@@ -501,11 +501,11 @@ test("a REFUSED backlog read is not an empty shelf -- null must never wake anyon
 });
 
 test("the discriminator is the count, so the order stops once a row is promoted", () => {
-  const a = decide({ prs: [], readyRows: [], promotableRows: Array.from({ length: 52 }, (_, i) => ({ number: 900 + i, labels: [{ name: "backlog" }] })) })[0];
-  const b = decide({ prs: [], readyRows: [], promotableRows: Array.from({ length: 51 }, (_, i) => ({ number: 900 + i, labels: [{ name: "backlog" }] })) })[0];
-  assert.notEqual(a.causeKey, b.causeKey, "a changed shelf is a new question");
+  const fuller = decide({ prs: [], readyRows: [], promotableRows: Array.from({ length: 52 }, (_, i) => ({ number: 900 + i, labels: [{ name: "backlog" }] })) })[0];
+  const shorter = decide({ prs: [], readyRows: [], promotableRows: Array.from({ length: 51 }, (_, i) => ({ number: 900 + i, labels: [{ name: "backlog" }] })) })[0];
+  assert.notEqual(fuller.causeKey, shorter.causeKey, "a changed shelf is a new question");
   const again = decide({ prs: [], readyRows: [], promotableRows: Array.from({ length: 52 }, (_, i) => ({ number: 900 + i, labels: [{ name: "backlog" }] })) })[0];
-  assert.equal(a.causeKey, again.causeKey, "an unchanged shelf is the same question, so the ledger stops it");
+  assert.equal(fuller.causeKey, again.causeKey, "an unchanged shelf is the same question, so the ledger stops it");
 });
 
 test("a ready row that is CLAIMED does not count as stock", () => {
@@ -757,12 +757,12 @@ const openList = (n: number) => JSON.stringify(Array.from({ length: n }, (_, i) 
 const limitOf = (args: string[]) => Number(args[args.indexOf("--limit") + 1]);
 
 test("#3674 an open list with room left in its first page is ONE call, at the narrow limit", () => {
-  for (const n of [0, 1, OPEN_PRS_FIRST_PAGE - 1]) {
+  for (const openCount of [0, 1, OPEN_PRS_FIRST_PAGE - 1]) {
     const calls: string[][] = [];
-    const prs = readPrs((args: string[]) => { calls.push(args); return openList(n); });
-    assert.equal(calls.length, 1, `${n} open: the first page was not full, so it is the whole list and nothing is asked twice`);
+    const prs = readPrs((args: string[]) => { calls.push(args); return openList(openCount); });
+    assert.equal(calls.length, 1, `${openCount} open: the first page was not full, so it is the whole list and nothing is asked twice`);
     assert.equal(limitOf(calls[0]), OPEN_PRS_FIRST_PAGE);
-    assert.equal(prs?.length, n);
+    assert.equal(prs?.length, openCount);
   }
 });
 
@@ -987,13 +987,13 @@ testEach("an order names its session, cause, key and prompt", [
         "and what cleared, so no woken turn re-derives it -- the prompt carries the answer, not the question");
     },
   },
-], (c) => {
-  const order = c.order();
-  assert.equal(order?.session, c.session, c.sessionMessage);
-  assert.equal(order?.cause, c.cause);
-  assert.equal((order as any)?.[c.key], c.keyValue, c.keyMessage);
-  assert.match(order?.prompt ?? "", c.prompt, c.promptMessage);
-  c.check(order);
+], (scenario) => {
+  const order = scenario.order();
+  assert.equal(order?.session, scenario.session, scenario.sessionMessage);
+  assert.equal(order?.cause, scenario.cause);
+  assert.equal((order as any)?.[scenario.key], scenario.keyValue, scenario.keyMessage);
+  assert.match(order?.prompt ?? "", scenario.prompt, scenario.promptMessage);
+  scenario.check(order);
 });
 
 /**
@@ -1247,7 +1247,7 @@ test("the expensive question is asked only when something is red", () => {
  * sessions reached opposite readings of one PR. The fixture is the row's own open-check.
  */
 const RED_CI = { name: "ci", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-09-23T09:07:00Z" };
-const RED_2087 = {
+const REAL_RED_DRAFT = {
   number: 2087, isDraft: true, isCrossRepository: false, headRefOid: "06a5230817c14f3f6dedf986c7d722201e1333eb",
   statusCheckRollup: [RED_CI],
   author: { login: "worker-judge" }, comments: [], labels: [{ name: "session:worker-judge" }],
@@ -1256,7 +1256,7 @@ const TIP_AFTER = { sha: "b08d5486bcafe0000", date: "2026-09-23T09:15:13Z" };
 const TIP_BEFORE = { sha: "a1a1a1a1bcafe0000", date: "2026-09-23T09:00:00Z" };
 type Order = { cause: string, prompt: string, session: string, subject: string, discriminator: string,
   causeKey: string };
-const redOrder = (baseTip?: { sha: string, date: string } | null, pr: object = RED_2087) =>
+const redOrder = (baseTip?: { sha: string, date: string } | null, pr: object = REAL_RED_DRAFT) =>
   (decide({ prs: [pr], readyRows: [], baseTip }) as Order[]).find((o) => o.cause === "pr-checks-failing") as Order;
 
 test("the pr-checks-failing prompt states when the failing run started", () => {
@@ -1283,14 +1283,14 @@ test("an unread tip or a missing start time is UNKNOWN, never `has not moved`", 
     assert.match(prompt, /NOT READ this tick[^]*UNKNOWN/, "an unread tip is not evidence that main stood still");
     assert.doesNotMatch(prompt, /has NOT moved|has MOVED/);
   }
-  const noStart = { ...RED_2087, statusCheckRollup: [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }] };
+  const noStart = { ...REAL_RED_DRAFT, statusCheckRollup: [{ name: "ci", status: "COMPLETED", conclusion: "FAILURE" }] };
   const { prompt } = redOrder(TIP_AFTER, noStart);
   assert.match(prompt, /carried no start time[^]*UNKNOWN/);
   assert.doesNotMatch(prompt, /has NOT moved|has MOVED/);
 });
 
 test("the start quoted is the NEWEST failing check's, so `moved since` holds for every red check", () => {
-  const two = { ...RED_2087, statusCheckRollup: [
+  const two = { ...REAL_RED_DRAFT, statusCheckRollup: [
     { name: "gate", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-09-23T09:07:00Z" },
     { name: "ts / run", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-09-23T09:20:00Z" },
     { name: "lint", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-09-23T09:30:00Z" }] };
@@ -1310,7 +1310,7 @@ test("the base having moved changes NO predicate: same session, subject, discrim
     ["pr-checks-failing", "worker-judge", "pr-2087", "06a52308"]);
   assert.equal(baseline.causeKey, "worker-judge/pr-checks-failing/pr-2087/06a52308");
   // And the moved base does not SILENCE a genuine red, nor conjure an order for a green PR.
-  const green = { ...RED_2087, statusCheckRollup: [{ ...RED_CI, conclusion: "SUCCESS" }] };
+  const green = { ...REAL_RED_DRAFT, statusCheckRollup: [{ ...RED_CI, conclusion: "SUCCESS" }] };
   assert.equal(redOrder(TIP_AFTER, green), undefined, "a green PR gets no red order however far main moved");
 });
 
@@ -1319,8 +1319,8 @@ test("the base having moved changes NO predicate: same session, subject, discrim
  * `pr-checks-failing` key (delivered six times, owner idle) because a conflicting branch gets no `pull_request` run, so
  * the head and the red never changed while the work went from "fix the check" to "rebase".
  */
-const MERGEABLE_2087 = { ...RED_2087, mergeStateStatus: "BLOCKED", mergeable: "MERGEABLE" };
-const CONFLICTING_2087 = { ...RED_2087, mergeStateStatus: "DIRTY", mergeable: "CONFLICTING" };
+const MERGEABLE_2087 = { ...REAL_RED_DRAFT, mergeStateStatus: "BLOCKED", mergeable: "MERGEABLE" };
+const CONFLICTING_2087 = { ...REAL_RED_DRAFT, mergeStateStatus: "DIRTY", mergeable: "CONFLICTING" };
 const MERGEABLE_KEY = "worker-judge/pr-checks-failing/pr-2087/06a52308";
 
 test("#3005 a red CONFLICTING pull request is ordered with a prompt that names the conflict first", () => {
@@ -1334,7 +1334,7 @@ test("#3005 a red CONFLICTING pull request is ordered with a prompt that names t
 
 test("#3005 the conflicted key differs from the mergeable key, and the mergeable key is today's literal", () => {
   assert.equal(redOrder(null, MERGEABLE_2087).causeKey, MERGEABLE_KEY, "a conflict-free red PR keeps its key byte for byte");
-  assert.equal(redOrder(null, RED_2087).causeKey, MERGEABLE_KEY, "and so does one that carries no merge fields at all (UNKNOWN)");
+  assert.equal(redOrder(null, REAL_RED_DRAFT).causeKey, MERGEABLE_KEY, "and so does one that carries no merge fields at all (UNKNOWN)");
   assert.equal(redOrder(null, CONFLICTING_2087).causeKey, `${MERGEABLE_KEY}/conflicting`);
 });
 
@@ -1388,11 +1388,11 @@ test("the tip is read ONLY on a red tick, and declared in GH_READS beside requir
   let tip: typeof TIP_AFTER | null = TIP_AFTER;
   const countedTip = () => { reads += 1; return tip; };
   Object.defineProperty(world.gate, "mainTip", { get: countedTip, set: (value) => { tip = value; }, configurable: true });
-  const green = { ...RED_2087, statusCheckRollup: [{ ...RED_CI, conclusion: "SUCCESS" }] };
+  const green = { ...REAL_RED_DRAFT, statusCheckRollup: [{ ...RED_CI, conclusion: "SUCCESS" }] };
   assert.equal(baseTipWhenRed([green], noGh), null);
   assert.equal(baseTipWhenRed([], noGh), null);
   assert.equal(reads, 0, "a healthy tick pays nothing");
-  assert.deepEqual(baseTipWhenRed([RED_2087], noGh), TIP_AFTER);
+  assert.deepEqual(baseTipWhenRed([REAL_RED_DRAFT], noGh), TIP_AFTER);
   assert.equal(reads, 1, "a red tick pays exactly one call");
   assert.ok(GH_READS.conditionalOnRedBase.includes("readBaseTip"));
   assert.ok(!GH_READS.unconditional.some((r: string) => r.includes("readBaseTip")), "never unconditional");
@@ -1541,11 +1541,11 @@ test("a backlog+meta row is not promotable (#1804): #20 stopped re-asking a sett
 testEach("a backlog row carrying needs:chairman is not promotable (#2604): nobody but the chairman can move it", [
   { name: "needs:chairman (#2604)", label: CHAIRMAN_LABEL, stock: "a needs:chairman row is not stock" },
   { name: "parked (#2653)", label: PARKED_LABEL, stock: "a parked row is not stock" },
-], (c) => {
+], (scenario) => {
   const base = [{ name: "backlog" }, { name: "lane:any" }];
-  const shelved = { number: 9001, labels: [...base, { name: c.label }], blockedBy: { nodes: [] } };
+  const shelved = { number: 9001, labels: [...base, { name: scenario.label }], blockedBy: { nodes: [] } };
   const startable = { number: 9002, labels: base, blockedBy: { nodes: [] } };
-  assert.deepEqual(promotableNumbers([shelved]), [], c.stock);
+  assert.deepEqual(promotableNumbers([shelved]), [], scenario.stock);
   // POSITIVE CONTROL: the same row without the label is still counted, so the emptiness above is not a
   // look at nothing.
   assert.deepEqual(promotableNumbers([startable]), [9002], "the row without the label is counted exactly as before");
@@ -1870,9 +1870,9 @@ testEach("org-stalled NAMES the waiting conditions, grouped, with the earliest d
     msg: "`blockedBy` is GitHub's own edge and the prompt never mentioned it before #1935" },
   { name: "self-clearing", pattern: /sustain itself across a date boundary/,
     msg: "self-clearing is weaker than it reads: #1931's done-when needed a merge that could not happen" },
-], (c) => {
+], (scenario) => {
   const prompt = stalledOrder({ orders: [], openRows: 8, waiting: stalledWaiting() })?.prompt ?? "";
-  assert.match(prompt, c.pattern, c.msg);
+  assert.match(prompt, scenario.pattern, scenario.msg);
 });
 
 test("org-stalled NAMES the waiting conditions, grouped, with the earliest date called out: the key counts the reachable rows", () => {
@@ -2502,15 +2502,15 @@ test("#1848: it goes to product-manager, keyed per epic", () => {
 // showed #2899 at 13 of 13 and still open for three days, and #69 (23 of 23) until the chairman pushed: "the backlog is MISLEADING".
 // The summaries below are the REAL shape `gh issue list --json subIssuesSummary` returns for the two (read 2026-10-08).
 
-const REAL_SUMMARY_2899 = { completed: 13, percentCompleted: 100, total: 13 };
-const REAL_SUMMARY_69 = { completed: 23, percentCompleted: 100, total: 23 };
+const REAL_SUMMARY_MOVES_EPIC = { completed: 13, percentCompleted: 100, total: 13 };
+const REAL_SUMMARY_BARE_EPIC = { completed: 23, percentCompleted: 100, total: 23 };
 const DONE_WHEN_2899 = "## What it is\n\nx\n\n## Done-when\n\n1. The gate raises it.\n2. **A live reading** after it merges.\n\n## Fleet\n\nNo.\n";
-const finished2899 = { number: 2899, title: "agent-org moves", labels: [{ name: "epic" }, { name: "out-of-release" }],
-  subIssuesSummary: REAL_SUMMARY_2899, body: DONE_WHEN_2899 };
-const finished69 = { number: 69, title: "epic 69", labels: [{ name: "epic" }], subIssuesSummary: REAL_SUMMARY_69, body: "no sections here\n" };
+const finishedMovesEpic = { number: 2899, title: "agent-org moves", labels: [{ name: "epic" }, { name: "out-of-release" }],
+  subIssuesSummary: REAL_SUMMARY_MOVES_EPIC, body: DONE_WHEN_2899 };
+const finishedBareEpic = { number: 69, title: "epic 69", labels: [{ name: "epic" }], subIssuesSummary: REAL_SUMMARY_BARE_EPIC, body: "no sections here\n" };
 
 test("#4042: a 13-of-13 epic is ordered with a Ready row on the shelf -- the inverse of #1848's pin", () => {
-  const rows = [{ number: 9, title: "claimable", labels: [{ name: "ready" }] }, finished2899];
+  const rows = [{ number: 9, title: "claimable", labels: [{ name: "ready" }] }, finishedMovesEpic];
   const orders = decide({ prs: [], readyRows: [{ number: 9, title: "claimable" }], epics: epicRowsOf(rows),
     promotableRows: [], chairmanBlocked: [] }).filter((o: { cause: string }) => o.cause === "epic-finished") as
     { session: string, subject: string, prompt: string }[];
@@ -2521,23 +2521,23 @@ test("#4042: a 13-of-13 epic is ordered with a Ready row on the shelf -- the inv
 });
 
 test("#4042: the order quotes the epic's own Done-when lines, and says so when there are none", () => {
-  const [order] = finishedEpicOrders([finished2899]) as { prompt: string }[];
+  const [order] = finishedEpicOrders([finishedMovesEpic]) as { prompt: string }[];
   assert.match(order.prompt, /> 1\. The gate raises it\./);
   assert.match(order.prompt, /> 2\. \*\*A live reading\*\* after it merges\./);
   assert.doesNotMatch(order.prompt, /Fleet|What it is/, "the quote stops at the next heading and starts at Done-when");
-  const [bare] = finishedEpicOrders([finished69]) as { prompt: string }[];
+  const [bare] = finishedEpicOrders([finishedBareEpic]) as { prompt: string }[];
   assert.match(bare.prompt, /NO `## Done-when` SECTION/, "an epic with nothing to check against says so, rather than quoting nothing");
   assert.match(bare.prompt, /23 of 23/);
 });
 
 test("#4042 POSITIVE CONTROLS: 18 of 19, 0 of 0 and a waiting epic yield none, so the firing is selective and not 'every epic'", () => {
-  const part = { ...finished2899, number: 1, subIssuesSummary: { completed: 18, percentCompleted: 94, total: 19 } };
-  const none = { ...finished2899, number: 2, subIssuesSummary: { completed: 0, percentCompleted: 0, total: 0 } };
-  const waiting = { ...finished2899, number: 3, body: "Not-before: 2099-01-01\n" };
+  const part = { ...finishedMovesEpic, number: 1, subIssuesSummary: { completed: 18, percentCompleted: 94, total: 19 } };
+  const none = { ...finishedMovesEpic, number: 2, subIssuesSummary: { completed: 0, percentCompleted: 0, total: 0 } };
+  const waiting = { ...finishedMovesEpic, number: 3, body: "Not-before: 2099-01-01\n" };
   assert.deepEqual(finishedEpicOrders([part]), [], "18 of 19 has a child open");
   assert.deepEqual(finishedEpicOrders([none]), [], "0 of 0 is `epic-no-children`'s, which `unfiledEpics` already asks");
   assert.deepEqual(finishedEpicOrders([waiting]), [], "a waiting epic is waiting (finishedEpics' filter stands)");
-  assert.deepEqual(finishedEpicOrders([part, none, waiting, finished2899, finished69]).map((o: { subject: string }) => o.subject),
+  assert.deepEqual(finishedEpicOrders([part, none, waiting, finishedMovesEpic, finishedBareEpic]).map((o: { subject: string }) => o.subject),
     ["epic-2899", "epic-69"], "and in one population only the two finished epics are ordered");
 });
 
@@ -2592,8 +2592,8 @@ test("#1848: one order per finished epic, capped like every other row cause", ()
 const ON_PATH = "Road to version one";
 const OFF_PATH = "Out of release";
 
-const batchRow = (n: number, milestone: string | null = ON_PATH) => ({
-  number: n,
+const batchRow = (rowNumber: number, milestone: string | null = ON_PATH) => ({
+  number: rowNumber,
   labels: [{ name: "fleet-gated" }],
   milestone: milestone === null ? null : { title: milestone },
 });
@@ -2643,9 +2643,9 @@ test("#1941: a COUNT would not do, which is the whole of #1799's finding", () =>
   // Two different two-row batches must not share a key. A count-based discriminator collides them, and
   // the second batch is then silently protected by the first's JUDGMENT_TTL -- the exact shape that
   // re-litigated three epics four times in an hour.
-  const [a] = fleetBatchOrders([batchRow(1), batchRow(2)]);
-  const [b] = fleetBatchOrders([batchRow(3), batchRow(4)]);
-  assert.notEqual(a.causeKey, b.causeKey, "same size, different rows, different question");
+  const [firstBatch] = fleetBatchOrders([batchRow(1), batchRow(2)]);
+  const [secondBatch] = fleetBatchOrders([batchRow(3), batchRow(4)]);
+  assert.notEqual(firstBatch.causeKey, secondBatch.causeKey, "same size, different rows, different question");
 });
 
 test("#1941: an empty gated set says nothing at all -- the positive control", () => {
@@ -2681,8 +2681,8 @@ const NOW = Date.parse("2026-09-23T12:00:00Z");
 const CLOCK = { today: TODAY, nowMs: NOW };
 
 /** A `fleet-gated` row on the milestone, with whatever waiting condition the case is about. */
-const gatedRow = (n: number, extra: Record<string, unknown> = {}) => ({
-  number: n,
+const gatedRow = (rowNumber: number, extra: Record<string, unknown> = {}) => ({
+  number: rowNumber,
   labels: [{ name: "fleet-gated" }],
   milestone: { title: ON_PATH },
   ...extra,
@@ -2801,8 +2801,8 @@ test("#2730: a whole batch answered `needs:chairman` produces NO ORDER, rather t
 // (`NOT PROMPTED: "worker-capture" is working`) and the refusal was dropped, so the only route that
 // worked was `answer:worker-capture` applied by hand -- a label meaning "someone owes you an answer".
 
-const heldRow = (n: number, session: string, extra: Record<string, unknown> = {}) => ({
-  number: n,
+const heldRow = (rowNumber: number, session: string, extra: Record<string, unknown> = {}) => ({
+  number: rowNumber,
   labels: [{ name: "in-progress" }, { name: `session:${session}` }],
   ...extra,
 });
@@ -3048,8 +3048,8 @@ test("#2741: THROUGH wake's ledger, no window's causeKey is delivered enough tim
   const counts = deliveryCounts("ledger", () => ledger);
   assert.deepEqual([...counts.keys()].sort(), [FIRST_1756_KEY, `${FIRST_1756_KEY}@24h`, `${FIRST_1756_KEY}@6h`],
     "the ladder still asks three times over thirty hours -- it is a backoff, not a silence");
-  for (const [key, n] of counts) {
-    assert.ok(n < MAX_DELIVERIES, `${key} was delivered ${n} times on ONE unchanged key -- #1756 escalated `
+  for (const [key, deliveries] of counts) {
+    assert.ok(deliveries < MAX_DELIVERIES, `${key} was delivered ${deliveries} times on ONE unchanged key -- #1756 escalated `
       + `at exactly ${MAX_DELIVERIES}, and a window that changes the key every time it re-asks cannot reach that cap`);
   }
 });
@@ -3125,11 +3125,11 @@ testEach("#2780: a CLAIMED row that is WAITING, so its cleared blockers order no
         .map((o) => o.session).join(), "worker-2569", "only the labelled row of a mixed set is dropped");
     },
   },
-], (c) => {
-  const row = c.row();
-  assert.deepEqual(blockerClearedOrders([row], TODAY), [], c.deepMessage);
-  assert.equal(anyBlockerClearingCandidate([row], TODAY), false, c.candidateMessage);
-  c.check(row, c.control());
+], (scenario) => {
+  const row = scenario.row();
+  assert.deepEqual(blockerClearedOrders([row], TODAY), [], scenario.deepMessage);
+  assert.equal(anyBlockerClearingCandidate([row], TODAY), false, scenario.candidateMessage);
+  scenario.check(row, scenario.control());
 });
 
 // --- #2139, the other half of #2027: nobody was told when an UNCLAIMED row's last blocker closed ----
@@ -3145,8 +3145,8 @@ testEach("#2780: a CLAIMED row that is WAITING, so its cleared blockers order no
 // eventually have looked stayed silent: a queue with depth and no throughput.
 
 /** An unclaimed backlog row -- the population `blocker-cleared` cannot see, by the one label it lacks. */
-const backlogRow = (n: number, extra: Record<string, unknown> = {}) => ({
-  number: n,
+const backlogRow = (rowNumber: number, extra: Record<string, unknown> = {}) => ({
+  number: rowNumber,
   title: "a row whose blocker closed",
   labels: [{ name: "backlog" }, { name: "lane:any" }],
   ...extra,
@@ -3184,16 +3184,16 @@ testEach("#2583: a row labelled `needs:chairman` is WAITING, so its cleared bloc
   { name: "parked (#2653)", number: 2568, label: PARKED_LABEL,
     waiting: "a parked row was ordered to `product-manager` for promotion, and again at every re-ask",
     control: "POSITIVE CONTROL: without `parked` the same row still reaches product-manager" },
-], (c) => {
-  const labelled = { ...backlogRow(c.number, blockedByClosed),
-    labels: [{ name: "backlog" }, { name: "lane:any" }, { name: c.label }] };
-  assert.deepEqual(unclaimedBlockerClearedOrders([labelled], TODAY), [], c.waiting);
+], (scenario) => {
+  const labelled = { ...backlogRow(scenario.number, blockedByClosed),
+    labels: [{ name: "backlog" }, { name: "lane:any" }, { name: scenario.label }] };
+  assert.deepEqual(unclaimedBlockerClearedOrders([labelled], TODAY), [], scenario.waiting);
   assert.equal(unclaimedClearings([labelled], TODAY).length, 0,
     "`main` reads this population before paying for `readRecentlyClosed`, so it must not count the row either");
   // THE CONTROL: the same row minus the label, so an empty result above is the label's doing and not a
   // fixture that never yielded an order.
   assert.equal(unclaimedBlockerClearedOrders([{ ...labelled,
-    labels: [{ name: "backlog" }, { name: "lane:any" }] }], TODAY).length, 1, c.control);
+    labels: [{ name: "backlog" }, { name: "lane:any" }] }], TODAY).length, 1, scenario.control);
 });
 
 test("#2139: a CLAIMED row is `blocker-cleared`'s, and a `ready` row is already offered", () => {
@@ -4379,12 +4379,12 @@ const DECLARED_HISTORY_POPULATION: Declaration[] = [
  */
 function historyChargedTests(packagingDir: string, { memo = createClosureMemo(), carried = () => undefined }: {
   memo?: ReturnType<typeof createClosureMemo>, carried?: (file: string) => boolean | undefined } = {}): string[] {
-  return readdirSync(packagingDir).filter((f) => f.endsWith(".test.ts"))
-    .filter((f) => {
-      const known = carried(f);
+  return readdirSync(packagingDir).filter((file) => file.endsWith(".test.ts"))
+    .filter((file) => {
+      const known = carried(file);
       if (known !== undefined) return known;
       try {
-        return deriveClosureRequirements(join(packagingDir, f), memo)
+        return deriveClosureRequirements(join(packagingDir, file), memo)
           .some((r: { requirement: string }) => r.requirement === "history");
       } catch { return false; }
     }).sort();
@@ -4583,18 +4583,18 @@ test("#2084: the key carries NO head, so a rework does not re-wake product-manag
   // reader and a push during a rework changes nothing they can act on. It also makes the key move at
   // exactly the right moment if `dismiss_stale_reviews` is ever turned on: the push dismisses the review,
   // the decision changes, and the key changes with it.
-  const a = reviewBlockedOrders(reviewBlocked([ready(7, "CHANGES_REQUESTED")], ["gate"]));
+  const beforePush = reviewBlockedOrders(reviewBlocked([ready(7, "CHANGES_REQUESTED")], ["gate"]));
   const pushed = { ...ready(7, "CHANGES_REQUESTED"), headRefOid: "ffffffffffffffffffffffffffffffff" };
-  const b = reviewBlockedOrders(reviewBlocked([pushed], ["gate"]));
-  assert.equal(a[0].causeKey, b[0].causeKey, "the head moved and the state did not");
+  const afterPush = reviewBlockedOrders(reviewBlocked([pushed], ["gate"]));
+  assert.equal(beforePush[0].causeKey, afterPush[0].causeKey, "the head moved and the state did not");
 });
 
 /**
  * #2283: a labelled pull request in the two states the row routes. `ready()` plus a `session:` label and,
  * for a refusal, the review's own commit -- `reviews[].commit.oid`, the field `readPrs` asks for (#2365).
  */
-function labelled(n: number, session: string, decision: string, refusedAt?: string) {
-  const pr = ready(n, decision, [`session:${session}`]);
+function labelled(prNumber: number, session: string, decision: string, refusedAt?: string) {
+  const pr = ready(prNumber, decision, [`session:${session}`]);
   if (refusedAt !== undefined) pr.reviews = [{ state: "CHANGES_REQUESTED", commit: { oid: refusedAt } }];
   return pr;
 }
@@ -4608,11 +4608,11 @@ function labelled(n: number, session: string, decision: string, refusedAt?: stri
  * The `reviewDecision` is the ONLY thing that distinguishes a mergeable pull request from one GitHub is
  * holding, and until #2084 no line of this repository read it.
  */
-function ready(n: number, reviewDecision: string | null | undefined, labels: string[] = []) {
-  const pr: Record<string, unknown> = { number: n, isDraft: false, isCrossRepository: false, headRefOid: HEAD,
+function ready(prNumber: number, reviewDecision: string | null | undefined, labels: string[] = []) {
+  const pr: Record<string, unknown> = { number: prNumber, isDraft: false, isCrossRepository: false, headRefOid: HEAD,
     statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
     author: { login: "a11ign-ai-workers" },
-    comments: [{ body: `Review of #${n} at \`${HEAD.slice(0, 8)}\`, by \`reviewer\`: convinced.` }],
+    comments: [{ body: `Review of #${prNumber} at \`${HEAD.slice(0, 8)}\`, by \`reviewer\`: convinced.` }],
     labels: labels.map((name) => ({ name })) };
   // `undefined` MEANS THE KEY IS ABSENT, and it has to be absent rather than present-and-undefined:
   // `Object.hasOwn` is what `reviewStateOf` keys on, and a fixture that sets the key to `undefined` would
@@ -4629,9 +4629,9 @@ test("#2283 done-when 1: a labelled REFUSED PR is ITS SESSION's order, keyed wit
     labelled(2302, "worker-4", "CHANGES_REQUESTED", HEAD)]);
   assert.deepEqual(orders.map((o) => [o.session, o.causeKey]), [
     ["worker-4", "worker-4/pr-review-blocked/pr-2302/REFUSED"]], "one order per labelled refusal, to its own session; the AWAITING_REVIEW one is its reviewer's");
-  for (const o of orders) {
-    assert.equal(o.cause, "pr-review-blocked");
-    assert.ok(!o.causeKey.includes(HEAD), "the key names the state and never the head (#2084)");
+  for (const order of orders) {
+    assert.equal(order.cause, "pr-review-blocked");
+    assert.ok(!order.causeKey.includes(HEAD), "the key names the state and never the head (#2084)");
   }
   // Positive control: the SAME two states with NO label still make the ONE set order to product-manager,
   // and the labelled and unlabelled orders are different keys, never swallowed as one.
@@ -4708,9 +4708,9 @@ test("#2084: an UNRECOGNISED decision BLOCKS -- the `!== never` shape, and the v
   // `bindsMeVerdict`'s lesson in `branch-protection.test.ts`, one file over: an allowlist of the blocking
   // values would be written from today's vocabulary, and the value that slips through is the one nobody
   // has seen. A state this gate cannot name must never be the state that reads as mergeable.
-  const v = reviewStateOf(ready(1, "A_STATE_GITHUB_HAS_NOT_SHIPPED_YET"));
-  assert.equal(v.code, REVIEW_STATE.UNRECOGNISED);
-  assert.notEqual(v.code, REVIEW_STATE.APPROVED);
+  const reviewState = reviewStateOf(ready(1, "A_STATE_GITHUB_HAS_NOT_SHIPPED_YET"));
+  assert.equal(reviewState.code, REVIEW_STATE.UNRECOGNISED);
+  assert.notEqual(reviewState.code, REVIEW_STATE.APPROVED);
   assert.deepEqual(reviewBlocked([ready(1, "A_STATE_GITHUB_HAS_NOT_SHIPPED_YET")], ["gate"])
     .map((r) => r.number), [1], "and it reaches somebody rather than passing quietly");
 });
@@ -4720,10 +4720,10 @@ test("#2084: an EMPTY decision is NOT an approval -- the #1968 state has its own
   // requires no review at all as a satisfied requirement. `branch-protection.test.ts` measured that shape
   // on #1968: three reviews including an APPROVED, and an empty decision that decided nothing.
   for (const empty of ["", null]) {
-    const v = reviewStateOf(ready(1, empty));
-    assert.equal(v.code, REVIEW_STATE.NO_DECISION);
-    assert.notEqual(v.code, REVIEW_STATE.APPROVED);
-    assert.match(v.why, /#1968 state/);
+    const reviewState = reviewStateOf(ready(1, empty));
+    assert.equal(reviewState.code, REVIEW_STATE.NO_DECISION);
+    assert.notEqual(reviewState.code, REVIEW_STATE.APPROVED);
+    assert.match(reviewState.why, /#1968 state/);
   }
   assert.equal(new Set(Object.values(REVIEW_STATE)).size, 6, "and the six are genuinely distinct");
 });
@@ -4744,10 +4744,10 @@ test("#1959 retired: an open PR touching a pipeline path with no code-owner revi
 });
 
 test("#1959 retired: decide() orders ceo for NO pull request, a drain included", () => {
-  const a = pipelinePr(20, [".github/workflows/release.yml"]);
-  const b = pipelinePr(21, [".github/workflows/auto-arm.yml"], { labels: [{ name: "session:worker-21" }] });
+  const releasePr = pipelinePr(20, [".github/workflows/release.yml"]);
+  const armPr = pipelinePr(21, [".github/workflows/auto-arm.yml"], { labels: [{ name: "session:worker-21" }] });
   for (const drain of [false, true]) {
-    const orders = decide({ prs: [a, b], readyRows: [], prFiles: comparablePrFiles([a, b]), drain })
+    const orders = decide({ prs: [releasePr, armPr], readyRows: [], prFiles: comparablePrFiles([releasePr, armPr]), drain })
       .filter((o) => o.cause === "pr-codeowner-review-missing");
     assert.deepEqual(orders, [], `drain=${drain}`);
   }
@@ -4912,7 +4912,7 @@ test("#2209 pr-green-unarmed keeps saying what it said for the state it was buil
 // --- #2176: the review question is asked of every green pull request, and keyed on the AUTHORED head
 
 const AUTHORED = "a".repeat(40);
-const AUTHORED_2 = "d".repeat(40);
+const OTHER_AUTHORED = "d".repeat(40);
 const MERGE_UI = "b".repeat(40);
 const MERGE_SESSION = "c".repeat(40);
 // #3045: a head is the same work as another when its PATCH ID is equal, which `withPatchIds` reads and a fixture states.
@@ -5053,8 +5053,8 @@ const approvalAt = (oid: string) => ({ state: "APPROVED", commit: { oid }, autho
 /** #2337's shape: green, ready, a convinced COMMENT at head, and `reviews` READ and empty. */
 const commentOnly = (n = 9999, head = AUTHORED, extra: Record<string, unknown> = {}) =>
   readyPr(n, head, { comments: [verdictAt(n, head, "convinced")], reviews: [], reviewDecision: "REVIEW_REQUIRED", ...extra });
-function readyPr(n: number, head: string, extra: Record<string, unknown> = {}) {
-  return { number: n, isDraft: false, headRefOid: head, statusCheckRollup: GREEN, isCrossRepository: false,
+function readyPr(prNumber: number, head: string, extra: Record<string, unknown> = {}) {
+  return { number: prNumber, isDraft: false, headRefOid: head, statusCheckRollup: GREEN, isCrossRepository: false,
     author: { login: "a11ign-ai-workers" }, comments: [], labels: [{ name: "session:worker-judge" }], ...extra };
 }
 const unreviewed = (pr: unknown) => ordersFor(pr).filter((o) => o.cause === "verdict-comment-unreviewed");
@@ -5077,12 +5077,12 @@ test("#2365 the same pull request with an APPROVED review at head produces NO su
   assert.equal(unreviewed(commentOnly()).length, 1);
   assert.deepEqual(unreviewed(commentOnly(9999, AUTHORED, { reviews: [approvalAt(AUTHORED)] })), []);
   // An approval at an OLDER head that is not equivalent is not an approval at this one.
-  assert.equal(unreviewed(commentOnly(9999, AUTHORED, { reviews: [approvalAt(AUTHORED_2)] })).length, 1);
+  assert.equal(unreviewed(commentOnly(9999, AUTHORED, { reviews: [approvalAt(OTHER_AUTHORED)] })).length, 1);
 });
 
 test("#2365 a PR-wide `reviewDecision: APPROVED` does not stand in for an approval AT this head (reviewer-2, #2388)", () => {
   // `main` keeps a stale approval, so `reviewDecision` stays APPROVED while nothing approves the current head.
-  const staleButApproved = commentOnly(9999, AUTHORED, { reviewDecision: "APPROVED", reviews: [approvalAt(AUTHORED_2)] });
+  const staleButApproved = commentOnly(9999, AUTHORED, { reviewDecision: "APPROVED", reviews: [approvalAt(OTHER_AUTHORED)] });
   assert.equal(unreviewed(staleButApproved).length, 1, "the stale approval must not silence the order");
   // THE CONTROL: the same shape with the approval AT head is silent, so the line above is not a constant.
   assert.deepEqual(unreviewed({ ...staleButApproved, reviews: [approvalAt(AUTHORED)] }), []);
@@ -5095,7 +5095,7 @@ test("#2365 `not convinced` at head, a STALE head, and an UNREAD `reviews` field
   assert.deepEqual(unreviewed(notConvinced), [], "rework is `verdict-not-convinced`'s");
   assert.deepEqual(ordersFor(notConvinced).map((o) => o.cause).filter((c) => c !== "pr-review-blocked"),
     ["verdict-not-convinced"]);
-  const stale = commentOnly(9999, AUTHORED, { comments: [verdictAt(9999, AUTHORED_2, "convinced")] });
+  const stale = commentOnly(9999, AUTHORED, { comments: [verdictAt(9999, OTHER_AUTHORED, "convinced")] });
   assert.deepEqual(unreviewed(stale), [], "a comment at a head that is not this one says nothing about it");
   assert.deepEqual(ordersFor(stale).map((o) => o.cause).filter((c) => c !== "pr-review-blocked"),
     ["draft-awaiting-verdict"], "the reviewer is asked afresh");
@@ -5125,8 +5125,8 @@ test("#3045 #2365: a head with the same patch keeps the SAME causeKey; a changed
   assert.equal(keyOf(merged), base, "update-branch is a new head with no new work");
   // An approval AT THE AUTHORED HEAD still counts after the merge: it is the same work.
   assert.deepEqual(unreviewed({ ...merged, reviews: [approvalAt(AUTHORED)] }), []);
-  const changed = commentOnly(9999, AUTHORED_2, { comments: [verdictAt(9999, AUTHORED_2, "convinced")],
-    patchIds: { [AUTHORED]: PATCH_A, [AUTHORED_2]: PATCH_B } });
+  const changed = commentOnly(9999, OTHER_AUTHORED, { comments: [verdictAt(9999, OTHER_AUTHORED, "convinced")],
+    patchIds: { [AUTHORED]: PATCH_A, [OTHER_AUTHORED]: PATCH_B } });
   assert.notEqual(keyOf(changed), base, "THE CONTROL: without it the equalities above are a constant");
   // ... and an approval at a head whose patch is NOT this one does not count.
   assert.equal(unreviewed({ ...changed, reviews: [approvalAt(AUTHORED)] }).length, 1);
@@ -5471,8 +5471,8 @@ test("#2075: a row whose membership could not be told is neither reported off th
   assert.deepEqual(rowsOffBoard([boardFacts(7, null)], NOW_MS), []);
   // Read through the shipped reader: ten items, none of them Project 1, page shows fewer than its own total.
   const truncated = issueNode(8, [5, 6], { totalCount: 11 });
-  const [f] = readRowsOffBoard(graphqlPages([page([truncated])]).run)!;
-  assert.equal(f.onBoard, null, "a partial item list is not proof of absence");
+  const [offBoard] = readRowsOffBoard(graphqlPages([page([truncated])]).run)!;
+  assert.equal(offBoard.onBoard, null, "a partial item list is not proof of absence");
 });
 
 test("#2075: readRowsOffBoard reads membership of PROJECT 1 specifically, across pages", () => {
@@ -5594,9 +5594,9 @@ test("#2791: readReadyRows asks for `body`, so the gate reads the same field the
 // ---- #2823: THE REPO-WIDE CLOSES CONDITION IS A GATE CAUSE ----
 
 const CLOSES_NOW = Date.parse("2026-09-30T13:00:00Z");
-/** An open PR declaring `Closes #<n+1000>`; `resolved` is what GitHub answered (`null` = the field was not read). */
-function closesPr(n: number, resolved: number[] | null, body = `Closes #${n + 1000}`) {
-  return { ...draft(n, GREEN), body, createdAt: "2026-09-30T10:00:00Z",
+/** An open PR declaring `Closes #<prNumber + 1000>`; `resolved` is what GitHub answered (`null` = the field was not read). */
+function closesPr(prNumber: number, resolved: number[] | null, body = `Closes #${prNumber + 1000}`) {
+  return { ...draft(prNumber, GREEN), body, createdAt: "2026-09-30T10:00:00Z",
     ...(resolved === null ? {} : { closingIssuesReferences: resolved.map((number) => ({ number })) }) };
 }
 const FOUR_UNRESOLVED = [closesPr(1, []), closesPr(2, []), closesPr(3, []), closesPr(4, [])];

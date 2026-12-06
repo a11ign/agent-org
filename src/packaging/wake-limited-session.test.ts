@@ -193,8 +193,8 @@ function herdrRun(states: Record<string, string>) {
   const calls: string[][] = [];
   const run = (args: string[]) => {
     calls.push(args);
-    const i = args.indexOf("get");
-    return i >= 0 && args[i - 1] === "agent" ? (states[args[i + 1]] ?? agentGet(args[i + 1])) : "";
+    const getAt = args.indexOf("get");
+    return getAt >= 0 && args[getAt - 1] === "agent" ? (states[args[getAt + 1]] ?? agentGet(args[getAt + 1])) : "";
   };
   return { run, calls, prompts: () => calls.filter((c) => c.includes("prompt") && !c.includes("/clear")) };
 }
@@ -308,9 +308,9 @@ test("escalateStuck does not label a row whose session is out of allowance, and 
   const { world, run } = hostHolding(2253);
   const log: string[] = [];
   const recorded: string[] = [];
-  const memory = (unavailable: (l: string) => string | null) => ({ unavailable, record: (k: string) => { recorded.push(k); } });
-  const labelled = escalateStuck(stuck, run, (l) => log.push(l),
-    memory((l) => (l === "worker-capture" ? `"${l}" is out of usage allowance until 07:00` : null)));
+  const memory = (unavailable: (label: string) => string | null) => ({ unavailable, record: (k: string) => { recorded.push(k); } });
+  const labelled = escalateStuck(stuck, run, (label) => log.push(label),
+    memory((label) => (label === "worker-capture" ? `"${label}" is out of usage allowance until 07:00` : null)));
   assert.deepEqual(labelled, []);
   assert.deepEqual(world.rows.get(2253)!.labels, [], "no `answer:ceo` on the row");
   assert.equal(recorded.length, 0, "and no memory of having escalated, so it can escalate once the session is back");
@@ -326,11 +326,11 @@ test("a stuck cause addressed to the POOL is not asked about", () => {
   const asked: string[] = [];
   const { world, run } = hostHolding(1433);
   const labelled = escalateStuck(["engineers/ready-row-unclaimed/1433: x"], run, () => {},
-    { unavailable: (l) => { asked.push(l); return "never"; } });
+    { unavailable: (label) => { asked.push(label); return "never"; } });
   assert.equal(asked.length, 0, "`engineers` is not a session");
   assert.deepEqual(labelled, [], "and a row-less cause is skipped as before (the key names no row)");
   assert.deepEqual(world.rows.get(1433)!.labels, [], "nothing was labelled");
-  const pooled = escalateStuck(["engineers/ready-row-unclaimed/row-1433: x"], run, () => {}, { unavailable: (l) => { asked.push(l); return "never"; } });
+  const pooled = escalateStuck(["engineers/ready-row-unclaimed/row-1433: x"], run, () => {}, { unavailable: (label) => { asked.push(label); return "never"; } });
   assert.equal(asked.length, 0, "even when it names a row");
   assert.deepEqual(pooled, [1433], "the pool cause escalates as it always did");
   assert.deepEqual(world.rows.get(1433)!.labels, ["answer:ceo"], "and the row carries the label");

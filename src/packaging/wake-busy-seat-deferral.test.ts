@@ -120,7 +120,7 @@ test("#3029: a tick whose only refusals are busy seats writes DEFERRED, no `nowh
   inTmp((dir) => {
     const got = tick(dir, { handedRefused: [BUSY()], gateRefused: [BUSY("ceo/blocker-cleared/row-2974/1931.1959")] });
     assert.equal(got.status, 0, got.stderr);
-    assert.equal(got.stderr.split("\n").filter((l) => l.startsWith("DEFERRED ")).length, 2, got.stderr);
+    assert.equal(got.stderr.split("\n").filter((line) => line.startsWith("DEFERRED ")).length, 2, got.stderr);
     assert.doesNotMatch(got.stderr, /nowhere to go|UNDELIVERED/);
     assert.ok(existsSync(join(dir, "wake-deferred")), "the age is remembered beside the ledger for the next tick");
   });
@@ -146,14 +146,14 @@ testEach("#3029: the mixed tick exits 1 and its summary counts the one refused-t
     says: [/^UNDELIVERED handoff\/ceo\/07ed9f53: "ceo" is working \(deferred 16 min/m, /1 order\(s\) had nowhere to go/],
     notSays: [/^DEFERRED /m],
   },
-], (c) => {
+], (scenario) => {
   inTmp((dir) => {
-    if (c.deferredMinutesAgo !== undefined) {
-      writeFileSync(join(dir, "wake-deferred"), `handoff/ceo/07ed9f53\t${Date.now() - c.deferredMinutesAgo * MINUTE}\n`);
+    if (scenario.deferredMinutesAgo !== undefined) {
+      writeFileSync(join(dir, "wake-deferred"), `handoff/ceo/07ed9f53\t${Date.now() - scenario.deferredMinutesAgo * MINUTE}\n`);
     }
-    const got = tick(dir, c.args);
+    const got = tick(dir, scenario.args);
     assert.equal(got.status, 1, got.stderr);
-    for (const re of c.says) assert.match(got.stderr, re);
-    for (const re of c.notSays) assert.doesNotMatch(got.stderr, re);
+    for (const re of scenario.says) assert.match(got.stderr, re);
+    for (const re of scenario.notSays) assert.doesNotMatch(got.stderr, re);
   });
 });

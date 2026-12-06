@@ -117,7 +117,7 @@ test("a finished run's log is read once, and the memo keeps what the notice mean
   const host = seededHost(GATING, LOGS);
   const memoPath = join(SCRATCH, "memo.json");
   const memo = memoFile(memoPath);
-  for (let i = 0; i < 3; i += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
     const fact = readLastCiRun(WHERE, io({ memo })) as { version: string; resolvesNewest?: boolean };
     assert.equal(fact.version, "v0.54.2");
     assert.equal(fact.resolvesNewest, true);

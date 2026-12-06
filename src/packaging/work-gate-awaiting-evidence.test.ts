@@ -45,8 +45,8 @@ function labelled(n: number, labelAgeHours: number, comments: Record<string, unk
 }
 
 /** A draft; `labelled` puts the label on it. */
-function draft(n: number, rollup: unknown[], opts: { labelled?: boolean; comments?: Record<string, unknown>[] } = {}) {
-  return { number: n, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
+function draft(prNumber: number, rollup: unknown[], opts: { labelled?: boolean; comments?: Record<string, unknown>[] } = {}) {
+  return { number: prNumber, isDraft: true, headRefOid: HEAD, statusCheckRollup: rollup, isCrossRepository: false,
     author: { login: "worker-judge" }, comments: opts.comments ?? [],
     labels: opts.labelled ? [{ name: AWAITING_EVIDENCE_LABEL }] : [] };
 }
@@ -104,8 +104,8 @@ test("#2416: a labelled pull request costs no patch read; an unlabelled one stil
 });
 
 /** A green, unheld, ready pull request GitHub's review requirement is holding. */
-function readyAwaitingReview(n: number, labelNames: string[], decision = "REVIEW_REQUIRED") {
-  return { number: n, isDraft: false, headRefOid: HEAD, reviewDecision: decision, isCrossRepository: false,
+function readyAwaitingReview(prNumber: number, labelNames: string[], decision = "REVIEW_REQUIRED") {
+  return { number: prNumber, isDraft: false, headRefOid: HEAD, reviewDecision: decision, isCrossRepository: false,
     statusCheckRollup: [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS" }],
     author: { login: "a11ign-ai-workers" }, comments: [], labels: labelNames.map((name) => ({ name })) };
 }

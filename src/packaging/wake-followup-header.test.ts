@@ -68,33 +68,33 @@ const order = (session: string, extra: object = {}) => ({ session, cause: "pr-ch
 // --- THE FIVE DELIVERY FORMS, through `deliver` ---
 
 test("#2538 a STARTED target gets the FULL preamble, once", () => {
-  const r = recorder();
+  const recording = recorder();
   const got = deliver([{ session: "engineers", cause: "ready-row-unclaimed", causeKey: "engineers/ready-row-unclaimed/2131",
-    prompt: "Ready row #2131 is unclaimed." }], agents([]), ROSTER, { run: r.run });
+    prompt: "Ready row #2131 is unclaimed." }], agents([]), ROSTER, { run: recording.run });
   assert.deepEqual(got.refused, []);
-  const [typed] = r.ordered("worker-capture");
+  const [typed] = recording.ordered("worker-capture");
   assert.ok(typed, "the started process was given its order, so the counts below are not an empty run");
   assert.deepEqual(counts(typed).slice(1), [1, 1], "a process that started knowing nothing is told everything, once");
   assert.ok(typed.startsWith("You are `worker-capture`"));
 });
 
 test("#2538 a CLEARED standing singleton gets the FULL preamble -- the positive control", () => {
-  const r = recorder();
-  const got = deliver([order("worker-tooling")], agents(["worker-tooling"]), ROSTER, { run: r.run });
+  const recording = recorder();
+  const got = deliver([order("worker-tooling")], agents(["worker-tooling"]), ROSTER, { run: recording.run });
   assert.deepEqual(got.refused, []);
-  assert.deepEqual(r.cleared(), ["worker-tooling"], "it was cleared first, so its window holds nothing");
-  const [typed] = r.ordered("worker-tooling");
+  assert.deepEqual(recording.cleared(), ["worker-tooling"], "it was cleared first, so its window holds nothing");
+  const [typed] = recording.ordered("worker-tooling");
   assert.deepEqual(counts(typed).slice(1), [1, 1], "and it gets the autonomy paragraphs it just lost");
   assert.ok(typed.includes(ORDER_TEXT));
 });
 
 test("#2538 an UNCLEARED instance's order is one header line and the order, and carries none of the three phrases", () => {
   for (const label of ["worker-2443", "worker-4", "reviewer-2537"]) {
-    const r = recorder();
-    const got = deliver([order(label)], agents([label]), ROSTER, { run: r.run, now: () => DELIVERED_AT });
+    const recording = recorder();
+    const got = deliver([order(label)], agents([label]), ROSTER, { run: recording.run, now: () => DELIVERED_AT });
     assert.deepEqual(got.refused, [], label);
-    assert.deepEqual(r.cleared(), [], `${label}: not cleared (#2483)`);
-    const [typed] = r.ordered(label);
+    assert.deepEqual(recording.cleared(), [], `${label}: not cleared (#2483)`);
+    const [typed] = recording.ordered(label);
     assert.ok(typed, `${label}: the order WAS typed`);
     assert.deepEqual(counts(typed), [0, 0, 0], `${label}: the preamble is already in its window`);
     // A reviewer's order also says its tree was re-pointed (#2771); nothing else rides along for anyone.
@@ -108,21 +108,21 @@ test("#2538 an UNCLEARED instance's order is one header line and the order, and 
 });
 
 test("#2538 a RESUMED standing seat keeps its context (#2470), so it gets the header form and no clear", () => {
-  const r = recorder();
-  const got = deliver([order("worker-tooling", { resume: true })], agents(["worker-tooling"]), ROSTER, { run: r.run });
+  const recording = recorder();
+  const got = deliver([order("worker-tooling", { resume: true })], agents(["worker-tooling"]), ROSTER, { run: recording.run });
   assert.deepEqual(got.refused, []);
-  assert.deepEqual(r.cleared(), [], "a resume is never preceded by a clear");
-  const [typed] = r.ordered("worker-tooling");
+  assert.deepEqual(recording.cleared(), [], "a resume is never preceded by a clear");
+  const [typed] = recording.ordered("worker-tooling");
   assert.deepEqual(counts(typed), [0, 0, 0]);
   assert.ok(typed.startsWith("[order:wake:worker-tooling:"));
   assert.ok(!typed.includes("You are"), "a follow-up restates no identity (#4068)");
 });
 
 test("#2538 a process this tick STARTED for a resume is NEW, and is briefed in full", () => {
-  const r = recorder();
+  const recording = recorder();
   deliver([{ session: "engineers", cause: "ready-row-unclaimed", causeKey: "engineers/ready-row-unclaimed/2131",
-    prompt: "Ready row #2131 is unclaimed.", resume: true }], agents([]), ROSTER, { run: r.run });
-  const [typed] = r.ordered("worker-capture");
+    prompt: "Ready row #2131 is unclaimed.", resume: true }], agents([]), ROSTER, { run: recording.run });
+  const [typed] = recording.ordered("worker-capture");
   assert.deepEqual(counts(typed).slice(1), [1, 1], "`resume` says nothing about a process that has no context to keep");
 });
 
