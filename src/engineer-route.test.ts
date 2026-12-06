@@ -9,7 +9,7 @@ import { decide, decisionLogPathFrom, decisionSwitchesPath, MAX_STATE_BYTES, typ
 import {
   composeRoute, HAIKU_MAX_P_DEBUGGING, HAIKU_MAX_P_SUBSYSTEMS, HAIKU_MIN_P_MECHANICAL, HAIKU_MIN_P_SCORE, HAIKU_MIN_P_SMALL, MEDIUM_MAX_P_SUBSYSTEMS, MEDIUM_MIN_P_SCORE, scoreAtMost, type Readings, fallbackRoute, fallbackWindow, GUARD_DECISIONS, isWindowTooSmall, LARGE_ROW_FILES, LARGEST_ROW_FILES, recordRouteOutcome, recordWindowTooSmall, regionSize, routeCostEvents,
   MECHANICAL_DATA, DEBUGGING_DATA, routeCostReading, ROUTE_COSTLIER_THAN_FALLBACK, routeEngineer, routeState, SCORE_LEVEL_DATA, SMALL_ROW_FILES, SUBSYSTEMS_DATA, windowOf, windowReadings, windowReportLines, QUESTIONS,
-  acceptPick, isTestsFirst, pickedOf, ROUTE_DATA, routeQuestion, type Answers, type Route, type RouteRow,
+  acceptPick, isTestsFirst, pickedOf, ROUTE_DATA, routeQuestion, type Answers, type Route, type RouteRow, type Routed,
 } from "./engineer-route.ts";
 import { parseHostConfig } from "./host-config.ts";
 import { ABSENT_ROUTING, type RoutingDeclaration } from "./project-config.ts";
@@ -17,7 +17,7 @@ import { confidenceReading } from "./provider-confidence.ts";
 import { tmpDir } from "./lib/tmp-fixture.ts";
 import { freshState } from "./triage-provider.ts";
 import { escalationsNow, instanceRefused } from "./wake.ts";
-import { ROUTE_AHEAD, routesForStarts, spawnClaimer } from "./wake/release-line-and-seats.ts";
+import { ROUTE_AHEAD, routesForStarts, spawnClaimer, type RouteKey } from "./wake/release-line-and-seats.ts";
 import { AUTOCOMPACT_WINDOW_TOKENS, HAIKU_AUTOCOMPACT_WINDOW_TOKENS, HAIKU_MODEL_ID, LARGE_WINDOW_TOKENS, LARGEST_WINDOW_TOKENS } from "./worker-profile.ts";
 
 const SECRET_BODY_TEXT = "SECRET-BODY-TEXT-never-sent";
@@ -514,7 +514,10 @@ test("a11ign/agent-org#756: an a11ign row and an agent-org row of the SAME numbe
   assert.deepEqual(routedIdsOf(dir).sort(), ["row-659 route sonnet/medium", "row-agent-org-659 route sonnet/high"]);
 
   const claimed = (key?: string) => ({ row: 659, ...(key === undefined ? {} : { key }), branch: "b", worktree: "w", launchDir: "l" });
-  const claimer = spawnClaimer({ routes, readRow: () => assert.fail("a routed row is not read again") });
+  // A ROUTED ROW IS READ ONCE MORE (PR review, 2026-12-06): the `agent:` label is decided BEFORE the route,
+  // so the row is read for its labels first -- the old pin that a routed row was never read is retired by
+  // that order, and a plain row below keeps the route's answer.
+  const claimer = spawnClaimer({ routes, readRow: () => ({ labels: ["ready"], body: bodyOf() }) });
   assert.equal(claimer.tier?.(claimed("agent-org")), null, "Sonnet/high is the ordinary profile, and it is not the first tracker's Sonnet/medium");
   assert.equal(claimer.tier?.(claimed())?.effort, "medium");
 });
@@ -543,6 +546,43 @@ test("spawnClaimer.tier: a routed row gets its route's profile; a row with no ro
   assert.equal(claimer.tier?.(claimed(10))?.effort, "medium");
   assert.equal(claimer.tier?.(claimed(11))?.model, HAIKU_MODEL_ID, "the control: with no route the label still decides");
   assert.equal(spawnClaimer({ routes: new Map(), switchPath, readRow: () => ({ labels: ["ready"], body: bodyOf() }) }).tier?.(claimed(12)), null);
+});
+
+test("an agent: label DECIDES BEFORE the route map (PR review, 2026-12-06): a claude cost rung never shadows the product a row names, on the first tracker's row or a keyed one's", () => {
+  const rung = { route: "sonnet/high", via: "fallback", why: "x", profile: null } as const;
+  const routes = new Map<RouteKey, Routed>([[20, rung], ["other#21", rung]]);
+  const readRow = (row: number, key = "") => {
+    const first = row === 20 && key === "";
+    const keyed = row === 21 && key === "other";
+    if (!first && !keyed) throw new Error(`unexpected read of ${row}#${key}`);
+    return { labels: ["ready", first ? "agent:codex/gpt-5.6-luna" : "agent:opencode/ai-server/qwen4-35b-a3b"], body: bodyOf() };
+  };
+  const claimer = spawnClaimer({ routes, readRow });
+  const codex = claimer.tier?.({ row: 20, branch: "b", worktree: "w", launchDir: "l" });
+  assert.deepEqual([codex?.kind, codex?.model, codex?.effort], ["codex", "gpt-5.6-luna", "high"], "the label names the product; the route sitting in the map for that row is not consulted for it");
+  const opencode = claimer.tier?.({ row: 21, key: "other", branch: "b", worktree: "w", launchDir: "l" });
+  assert.deepEqual([opencode?.kind, opencode?.model], ["opencode", "ai-server/qwen4-35b-a3b"], "a keyed row's agent: label is read from ITS OWN tracker");
+});
+
+test("an agent: label beside tier:haiku AND a haiku route is the contradiction a person must resolve (PR review, 2026-12-06): neither Haiku nor any route's profile starts", () => {
+  const dir = tmpDir("engineer-route-agent-haiku-");
+  const switchPath = join(dir, "on.json");
+  writeFileSync(switchPath, '{ "enabled": true }');
+  const haikuRung = { route: "haiku/high", via: "override", why: "tier:haiku",
+    profile: { kind: "claude", model: HAIKU_MODEL_ID, effort: "high", why: "x", autocompactWindow: HAIKU_AUTOCOMPACT_WINDOW_TOKENS } } as const;
+  const claimer = spawnClaimer({ routes: new Map([[30, haikuRung]]), switchPath,
+    readRow: () => ({ labels: ["ready", "agent:codex/gpt-5.6-luna", "tier:haiku"], body: bodyOf() }) });
+  assert.equal(claimer.tier?.({ row: 30, branch: "b", worktree: "w", launchDir: "l" }), null,
+    "agentTierProfile refuses the contradiction and the ordinary profile starts -- the switch is ON and the map holds a Haiku rung, and neither is consulted");
+});
+
+test("routesForStarts leaves an agent-labelled row OUT of the route map (PR review, 2026-12-06): no provider question is spent on a row that named its product", async () => {
+  const dir = tmpDir("engineer-route-agent-unrouted-");
+  const readRow = (row: number) => ({ labels: row === 40 ? ["ready", "agent:opencode/ai-server/qwen4-35b-a3b"] : ["ready"], body: bodyOf(), title: `row ${row}` });
+  const routes = await routesForStarts([40, 41].map((n) => ({ causeKey: `engineers/ready-row-unclaimed/${n}` })),
+    { host: withTriage(), ledgerPath: join(dir, "wake-ledger"), readRow, projectDir: dir });
+  assert.deepEqual([...routes.keys()], [41], "the agent row is absent; the plain row is routed");
+  assert.equal(routes.get(41)?.route, "sonnet/medium");
 });
 
 // --- every fallback says why, on a line of the decision log ---

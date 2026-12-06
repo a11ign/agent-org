@@ -69,8 +69,8 @@ const ghFake = (listing = GH_LISTING, stacks: (repo: string) => Answer = () => (
 /** The reviewer's helpers as a doctor test sees them: the gate loads (or refuses with `refusal`), and no module is read. */
 const gateLoads = (refusal: string | null = null): ReviewerHelpers => ({ ...gateHelpers(), loadGate: async () => undefined, gateRefusal: () => refusal });
 
-/** `herdr integration status` as herdr 0.9.3 prints it (A11-184): claude and codex current, the others not installed. */
-const INTEGRATIONS = "pi: not installed (/h/.pi/agent/extensions/herdr-agent-state.ts)\nclaude: current (v10) (/h/.claude/hooks/herdr-agent-state.sh)\ncodex: current (v8) (/h/.codex/herdr-agent-state.sh)\ncopilot: not installed (/h/.copilot/hooks/herdr-agent-state.sh)\n";
+/** `herdr integration status` as herdr 0.9.3 prints it (A11-184): claude, codex and opencode current, the others not installed. The opencode line is the one measured on the box 2026-12-06. */
+const INTEGRATIONS = "pi: not installed (/h/.pi/agent/extensions/herdr-agent-state.ts)\nclaude: current (v10) (/h/.claude/hooks/herdr-agent-state.sh)\ncodex: current (v8) (/h/.codex/herdr-agent-state.sh)\nopencode: current (v13) (/h/.config/opencode/plugins/herdr-agent-state.js)\ncopilot: not installed (/h/.copilot/hooks/herdr-agent-state.sh)\n";
 const integrationsSaying = (stdout: string): DoctorDeps["herdrIntegrations"] => () => ({ status: 0, stdout, stderr: "" });
 
 /** A Codex home that trusts the clone `HOST` names (A11-221: the atomic reviewer's doctor reads Codex's config), so no test reads the machine's own ~/.codex. */
@@ -203,7 +203,7 @@ test("A11-144: a provider row fails when a check it summarises fails, with that 
 test("doctor passes every check on a working install, and never prints the key", async () => {
   const checks = await diagnose(deps());
   assert.deepEqual(checks.map(({ name, ok }) => [name, ok]), [
-    ["node", true], ["pnpm", true], ["launcher", true], ["agent-org command", true], ["host file", true], ["herdr", true], ["herdr claude integration", true], ["herdr codex integration", true], ["herdr version", true], ["ticket writer", true], ["instance service", true],
+    ["node", true], ["pnpm", true], ["launcher", true], ["agent-org command", true], ["host file", true], ["herdr", true], ["herdr claude integration", true], ["herdr codex integration", true], ["herdr opencode integration", true], ["herdr version", true], ["ticket writer", true], ["instance service", true],
     ["instance answering", true], ["herdr service", true], ["herdr scope", true], ["ui service", true], ["ui answering", true], ["ui build", true], ["terminal address", true], ["terminal service", true],
     ["terminal answering", true], ["tracker key", true], ["linear mcp", true], ["linear calls", true], ["ticket label", true], ["tracker (linear)", true], ["gh wrapper", true], ["gh stack", true], ["code host (github)", true],
     ["publisher (none)", true], ["reviewer (none)", true], ["local ports", true], ["local terminal", true], ["exposure (local)", true], ["messaging (none)", true], ["pairing", true],
@@ -1232,28 +1232,35 @@ test("A11-172: doctor hands the code host the review claim's identities (reviewe
   assert.deepEqual(await claimed(HOST), [], "a machine with no reviewer has no claim to check");
 });
 
-// A11-184: herdr's side of the install -- its claude and codex integrations fail when not current, and herdr and its plugins warn when behind.
+// A11-184: herdr's side of the install -- its claude and codex integrations fail when not current, an opencode integration herdr does not list WARNS with the herdr upgrade as its fix, and herdr and its plugins warn when behind.
 const web = (ref: string | null) => JSON.stringify([{ plugin_id: "devswha.herdr-web-ui", plugin_root: "/h/p/devswha.herdr-web-ui-1", source: { kind: "github", owner: "devswha", repo: "herdr-web-ui", ...(ref === null ? {} : { requested_ref: ref }), resolved_commit: "35bf28fa1234567890" } }]);
 const SEEN: HerdrStatusFile = { kind: "status", status: { checkedAt: "2026-10-24T09:50:00.000Z", herdr: { newest: "0.9.5" }, plugins: [{ repo: "devswha/herdr-web-ui", newest: "v0.4.13" }] } };
 const herdrRows = async (over: Partial<DoctorDeps>) => byName(await diagnose(deps(over)));
 
-test("A11-184: doctor fails the claude integration when outdated and the codex integration when missing, each naming its install command; both current pass", async () => {
+test("A11-184: doctor fails the claude integration when outdated and the codex integration when missing, each naming its install command; an opencode integration herdr does not list WARNS with the herdr upgrade as its fix, for a herdr build that predates OpenCode cannot be taught by the install; all three current pass", async () => {
   const broken = await herdrRows({ herdrIntegrations: integrationsSaying("claude: outdated (v8 < v10)\ncodex: not installed (/h/.codex/herdr-agent-state.sh)\n") });
   assert.deepEqual([broken["herdr claude integration"].ok, broken["herdr claude integration"].detail], [false, "outdated (v8 < v10)"]);
   assert.match(broken["herdr claude integration"].fix ?? "", /run `herdr integration install claude`/);
   assert.deepEqual([broken["herdr codex integration"].ok, broken["herdr codex integration"].detail], [false, "not installed"]);
   assert.match(broken["herdr codex integration"].fix ?? "", /run `herdr integration install codex`/);
+  // PR review, 2026-12-06: herdr lists every agent it knows, so a build printing no `opencode:` line PREDATES
+  // OpenCode support -- `herdr integration install opencode` cannot teach it, and a failed row plus a repair
+  // every cycle is the noise on a frozen fleet that rule exists to avoid. The row WARNS, the upgrade is the fix.
+  assert.deepEqual([broken["herdr opencode integration"].ok, broken["herdr opencode integration"].warning], [true, true]);
+  assert.equal(broken["herdr opencode integration"].detail, "not listed by herdr: this herdr build predates the opencode integration, so no opencode worker can run on it");
+  assert.equal(broken["herdr opencode integration"].fix, PINNED_STEP(LINUX_HAND));
+  assert.ok(!(broken["herdr opencode integration"].fix ?? "").includes("herdr integration install"), "the install command is not the fix for a herdr that does not know the name");
   const current = await herdrRows({});
-  assert.deepEqual([current["herdr claude integration"].ok, current["herdr claude integration"].detail, current["herdr codex integration"].detail], [true, "current (v10)", "current (v8)"]);
+  assert.deepEqual([current["herdr claude integration"].ok, current["herdr claude integration"].detail, current["herdr codex integration"].detail, current["herdr opencode integration"].detail], [true, "current (v10)", "current (v8)", "current (v13)"]);
   assert.equal(current["herdr claude integration"].warning, undefined);
 });
 
-test("A11-184: a herdr integration status that cannot be read is one failed row naming both install commands", async () => {
+test("A11-184: a herdr integration status that cannot be read is one failed row naming all three install commands", async () => {
   const rows = await herdrRows({ herdrIntegrations: () => ({ status: null, stdout: "", stderr: "spawn herdr ENOENT" }) });
   assert.equal(rows["herdr claude integration"], undefined);
   assert.equal(rows["herdr integrations"].ok, false);
   assert.equal(rows["herdr integrations"].detail, "`herdr integration status` cannot be read: spawn herdr ENOENT");
-  assert.equal(rows["herdr integrations"].fix, "run `herdr integration install claude` and `herdr integration install codex`");
+  assert.equal(rows["herdr integrations"].fix, "run `herdr integration install claude` and `herdr integration install codex` and `herdr integration install opencode`");
 });
 
 test("A11-184: with no herdr on PATH the herdr row fails and the integration, version and plugin rows are not asked", async () => {
@@ -1718,8 +1725,12 @@ test("A11-500: herdr's integrations are installed as the update installs them, a
   const outdated = await repairedOn({ herdrIntegrations: integrationsSaying(INTEGRATIONS.replace("claude: current (v10)", "claude: outdated (v8 < v10)")) });
   assert.deepEqual(outdated.calls, ["herdr integration install claude"]);
   const unreadable = await repairedOn({ herdrIntegrations: () => ({ status: 1, stdout: "", stderr: "herdr: no server" }) });
-  assert.deepEqual(unreadable.calls, ["herdr integration install claude", "herdr integration install codex"]);
+  assert.deepEqual(unreadable.calls, ["herdr integration install claude", "herdr integration install codex", "herdr integration install opencode"]);
   assert.deepEqual((await repairedOn({ herdrStatus: () => ({ kind: "unreadable", why: "not JSON" }) })).calls, ["agent-org update"]);
+  // PR review, 2026-12-06: a herdr build that predates OpenCode has NO repair to fire -- the doctor row warns
+  // and names the herdr upgrade, which is a person's step; a repair here would fire every cycle on a frozen fleet.
+  const unlisted = await repairedOn({ herdrIntegrations: integrationsSaying("claude: current (v10)\ncodex: current (v8)\n") });
+  assert.deepEqual(unlisted.calls, [], "the unlisted opencode integration warns and repairs nothing");
 });
 
 test("A11-500: a herdr plugin whose build is gone is reinstalled, and a step the update recorded as failing runs the update, which tries it again", async () => {

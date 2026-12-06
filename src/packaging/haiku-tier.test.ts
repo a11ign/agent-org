@@ -126,6 +126,13 @@ test("the claimer's tier reads the claimed row; a row it cannot read gets the or
   assert.equal(plain.tier?.(claimed), null);
   const unreadable = spawnClaimer({ readRow: () => { throw new Error("gh: HTTP 502"); }, switchPath: ON });
   assert.equal(unreadable.tier?.(claimed), null);
+  // 2026-12-06: an `agent:` label names the PRODUCT, and replaces the Haiku trial: the labelled row is routed by that name or not at all.
+  const opencode = spawnClaimer({ readRow: () => ({ labels: ["ready", "agent:opencode/ai-server/qwen4-35b-a3b"], body: BODY }), switchPath: ON });
+  assert.deepEqual([opencode.tier?.(claimed)?.kind, opencode.tier?.(claimed)?.model], ["opencode", "ai-server/qwen4-35b-a3b"]);
+  // The row ALSO carries `tier:haiku` with the switch ON, so this assertion can fail: were an agent label
+  // ever ignored, the Haiku trial would hand back its profile and this line would catch it (PR review nit, 2026-12-06).
+  const refusedAgent = spawnClaimer({ readRow: () => ({ labels: ["ready", "agent:opencode", HAIKU_TIER_LABEL], body: BODY }), switchPath: ON });
+  assert.equal(refusedAgent.tier?.(claimed), null, "a label with no model gets the ordinary profile -- and never the Haiku one beside it, though the row carries tier:haiku and the switch is on");
 });
 
 // --- the report

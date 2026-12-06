@@ -24,7 +24,7 @@
 //   - THE WEB TERMINAL (A11-66). Onboard installs bun when the machine has none (`bun.ts`), installs the plugin at its newest release tag with
 //     `herdr plugin install devswha/herdr-web-ui --ref <tag> --yes` (A11-184: never the default branch), writes the exposure block's `terminal` when it is absent, and starts the `terminal` service. A step
 //     that fails is said with its reason and leaves `terminal` unwritten, so the board never links to a terminal nothing serves.
-//   - HERDR'S AGENT INTEGRATIONS (A11-184): `herdr integration install claude` and `codex`, on every machine from the first run, `--no-terminal` or not. They are how herdr knows each agent's
+//   - HERDR'S AGENT INTEGRATIONS (A11-184): `herdr integration install claude`, `codex` and `opencode`, on every machine from the first run, `--no-terminal` or not. They are how herdr knows each agent's
 //     state and resumes its session. `agent-org update` keeps them current afterwards (`herdr-upkeep.ts`).
 //   - LINEAR FOR THE WORKERS (A11-71). With a readable key and no `linear` MCP yet, onboard registers Linear's for Claude Code at user scope, authenticated by
 //     that key, and lets the workers call its read and comment tools (`LINEAR_CONNECTORS`, in the tracker block). The key goes to `claude` as an argument and
@@ -220,7 +220,11 @@ const pathNote = (dir: string): string => `${dir} is not on your PATH. Add this 
 const NOTHING_YET = "before anything was written or started";
 
 /** What a person calls each agent herdr has an integration for. */
-const INTEGRATION_WORDS: Readonly<Record<HerdrIntegration, string>> = { claude: "Claude", codex: "Codex" };
+const INTEGRATION_WORDS: Readonly<Record<HerdrIntegration, string>> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
+
+/** How a person lists them: "Claude", "Claude and Codex", "Claude, Codex and OpenCode". */
+const joinWords = (words: readonly string[]): string =>
+  words.length < 3 ? words.join(" and ") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 
 type PlannedBlocks = ReturnType<typeof providerBlocksOf>;
 
@@ -664,14 +668,14 @@ async function installOrRefuse(deps: Session): Promise<{ path: string; version: 
 }
 
 /**
- * Install herdr's `claude` and `codex` integrations (A11-184), on every machine from the first run, whatever the profile or flags (`--no-terminal` does not skip them): they are how herdr knows each
+ * Install herdr's `claude`, `codex` and `opencode` integrations (A11-184), on every machine from the first run, whatever the profile or flags (`--no-terminal` does not skip them): they are how herdr knows each
  * agent's state and resumes its session, and the board reads agent status from herdr. One line each. A failure is said with its reason and the command to run, and does not fail onboard: `doctor`
  * fails the row until it is installed, as it does for onboard's other optional steps.
  */
 function setUpHerdrIntegrations(deps: Session): void {
   const results = HERDR_INTEGRATIONS.map((name) => ({ name, ...installIntegration(name, deps) }));
   const working = results.filter(({ failure }) => failure === null);
-  if (working.length > 0) deps.say.done(`herdr knows ${working.map(({ name }) => INTEGRATION_WORDS[name]).join(" and ")}`, ...working.map(({ done }) => done));
+  if (working.length > 0) deps.say.done(`herdr knows ${joinWords(working.map(({ name }) => INTEGRATION_WORDS[name]))}`, ...working.map(({ done }) => done));
   for (const { name, failure } of results) if (failure !== null) deps.say.failed(`herdr does not know ${INTEGRATION_WORDS[name]} yet`, failure);
 }
 
