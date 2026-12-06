@@ -25,6 +25,7 @@ import { finish, markPublishRunning, markPublishStarting, markRunning, markStart
 import { READ_RETRY_MS, retryTime, SAID_ONCE, startReadHold } from "./queue/start-reads.ts";
 import { type Blocker, type Ticket, type TicketSource } from "./source.ts";
 import { repoOfProject } from "./project-repo.ts";
+import { generatedOf } from "./generated-files/read.ts";
 import { afterMerge, conflictFeedback, mergeBaseIn, remoteHead, stackBaseIn } from "./stack-rebase.ts";
 import { isParked, repoOf, waitNote } from "./board-view/pull-status-and-notes.ts";
 import { withinTime } from "../install/time-limit.ts";
@@ -773,7 +774,7 @@ async function mergeBeforeRound(ctx: PoolContext, entry: Entry): Promise<{ held:
     if (result.ok) return NO_MERGE;
     if (result.conflict === undefined) return { held: `Merging ${record.key} into the branch ${result.reason}`, feedback: null };
     const pulls = openPulls(store.get().entries.find((e) => e.ticket.key === key) ?? entry);
-    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, result.conflict) };
+    return { held: null, feedback: conflictFeedback(pulls.filter((pr) => pr.repo === record.repo).map((pr) => pr.url), record, { files: result.conflict, generated: generatedOf(ctx, record.repo) }) };
   } finally {
     ctx.rebasing.delete(key);
   }
