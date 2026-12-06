@@ -65,7 +65,8 @@ function boardOf(options: Options = {}) {
   const entries = (options.entries ?? []).map((key) => ({ ticket: { key }, phase: "finished" }) as unknown as Entry);
   writeFileSync(queueFile, JSON.stringify({ entries: entries.map(({ ticket }) => ticket.key) }));
   const sets: unknown[] = [];
-  const store = { get: () => ({ entries }), set: (queue: unknown) => { sets.push(queue); } };
+  const unreadable = { queue: false };
+  const store = { get: () => { if (unreadable.queue) throw new Error("queue unreadable"); return { entries }; }, set: (queue: unknown) => { sets.push(queue); } };
   const settings = { stateDir, filing: { afterHours: 6, dailyCap: 10, ...options.filing } };
   const said: string[] = [];
   const ctx = { source: wrapped, store, settings, now: () => clock.ms } as unknown as PoolContext;
@@ -75,7 +76,7 @@ function boardOf(options: Options = {}) {
     mkdirSync(ticketDir(settings as never, key), { recursive: true });
     writeFileSync(join(ticketDir(settings as never, key), FOUND_FILE), JSON.stringify(findings));
   };
-  return { stateDir, tracker, calls, advance: (ms: number): void => { clock.ms += ms; }, now: () => clock.ms, pass, signal, found, said, sets, queueFile, filed: () => calls.created, held: () => loadSignals(stateDir).filter(({ kind }) => kind === "filing-held") };
+  return { stateDir, tracker, calls, unreadable, advance: (ms: number): void => { clock.ms += ms; }, now: () => clock.ms, pass, signal, found, said, sets, queueFile, filed: () => calls.created, held: () => loadSignals(stateDir).filter(({ kind }) => kind === "filing-held") };
 }
 
 test("A11-554: a workflow-not-starting item first seen 7 h ago with no ticket naming its target is filed once, with the label, the evidence line and a Decisions line naming the board", async () => {
@@ -281,10 +282,12 @@ test("A11-554: a finding in an escalation item's area is held and listed, never 
   assert.deepEqual(board.filed(), []);
   assert.deepEqual(board.tracker.relations, []);
   const [held] = board.held();
-  assert.equal(held.key, "A11-9");
+  assert.equal(held.key, null, "a held finding names no run, so it explains no stall of the run");
   assert.match(held.reason, /^A11-9's worker found "Rotate the deploy key" in the escalation list's access area: a person decides$/);
   const items = attentionItems({ asks: [], queue: { entries: [], paused: false, max: 3 }, health: null, signals: loadSignals(board.stateDir) }, board.now());
   assert.deepEqual(items.map(({ kind }) => kind), ["filing-held"]);
+  const stalled = attentionItems({ asks: [], queue: { entries: [], paused: false, max: 3 }, health: null, signals: [...loadSignals(board.stateDir), { ...stalledSignal("A11-9"), key: "A11-9" }] }, board.now());
+  assert.deepEqual(stalled.map(({ kind }) => kind), ["stalled", "filing-held"], "the held finding does not hide the run's stall");
 });
 
 test("A11-554: a worker's file is read strictly: a file that is no array, an entry over the limits and the fourth finding are dropped and said", async () => {
@@ -337,6 +340,28 @@ test("A11-554: the items the board files are the detector kinds, and tracker-ful
   await seenThenAfter(board, 7);
   assert.deepEqual(board.filed(), []);
   assert.deepEqual(loadSignals(board.stateDir).filter(({ kind }) => kind === "filing-held").length, 1, "only the stalls source's own is left: the board's was cleared, and nothing was held");
+});
+
+test("A11-554: a stalled item that names a ticket is about a ticket that exists and is never filed, and a stalled pull request no ticket holds is", async () => {
+  const board = boardOf();
+  board.signal({ ...stalledSignal("A11-77"), key: "A11-77" }, { ...stalledSignal(PULL), key: "A11-9" }, stalledSignal("https://github.com/a11ign/a11ign/pull/5760"));
+  await seenThenAfter(board, 7);
+  assert.deepEqual(board.filed(), ["stalled: https://github.com/a11ign/a11ign/pull/5760"]);
+});
+
+test("A11-554: a pass that fails part way leaves the held signals of the last pass as they were", async () => {
+  const board = boardOf({ filing: { dailyCap: 0 } });
+  board.signal(workflowSignal());
+  await seenThenAfter(board, 7);
+  assert.equal(board.held().length, 1);
+  board.signal();
+  board.unreadable.queue = true;
+  await board.pass();
+  assert.equal(board.held().length, 1, "the pass failed reading the queue, so the list stands");
+  assert.match(board.said.join("\n"), /board filing: the pass failed: queue unreadable/);
+  board.unreadable.queue = false;
+  await board.pass();
+  assert.deepEqual(board.held(), [], "the next pass that completes clears it");
 });
 
 test("A11-554: a signal written before the target field is filed on its key, else the first line of its reason", async () => {

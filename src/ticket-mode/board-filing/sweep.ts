@@ -5,7 +5,7 @@
  *
  * 1. THE BOARD'S DETECTORS. A `workflow-not-starting`, `ticketless-pull` or `stalled` signal (`detectors.ts`) that a pass has seen for longer than `tickets.filing.afterHours` (6 by default), with no ticket naming its target, is filed
  *    once. "No ticket" is the ledger (`ledger.ts`: not filed here in the last 7 days), then the tracker's open tickets that name the target, then its tickets closed in the last 7 days that name it. A search that fails is an
- *    unknown, not a clear: nothing is filed for it this pass, and the next pass asks again. A `stalled` item about a run is about a ticket the tracker already has, which names it, so it is never filed: a stalled pull request is.
+ *    unknown, not a clear: nothing is filed for it this pass, and the next pass asks again. A `stalled` item that names a ticket (a run, or a pull request a run holds) is about a ticket the tracker already has, so it is never filed (`detectors.ts`): a stalled pull request that no ticket holds is.
  * 2. THE WORKERS' FINDINGS. A worker that finds a defect outside its ticket's Region writes `found-on-path.json` in its ticket's folder (`found.ts`), and the board files it, relates it to the worker's ticket, and never lets the
  *    worker call the tracker. A finding that names an existing ticket is related to it instead, and one that names an escalation item is held.
  *
@@ -67,10 +67,9 @@ export async function syncBoardFiling(ctx: PoolContext, say: Say = log): Promise
 async function runPass(ctx: PoolContext, say: Say): Promise<void> {
   const pass = new FilingPass(ctx, say);
   try {
-    await pass.fileCandidates();
-    await pass.fileFindings();
+    await pass.run();
   } finally {
-    pass.save();
+    pass.saveLedger();
   }
 }
 
@@ -150,21 +149,26 @@ class FilingPass {
     this.full = this.signals.some(({ kind }) => kind === "tracker-full");
   }
 
-  /** The ledger and the held signals written, each only when it changed. */
-  save(): void {
-    const { stateDir } = this.ctx.settings;
-    if (JSON.stringify(this.loaded) !== JSON.stringify(this.ledger)) saveLedger(stateDir, this.ledger);
-    writeHeld(stateDir, this.signals, this.holds);
+  /** The detector items, then the findings, then the held signals written: a pass that fails part way leaves the last pass's held signals as they were. */
+  async run(): Promise<void> {
+    await this.fileCandidates();
+    await this.fileFindings();
+    writeHeld(this.ctx.settings.stateDir, this.signals, this.holds);
+  }
+
+  /** The ledger written, when it changed. */
+  saveLedger(): void {
+    if (JSON.stringify(this.loaded) !== JSON.stringify(this.ledger)) saveLedger(this.ctx.settings.stateDir, this.ledger);
   }
 
   /** Each detector item, the oldest first, filed or held when it is due. */
-  async fileCandidates(): Promise<void> {
+  private async fileCandidates(): Promise<void> {
     const oldestFirst = [...this.candidates].sort((a, b) => (firstSeen(this.ledger, a.id) ?? this.at) - (firstSeen(this.ledger, b.id) ?? this.at));
     for (const candidate of oldestFirst) await this.fileCandidate(candidate);
   }
 
   /** Each finding in the files of the runs on the queue, filed, related or held. */
-  async fileFindings(): Promise<void> {
+  private async fileFindings(): Promise<void> {
     for (const { ticket } of this.ctx.store.get().entries) await this.fileRunFindings(ticket.key);
   }
 
@@ -353,7 +357,7 @@ class FilingPass {
    */
   private holdEscalated(id: string, runKey: string, found: Finding): void {
     const reason = `${runKey}'s worker found "${found.title}" in the escalation list's ${found.escalation} area: a person decides`;
-    this.hold(id, { key: runKey, since: null, reason, act: "no board action: a person decides whether it is filed; remove the finding from found-on-path.json in the run's folder to clear this" });
+    this.hold(id, { key: null, since: null, reason, act: "no board action: a person decides whether it is filed; remove the finding from found-on-path.json in the run's folder to clear this" });
   }
 
   /**
@@ -364,7 +368,7 @@ class FilingPass {
    */
   private async fileOrHold(id: string, runKey: string, found: Finding): Promise<void> {
     const why = this.holdReason();
-    if (why !== null) return this.hold(id, { key: runKey, since: null, reason: `${why}: would file ${found.title} (found by ${runKey}'s worker)`, act: HELD_ACT });
+    if (why !== null) return this.hold(id, { key: null, since: null, reason: `${why}: would file ${found.title} (found by ${runKey}'s worker)`, act: HELD_ACT });
     const key = await this.fileUnlessCovered({ id, text: found.title, filing: filingOfFinding(runKey, found), onCovered: (covering) => this.relate(id, runKey, covering) });
     if (key !== null) await this.linkRelated(key, runKey);
   }

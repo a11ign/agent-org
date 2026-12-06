@@ -4,7 +4,8 @@
  *
  * Three kinds are filed: `workflow-not-starting`, `ticketless-pull` and `stalled`, each a detector's item that nothing else acts on. Never `tracker-full`, which is about the tracker's paid plan (the escalation list's `access`
  * item), and never a run kind (`needs-you`, `crashed`, `not-merging`, `pull-red`, `pull-conflict`, `session-ask`), each about a ticket that already exists. The held items the sweep writes itself (`filing-held`) are never filed
- * either: a ticket for a held ticket would be filed from the guard rail that held it.
+ * either: a ticket for a held ticket would be filed from the guard rail that held it. A `stalled` item that names a ticket (`key` is not null: a run, or a pull request a run holds) is about a ticket that exists, so it is left to
+ * that ticket's own run and the operator run; only a stalled pull request no ticket holds is filed.
  *
  * AN ITEM IS (kind, target). The target is what the signal says it is about (`BoardSignal.target`), else its key, else the first line of its reason: that covers a signal written before the field existed.
  */
@@ -33,9 +34,15 @@ const firstLineOf = (text: string): string => text.split(/\r?\n/).find((line) =>
  * @param signals the board's signals
  */
 export function candidatesOf(signals: readonly BoardSignal[]): Candidate[] {
-  const items = signals.filter(({ kind }) => FILED_KINDS.includes(kind)).map(candidateOf).filter(({ target }) => target !== "");
+  const items = signals.filter(isFiledSignal).map(candidateOf).filter(({ target }) => target !== "");
   return items.filter((item, index) => items.findIndex(({ id }) => id === item.id) === index);
 }
+
+/**
+ * Whether the board files a ticket for `signal`: one of the filed kinds, and not a stall of a ticket that exists. PURE.
+ * @param signal the board signal
+ */
+const isFiledSignal = (signal: BoardSignal): boolean => FILED_KINDS.includes(signal.kind) && !(signal.kind === "stalled" && signal.key !== null);
 
 /**
  * The detector item `signal` is. PURE.
