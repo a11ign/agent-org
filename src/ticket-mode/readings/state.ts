@@ -20,8 +20,10 @@ export type ReadingsRecord = Readonly<Record<string, readonly SeenReading[]>>;
 
 /** How many periods are kept of a reading: two is all the rule needs. */
 export const PERIODS_KEPT = 2;
-/** After how many cadences with no newer reading a repeated miss is no longer listed: a reading that stopped coming is not a target the chairman can be told is still missed. */
-export const STALE_AFTER_CADENCES = 3;
+/** After how many cadences from the later period, plus {@link LATE_GRACE_DAYS}, with no newer reading a repeated miss is no longer listed: a period with no reading breaks the run, as a period the board did not see does, and a reading that stopped coming is not a target the chairman can be told is still missed. */
+export const STALE_AFTER_CADENCES = 2;
+/** The days past {@link STALE_AFTER_CADENCES} that the next reading may be late before its absence breaks the run: a Monday reading arrives within the day the next period begins. */
+export const LATE_GRACE_DAYS = 1;
 
 /** What a signal says acts on it: nothing the board does. */
 export const ACT = "no board action: a target the chairman set; the reading is in the announcements channel";
@@ -63,7 +65,7 @@ export function recordReading(record: ReadingsRecord, reading: Reading): Reading
 
 /**
  * One `target-missed` signal for each target missed in the last two periods of a reading, when they are one cadence apart and the later is still fresh at `now`: `<label> missed two readings running: <value earlier> (<period earlier>),
- * <value later> (<period later>); target <target>`, dated from the later period. A period with a gap before it, a single period, and a target met in the later period give none. Each reading of `record` is judged on its own. PURE.
+ * <value later> (<period later>); target <target>`, dated from the later period. A period with a gap before it, a single period, a target met in the later period, and a later period whose next period has ended with no reading give none. Each reading of `record` is judged on its own. PURE.
  */
 export function repeatedMisses(record: ReadingsRecord, now: number): BoardSignal[] {
   return Object.keys(record).sort().flatMap((name) => repeatedIn(record[name], now));
@@ -75,7 +77,7 @@ function repeatedIn(seen: readonly SeenReading[], now: number): BoardSignal[] {
   return earlier !== undefined && later !== undefined && isFreshRun(earlier, later, now) ? missedBoth(earlier, later) : [];
 }
 
-/** Whether `later` follows `earlier` by one of its cadences and began no more than {@link STALE_AFTER_CADENCES} cadences before `now`. PURE. */
+/** Whether `later` follows `earlier` by one of its cadences and is not stale at `now`: the reading of the period after it has not yet failed to come. PURE. */
 const isFreshRun = (earlier: SeenReading, later: SeenReading, now: number): boolean => areConsecutive(earlier, later) && !isStale(later, now);
 
 /** The targets `later` missed that `earlier` missed too, each as a signal. PURE. */
@@ -89,8 +91,8 @@ function missedBoth(earlier: SeenReading, later: SeenReading): BoardSignal[] {
 /** Whether `later` follows `earlier` by exactly one of `later`'s cadences. PURE. */
 const areConsecutive = (earlier: SeenReading, later: SeenReading): boolean => daysBetween(earlier.period, later.period) === later.cadenceDays;
 
-/** Whether `later`'s period began more than {@link STALE_AFTER_CADENCES} cadences before `now`. PURE. */
-const isStale = (later: SeenReading, now: number): boolean => now - (periodStart(later.period) ?? 0) > STALE_AFTER_CADENCES * later.cadenceDays * MS_PER_DAY;
+/** Whether `later`'s period began more than {@link STALE_AFTER_CADENCES} cadences and {@link LATE_GRACE_DAYS} before `now`: the period after it has ended with no reading, so the run is broken. PURE. */
+const isStale = (later: SeenReading, now: number): boolean => now - (periodStart(later.period) ?? 0) > (STALE_AFTER_CADENCES * later.cadenceDays + LATE_GRACE_DAYS) * MS_PER_DAY;
 
 /** The signal for a target missed as `before` in the earlier period and as `miss` in the later, named by the later reading's words; `periods` are the two periods' dates. PURE. */
 function signalOf(before: Miss, miss: Miss, periods: Readonly<{ earlier: string; later: string }>): BoardSignal {

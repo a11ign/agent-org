@@ -2,10 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { tmpDir } from "../../lib/tmp-fixture.ts";
-import { ACT, loadReadings, PERIODS_KEPT, readingsStatePath, recordReading, type ReadingsRecord, repeatedMisses, saveReadings, STALE_AFTER_CADENCES } from "./state.ts";
+import { ACT, loadReadings, PERIODS_KEPT, readingsStatePath, recordReading, type ReadingsRecord, repeatedMisses, saveReadings, LATE_GRACE_DAYS, STALE_AFTER_CADENCES } from "./state.ts";
 import { PASS_RATE, QUEUE_FAILURES, readingOf } from "./reading.test.support.ts";
 
 const WEEK = 7 * 86_400_000;
+const DAY = 86_400_000;
 /** The record after the sweep sees these `readings`, in this order. */
 const seen = (...readings: Parameters<typeof recordReading>[1][]): ReadingsRecord => readings.reduce(recordReading, {} as ReadingsRecord);
 /** The day after the later period starts: the board reads the Monday the week's reading is published. */
@@ -67,11 +68,15 @@ test("A11-548: a reading of the same period seen again replaces what was kept of
   assert.equal(recordReading(rerun, readingOf("2026-11-30", [PASS_RATE]))["ci-health"].length, PERIODS_KEPT);
 });
 
-test("A11-548: a signal is dropped once the later period is more than three cadences old, so a reading that stopped coming is not told as still missed", () => {
+test("A11-548: a week with no reading breaks the run: the signal stands until the next period ends with no reading and its day of grace, and is then dropped", () => {
   const record = seen(readingOf("2026-11-23"), readingOf("2026-11-30"));
-  const edge = Date.parse("2026-11-30") + STALE_AFTER_CADENCES * WEEK;
-  assert.equal(repeatedMisses(record, edge).length, 1, "at the edge it stands");
-  assert.deepEqual(repeatedMisses(record, edge + 1), []);
+  const next = Date.parse("2026-11-30") + WEEK;
+  assert.equal(repeatedMisses(record, next).length, 1, "the next period has begun: its reading may still come");
+  const edge = Date.parse("2026-11-30") + STALE_AFTER_CADENCES * WEEK + LATE_GRACE_DAYS * DAY;
+  assert.equal(repeatedMisses(record, edge).length, 1, "at the edge of the grace it stands");
+  assert.deepEqual(repeatedMisses(record, edge + 1), [], "a period ended with no reading, so no signal is kept for the one before");
+  const resumed = recordReading(record, readingOf("2026-12-14"));
+  assert.deepEqual(repeatedMisses(resumed, Date.parse("2026-12-14")), [], "a reading after the gap starts counting again from one");
 });
 
 test("A11-548: the record is written whole and read back, a missing file is no record, and one that is not a record throws", () => {

@@ -111,6 +111,23 @@ test("A11-548: a target met the next week clears its item, and a miss after that
   }
 });
 
+test("A11-548: a week with no reading at all drops the item: the sweep that reads nothing new judges the kept periods at its clock", async () => {
+  const board = boardOver();
+  board.publish(readingOf("2026-11-23"));
+  await board.read();
+  board.weeks(1);
+  board.publish(readingOf("2026-11-30"));
+  await board.read();
+  assert.equal(board.signals().length, 1);
+  board.weeks(1);
+  await board.read();
+  assert.equal(board.signals().length, 1, "the next period has begun, and its reading may still come");
+  board.weeks(1);
+  board.clock.ms += 2 * 86_400_000;
+  await board.read();
+  assert.deepEqual(board.signals(), [], "the next period ended with no reading: the run is broken, not kept until it goes stale");
+});
+
 test("A11-548: a week the board did not see breaks the run, and a project's other target is a miss of its own", async () => {
   const board = boardOver();
   board.publish(readingOf("2026-11-16"));
