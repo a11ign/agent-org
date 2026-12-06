@@ -38,12 +38,12 @@ interface CallSite { file: string; line: number; call: string }
 /** Index just past the string literal starting at `at`, an interpolation of a template included. Throws on an unterminated one. */
 function skipString(text: string, at: number): number {
   const quote = text[at];
-  let i = at + 1;
-  while (i < text.length) {
-    if (text[i] === "\\") { i += 2; continue; }
-    if (quote === "`" && text[i] === "$" && text[i + 1] === "{") { i = skipBalanced(text, i + 1, "{", "}"); continue; }
-    if (text[i] === quote) return i + 1;
-    i += 1;
+  let cursor = at + 1;
+  while (cursor < text.length) {
+    if (text[cursor] === "\\") { cursor += 2; continue; }
+    if (quote === "`" && text[cursor] === "$" && text[cursor + 1] === "{") { cursor = skipBalanced(text, cursor + 1, "{", "}"); continue; }
+    if (text[cursor] === quote) return cursor + 1;
+    cursor += 1;
   }
   throw new Error(`unterminated string at ${at}`);
 }
@@ -54,23 +54,23 @@ const GIT_CALL = /\b[A-Za-z_$][\w$]*\(\s*(["'])git\1/g;
 /** Every `git` call in `file`, comments stripped, a call that wraps over several lines read as ONE call (its text is the whole of it). */
 export function gitCallSites({ path, text }: ToolFile): CallSite[] {
   const code = stripComments(text);
-  return [...code.matchAll(GIT_CALL)].map((m) => {
-    const open = (m.index ?? 0) + m[0].indexOf("(");
-    const call = code.slice(m.index, skipBalanced(code, open, "(", ")"));
-    return { file: path, line: code.slice(0, m.index).split("\n").length, call };
+  return [...code.matchAll(GIT_CALL)].map((match) => {
+    const open = (match.index ?? 0) + match[0].indexOf("(");
+    const call = code.slice(match.index, skipBalanced(code, open, "(", ")"));
+    return { file: path, line: code.slice(0, match.index).split("\n").length, call };
   });
 }
 
 /** Index just past the bracket pair opening at `at`, strings skipped. Throws when it never closes: a parse that fails must be loud. */
 function skipBalanced(text: string, at: number, open: string, close: string): number {
   let depth = 0;
-  let i = at;
-  while (i < text.length) {
-    const c = text[i];
-    if (c === '"' || c === "'" || c === "`") { i = skipString(text, i); continue; }
-    if (c === open) depth += 1;
-    if (c === close) { depth -= 1; if (depth === 0) return i + 1; }
-    i += 1;
+  let cursor = at;
+  while (cursor < text.length) {
+    const char = text[cursor];
+    if (char === '"' || char === "'" || char === "`") { cursor = skipString(text, cursor); continue; }
+    if (char === open) depth += 1;
+    if (char === close) { depth -= 1; if (depth === 0) return cursor + 1; }
+    cursor += 1;
   }
   throw new Error(`unbalanced ${open}${close} at ${at}`);
 }

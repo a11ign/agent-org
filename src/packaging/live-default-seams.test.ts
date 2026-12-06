@@ -126,19 +126,19 @@ export function liveSeamFindings({ scripts, tests }: { scripts: Source[]; tests:
 function findTestCalls(tests: Source[], live: Seam[], carriers: Carrier[]): { findings: Finding[]; examined: number } {
   const findings: Finding[] = [];
   let examined = 0;
-  for (const t of tests) {
-    const sf = parse(t);
-    const imported = importsOf(sf, t.path);
-    for (const c of callsUnder(sf)) {
-      const target = imported.get(c.expression.getText());
+  for (const testFile of tests) {
+    const sf = parse(testFile);
+    const imported = importsOf(sf, testFile.path);
+    for (const call of callsUnder(sf)) {
+      const target = imported.get(call.expression.getText());
       if (!target) continue;
       const seams = live.filter((s) => s.file === target.file && s.fn === target.name);
       const via = carriers.filter((k) => k.file === target.file && k.fn === target.name);
       examined += seams.length + via.length;
-      for (const seam of seams.filter((s) => !injects(c, s))) {
-        findings.push({ test: t.path, line: lineOf(sf, c), fn: seam.fn, via: `${seam.key} (${seam.shape})` });
+      for (const seam of seams.filter((s) => !injects(call, s))) {
+        findings.push({ test: testFile.path, line: lineOf(sf, call), fn: seam.fn, via: `${seam.key} (${seam.shape})` });
       }
-      for (const k of via) findings.push({ test: t.path, line: lineOf(sf, c), fn: k.fn, via: `carrier of ${k.calls}` });
+      for (const k of via) findings.push({ test: testFile.path, line: lineOf(sf, call), fn: k.fn, via: `carrier of ${k.calls}` });
     }
   }
   return { findings, examined };
@@ -202,11 +202,11 @@ function propagateOnce(modules: Module[], spends: Set<string>): boolean {
 
 /** Does `node` hand `name` on to a module function that spends GH through what it receives? */
 function handsOnToSpender(mod: Module, node: FunctionLike, name: string, spends: Set<string>): boolean {
-  return callsUnder(node).some((c) => {
-    const callee = c.expression.getText();
+  return callsUnder(node).some((call) => {
+    const callee = call.expression.getText();
     const target = mod.fns.get(callee);
     if (!target) return false;
-    const received = namesReceived(c, name, target.node);
+    const received = namesReceived(call, name, target.node);
     return received.some((r) => spends.has(spendKey(mod.file, callee, r)));
   });
 }
@@ -226,10 +226,10 @@ function namesReceived(call: ts.CallExpression, name: string, callee: FunctionLi
 function namesIn(fn: FunctionLike): string[] {
   const names = fn.parameters.flatMap((p) => (ts.isObjectBindingPattern(p.name) ? bindingNames(p.name)
     : ts.isIdentifier(p.name) ? [p.name.text] : []));
-  eachOwnNode(fn, (n) => {
-    if (!ts.isVariableDeclaration(n)) return;
-    if (ts.isIdentifier(n.name)) names.push(n.name.text);
-    if (ts.isObjectBindingPattern(n.name)) names.push(...bindingNames(n.name));
+  eachOwnNode(fn, (node) => {
+    if (!ts.isVariableDeclaration(node)) return;
+    if (ts.isIdentifier(node.name)) names.push(node.name.text);
+    if (ts.isObjectBindingPattern(node.name)) names.push(...bindingNames(node.name));
   });
   return [...new Set(names)];
 }
@@ -257,9 +257,9 @@ function directlySpendingNames(node: FunctionLike): string[] {
 /** What a helper spawns: the literal command, "generic" when the command is its argument, or null for none. */
 function spawnKind(fn: FunctionLike): string | null {
   let kind: string | null = null;
-  for (const c of callsUnder(fn)) {
-    if (!/^(execFileSync|execSync|spawnSync|spawn|execFile)$/.test(c.expression.getText())) continue;
-    const first = c.arguments[0];
+  for (const call of callsUnder(fn)) {
+    if (!/^(execFileSync|execSync|spawnSync|spawn|execFile)$/.test(call.expression.getText())) continue;
+    const first = call.arguments[0];
     kind = first && ts.isStringLiteralLike(first) && kind !== "generic" ? first.text : "generic";
   }
   return kind;
@@ -276,14 +276,14 @@ function seamsOf(mod: Module): Seam[] {
 /** Seams declared in a function's parameter list: positional defaults and destructured defaults. */
 function parameterSeams(mod: Module, fn: string, node: FunctionLike, reachOf: ReachOf): Seam[] {
   const seams: Seam[] = [];
-  node.parameters.forEach((p, index) => {
-    const dflt = identifierText(p.initializer);
+  node.parameters.forEach((parameter, index) => {
+    const dflt = identifierText(parameter.initializer);
     const reach = dflt === null ? null : reachOf(dflt);
-    if (ts.isIdentifier(p.name) && dflt !== null && reach !== null) {
-      seams.push({ file: mod.file, fn, line: lineOf(mod.sf, p), key: p.name.text, dflt, shape: "positional", index, reach });
+    if (ts.isIdentifier(parameter.name) && dflt !== null && reach !== null) {
+      seams.push({ file: mod.file, fn, line: lineOf(mod.sf, parameter), key: parameter.name.text, dflt, shape: "positional", index, reach });
     }
-    if (!ts.isObjectBindingPattern(p.name)) return;
-    seams.push(...destructuredSeams(mod, fn, p.name.elements, reachOf, "destructured"));
+    if (!ts.isObjectBindingPattern(parameter.name)) return;
+    seams.push(...destructuredSeams(mod, fn, parameter.name.elements, reachOf, "destructured"));
   });
   return seams;
 }
@@ -306,16 +306,16 @@ function destructuredSeams(mod: Module, fn: string, elements: ts.NodeArray<ts.Bi
 function bodySeams(mod: Module, fn: string, node: FunctionLike, reachOf: ReachOf): Seam[] {
   const seams: Seam[] = [];
   const params = node.parameters.map((p) => identifierText(p.name)).filter((n): n is string => n !== null);
-  eachOwnNode(node, (n) => {
-    if (!ts.isVariableDeclaration(n)) return;
-    const source = identifierText(n.initializer);
+  eachOwnNode(node, (descendant) => {
+    if (!ts.isVariableDeclaration(descendant)) return;
+    const source = identifierText(descendant.initializer);
     if (source === null) return;
     const reach = reachOf(source);
-    if (ts.isIdentifier(n.name) && reach !== null) {
-      seams.push({ file: mod.file, fn, line: lineOf(mod.sf, n), key: n.name.text, dflt: source, shape: "alias", reach });
+    if (ts.isIdentifier(descendant.name) && reach !== null) {
+      seams.push({ file: mod.file, fn, line: lineOf(mod.sf, descendant), key: descendant.name.text, dflt: source, shape: "alias", reach });
     }
-    if (!ts.isObjectBindingPattern(n.name) || !params.includes(source)) return;
-    seams.push(...destructuredSeams(mod, fn, n.name.elements, reachOf, "body-destructured"));
+    if (!ts.isObjectBindingPattern(descendant.name) || !params.includes(source)) return;
+    seams.push(...destructuredSeams(mod, fn, descendant.name.elements, reachOf, "body-destructured"));
   });
   return seams;
 }
@@ -324,11 +324,11 @@ function bodySeams(mod: Module, fn: string, node: FunctionLike, reachOf: ReachOf
 function nullishSeams(mod: Module, fn: string, node: FunctionLike, machine: Set<string>): Seam[] {
   const seams: Seam[] = [];
   const params = node.parameters.map((p) => identifierText(p.name));
-  eachOwnNode(node, (n) => {
-    if (!ts.isBinaryExpression(n) || n.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken || !ts.isPropertyAccessExpression(n.left)) return;
-    const index = params.indexOf(identifierText(n.left.expression));
-    if (index < 0 || !reachesMachine(n.right, machine)) return;
-    seams.push({ file: mod.file, fn, line: lineOf(mod.sf, n), key: n.left.name.text, dflt: n.right.getText(), shape: "nullish", index, reach: "machine" });
+  eachOwnNode(node, (descendant) => {
+    if (!ts.isBinaryExpression(descendant) || descendant.operatorToken.kind !== ts.SyntaxKind.QuestionQuestionToken || !ts.isPropertyAccessExpression(descendant.left)) return;
+    const index = params.indexOf(identifierText(descendant.left.expression));
+    if (index < 0 || !reachesMachine(descendant.right, machine)) return;
+    seams.push({ file: mod.file, fn, line: lineOf(mod.sf, descendant), key: descendant.left.name.text, dflt: descendant.right.getText(), shape: "nullish", index, reach: "machine" });
   });
   return seams;
 }
@@ -363,10 +363,10 @@ function topLevel(sf: ts.SourceFile): Functions {
       out.set(st.name.text, { node: st, exported: hasExportModifier(st) || listed.has(st.name.text) });
     }
     if (!ts.isVariableStatement(st)) continue;
-    for (const d of st.declarationList.declarations) {
-      const name = identifierText(d.name);
-      if (name === null || !d.initializer || !isFunctionLike(d.initializer)) continue;
-      out.set(name, { node: d.initializer, exported: hasExportModifier(st) || listed.has(name) });
+    for (const declaration of st.declarationList.declarations) {
+      const name = identifierText(declaration.name);
+      if (name === null || !declaration.initializer || !isFunctionLike(declaration.initializer)) continue;
+      out.set(name, { node: declaration.initializer, exported: hasExportModifier(st) || listed.has(name) });
     }
   }
   return out;

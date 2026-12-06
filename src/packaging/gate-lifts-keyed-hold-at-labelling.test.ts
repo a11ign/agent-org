@@ -32,7 +32,7 @@ const HELD = 401;
 type Release = { number: number; session: string; repoKey: string | undefined };
 
 /** The hold comment `pr-hold.ts` writes, dated `at`, declaring `lines`. */
-const marker = (at: number, lines: string[]) => ({ author: { login: "a11ign-ai-workers" }, createdAt: ISO(at), body: `${WAIT_MARKER}\nHeld by \`worker-4175\`.\n${lines.map((l) => `Waiting-for: ${l}`).join("\n")}` });
+const marker = (at: number, lines: string[]) => ({ author: { login: "a11ign-ai-workers" }, createdAt: ISO(at), body: `${WAIT_MARKER}\nHeld by \`worker-4175\`.\n${lines.map((line) => `Waiting-for: ${line}`).join("\n")}` });
 
 /** A pull request of the keyed repository, as `tagged` (work-gate.ts) leaves it: `repoKey` and `repo` on the raw item. */
 function keyedPr(labels: string[], waits: string[], { heldAt, extra = {} }: { heldAt: number; extra?: Record<string, unknown> }) {

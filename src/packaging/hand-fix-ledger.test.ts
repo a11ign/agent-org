@@ -201,7 +201,7 @@ test("#2939 pr-open REFUSES a malformed Hand-fix line, naming the format, and se
     const code = prOpen([mode, ...(mode === "create" ? ["--draft"] : ["7"]), "--body", `${body}\nDraft-because: a test of the wrapper, not a review\n`], {
       run: (a: string[]) => { sent.push(a); }, git: () => "x", prHead: () => ({ ref: "x", oid: "x" }),
       runAcceptance: () => { acceptance += 1; return 0; }, owner: () => "ceo",
-      out: (l: string) => { out.push(l); }, err: (l: string) => { err.push(l); },
+      out: (line: string) => { out.push(line); }, err: (line: string) => { err.push(line); },
     });
     const said = err.join("");
     assert.equal(code, EXIT_NOTHING_SENT, mode);

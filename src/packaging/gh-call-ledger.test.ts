@@ -62,50 +62,50 @@ const host = () => {
     // (#4148) the read cache is OFF here: this file pins the LEDGER, and a cached read repeats stdout but not the stderr of the call that filled it (`gh-read-cache.test.ts` pins that)
     A11Y_GH_LEDGER_NOW: NOW, A11Y_GH_READ_CACHE: "off", STUB_BODY: GRAPHQL_BODY, ...extra });
   const run = (extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: env(extra), input: "" });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    const result = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: env(extra), input: "" });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
   /** The same call with NO wrapper: the stub run directly, which is what the wrapper must be indistinguishable from. */
   const direct = (extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync("sh", [stub, ...args], { encoding: "utf8", env: env(extra), input: "" });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    const result = spawnSync("sh", [stub, ...args], { encoding: "utf8", env: env(extra), input: "" });
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
   const lines = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean) : []);
   return { root, cfg, ledger, env, run, direct, lines };
 };
 
 test("#3466: a `gh api graphql` call appends ONE line naming account, resource, cost, status and the CALLER", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    writeFileSync(join(h.root, "fake-caller.sh"), `#!/bin/sh\nsh "${WRAPPER}" api graphql -f query='{rateLimit{cost}}'\n`);
+    writeFileSync(join(sandbox.root, "fake-caller.sh"), `#!/bin/sh\nsh "${WRAPPER}" api graphql -f query='{rateLimit{cost}}'\n`);
     // A SHORT path, from inside its directory: the ledger keeps the first 160 characters of the parent's cmdline, so an absolute path under a long TMPDIR would cut the script's name away.
-    const r = spawnSync("sh", ["fake-caller.sh"], { cwd: h.root, encoding: "utf8", env: h.env({ HERDR_WORKSPACE_ID: "w3" }) });
-    assert.equal(r.stdout, `args=api graphql -f query={rateLimit{cost}}\n${GRAPHQL_BODY}`, "POSITIVE CONTROL: the stub ran and its output came through");
-    assert.equal(h.lines().length, 1, "one call, one line");
-    const entry = parseLine(h.lines()[0]);
+    const result = spawnSync("sh", ["fake-caller.sh"], { cwd: sandbox.root, encoding: "utf8", env: sandbox.env({ HERDR_WORKSPACE_ID: "w3" }) });
+    assert.equal(result.stdout, `args=api graphql -f query={rateLimit{cost}}\n${GRAPHQL_BODY}`, "POSITIVE CONTROL: the stub ran and its output came through");
+    assert.equal(sandbox.lines().length, 1, "one call, one line");
+    const entry = parseLine(sandbox.lines()[0]);
     assert.ok(entry, "the line is one the reader parses");
     assert.deepEqual({ ...entry, caller: callerScript(entry.caller) }, {
       time: NOW, account: WORKERS, resource: "graphql", cost: COST, status: 0, command: "api graphql", workspace: "w3",
       caller: "fake-caller.sh", cache: "-" });
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3589: the line carries the session id of the session that made the call as its 9th field, Claude's first, then Codex's, and `-` (read as no id) when there is none", () => {
-  const h = host();
+  const sandbox = host();
   try {
     const CLAUDE = "593792d3-21f4-4deb-baa9-12403b79ecfe";
     const CODEX = "01a109e5-898a-7183-9545-94bb9ea0c2b3";
-    h.run({ CLAUDE_CODE_SESSION_ID: CLAUDE }, "pr", "list");
-    h.run({ CODEX_THREAD_ID: CODEX }, "pr", "list");
-    h.run({ CLAUDE_CODE_SESSION_ID: CLAUDE, CODEX_THREAD_ID: CODEX }, "pr", "list");
-    h.run({}, "pr", "list");
-    h.run({ CLAUDE_CODE_SESSION_ID: "a b\tc;$(x)" }, "pr", "list");
-    const raw = h.lines();
+    sandbox.run({ CLAUDE_CODE_SESSION_ID: CLAUDE }, "pr", "list");
+    sandbox.run({ CODEX_THREAD_ID: CODEX }, "pr", "list");
+    sandbox.run({ CLAUDE_CODE_SESSION_ID: CLAUDE, CODEX_THREAD_ID: CODEX }, "pr", "list");
+    sandbox.run({}, "pr", "list");
+    sandbox.run({ CLAUDE_CODE_SESSION_ID: "a b\tc;$(x)" }, "pr", "list");
+    const raw = sandbox.lines();
     assert.equal(raw.length, 5, "POSITIVE CONTROL: every call wrote a line");
-    assert.ok(raw.every((l) => l.split("\t").length === 12), "twelve fields on every line (the 10th is the read cache's verdict, agent-org#742; a `pr list` is a read it looked at; the 11th and 12th the pool's counter, agent-org#1395), so a hostile id cannot add or remove one");
-    assert.deepEqual(raw.map((l) => l.split("\t")[8]), [CLAUDE, CODEX, CLAUDE, "-", "abcx"], "the id is the 9th field, before the cache verdict; only [A-Za-z0-9-] survive (`a b<tab>c;$(x)` leaves `abcx`)");
-    assert.deepEqual(h.lines().map((l) => parseLine(l)?.sessionId), [CLAUDE, CODEX, CLAUDE, undefined, "abcx"], "the reader reads it, and a `-` is no id");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    assert.ok(raw.every((line) => line.split("\t").length === 12), "twelve fields on every line (the 10th is the read cache's verdict, agent-org#742; a `pr list` is a read it looked at; the 11th and 12th the pool's counter, agent-org#1395), so a hostile id cannot add or remove one");
+    assert.deepEqual(raw.map((line) => line.split("\t")[8]), [CLAUDE, CODEX, CLAUDE, "-", "abcx"], "the id is the 9th field, before the cache verdict; only [A-Za-z0-9-] survive (`a b<tab>c;$(x)` leaves `abcx`)");
+    assert.deepEqual(sandbox.lines().map((line) => parseLine(line)?.sessionId), [CLAUDE, CODEX, CLAUDE, undefined, "abcx"], "the reader reads it, and a `-` is no id");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3589: a line written BEFORE the id was added (8 fields) still parses, to the same entry it always did, and a 9-field line is the same entry plus the id", () => {
@@ -119,94 +119,94 @@ test("#3589: a line written BEFORE the id was added (8 fields) still parses, to 
 });
 
 test("#3466: the cost is the response's, SUMMED over pages, and absent when the query never asked for it", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    h.run({ STUB_BODY: `${GRAPHQL_BODY}${GRAPHQL_BODY}` }, "api", "graphql", "--paginate");
-    h.run({ STUB_BODY: '{"data":{"cost":99}}' }, "api", "graphql");
-    assert.deepEqual(h.lines().map((l) => parseLine(l)?.cost), [COST * 2, null],
+    sandbox.run({ STUB_BODY: `${GRAPHQL_BODY}${GRAPHQL_BODY}` }, "api", "graphql", "--paginate");
+    sandbox.run({ STUB_BODY: '{"data":{"cost":99}}' }, "api", "graphql");
+    assert.deepEqual(sandbox.lines().map((line) => parseLine(line)?.cost), [COST * 2, null],
       "two pages sum; a body whose only `cost` is DATA (not under rateLimit) is no reading");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: the pool is read off the command where gh says it, and MARKED inferred where it does not", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    for (const args of [["api", "repos/a/b/pulls"], ["pr", "list"], ["issue", "view", "1"], ["run", "list"]]) h.run({}, ...args);
-    assert.deepEqual(h.lines().map((l) => { const e = parseLine(l); return [e?.command, e?.resource, e?.cost]; }), [
+    for (const args of [["api", "repos/a/b/pulls"], ["pr", "list"], ["issue", "view", "1"], ["run", "list"]]) sandbox.run({}, ...args);
+    assert.deepEqual(sandbox.lines().map((line) => { const e = parseLine(line); return [e?.command, e?.resource, e?.cost]; }), [
       ["api repos/a/b/pulls", "core", null], ["pr list", "graphql?", null], ["issue view", "graphql?", null], ["run list", "other", null]]);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 /** What the stub received, which the echoed line does not say: the wrapper's `-i` is taken off it there. */
-const received = (h: ReturnType<typeof host>, extra: Record<string, string>, ...args: string[]) => {
-  writeFileSync(join(h.root, "argv.txt"), "");
-  const spy = join(h.root, "spy");
-  writeFileSync(spy, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(h.root, "argv.txt")}"\nexec sh "${join(h.root, "gh-real")}" "$@"\n`, { mode: 0o755 });
-  const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...h.env(extra), A11Y_GH_REAL: spy }, input: "" });
-  return { ...r, argv: readFileSync(join(h.root, "argv.txt"), "utf8").trim() };
+const received = (sandbox: ReturnType<typeof host>, extra: Record<string, string>, ...args: string[]) => {
+  writeFileSync(join(sandbox.root, "argv.txt"), "");
+  const spy = join(sandbox.root, "spy");
+  writeFileSync(spy, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${join(sandbox.root, "argv.txt")}"\nexec sh "${join(sandbox.root, "gh-real")}" "$@"\n`, { mode: 0o755 });
+  const result = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...sandbox.env(extra), A11Y_GH_REAL: spy }, input: "" });
+  return { ...result, argv: readFileSync(join(sandbox.root, "argv.txt"), "utf8").trim() };
 };
 
 test("agent-org#1395: an `api graphql` call is asked with `-i`, its head is read into the 11th and 12th fields and taken OUT of what the caller reads", () => {
-  const h = host();
+  const sandbox = host();
   try {
     const extra = { STUB_USED: "412", STUB_RESET: "1791925000", STUB_BODY: '{"data":{"viewer":{"login":"x"}}}' };
-    const r = received(h, extra, "api", "graphql", "-f", "query=x");
-    assert.equal(r.argv, "api graphql -i -f query=x", "POSITIVE CONTROL: the stub was ASKED for the head, or nothing below was read from one");
-    assert.equal(r.stdout, 'args=api graphql -f query=x\n{"data":{"viewer":{"login":"x"}}}', "the caller reads the body alone, byte for byte what a call without -i printed");
-    assert.equal(r.stderr, "stderr-line\n");
-    const entry = parseLine(h.lines()[0]);
+    const result = received(sandbox, extra, "api", "graphql", "-f", "query=x");
+    assert.equal(result.argv, "api graphql -i -f query=x", "POSITIVE CONTROL: the stub was ASKED for the head, or nothing below was read from one");
+    assert.equal(result.stdout, 'args=api graphql -f query=x\n{"data":{"viewer":{"login":"x"}}}', "the caller reads the body alone, byte for byte what a call without -i printed");
+    assert.equal(result.stderr, "stderr-line\n");
+    const entry = parseLine(sandbox.lines()[0]);
     assert.deepEqual({ used: entry?.used, reset: entry?.reset, cost: entry?.cost }, { used: 412, reset: 1791925000, cost: null }, "the pool's counter, and no cost: the query never asked");
-    assert.equal(h.lines()[0].split("\t").length, 12);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    assert.equal(sandbox.lines()[0].split("\t").length, 12);
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("agent-org#1395: `-i` is NOT added where it would change the call, and a head that is not there leaves the output alone", () => {
-  const h = host();
+  const sandbox = host();
   try {
     const extra = { STUB_USED: "7", STUB_BODY: "{}" };
-    assert.equal(received(h, extra, "api", "graphql", "--paginate", "-f", "query=x").argv, "api graphql --paginate -f query=x", "--paginate prints one head per page");
-    assert.equal(received(h, extra, "api", "graphql", "--silent", "-f", "query=x").argv, "api graphql --silent -f query=x", "--silent prints nothing to read a head from");
-    assert.equal(received(h, extra, "api", "graphql", "-i", "-f", "query=x").argv, "api graphql -i -f query=x", "the caller's own -i is not doubled");
-    assert.equal(received(h, extra, "pr", "list").argv, "pr list", "only `api graphql`: another command's response is gh's own to shape");
-    const own = h.run(extra, "api", "graphql", "-i");
+    assert.equal(received(sandbox, extra, "api", "graphql", "--paginate", "-f", "query=x").argv, "api graphql --paginate -f query=x", "--paginate prints one head per page");
+    assert.equal(received(sandbox, extra, "api", "graphql", "--silent", "-f", "query=x").argv, "api graphql --silent -f query=x", "--silent prints nothing to read a head from");
+    assert.equal(received(sandbox, extra, "api", "graphql", "-i", "-f", "query=x").argv, "api graphql -i -f query=x", "the caller's own -i is not doubled");
+    assert.equal(received(sandbox, extra, "pr", "list").argv, "pr list", "only `api graphql`: another command's response is gh's own to shape");
+    const own = sandbox.run(extra, "api", "graphql", "-i");
     assert.match(own.stdout, /^HTTP\/2\.0 200 OK\r\n/, "a head the CALLER asked for is theirs and stays in what they read");
-    assert.equal(parseLine(h.lines().at(-1) ?? "")?.used, undefined, "and is not read into the ledger either: the wrapper did not ask for it");
+    assert.equal(parseLine(sandbox.lines().at(-1) ?? "")?.used, undefined, "and is not read into the ledger either: the wrapper did not ask for it");
     // no head at all (a call that failed before GitHub answered), and a head of another pool
-    const headless = h.run({ STUB_BODY: "{}" }, "api", "graphql");
+    const headless = sandbox.run({ STUB_BODY: "{}" }, "api", "graphql");
     assert.equal(headless.stdout, "args=api graphql\n{}", "no status line, so the copy is written back as it was");
-    assert.equal(parseLine(h.lines().at(-1) ?? "")?.used, undefined);
-    const core = h.run({ ...extra, STUB_RESOURCE: "core" }, "api", "graphql");
+    assert.equal(parseLine(sandbox.lines().at(-1) ?? "")?.used, undefined);
+    const core = sandbox.run({ ...extra, STUB_RESOURCE: "core" }, "api", "graphql");
     assert.equal(core.stdout, "args=api graphql\n{}", "the head is still taken out");
-    assert.equal(parseLine(h.lines().at(-1) ?? "")?.used, undefined, "a counter of another pool is another pool's");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    assert.equal(parseLine(sandbox.lines().at(-1) ?? "")?.used, undefined, "a counter of another pool is another pool's");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: a FAILED call still appends, with its exit status", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({ STUB_STATUS: String(STUB_EXIT) }, "api", "graphql");
-    assert.equal(r.status, STUB_EXIT, "POSITIVE CONTROL: the failure is the stub's, passed through");
-    assert.equal(parseLine(h.lines()[0] ?? "")?.status, STUB_EXIT);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const result = sandbox.run({ STUB_STATUS: String(STUB_EXIT) }, "api", "graphql");
+    assert.equal(result.status, STUB_EXIT, "POSITIVE CONTROL: the failure is the stub's, passed through");
+    assert.equal(parseLine(sandbox.lines()[0] ?? "")?.status, STUB_EXIT);
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: the file is TRIMMED at its bound, keeping the newest whole lines", () => {
-  const h = host();
+  const sandbox = host();
   try {
     const max = 600;
     const CALLS = 30;
-    for (let i = 0; i < CALLS; i += 1) h.run({ A11Y_GH_LEDGER_MAX_BYTES: String(max), A11Y_GH_LEDGER_NOW: `2026-10-04T14:00:${String(i).padStart(2, "0")}Z` }, "pr", "list");
-    const text = readFileSync(h.ledger, "utf8");
+    for (let i = 0; i < CALLS; i += 1) sandbox.run({ A11Y_GH_LEDGER_MAX_BYTES: String(max), A11Y_GH_LEDGER_NOW: `2026-10-04T14:00:${String(i).padStart(2, "0")}Z` }, "pr", "list");
+    const text = readFileSync(sandbox.ledger, "utf8");
     assert.ok(text.length <= max, `the file stays within its bound (${text.length} <= ${max})`);
     const entries = parseLedger(text);
     assert.equal(entries.length, text.split("\n").filter(Boolean).length, "every line left is a whole line the reader parses");
     assert.ok(entries.length > 1 && entries.length < CALLS, "POSITIVE CONTROL: it was trimmed, and not to nothing");
     assert.equal(entries[entries.length - 1].time, "2026-10-04T14:00:29Z", "the NEWEST call survives");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: output and exit status are BYTE-IDENTICAL with the ledger, without it, and with no wrapper at all", () => {
-  const h = host();
+  const sandbox = host();
   try {
     const cases: Array<[Record<string, string>, string[]]> = [
       [{}, ["api", "graphql", "-f", "query=x"]],
@@ -215,40 +215,40 @@ test("#3466: output and exit status are BYTE-IDENTICAL with the ledger, without 
       [{}, ["api", "repos/a/b", "--jq", ".name"]],
     ];
     for (const [extra, args] of cases) {
-      const bare = h.direct(extra, ...args);
+      const bare = sandbox.direct(extra, ...args);
       assert.equal(bare.stderr, "stderr-line\n", "POSITIVE CONTROL: the stub wrote on both streams");
-      assert.deepEqual(h.run(extra, ...args), bare, `ledger on: ${args.join(" ")}`);
-      assert.deepEqual(h.run({ ...extra, A11Y_GH_LEDGER: "off" }, ...args), bare, `ledger off: ${args.join(" ")}`);
+      assert.deepEqual(sandbox.run(extra, ...args), bare, `ledger on: ${args.join(" ")}`);
+      assert.deepEqual(sandbox.run({ ...extra, A11Y_GH_LEDGER: "off" }, ...args), bare, `ledger off: ${args.join(" ")}`);
     }
-    assert.equal(h.lines().length, cases.length, "the ledger-on runs wrote one line each, and the `off` runs none");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    assert.equal(sandbox.lines().length, cases.length, "the ledger-on runs wrote one line each, and the `off` runs none");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: stdin reaches gh-real, as it did when the wrapper exec'd it", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = spawnSync("sh", [WRAPPER, "api", "graphql", "--input", "-"], { encoding: "utf8", env: h.env({ STUB_STDIN: "1" }), input: "piped-body" });
-    assert.match(r.stdout, /stdin=piped-body/);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const result = spawnSync("sh", [WRAPPER, "api", "graphql", "--input", "-"], { encoding: "utf8", env: sandbox.env({ STUB_STDIN: "1" }), input: "piped-body" });
+    assert.match(result.stdout, /stdin=piped-body/);
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: a ledger that CANNOT be written never fails or alters the call", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const bare = h.direct({}, "api", "graphql");
-    for (const ledger of [join(h.root, "no", "such", "dir", "gh-calls.tsv"), h.root /* a directory */]) {
-      assert.deepEqual(h.run({ A11Y_GH_LEDGER: ledger }, "api", "graphql"), bare, `ledger at ${ledger}`);
+    const bare = sandbox.direct({}, "api", "graphql");
+    for (const ledger of [join(sandbox.root, "no", "such", "dir", "gh-calls.tsv"), sandbox.root /* a directory */]) {
+      assert.deepEqual(sandbox.run({ A11Y_GH_LEDGER: ledger }, "api", "graphql"), bare, `ledger at ${ledger}`);
     }
-    const failing = h.run({ A11Y_GH_LEDGER: h.root, STUB_STATUS: String(STUB_EXIT) }, "api", "graphql");
+    const failing = sandbox.run({ A11Y_GH_LEDGER: sandbox.root, STUB_STATUS: String(STUB_EXIT) }, "api", "graphql");
     assert.equal(failing.status, STUB_EXIT, "and the call's OWN failure is still the status, not the ledger's");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: a signal to the wrapper reaches gh-real (the wrapper no longer exec's it)", async () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const child = spawn("sh", [WRAPPER, "api", "graphql"], { env: h.env({ STUB_SLEEP: "30" }), stdio: ["ignore", "pipe", "pipe"] });
-    const pidFile = join(h.root, "stub.pid");
+    const child = spawn("sh", [WRAPPER, "api", "graphql"], { env: sandbox.env({ STUB_SLEEP: "30" }), stdio: ["ignore", "pipe", "pipe"] });
+    const pidFile = join(sandbox.root, "stub.pid");
     for (let i = 0; i < 100 && !existsSync(pidFile); i += 1) await new Promise((ok) => setTimeout(ok, 50));
     assert.ok(existsSync(pidFile), "POSITIVE CONTROL: the stub started");
     const stubPid = Number(readFileSync(pidFile, "utf8"));
@@ -256,7 +256,7 @@ test("#3466: a signal to the wrapper reaches gh-real (the wrapper no longer exec
     await new Promise((ok) => child.on("exit", ok));
     await new Promise((ok) => setTimeout(ok, 200));
     assert.throws(() => process.kill(stubPid, 0), { code: "ESRCH" }, "the stub was ended with the wrapper, not left running");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#3466: the report ranks callers by points, floors an unread graphql call at one, and counts what was READ", () => {

@@ -122,12 +122,12 @@ test("DONE-WHEN 1: a row overlapping a pull request in ANY declared repository i
   const { rows, prs } = population();
   const run = fakeWorld(rows, prs);
   const { tick } = primaryTick(run);
-  for (const [i, code] of DECLARED_CODE.entries()) {
-    const row = rows[i];
+  for (const [index, code] of DECLARED_CODE.entries()) {
+    const row = rows[index];
     const shelved = tick.blocked.find((b: { number: number }) => b.number === row.number);
-    assert.ok(shelved, `row ${row.number} overlaps PR ${PR_BASE + i} in ${code.repo} and must be shelved`);
+    assert.ok(shelved, `row ${row.number} overlaps PR ${PR_BASE + index} in ${code.repo} and must be shelved`);
     assert.equal(offered(tick.orders, row.number), false, `and not offered as ready-row-unclaimed (${code.repo})`);
-    const expected = fileOverlapReason([entryOf(code, i)], [{ number: PR_BASE + i, files: [fileOf(i)], changedFiles: 1,
+    const expected = fileOverlapReason([entryOf(code, index)], [{ number: PR_BASE + index, files: [fileOf(index)], changedFiles: 1,
       ...(code.key === "" ? {} : { repo: code.repo, repoKey: code.key }) }], { rowNumber: row.number }).reason;
     assert.equal(shelved.reason, expected, `the gate's reason is the rule's own, naming ${code.key === "" ? "#N" : `#N in ${code.repo}`}`);
   }
@@ -161,11 +161,11 @@ test("POSITIVE CONTROL: a row overlapping a pull request in the SCOPE'S OWN repo
 
 test("DONE-WHEN 4: a declared repository whose pull-request list cannot be read does NOT shelve, and the tick says WHICH repository", () => {
   const { rows, prs } = population();
-  const keyed = DECLARED_CODE.map((code, i) => ({ code, i })).filter(({ code }) => code.key !== "");
-  for (const { code, i } of keyed) {
+  const keyed = DECLARED_CODE.map((code, index) => ({ code, index })).filter(({ code }) => code.key !== "");
+  for (const { code, index } of keyed) {
     const run = fakeWorld(rows, { ...prs, [code.repo]: new Error(`HTTP 502 reading ${code.repo}`) });
     const { tick, others } = primaryTick(run);
-    assert.equal(offered(tick.orders, rows[i].number), true, `the gate fails open: with ${code.repo} unreadable, row ${rows[i].number} is offered and the claim decides`);
+    assert.equal(offered(tick.orders, rows[index].number), true, `the gate fails open: with ${code.repo} unreadable, row ${rows[index].number} is offered and the claim decides`);
     const ticks = others.map(({ scope, read }) => scopeTick(scope, { drain: false }, read, NO_READINGS));
     const refused = unreadLanes({ prs: [], readyRows: [], others: ticks });
     assert.ok(refused.some((line) => line.includes(code.repo)), `and the refusal names the repository: ${JSON.stringify(refused)}`);

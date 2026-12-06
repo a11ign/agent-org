@@ -68,68 +68,68 @@ function scratch(): string {
 // --- 1. running it
 
 test("1. a standing seat other than ceo is resumed with exactly one --settings, and it holds autoMemoryEnabled:false", () => {
-  const w = world();
-  assert.equal(w.run({ STUB_LABEL: "product-manager" }, "--resume", "70f008a4").status, 0);
-  const args = w.received();
+  const scene = world();
+  assert.equal(scene.run({ STUB_LABEL: "product-manager" }, "--resume", "70f008a4").status, 0);
+  const args = scene.received();
   assert.deepEqual(args, ["--resume", "70f008a4", "--settings", SETTINGS]);
   assert.equal(JSON.parse(args![3]).autoMemoryEnabled, false);
 });
 
 test("1. the control: ceo's workspace is NOT switched, so a wrapper that always adds the flag is told apart", () => {
-  const w = world();
-  w.run({ STUB_LABEL: "ceo", HERDR_WORKSPACE_ID: "w6" }, "--resume", "9172a127");
-  assert.deepEqual(w.received(), ["--resume", "9172a127"]);
-  assert.ok(w.herdrAsked(), "it asked herdr and was told `ceo`: not leaving the call unflagged for want of asking");
+  const scene = world();
+  scene.run({ STUB_LABEL: "ceo", HERDR_WORKSPACE_ID: "w6" }, "--resume", "9172a127");
+  assert.deepEqual(scene.received(), ["--resume", "9172a127"]);
+  assert.ok(scene.herdrAsked(), "it asked herdr and was told `ceo`: not leaving the call unflagged for want of asking");
 });
 
 test("1. a worker's argv already carries --settings: it is passed through with exactly one, and herdr is not asked", () => {
-  const w = world();
+  const scene = world();
   const argv = ["--model", "sonnet", "--settings", "/x/worker-settings.json", "--disallowedTools", "AskUserQuestion"];
-  w.run({ STUB_LABEL: "product-manager" }, ...argv);
-  assert.deepEqual(w.received(), argv);
-  assert.equal(w.received()!.filter((a) => a === "--settings").length, 1);
-  assert.equal(w.herdrAsked(), false);
-  w.run({ STUB_LABEL: "product-manager" }, "--resume", "x", "--settings={\"model\":\"opus\"}");
-  assert.deepEqual(w.received(), ["--resume", "x", "--settings={\"model\":\"opus\"}"], "the `--settings=` spelling is a named settings too");
+  scene.run({ STUB_LABEL: "product-manager" }, ...argv);
+  assert.deepEqual(scene.received(), argv);
+  assert.equal(scene.received()!.filter((a) => a === "--settings").length, 1);
+  assert.equal(scene.herdrAsked(), false);
+  scene.run({ STUB_LABEL: "product-manager" }, "--resume", "x", "--settings={\"model\":\"opus\"}");
+  assert.deepEqual(scene.received(), ["--resume", "x", "--settings={\"model\":\"opus\"}"], "the `--settings=` spelling is a named settings too");
 });
 
 test("1. a workspace labelled worker-<n> is not a seat, so the flag is never added to it", () => {
-  const w = world();
-  w.run({ STUB_LABEL: "worker-4823", HERDR_WORKSPACE_ID: "w373" }, "--model", "sonnet");
-  assert.deepEqual(w.received(), ["--model", "sonnet"]);
+  const scene = world();
+  scene.run({ STUB_LABEL: "worker-4823", HERDR_WORKSPACE_ID: "w373" }, "--model", "sonnet");
+  assert.deepEqual(scene.received(), ["--model", "sonnet"]);
 });
 
 // --- 2. what it leaves alone
 
 test("2. a call that does not open with a flag, or holds `--`, is exec'd unchanged and herdr is not asked", () => {
-  const w = world();
-  w.run({ STUB_LABEL: "product-manager" }, "update");
-  assert.deepEqual(w.received(), ["update"], "a subcommand could refuse an option it does not know");
-  w.run({ STUB_LABEL: "product-manager" }, "--resume", "x", "--", "prompt");
-  assert.deepEqual(w.received(), ["--resume", "x", "--", "prompt"], "nothing can be appended after the options end");
-  assert.equal(w.herdrAsked(), false);
+  const scene = world();
+  scene.run({ STUB_LABEL: "product-manager" }, "update");
+  assert.deepEqual(scene.received(), ["update"], "a subcommand could refuse an option it does not know");
+  scene.run({ STUB_LABEL: "product-manager" }, "--resume", "x", "--", "prompt");
+  assert.deepEqual(scene.received(), ["--resume", "x", "--", "prompt"], "nothing can be appended after the options end");
+  assert.equal(scene.herdrAsked(), false);
 });
 
 test("2. a herdr that fails, one that names another workspace, and a call with no workspace id all leave the call unflagged", () => {
-  const w = world();
-  w.run({ STUB_HERDR_STATUS: "1" }, "--resume", "x");
-  assert.deepEqual(w.received(), ["--resume", "x"], "herdr did not answer");
-  w.run({ STUB_LABEL: "product-manager", STUB_ID: "w9" }, "--resume", "x");
-  assert.deepEqual(w.received(), ["--resume", "x"], "herdr answered for another workspace");
-  w.run({ STUB_LABEL: "product-manager", HERDR_WORKSPACE_ID: "" }, "--resume", "x");
-  assert.deepEqual(w.received(), ["--resume", "x"], "no workspace id");
+  const scene = world();
+  scene.run({ STUB_HERDR_STATUS: "1" }, "--resume", "x");
+  assert.deepEqual(scene.received(), ["--resume", "x"], "herdr did not answer");
+  scene.run({ STUB_LABEL: "product-manager", STUB_ID: "w9" }, "--resume", "x");
+  assert.deepEqual(scene.received(), ["--resume", "x"], "herdr answered for another workspace");
+  scene.run({ STUB_LABEL: "product-manager", HERDR_WORKSPACE_ID: "" }, "--resume", "x");
+  assert.deepEqual(scene.received(), ["--resume", "x"], "no workspace id");
 });
 
 test("2. a bare `claude` is a launch too, and it is flagged in a seat", () => {
-  const w = world();
-  w.run({ STUB_LABEL: "orchestrator", HERDR_WORKSPACE_ID: "w5" });
-  assert.deepEqual(w.received(), ["--settings", SETTINGS]);
+  const scene = world();
+  scene.run({ STUB_LABEL: "orchestrator", HERDR_WORKSPACE_ID: "w5" });
+  assert.deepEqual(scene.received(), ["--settings", SETTINGS]);
 });
 
 test("2. argv[0] stays `claude` for a call it does not change, so `ps` and the readers of `claude --resume <id>` see what they saw", () => {
-  const w = world();
+  const scene = world();
   const ran = spawnSync("bash", [WRAPPER, "-c", 'printf %s "$0"'], { encoding: "utf8",
-    env: { PATH: process.env.PATH ?? "", A11Y_CLAUDE_REAL: "/bin/bash", A11Y_CLAUDE_SEATS: "", HERDR_BIN_PATH: w.real } });
+    env: { PATH: process.env.PATH ?? "", A11Y_CLAUDE_REAL: "/bin/bash", A11Y_CLAUDE_SEATS: "", HERDR_BIN_PATH: scene.real } });
   assert.equal(ran.stdout, "claude");
 });
 

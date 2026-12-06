@@ -31,10 +31,10 @@ interface Fixture { examined: number; unread: number; human?: number; at?: strin
 
 /** `examined` changes in one window: `unread` whose commit author GitHub resolves to nobody, `human` hand fixes, the rest clean. */
 function window({ examined, unread, human = 0, at = DAY }: Fixture) {
-  return Array.from({ length: examined }, (_, i) => {
-    const author = i < human ? "DanBeckDev" : "a11ign-ai-workers";
-    const actors = [author, ...(i >= human && i < human + unread ? [null] : [])];
-    return { key: `pr:${at}:${i}`, number: i, title: "t", at, author, actors, body: "" };
+  return Array.from({ length: examined }, (_, index) => {
+    const author = index < human ? "DanBeckDev" : "a11ign-ai-workers";
+    const actors = [author, ...(index >= human && index < human + unread ? [null] : [])];
+    return { key: `pr:${at}:${index}`, number: index, title: "t", at, author, actors, body: "" };
   });
 }
 

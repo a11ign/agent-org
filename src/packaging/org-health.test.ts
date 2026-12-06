@@ -325,15 +325,15 @@ test("two tripped signals are TWO orders, each carrying the other, and unknowns 
 
 test("the tick SAYS each unknown on stderr and does not say a tripped signal; it never throws", () => {
   const said: string[] = [];
-  const orders = orgHealthTick(quiet({ lastMergedAt: null, refusals: null, drift: null }) as never, { readRefusals: () => [], log: (l) => said.push(l) });
+  const orders = orgHealthTick(quiet({ lastMergedAt: null, refusals: null, drift: null }) as never, { readRefusals: () => [], log: (line) => said.push(line) });
   assert.deepEqual(orders, [], "three unknowns and one clear: nothing to offer");
   assert.equal(said.length, 3);
   assert.match(said.join(""), /org-health: no-merge-while-work-exists UNKNOWN -- the last merge could not be read.*not read as clear/);
   const tripped: string[] = [];
-  assert.equal(orgHealthTick(quiet({ lastMergedAt: NOW - 4 * HOUR_MS }) as never, { readRefusals: () => [], log: (l) => tripped.push(l) }).length, 1);
+  assert.equal(orgHealthTick(quiet({ lastMergedAt: NOW - 4 * HOUR_MS }) as never, { readRefusals: () => [], log: (line) => tripped.push(line) }).length, 1);
   assert.deepEqual(tripped, [], "a tripped signal's report is its order: a line written every tick would be offered by repeating-lines as a fault");
   const broke: string[] = [];
-  assert.deepEqual(orgHealthTick(quiet({ redPrs: [null] }) as never, { readRefusals: () => [], log: (l) => broke.push(l) }), []);
+  assert.deepEqual(orgHealthTick(quiet({ redPrs: [null] }) as never, { readRefusals: () => [], log: (line) => broke.push(line) }), []);
   assert.match(broke.join(""), /org-health: could not run/);
 });
 
@@ -534,7 +534,7 @@ const STATUS_SUMMARIES = {
     incidents: [{ id: "stubincident01", name: "Incident with Actions, Pull Requests and Issues", status: "investigating", components: STATUS_COMPONENTS("degraded_performance") }] },
 };
 
-const ordersOf = (ran: ReturnType<typeof gateAsAProcess>) => ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Order);
+const ordersOf = (ran: ReturnType<typeof gateAsAProcess>) => ran.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line) as Order);
 
 /** The real gate with a stub `gh` that answers the two list reads with `[]` and REFUSES every other call, no journal, and githubstatus.com answering `status`. */
 function gateAsAProcess(status: keyof typeof STATUS_SUMMARIES = "operational") {

@@ -433,7 +433,7 @@ test("agent-org#1401: the offer says `PRODUCT ROW OFFER NOT READ` for rows the p
   };
   const starts = Array.from({ length: 10 }, (_, i) => ({ at: i, kind: "org" }));
   const org = { number: 20, title: "row 20", labels: [{ name: "ready" }], body: "## Region\n\n```\npackages/guards/src/rule.ts\n```\n\n## Acceptance\n\nA command.\n\n## Open-check\n\nA check.\n" };
-  const lineFor = (paced: boolean) => {
+  const lineFor = ({ paced }: { paced: boolean }) => {
     const stateDir = mkdtempSync(join(tmpdir(), "offer-paced-"));
     const lines: string[] = [];
     try {
@@ -443,10 +443,10 @@ test("agent-org#1401: the offer says `PRODUCT ROW OFFER NOT READ` for rows the p
     }
     return lines.join("");
   };
-  assert.equal(lineFor(true), "PRODUCT ROW OFFER NOT READ (share 0/10): the open rows were skipped by pacing this tick\n");
-  assert.ok(!lineFor(true).includes("NO PRODUCT ROW OFFERABLE"), "nor a claim that the shelf is empty, which nobody read");
+  assert.equal(lineFor({ paced: true }), "PRODUCT ROW OFFER NOT READ (share 0/10): the open rows were skipped by pacing this tick\n");
+  assert.ok(!lineFor({ paced: true }).includes("NO PRODUCT ROW OFFERABLE"), "nor a claim that the shelf is empty, which nobody read");
   // RED CONTROL: the same offer with the rows read is the shelf-is-empty line
-  assert.match(lineFor(false), /^NO PRODUCT ROW OFFERABLE \(share 0\/10\)/);
+  assert.match(lineFor({ paced: false }), /^NO PRODUCT ROW OFFERABLE \(share 0\/10\)/);
 });
 
 test("agent-org#1401: a refused primary lane is named on PARTIAL, and a skipped primary names none", () => {

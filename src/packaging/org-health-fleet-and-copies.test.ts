@@ -119,9 +119,9 @@ testEach("copies: a pair that differs TRIPS and names BOTH paths", [
   { name: "the copy", pattern: /b\/lib\/orig\.mjs/, message: "the copy" },
   { name: "the original", pattern: /a\/orig\.mjs/, message: "the original" },
   { name: "the line counts", pattern: /1 line\(s\) only in the copy, 1 only in the original, and its header names 0/ },
-], (c) => {
+], (testCase) => {
   const reading = copyDriftReading({ pairs: [pairOf({ originalText: "one\nTWO\nthree\n" })] });
-  assert.match(reading.detail, c.pattern, c.message);
+  assert.match(reading.detail, testCase.pattern, testCase.message);
 });
 
 testEach("copies: two identical copies are clear, and a pair is only 'the same' within the lines its own header names", [

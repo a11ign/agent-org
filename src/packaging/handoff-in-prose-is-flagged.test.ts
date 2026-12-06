@@ -117,10 +117,10 @@ function dayOf({ comments, created = [], events = [], table = [] }: { comments: 
   world.now = () => NOW;
   world.rows.set(928, fakeRow(world, 928, { title: "The record", labels: ["meta"], createdAt: "2026-09-01T00:00:00Z", updatedAt: "2026-09-01T00:00:00Z",
     comments: table.map((body, id) => ({ id: 9000 + id, body, createdAt: new Date(NOW - 60 * MINUTE).toISOString() })) }));
-  for (const c of comments) {
-    const held = world.rows.get(c.number) ?? fakeRow(world, c.number, { createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", openedBy: "a11ign-ai-workers" });
-    world.rows.set(c.number, held);
-    held.comments.push({ id: held.comments.length + 1, body: c.body, createdAt: c.createdAt, author: c.author.login });
+  for (const dayComment of comments) {
+    const held = world.rows.get(dayComment.number) ?? fakeRow(world, dayComment.number, { createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z", openedBy: "a11ign-ai-workers" });
+    world.rows.set(dayComment.number, held);
+    held.comments.push({ id: held.comments.length + 1, body: dayComment.body, createdAt: dayComment.createdAt, author: dayComment.author.login });
   }
   created.forEach(({ author, createdAt, text }, index) => world.rows.set(5000 + index, fakeRow(world, 5000 + index, { title: text, body: "", openedBy: author, createdAt })));
   if (events.length > 0) world.gate.events.set(4090, events.map((e) => ({ event: "labeled" as const, label: e.label, actor: e.actor, at: e.createdAt })));

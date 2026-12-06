@@ -38,22 +38,22 @@ const green = (at = AFTER) => REQUIRED.map((name) => ({
 }));
 
 test("THE #148 CASE, COMPOSED: a base that is not main, and not one check run — both named, from two rules", () => {
-  const v = mergeReadiness({
+  const verdict = mergeReadiness({
     pr: pr({ baseRefName: "lead/real-page-outcome-is-stated" }),
     required: REQUIRED, runs: [], mainTipIso: MAIN_TIP, behindBy: 0,
     branchTip: HEAD,
   });
-  assert.equal(v.code, 1);
-  assert.equal(v.reasons.length, 2, "two independent causes from two rule modules, two sentences");
-  assert.match(v.reasons[0], /BASE IS NOT main/);
-  assert.match(v.reasons[1], /NO CHECK RUNS EXIST/);
+  assert.equal(verdict.code, 1);
+  assert.equal(verdict.reasons.length, 2, "two independent causes from two rule modules, two sentences");
+  assert.match(verdict.reasons[0], /BASE IS NOT main/);
+  assert.match(verdict.reasons[1], /NO CHECK RUNS EXIST/);
 });
 
 test("A GENUINELY GREEN PR AGAINST main IS ACCEPTED — so composing eight rules is not simply always-red", () => {
-  const v = mergeReadiness({ pr: pr(), required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 0,
+  const verdict = mergeReadiness({ pr: pr(), required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 0,
     branchTip: HEAD });
-  assert.equal(v.code, 0, `expected READY, got: ${v.reasons.join(" | ")}`);
-  assert.deepEqual(v.reasons, []);
+  assert.equal(verdict.code, 0, `expected READY, got: ${verdict.reasons.join(" | ")}`);
+  assert.deepEqual(verdict.reasons, []);
 });
 
 test("`[]` AND `null` ARE DIFFERENT ANSWERS, and this is the sharpest case in the file", () => {
@@ -71,11 +71,11 @@ test("`[]` AND `null` ARE DIFFERENT ANSWERS, and this is the sharpest case in th
 });
 
 test("every failed lookup is inconclusive, and all of them are named at once", () => {
-  const v = mergeReadiness({ pr: pr(), required: null, runs: null, mainTipIso: null, behindBy: null,
+  const verdict = mergeReadiness({ pr: pr(), required: null, runs: null, mainTipIso: null, behindBy: null,
     branchTip: null });
-  assert.equal(v.code, 2);
+  assert.equal(verdict.code, 2);
   for (const expected of [/branch protection/, /check runs/, /tip of `main`/, /branch's real tip/]) {
-    assert.match(v.reasons[0], expected, "one round trip should tell you everything that is missing");
+    assert.match(verdict.reasons[0], expected, "one round trip should tell you everything that is missing");
   }
 });
 
@@ -107,7 +107,7 @@ test("the two staleness faults stay separable when composed -- neither rule mask
 test("THE REAL #165 INCIDENT, COMPOSED AT FULL FIDELITY: today's guard refuses it, by ancestry alone", () => {
   // Re-derived from immutable sources (#182's own account) rather than replayed live -- #165's branch is
   // deleted and `main` has moved many times since. Every value below was read once.
-  const v = mergeReadiness({
+  const verdict = mergeReadiness({
     pr: { number: 165, state: "OPEN", baseRefName: "main",
       headRefOid: "56c34b683e550155816872dedd2364e4d397aedb" },
     required: ["gate", "ts", "changed"],
@@ -124,43 +124,43 @@ test("THE REAL #165 INCIDENT, COMPOSED AT FULL FIDELITY: today's guard refuses i
     behindBy: 2,
     branchTip: "56c34b683e550155816872dedd2364e4d397aedb",
   });
-  assert.equal(v.code, 1, "before #182 this was the exact case that returned 0");
-  assert.equal(v.reasons.length, 1, "the runs are genuinely newer than the tip; only ancestry fires");
-  assert.match(v.reasons[0], /DOES NOT CONTAIN main's TIP — it is 2 commit\(s\) behind/);
+  assert.equal(verdict.code, 1, "before #182 this was the exact case that returned 0");
+  assert.equal(verdict.reasons.length, 1, "the runs are genuinely newer than the tip; only ancestry fires");
+  assert.match(verdict.reasons[0], /DOES NOT CONTAIN main's TIP — it is 2 commit\(s\) behind/);
 });
 
 test("THE REAL #195 INCIDENT, COMPOSED: GitHub's recorded head is the branch tip's PARENT, isolated from every other rule", () => {
-  const v = mergeReadiness({
+  const verdict = mergeReadiness({
     pr: { number: 195, state: "OPEN", baseRefName: "main", headRefOid: "ac306fe9" },
     required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 0,
     branchTip: "7c2e16fc",
   });
-  assert.equal(v.code, 1, "green checks on the wrong commit must not read as READY");
-  assert.equal(v.reasons.length, 1, "nothing else is wrong here -- isolate the one real fault");
-  assert.match(v.reasons[0], /GITHUB'S HEAD IS NOT THE BRANCH TIP/);
+  assert.equal(verdict.code, 1, "green checks on the wrong commit must not read as READY");
+  assert.equal(verdict.reasons.length, 1, "nothing else is wrong here -- isolate the one real fault");
+  assert.match(verdict.reasons[0], /GITHUB'S HEAD IS NOT THE BRANCH TIP/);
 });
 
 test("a head/tip mismatch is NOT collapsed into the ancestry reason when both compose -- opposite remedies", () => {
-  const v = mergeReadiness({
+  const verdict = mergeReadiness({
     pr: { number: 195, state: "OPEN", baseRefName: "main", headRefOid: "ac306fe9" },
     required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 2,
     branchTip: "7c2e16fc",
   });
-  assert.equal(v.reasons.length, 2, "ancestry and tip-mismatch are independent faults");
-  assert.match(v.reasons.join("\n"), /GITHUB'S HEAD IS NOT THE BRANCH TIP/);
-  assert.match(v.reasons.join("\n"), /DOES NOT CONTAIN main's TIP/);
+  assert.equal(verdict.reasons.length, 2, "ancestry and tip-mismatch are independent faults");
+  assert.match(verdict.reasons.join("\n"), /GITHUB'S HEAD IS NOT THE BRANCH TIP/);
+  assert.match(verdict.reasons.join("\n"), /DOES NOT CONTAIN main's TIP/);
 });
 
 test("a FAILED branch-tip lookup is CANNOT_ASK, never READY -- null and equal are different answers", () => {
-  const v = mergeReadiness({ pr: pr(), required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 0,
+  const verdict = mergeReadiness({ pr: pr(), required: REQUIRED, runs: green(), mainTipIso: MAIN_TIP, behindBy: 0,
     branchTip: null });
-  assert.equal(v.code, 2, "a failed `git ls-remote` must not fall through to 'no mismatch found'");
+  assert.equal(verdict.code, 2, "a failed `git ls-remote` must not fall through to 'no mismatch found'");
 });
 
 test("a PR that is not open is annotated rather than silently judged as if it were", () => {
-  const v = mergeReadiness({ pr: pr({ state: "MERGED" }), required: REQUIRED, runs: green(),
+  const verdict = mergeReadiness({ pr: pr({ state: "MERGED" }), required: REQUIRED, runs: green(),
     mainTipIso: MAIN_TIP, behindBy: 0, branchTip: HEAD });
-  assert.match(v.notes.join("\n"), /MERGED, so this is a post-mortem/);
+  assert.match(verdict.notes.join("\n"), /MERGED, so this is a post-mortem/);
 });
 
 /**
@@ -173,31 +173,31 @@ const HELD_BASE = { pr: pr(), required: REQUIRED, runs: green(), mainTipIso: MAI
 const CLOSES_CLAIMED = [{ number: 237, title: "example row", labels: ["in-progress", "session:worker-judge", "started"] }];
 
 test("the composed baseline is READY before either #249 or #266 fires -- or the refusals below prove nothing", () => {
-  const v = mergeReadiness({ ...HELD_BASE, prLabels: [], closes: [], session: "worker-capture" });
-  assert.equal(v.code, 0, `the baseline must be READY, got: ${v.reasons.join(" | ")}`);
+  const verdict = mergeReadiness({ ...HELD_BASE, prLabels: [], closes: [], session: "worker-capture" });
+  assert.equal(verdict.code, 0, `the baseline must be READY, got: ${verdict.reasons.join(" | ")}`);
 });
 
 test("#249 and #266 fire independently when composed, and stay two sentences", () => {
   // `hold:` since 2026-09-09: `session:` on a PR is OWNERSHIP and no longer a hold. The row in
   // CLOSES_CLAIMED still carries `session:worker-judge` deliberately -- a ROW's claim vocabulary is
   // unchanged, and this test composing both is what proves the two are read by different predicates.
-  const v = mergeReadiness({ ...HELD_BASE, prLabels: ["hold:dispatcher"], closes: CLOSES_CLAIMED,
+  const verdict = mergeReadiness({ ...HELD_BASE, prLabels: ["hold:dispatcher"], closes: CLOSES_CLAIMED,
     session: "worker-capture" });
-  assert.equal(v.code, 1);
-  assert.equal(v.reasons.length, 2, "a held PR AND a claimed row it would close are two independent faults");
-  assert.equal(reasonKind(v.reasons.find((r) => /WOULD CLOSE/.test(r)) ?? ""), "CLAIMED_BY_ANOTHER_SESSION");
+  assert.equal(verdict.code, 1);
+  assert.equal(verdict.reasons.length, 2, "a held PR AND a claimed row it would close are two independent faults");
+  assert.equal(reasonKind(verdict.reasons.find((r) => /WOULD CLOSE/.test(r)) ?? ""), "CLAIMED_BY_ANOTHER_SESSION");
 });
 
 test("a FAILED closes lookup is CANNOT_ASK even when the PR is otherwise green", () => {
-  const v = mergeReadiness({ ...HELD_BASE, prLabels: [], closes: null, session: "dispatcher" });
-  assert.equal(v.code, 2);
-  assert.match(v.reasons[0], /which rows this PR would close/);
+  const verdict = mergeReadiness({ ...HELD_BASE, prLabels: [], closes: null, session: "dispatcher" });
+  assert.equal(verdict.code, 2);
+  assert.match(verdict.reasons[0], /which rows this PR would close/);
 });
 
 test("a FAILED prLabels lookup is CANNOT_ASK, never READY", () => {
-  const v = mergeReadiness({ ...HELD_BASE, prLabels: null, closes: [], session: "worker-capture" });
-  assert.equal(v.code, 2);
-  assert.match(v.reasons[0], /could not read this PR's own labels/);
+  const verdict = mergeReadiness({ ...HELD_BASE, prLabels: null, closes: [], session: "worker-capture" });
+  assert.equal(verdict.code, 2);
+  assert.match(verdict.reasons[0], /could not read this PR's own labels/);
 });
 
 /**
@@ -208,37 +208,37 @@ test("a FAILED prLabels lookup is CANNOT_ASK, never READY", () => {
  * and measured it refusing the NORMAL case on both counts.
  */
 test("mergeSafetyVerdict: READY when head-vs-tip is clean", () => {
-  const v = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
-  assert.equal(v.code, 0, `expected READY, got: ${v.reasons.join(" | ")}`);
+  const verdict = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
+  assert.equal(verdict.code, 0, `expected READY, got: ${verdict.reasons.join(" | ")}`);
 });
 
 test("mergeSafetyVerdict: refuses on the #294 shape, same reason mergeReadiness would give", () => {
-  const v = mergeSafetyVerdict({ pr: pr({ headRefOid: "ac306fe9" }), branchTip: "7c2e16fc" });
-  assert.equal(v.code, 1);
-  assert.equal(reasonKind(v.reasons[0]), "HEAD_MISMATCH");
+  const verdict = mergeSafetyVerdict({ pr: pr({ headRefOid: "ac306fe9" }), branchTip: "7c2e16fc" });
+  assert.equal(verdict.code, 1);
+  assert.equal(reasonKind(verdict.reasons[0]), "HEAD_MISMATCH");
 });
 
 test("MUTATION target: mergeSafetyVerdict is CANNOT_ASK, never READY, when branchTip is null", () => {
-  const v = mergeSafetyVerdict({ pr: pr(), branchTip: null });
-  assert.equal(v.code, 2, `expected CANNOT_ASK, got code ${v.code}: ${v.reasons.join(" | ")}`);
-  assert.match(v.reasons[0], /git ls-remote/);
+  const verdict = mergeSafetyVerdict({ pr: pr(), branchTip: null });
+  assert.equal(verdict.code, 2, `expected CANNOT_ASK, got code ${verdict.code}: ${verdict.reasons.join(" | ")}`);
+  assert.match(verdict.reasons[0], /git ls-remote/);
 });
 
 test("mergeSafetyVerdict: THE #182 REGRESSION -- a PR far behind main is still READY, ancestry is CLI advice, never a CI refusal", () => {
   // The shape `dispatcher` measured live: 13 of 13 open PRs behind `main` at once, with merges landing
   // roughly one a minute. `mergeSafetyVerdict` does not even ask for `behindBy` -- there is no argument
   // here that could smuggle ancestry back in by accident.
-  const v = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
-  assert.equal(v.code, 0);
-  assert.deepEqual(Object.keys(v).sort(), ["code", "reasons"].sort());
+  const verdict = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
+  assert.equal(verdict.code, 0);
+  assert.deepEqual(Object.keys(verdict).sort(), ["code", "reasons"].sort());
 });
 
 test("mergeSafetyVerdict: THE #262 REGRESSION -- closing a row THIS PR's own author claimed is still READY", () => {
   // `dispatcher` measured 10 of 13 open PRs closing a row their own author held -- the ordinary
   // worker-owned shape. `mergeSafetyVerdict` takes no `closes`/`session` at all, so this cannot regress
   // by someone quietly wiring the claim check back in with `session: null`.
-  const v = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
-  assert.equal(v.code, 0, "a PR closing its own claimed row must never be refused by the CI gate");
+  const verdict = mergeSafetyVerdict({ pr: pr(), branchTip: HEAD });
+  assert.equal(verdict.code, 0, "a PR closing its own claimed row must never be refused by the CI gate");
 });
 
 /**

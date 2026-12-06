@@ -50,11 +50,11 @@ test("#3634: an admin team level on a declared repository trips and names it", (
 testEach("#3634 and #4467: a team level the declaration does not allow trips and names the repository", [
   { name: "an admin level on an undeclared repository (the positive control)", reading: () => read([...clean, ...listing({ "a11ign/auth-capture-check": "admin" })]), detail: /a11ign\/auth-capture-check: the bots team holds admin and is not declared/, discriminator: "team-access-drifted@bots:a11ign/auth-capture-check" },
   { name: "an exception of none on a repository the team holds push on", reading: () => readKeptOff([...clean, ...listing({ "a11ign/.github": "push" })]), detail: /a11ign\/\.github: the bots team holds push, declared none/, discriminator: "team-access-drifted@bots:a11ign/.github" },
-], (c) => {
-  const reading = c.reading();
+], (testCase) => {
+  const reading = testCase.reading();
   assert.equal(reading.status, "tripped");
-  assert.match(reading.detail, c.detail);
-  assert.equal(reading.discriminator, c.discriminator);
+  assert.match(reading.detail, testCase.detail);
+  assert.equal(reading.discriminator, testCase.discriminator);
 });
 
 test("#3634: a declared repository at another level, or not reached at all, trips; an undeclared one below admin does not", () => {

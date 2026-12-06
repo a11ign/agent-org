@@ -145,7 +145,7 @@ const ghIssue = (row: Fixture) => ({ number: row.number, labels: row.haiku ? [{ 
 const closedRow = (row: Fixture) => closedRowOf(ghIssue(row));
 
 /** `count` rows of one tier, closed an hour apart from T0, taking `tweak` to differ from the baseline. */
-function rows(haiku: boolean, count: number, tweak: (i: number) => Partial<Fixture> = () => ({})): Fixture[] {
+function rows({ haiku }: { haiku: boolean }, count: number, tweak: (i: number) => Partial<Fixture> = () => ({})): Fixture[] {
   return Array.from({ length: count }, (_, i) => ({ number: (haiku ? 1000 : 2000) + i, haiku, closedAt: T0 + (i + 1) * HOUR, ...tweak(i) }));
 }
 
@@ -173,7 +173,7 @@ function events(row: Fixture) {
   return [...turns, ...compactions, ...reviews, ...(row.merged === false ? [] : [github("merged", "m")])];
 }
 
-const BASELINE = [...rows(true, MIN_RATE_ROWS), ...rows(false, MIN_RATE_ROWS)];
+const BASELINE = [...rows({ haiku: true }, MIN_RATE_ROWS), ...rows({ haiku: false }, MIN_RATE_ROWS)];
 
 test("the baseline fixture (eight rows a side, nothing wrong) trips no condition and reads every one", () => {
   const got = verdictsOf(BASELINE);
@@ -184,11 +184,11 @@ test("the baseline fixture (eight rows a side, nothing wrong) trips no condition
 });
 
 test("each of (a) to (e) is tripped by a fixture that trips exactly that one", () => {
-  const tweakHaiku = (tweak: (i: number) => Partial<Fixture>) => [...rows(true, MIN_RATE_ROWS, tweak), ...rows(false, MIN_RATE_ROWS)];
+  const tweakHaiku = (tweak: (i: number) => Partial<Fixture>) => [...rows({ haiku: true }, MIN_RATE_ROWS, tweak), ...rows({ haiku: false }, MIN_RATE_ROWS)];
   // (a) 4 of 8 Haiku rows need a rework: 50% against 100% is 50 points; one rejection each keeps (b) at 0.5, which is not above 0.5.
   assert.deepEqual(verdictsOf(tweakHaiku((i) => ({ rejections: i < 4 ? 1 : 0 }))).tripped, ["a"]);
   // (b) every Haiku row is rejected once and the others never: 1.0 above the others' 0, with the rate fixture below the minimum so (a) cannot decide.
-  const fewHaiku = [...rows(true, 4, () => ({ rejections: 1 })), ...rows(false, 4)];
+  const fewHaiku = [...rows({ haiku: true }, 4, () => ({ rejections: 1 })), ...rows({ haiku: false }, 4)];
   assert.deepEqual(verdictsOf(fewHaiku).tripped, ["b"]);
   // (c) one Haiku worker compacting 11 times; and separately one turn recorded above the prompt ceiling.
   assert.deepEqual(verdictsOf(tweakHaiku((i) => ({ compactions: i === 0 ? 11 : 0 }))).tripped, ["c"]);
@@ -196,21 +196,21 @@ test("each of (a) to (e) is tripped by a fixture that trips exactly that one", (
   // (d) no saving: every Haiku row spends a prompt-ceiling turn the Sonnet rows do not, so its cost is not 40% below.
   assert.deepEqual(verdictsOf(tweakHaiku(() => ({ bulk: true }))).tripped, ["d"]);
   // (e) three Haiku rows closed, and the 72 hours have run.
-  const few = [...rows(true, 3), ...rows(false, MIN_RATE_ROWS)];
+  const few = [...rows({ haiku: true }, 3), ...rows({ haiku: false }, MIN_RATE_ROWS)];
   assert.deepEqual(verdictsOf(few).tripped, ["e"]);
 });
 
 test("controls on the controls: ten compactions is not past the line, and (e) waits for the window", () => {
-  const ten = [...rows(true, MIN_RATE_ROWS, (i) => ({ compactions: i === 0 ? 10 : 0 })), ...rows(false, MIN_RATE_ROWS)];
+  const ten = [...rows({ haiku: true }, MIN_RATE_ROWS, (i) => ({ compactions: i === 0 ? 10 : 0 })), ...rows({ haiku: false }, MIN_RATE_ROWS)];
   assert.deepEqual(verdictsOf(ten).tripped, []);
-  const few = [...rows(true, 3), ...rows(false, MIN_RATE_ROWS)];
+  const few = [...rows({ haiku: true }, 3), ...rows({ haiku: false }, MIN_RATE_ROWS)];
   const early = verdictsOf(few, T0 + 10 * HOUR);
   assert.deepEqual(early.tripped, [], "inside the 72 hours (e) decides nothing");
   assert.ok(early.unreadable.includes("e"));
 });
 
 test("a rate over fewer than eight rows says n=<k>, not a rate, and decides nothing", () => {
-  const small = [...rows(true, 3), ...rows(false, 3)];
+  const small = [...rows({ haiku: true }, 3), ...rows({ haiku: false }, 3)];
   const got = verdictsOf(small);
   assert.ok(got.lines.some((line) => /first-pass merge: n=3, not a rate/.test(line)), got.lines.join("\n"));
   assert.ok(got.unreadable.includes("a"));

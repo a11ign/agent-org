@@ -48,7 +48,7 @@ const HAND_FIXES_REFUSED = readHandFixLedger({ read: () => { throw new Error("gh
 
 const row = (when: string, unit: string, message: string) => `${when} agents ${unit}[1]: ${message}`;
 const tick = (when: string, lines: string[]) =>
-  [row(when, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."), ...lines.map((l) => row(when, "node", l))].join("\n");
+  [row(when, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."), ...lines.map((line) => row(when, "node", line))].join("\n");
 const IDLE_OFFER = (rowNo: number) => `UNDELIVERED engineers/ready-row-unclaimed/${rowNo}: no engineer is idle and allowed to claim (worker-2879=has held #2879)`;
 
 /** Hand-checked: five ticks in the window, one before it. Ticks 2, 3 and 5 carry an idle offer (tick 3 carries TWO, which still count once). */
@@ -327,7 +327,7 @@ function retrospectiveTickWith(now: number, ledger: string) {
 
 test("a report that throws offers nothing and says so on stderr, rather than stopping the orders behind it", () => {
   const said: string[] = [];
-  const orders = retrospectiveTick({ now: OFFER_NOW, stateDir: "/nonexistent", read: () => { throw new Error("boom\nsecond line"); }, log: (l) => said.push(l), readLedger: () => "", readUntiered: () => null });
+  const orders = retrospectiveTick({ now: OFFER_NOW, stateDir: "/nonexistent", read: () => { throw new Error("boom\nsecond line"); }, log: (line) => said.push(line), readLedger: () => "", readUntiered: () => null });
   assert.deepEqual(orders, []);
   assert.match(said.join(""), /org-retro: could not build today's retrospective \(boom\) -- no org-retrospective order this tick\./);
 });
@@ -354,9 +354,9 @@ test("the prompt names the paused line after the class-fix instruction: a paused
 /** A section of a markdown file: its heading line to the next `## ` heading. Null when absent -- the positive control below is what makes that visible. */
 function section(markdown: string, heading: string): string | null {
   const lines = markdown.split("\n");
-  const start = lines.findIndex((l) => l.startsWith(`## ${heading}`));
+  const start = lines.findIndex((line) => line.startsWith(`## ${heading}`));
   if (start < 0) return null;
-  const end = lines.findIndex((l, i) => i > start && l.startsWith("## "));
+  const end = lines.findIndex((line, i) => i > start && line.startsWith("## "));
   return lines.slice(start, end < 0 ? undefined : end).join("\n");
 }
 
@@ -415,9 +415,9 @@ test("POPULATION FROM THE REPORT: every number it carries has a declared directi
   for (const id of ids) assert.match(NUMBERS.find((n) => n.id === id)?.better ?? "", /^(lower|higher)$/, `${id} declares which way is better`);
   assert.deepEqual(NUMBERS.map((n) => n.id).filter((id) => !ids.includes(id)), [], "and no table entry is dead: each one is a number the report carries");
   // The population is also read back from the PRINTED report, so a number that was computed and never shown cannot pass.
-  const printed = renderReport(report).split("\nAgainst ")[1].split("\n").filter((l) => l.startsWith("- "));
+  const printed = renderReport(report).split("\nAgainst ")[1].split("\n").filter((line) => line.startsWith("- "));
   assert.equal(printed.length, ids.length, "one verdict line per number the report carries");
-  for (const { label } of NUMBERS) assert.ok(printed.some((l) => l.startsWith(`- ${label}: `)), `${label} is printed with a verdict`);
+  for (const { label } of NUMBERS) assert.ok(printed.some((line) => line.startsWith(`- ${label}: `)), `${label} is printed with a verdict`);
 
   const extra = { ...report, numbers: { ...report.numbers, queueDepth: 3 } };
   assert.deepEqual(undeclaredDirections(extra.numbers), ["queueDepth"], "a fixture report with one more number, and no direction for it, goes red");
@@ -456,9 +456,9 @@ test("no previous line, or a readings file that cannot be read, prints `no basel
   ] as const;
   for (const [why, readings, verdict] of unreadable) {
     const text = renderReport(reportWith({ idleTicks: 5, merged: 3, readings }));
-    const verdicts = text.split("\nAgainst ")[1].split("\n").filter((l) => l.startsWith("- "));
+    const verdicts = text.split("\nAgainst ")[1].split("\n").filter((line) => line.startsWith("- "));
     assert.equal(verdicts.length, NUMBERS.length, why);
-    for (const l of verdicts) assert.match(l, new RegExp(`: (${verdict}|unknown) \\(now`), `${why}: ${l}`);
+    for (const verdictLine of verdicts) assert.match(verdictLine, new RegExp(`: (${verdict}|unknown) \\(now`), `${why}: ${verdictLine}`);
     assert.doesNotMatch(text.split("\nAgainst ")[1], /: same|delta/, `${why}: never same, never a delta`);
   }
   const partial = previousReading(parseReadings(readingsText({ date: "2026-10-01", numbers: { prsMerged: null } })), "2026-10-02");
@@ -477,7 +477,7 @@ test("delivering the offer appends exactly one line per UTC date, and a manual r
   const path = join(dir, READINGS_FILE);
   const read = ({ now, stateDir }: { now: number; stateDir: string }) => ({ ...fixtureRead(), readings: readReadings(join(stateDir, READINGS_FILE)), now });
   const tickAt = (now: number) => retrospectiveTick({ now, stateDir: dir, read: read as never, log: () => undefined, readLedger: () => "", readUntiered: () => null });
-  const lines = () => readFileSync(path, "utf8").split("\n").filter((l) => l !== "");
+  const lines = () => readFileSync(path, "utf8").split("\n").filter((line) => line !== "");
   assert.equal(tickAt(OFFER_NOW).length, 1);
   assert.equal(lines().length, 1, "the first offer of the date writes one line");
   assert.deepEqual(Object.keys(JSON.parse(lines()[0])), ["date", "numbers"]);
@@ -485,7 +485,7 @@ test("delivering the offer appends exactly one line per UTC date, and a manual r
   assert.equal(tickAt(LATER_SAME_DATE).length, 1, "the offer repeats until the ledger shows it delivered");
   assert.equal(lines().length, 1, "and the same date does not write a second line");
   assert.equal(tickAt(NEXT_DATE).length, 1);
-  assert.deepEqual(lines().map((l) => JSON.parse(l).date), ["2026-10-02", "2026-10-03"], "the next UTC date writes its own");
+  assert.deepEqual(lines().map((line) => JSON.parse(line).date), ["2026-10-02", "2026-10-03"], "the next UTC date writes its own");
   assert.match(retrospectiveTick({ now: NEXT_DATE, stateDir: dir, read: read as never, log: () => undefined, readLedger: () => "", readUntiered: () => null })[0].prompt, /Against the previous reading, 2026-10-02:/,
     "and the order the model reads carries the comparison with the line just written");
   // The writer and the reader share ONE path: the scan above cannot see `join(stateDir, READINGS_FILE)`, so this round trip is what proves someone writes what is read.
@@ -511,7 +511,7 @@ test("a readings file with no line that parses is left as it is, not appended to
 
 test("a failing write does not stop the offer, and says so", () => {
   const said: string[] = [];
-  const orders = retrospectiveTick({ now: OFFER_NOW, stateDir: "/nonexistent", read: fixtureRead as never, log: (l) => said.push(l), readLedger: () => "", readUntiered: () => null,
+  const orders = retrospectiveTick({ now: OFFER_NOW, stateDir: "/nonexistent", read: fixtureRead as never, log: (line) => said.push(line), readLedger: () => "", readUntiered: () => null,
     record: () => { throw new Error("ENOSPC: no space left\nsecond line"); } });
   assert.equal(orders.length, 1, "the order still goes out");
   assert.match(said.join(""), /today's reading was not recorded \(ENOSPC: no space left\)/);

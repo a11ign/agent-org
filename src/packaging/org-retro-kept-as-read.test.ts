@@ -12,8 +12,8 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import * as retro_0 from "../org-retro.ts";
-import * as retro_1 from "../org-retro/retro-window-and-journal-patterns.ts";
+import * as orgRetro from "../org-retro.ts";
+import * as retroPatterns from "../org-retro/retro-window-and-journal-patterns.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
 import { holdRepository, withRepositoryReads, type FakeForeignPull } from "../plugins/fakes/code-host-health.ts";
@@ -44,29 +44,29 @@ installRefusingTools();
 
 /** Merged pull request `n` of `CODE`, merged `n` minutes ago, with the acceptance file it added at its own merge commit. */
 const sha = (n: number) => n.toString(16).padStart(40, "0");
-const merged = (n: number): FakeForeignPull => ({
-  number: n, body: `Closes ${TRACKER}#${4000 + n}`, headRefName: `agent/row-${n}`, labels: [], isDraft: false, armed: false, merged: true, comments: [],
-  mergedAt: new Date(NOW - n * MIN).toISOString(), updatedAt: new Date(NOW - n * MIN).toISOString(), createdAt: new Date(NOW - n * MIN).toISOString(),
-  mergeCommit: sha(n), files: [`.acceptance/row-${n}.md`],
+const merged = (pullNumber: number): FakeForeignPull => ({
+  number: pullNumber, body: `Closes ${TRACKER}#${4000 + pullNumber}`, headRefName: `agent/row-${pullNumber}`, labels: [], isDraft: false, armed: false, merged: true, comments: [],
+  mergedAt: new Date(NOW - pullNumber * MIN).toISOString(), updatedAt: new Date(NOW - pullNumber * MIN).toISOString(), createdAt: new Date(NOW - pullNumber * MIN).toISOString(),
+  mergeCommit: sha(pullNumber), files: [`.acceptance/row-${pullNumber}.md`],
 });
 const FIXTURE = Array.from({ length: FILES }, (_, i) => merged(i + 1));
 
 afterEach(() => forgetActivation());
 
 /** The memory the state entry holds after a run, as the next tick reads it. */
-const keptContents = (dir: string) => Object.keys(JSON.parse(readFileSync(join(dir, retro_0.RETRO_READS_FILE), "utf8")).contents);
+const keptContents = (dir: string) => Object.keys(JSON.parse(readFileSync(join(dir, orgRetro.RETRO_READS_FILE), "utf8")).contents);
 
 test("THE CONTROL: a read that never fails reads each of the forty files once, and a second run reads none", () => {
   forge();
   const dir = tmpDir("retro-kept-control-");
   const first = acceptanceFile();
-  const inert = retro_1.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: first.readFile, recorded: [], memory: retro_0.readRetroReads(dir) });
+  const inert = retroPatterns.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: first.readFile, recorded: [], memory: orgRetro.readRetroReads(dir) });
   assert.notEqual(inert, null);
   assert.equal(first.reads(), FILES, "forty acceptance reads on the first run");
   assert.equal(keptContents(dir).length, FILES, "every text is kept");
 
   const second = acceptanceFile();
-  retro_1.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: second.readFile, recorded: [], memory: retro_0.readRetroReads(dir) });
+  retroPatterns.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: second.readFile, recorded: [], memory: orgRetro.readRetroReads(dir) });
   assert.equal(second.reads(), 0, "no acceptance read on the second run: the memory answers all forty");
 });
 
@@ -76,12 +76,12 @@ test("THE CUT: a read that dies on the 21st file keeps the twenty it read, and t
   const dying = acceptanceFile((count) => {
     if (count === 21) throw new Error("SIGTERM: the gate's tick was cut");
   });
-  assert.throws(() => retro_1.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: dying.readFile, recorded: [], memory: retro_0.readRetroReads(dir) }), /SIGTERM/);
+  assert.throws(() => retroPatterns.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: dying.readFile, recorded: [], memory: orgRetro.readRetroReads(dir) }), /SIGTERM/);
   assert.equal(dying.reads(), 21, "the twenty-first read is the one that died");
   assert.equal(keptContents(dir).length, 20, "the twenty texts read before the cut are on disk, though no class finished");
 
   const resumed = acceptanceFile();
-  const inert = retro_1.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: resumed.readFile, recorded: [], memory: retro_0.readRetroReads(dir) });
+  const inert = retroPatterns.readInertOptions({ now: NOW, declaration: DECLARATION, readFile: resumed.readFile, recorded: [], memory: orgRetro.readRetroReads(dir) });
   assert.notEqual(inert, null);
   assert.equal(resumed.reads(), 20, "call counts 20 then 20, not 20 then 40");
   assert.equal(keptContents(dir).length, FILES);
@@ -94,14 +94,14 @@ test("THE CUT: a read that dies on the 21st file keeps the twenty it read, and t
 function tickWith(stateDir: string, now: number, { clock, costMs }: { clock: FakeClock; costMs: number }, readFile: ReturnType<typeof acceptanceFile>["readFile"]) {
   forge();
   const said: string[] = [];
-  const orders = retro_0.retrospectiveTick({
+  const orders = orgRetro.retrospectiveTick({
     now, stateDir, log: (line) => said.push(line), readLedger: () => "", readUntiered: () => null,
-    read: (where) => retro_0.readWhenDoraIsRead(where, {
+    read: (where) => orgRetro.readWhenDoraIsRead(where, {
       dora: { repositories: [] },
-      readRest: (rest) => retro_0.readRetroClasses({
+      readRest: (rest) => orgRetro.readRetroClasses({
         ...rest,
-        readInertOptionReading: (at, recorded) => retro_1.readInertOptions({ now: at, declaration: DECLARATION, readFile: (repo, path, ref) => { clock.advance(costMs); return readFile(repo, path, ref); }, recorded, memory: rest.memory }),
-      }, { budgetMs: retro_0.RETRO_TICK_BUDGET_MS, clock: () => clock.now() }),
+        readInertOptionReading: (at, recorded) => retroPatterns.readInertOptions({ now: at, declaration: DECLARATION, readFile: (repo, path, ref) => { clock.advance(costMs); return readFile(repo, path, ref); }, recorded, memory: rest.memory }),
+      }, { budgetMs: orgRetro.RETRO_TICK_BUDGET_MS, clock: () => clock.now() }),
     }),
   });
   return { orders: orders.filter((order) => order.cause === "org-retrospective"), said };
@@ -139,7 +139,7 @@ test("A CLASS PAST THE BUDGET STOPS INSIDE ITSELF: six files are read, the class
   assert.equal(first.said.includes("org-retro: inert options stopped after 6 of 40 files; no org-retrospective order until every class is read.\n"), true, first.said.join(""));
   assert.equal(files.reads(), 6, "the reads that began inside the budget, and no more");
   assert.equal(keptContents(dir).length, 6, "the six texts are kept as they were read");
-  const classes = JSON.parse(readFileSync(join(dir, retro_0.RETRO_CLASSES_FILE), "utf8")).classes;
+  const classes = JSON.parse(readFileSync(join(dir, orgRetro.RETRO_CLASSES_FILE), "utf8")).classes;
   assert.equal(Object.hasOwn(classes, "inert options"), false, "the cut class is not kept as read, so the next tick reads it again");
 });
 
