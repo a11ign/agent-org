@@ -16,7 +16,7 @@ const request = (run: (args: string[]) => string) => ({ repo: TRACKER.repo, numb
 
 const isMembership = (args: string[]): boolean => args[0] === "api" && args[1] === "graphql" && args.some((arg) => arg.includes("projectItems"));
 /** The answer GitHub gives for one issue: its one Project item, with no Status, when it is on the board; no items otherwise. */
-const membershipAnswer = (onBoard: boolean) => JSON.stringify({
+const membershipAnswer = ({ onBoard }: { onBoard: boolean }) => JSON.stringify({
   data: { repository: { issue: { projectItems: {
     pageInfo: { hasNextPage: false, endCursor: null },
     nodes: onBoard ? [{ project: { number: TRACKER.board.number, owner: { login: TRACKER.board.owner } }, fieldValueByName: null }] : [],
@@ -28,7 +28,7 @@ function board({ onBoard = false, refuse = (_args: string[]) => false }: { onBoa
   const writes: string[][] = [];
   const run = (args: string[]): string => {
     if (refuse(args)) throw new Error("gh refused");
-    if (isMembership(args)) return membershipAnswer(onBoard);
+    if (isMembership(args)) return membershipAnswer({ onBoard });
     writes.push(args);
     return "";
   };

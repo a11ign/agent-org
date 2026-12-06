@@ -199,19 +199,23 @@ const LAB_ROLLUP = [lab("gate", "SUCCESS"), lab("refusalOwners", "SUCCESS"), lab
 const baseRefRequiring = (required: string[]) => ({ rules: { nodes: required.length === 0 ? [] : [{ type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: required.map((context) => ({ context })) } }] }, branchProtectionRule: null });
 
 /** The answer of the query for the merge bot's file on a pull request's head (`merge-flow.ts`, A11-344): held or not. */
-const headBotAnswer = (headBot: boolean) => JSON.stringify({ data: { r0: { headBot: headBot ? { __typename: "Blob" } : null } } });
+const headBotAnswer = ({ headBot }: { headBot: boolean }) => JSON.stringify({ data: { r0: { headBot: headBot ? { __typename: "Blob" } : null } } });
+
+/** What the repository holds of the merge flow: whether it is `private`, whether its default branch holds the merge bot (`mergeBot`), and whether the pull request's head does (`headBot`). */
+type RepositoryMergeFlow = { private: boolean; mergeBot: boolean; headBot?: boolean };
+const PLAIN_FLOW: RepositoryMergeFlow = { private: false, mergeBot: false };
 
 /**
  * A code host over a scripted `gh`: the snapshot's query answers a repository whose one open pull request has this `rollup` and a base that requires `required`, in a repository that is `private` and holds the merge bot (`mergeBot`) or not, and
  * the query for the head's file answers whether the pull request's head holds the merge bot (`headBot`, default no).
  */
-function hostWithChecks(rollup: unknown[], required: string[], hasNextPage = false, flow: { private: boolean; mergeBot: boolean; headBot?: boolean } = { private: false, mergeBot: false }) {
+function hostWithChecks(rollup: unknown[], required: string[], flow: RepositoryMergeFlow = PLAIN_FLOW, { hasNextPage = false }: { hasNextPage?: boolean } = {}) {
   const asked: string[][] = [];
   const policy = corePolicy(() => ({ fields: "headRefOid,reviews,author,statusCheckRollup", trustOf: () => "inside", settledOf: settledGreenOf, unrequiredRedOf }));
   const node = pullNode({ baseRef: baseRefRequiring(required), commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage }, nodes: rollup } } } }] } });
   const exec = (_file: string, args: readonly string[]) => {
     asked.push([...args]);
-    if (args.some((arg) => arg.includes("refs/pull/") && arg.includes(".github/workflows/merge-bot.yml"))) return { status: 0, stdout: headBotAnswer(flow.headBot === true), stderr: "" };
+    if (args.some((arg) => arg.includes("refs/pull/") && arg.includes(".github/workflows/merge-bot.yml"))) return { status: 0, stdout: headBotAnswer({ headBot: flow.headBot === true }), stderr: "" };
     return { status: 0, stdout: listAnswer([node], { isPrivate: flow.private, bot: flow.mergeBot ? { __typename: "Blob" } : null }), stderr: "" };
   };
   return { host: createCodeHost(fake({ policy, exec })), asked };
@@ -240,30 +244,30 @@ test("A11-175: an all-green rollup is settled, names no unrequired check, and ta
 test("A11-175: a branch that requires nothing counts every check, and a rollup of more than one page is never settled, so the reviewer waits as it did", async () => {
   const none = (await hostWithChecks(LAB_ROLLUP, []).host.readReviewState(URL));
   assert.deepEqual([none?.settled, none?.unrequiredRed], [false, undefined], "a branch that requires nothing counts every check");
-  const cut = (await hostWithChecks(LAB_ROLLUP.map((check) => ({ ...check, conclusion: "SUCCESS" })), ["gate"], true).host.readReviewState(URL));
+  const cut = (await hostWithChecks(LAB_ROLLUP.map((check) => ({ ...check, conclusion: "SUCCESS" })), ["gate"], PLAIN_FLOW, { hasNextPage: true }).host.readReviewState(URL));
   assert.deepEqual([cut?.settled, cut?.unrequiredRed, cut?.head], [false, undefined, HEAD], "a head with more checks than one page holds is not read in full: the green ones seen say nothing of the ones past the page");
 });
 
 test("A11-341: in a merge-bot repository with no required check, the reviewer waits on `gate` alone, and a red check that is not the merge condition is named and holds nothing", async () => {
   const rollup = [lab("gate", "SUCCESS"), lab("capture", "FAILURE")];
-  const { host, asked } = hostWithChecks(rollup, [], false, { private: true, mergeBot: true });
+  const { host, asked } = hostWithChecks(rollup, [], { private: true, mergeBot: true });
   const state = await host.readReviewState(URL);
   assert.deepEqual([state?.settled, state?.unrequiredRed], [true, ["capture"]], "gate is green: the reviewer starts, and capture is reported as unrequired red");
   assert.equal(asked.length, 1, "the repository's flow came with the snapshot");
 
-  const gateRed = (await hostWithChecks([lab("gate", "FAILURE"), lab("capture", "SUCCESS")], [], false, { private: true, mergeBot: true }).host.readReviewState(URL));
+  const gateRed = (await hostWithChecks([lab("gate", "FAILURE"), lab("capture", "SUCCESS")], [], { private: true, mergeBot: true }).host.readReviewState(URL));
   assert.deepEqual([gateRed?.settled, gateRed?.unrequiredRed], [false, undefined], "a red gate holds the start");
 
-  const gateMissing = (await hostWithChecks([lab("capture", "FAILURE")], [], false, { private: true, mergeBot: true }).host.readReviewState(URL));
+  const gateMissing = (await hostWithChecks([lab("capture", "FAILURE")], [], { private: true, mergeBot: true }).host.readReviewState(URL));
   assert.deepEqual([gateMissing?.settled, gateMissing?.unrequiredRed], [false, ["capture"]], "a gate that has not reported is not settled");
 });
 
 test("A11-341: a repository with neither a ruleset nor the merge bot counts every check, and a ruleset's required checks win over the merge bot's gate", async () => {
-  const plain = (await hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], [], false, { private: false, mergeBot: false }).host.readReviewState(URL));
+  const plain = (await hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], [], { private: false, mergeBot: false }).host.readReviewState(URL));
   assert.deepEqual([plain?.settled, plain?.unrequiredRed], [false, undefined], "no bot: every check counts, as before");
-  const bare = (await hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], [], false, { private: true, mergeBot: false }).host.readReviewState(URL));
+  const bare = (await hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], [], { private: true, mergeBot: false }).host.readReviewState(URL));
   assert.deepEqual([bare?.settled, bare?.unrequiredRed], [false, undefined], "a private repository without the bot counts every check");
-  const rulesetHost = hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], ["capture"], false, { private: true, mergeBot: true });
+  const rulesetHost = hostWithChecks([lab("gate", "SUCCESS"), lab("capture", "FAILURE")], ["capture"], { private: true, mergeBot: true });
   const ruleset = await rulesetHost.host.readReviewState(URL);
   assert.equal(rulesetHost.asked.length, 1, "a ruleset's required checks end the read: nothing more is asked");
   assert.deepEqual([ruleset?.settled, ruleset?.unrequiredRed], [false, undefined], "GitHub names capture required: the ruleset decides, and the merge bot is not asked");
@@ -271,7 +275,7 @@ test("A11-341: a repository with neither a ruleset nor the merge bot counts ever
 
 test("A11-344: the pull request that adds the merge bot is read as a merge-bot pull request: the default branch has none, the head holds it, so `gate` alone is waited on and a red check that is not the merge condition is named and holds nothing", async () => {
   const rollup = [lab("gate", "SUCCESS"), lab("capture", "FAILURE")];
-  const { host, asked } = hostWithChecks(rollup, [], false, { private: true, mergeBot: false, headBot: true });
+  const { host, asked } = hostWithChecks(rollup, [], { private: true, mergeBot: false, headBot: true });
   const state = await host.readReviewState(URL);
   assert.deepEqual([state?.settled, state?.unrequiredRed], [true, ["capture"]], "gate is green: the reviewer starts, and capture is reported as unrequired red");
   const headRead = asked.find((args) => args.some((arg) => arg.includes("refs/pull/806/head:.github/workflows/merge-bot.yml")));
@@ -279,19 +283,19 @@ test("A11-344: the pull request that adds the merge bot is read as a merge-bot p
   await host.readReviewState(URL);
   assert.equal(asked.filter((args) => args.some((arg) => arg.includes("refs/pull/"))).length, 1, "and once for the head: a head that holds the bot always does");
 
-  const gateRed = (await hostWithChecks([lab("gate", "FAILURE"), lab("capture", "SUCCESS")], [], false, { private: true, mergeBot: false, headBot: true }).host.readReviewState(URL));
+  const gateRed = (await hostWithChecks([lab("gate", "FAILURE"), lab("capture", "SUCCESS")], [], { private: true, mergeBot: false, headBot: true }).host.readReviewState(URL));
   assert.deepEqual([gateRed?.settled, gateRed?.unrequiredRed], [false, undefined], "a red gate holds the start on the pull request that adds the bot too");
 });
 
 test("A11-344: a private repository with no merge bot on its default branch or its head counts every check, and so does a public one whose head holds it", async () => {
   const rollup = [lab("gate", "SUCCESS"), lab("capture", "FAILURE")];
-  const neither = (await hostWithChecks(rollup, [], false, { private: true, mergeBot: false, headBot: false }).host.readReviewState(URL));
+  const neither = (await hostWithChecks(rollup, [], { private: true, mergeBot: false, headBot: false }).host.readReviewState(URL));
   assert.deepEqual([neither?.settled, neither?.unrequiredRed], [false, undefined], "no bot on either: every check counts, as before");
-  const publicHead = (await hostWithChecks(rollup, [], false, { private: false, mergeBot: false, headBot: true }).host.readReviewState(URL));
+  const publicHead = (await hostWithChecks(rollup, [], { private: false, mergeBot: false, headBot: true }).host.readReviewState(URL));
   assert.deepEqual([publicHead?.settled, publicHead?.unrequiredRed], [false, undefined], "a public repository has a ruleset's way: the bot on a head changes nothing");
-  const onDefault = hostWithChecks(rollup, [], false, { private: true, mergeBot: true, headBot: false });
+  const onDefault = hostWithChecks(rollup, [], { private: true, mergeBot: true, headBot: false });
   assert.deepEqual([(await onDefault.host.readReviewState(URL))?.settled], [true], "the bot on the default branch still covers a pull request whose head is read without it");
   assert.equal(onDefault.asked.some((args) => args.some((arg) => arg.includes("refs/pull/"))), false, "the head is not asked where the default branch already holds the bot");
-  const ruleset = hostWithChecks(rollup, ["capture"], false, { private: true, mergeBot: false, headBot: true });
+  const ruleset = hostWithChecks(rollup, ["capture"], { private: true, mergeBot: false, headBot: true });
   assert.deepEqual([(await ruleset.host.readReviewState(URL))?.settled], [false], "a ruleset's required checks win over the bot a head adds");
 });

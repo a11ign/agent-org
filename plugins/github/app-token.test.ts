@@ -179,9 +179,9 @@ const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 /** A host with the given app tokens seeded, as `[role, token]` pairs. */
 function seededHost(...seeds: [string, string][]) {
-  const h = host();
-  for (const [role, token] of seeds) h.seed(role, token);
-  return h;
+  const ghHost = host();
+  for (const [role, token] of seeds) ghHost.seed(role, token);
+  return ghHost;
 }
 
 /** A host: two account directories (workers, leads) with a `hosts.yml` each, a stub `gh-real`, and a stub minter that counts its runs. */
@@ -210,8 +210,8 @@ function host(wrapper = WRAPPER) {
       A11Y_GH_LEDGER_NOW: LEDGER_NOW, A11Y_GH_READ_CACHE: "off", A11Y_APP_ROLES: "scheduler workers managers", A11Y_APP_TOKEN_DIR: tokens,
       A11Y_APP_NODE: "sh", A11Y_APP_TOKEN_SCRIPT: minter, MINT_TOKEN: "ghs_minted", ...extra,
     };
-    const r = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    const spawned = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
+    return { status: spawned.status, stdout: spawned.stdout, stderr: spawned.stderr };
   };
   const handed = () => readFileSync(join(root, "handed"), "utf8").trim();
   const seed = (role: string, token: string, secondsLeft = HOUR) => {
@@ -227,104 +227,104 @@ const WORKERS_CFG = (h: { root: string }) => join(h.root, "workers", "gh");
 const LEADS_CFG = (h: { root: string }) => join(h.root, "leads", "gh");
 
 test("#4900: ROUTING BY ROLE: no workspace is the scheduler, a workspace is a worker, the leads list is a manager, each on its own app's token", () => {
-  const h = host();
-  h.seed("scheduler", "ghs_scheduler"); h.seed("workers", "ghs_workers"); h.seed("managers", "ghs_managers");
-  const gate = h.run({ GH_CONFIG_DIR: WORKERS_CFG(h) }, "pr", "list");
-  const worker = h.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
+  const ghHost = host();
+  ghHost.seed("scheduler", "ghs_scheduler"); ghHost.seed("workers", "ghs_workers"); ghHost.seed("managers", "ghs_managers");
+  const gate = ghHost.run({ GH_CONFIG_DIR: WORKERS_CFG(ghHost) }, "pr", "list");
+  const worker = ghHost.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
   // a manager's list is the gate's snapshot unless it names a --limit of 50 or less and a light --json (#1517): the managers' calls are that form
-  const manager = h.run({ HERDR_WORKSPACE_ID: "w6" }, "pr", "list", "--json", "number", "--limit", "30");
-  const spawned = h.run({ HERDR_WORKSPACE_ID: "w9", GH_CONFIG_DIR: LEADS_CFG(h) }, "pr", "list", "--json", "number", "--limit", "30");
+  const manager = ghHost.run({ HERDR_WORKSPACE_ID: "w6" }, "pr", "list", "--json", "number", "--limit", "30");
+  const spawned = ghHost.run({ HERDR_WORKSPACE_ID: "w9", GH_CONFIG_DIR: LEADS_CFG(ghHost) }, "pr", "list", "--json", "number", "--limit", "30");
   assert.deepEqual([gate, worker, manager, spawned].map((r) => tokenOf(r.stdout)), ["ghs_scheduler", "ghs_workers", "ghs_managers", "ghs_managers"]);
-  assert.equal(h.mints(), 0, "every token was served from the file: no process was started");
+  assert.equal(ghHost.mints(), 0, "every token was served from the file: no process was started");
 });
 
 /** A third config directory standing for the reviewer's own (`/home/agent/reviewer/gh`): its account is `a11ign-bot`, its ledger is its own. */
-function reviewerConfig(h: { root: string }) {
-  const dir = join(h.root, "reviewer", "gh");
+function reviewerConfig(ghHost: { root: string }) {
+  const dir = join(ghHost.root, "reviewer", "gh");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "hosts.yml"), "github.com:\n    user: a11ign-bot\n    oauth_token: not-a-token\n");
   return dir;
 }
 
 test("#817: an explicit GH_CONFIG_DIR that is neither the workers' nor the leads' gets NO app: a reviewer acts as its own account", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers"); h.seed("managers", "ghs_managers");
-  const reviewer = reviewerConfig(h);
-  const asWorkers = h.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: WORKERS_CFG(h) }, "pr", "view");
-  const asLeads = h.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: LEADS_CFG(h) }, "pr", "view");
-  const asReviewer = h.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: reviewer }, "pr", "view");
+  const ghHost = host();
+  ghHost.seed("workers", "ghs_workers"); ghHost.seed("managers", "ghs_managers");
+  const reviewer = reviewerConfig(ghHost);
+  const asWorkers = ghHost.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: WORKERS_CFG(ghHost) }, "pr", "view");
+  const asLeads = ghHost.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: LEADS_CFG(ghHost) }, "pr", "view");
+  const asReviewer = ghHost.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: reviewer }, "pr", "view");
   assert.deepEqual([asWorkers, asLeads].map((r) => tokenOf(r.stdout)), ["ghs_workers", "ghs_managers"],
     "POSITIVE CONTROL: the two directories the wrapper names still get their app, so the third's `none` is the rule and not a dead app");
   assert.equal(tokenOf(asReviewer.stdout), "none", "a reviewer given the workers' token is the author of the PR it reviews, and GitHub refuses its approval");
-  assert.equal(h.mints(), 0, "no process was started for any of the three");
+  assert.equal(ghHost.mints(), 0, "no process was started for any of the three");
   const reviewerLines = readFileSync(join(reviewer, "gh-calls.tsv"), "utf8").split("\n").filter(Boolean);
-  assert.deepEqual(reviewerLines.map((l) => parseLine(l)?.account), ["a11ign-bot"], "the ledger names the account the call went out as, and no `app:` role");
+  assert.deepEqual(reviewerLines.map((line) => parseLine(line)?.account), ["a11ign-bot"], "the ledger names the account the call went out as, and no `app:` role");
 });
 
 test("#817: `AGENT_ORG_GH_ROLE` still wins over a config of its own, and a unit's own config with no workspace is no app either", () => {
-  const h = seededHost(["scheduler", "ghs_scheduler"], ["workers", "ghs_workers"]);
-  const own = reviewerConfig(h);
-  assert.equal(tokenOf(h.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: own, AGENT_ORG_GH_ROLE: "scheduler" }, "pr", "list").stdout), "ghs_scheduler",
+  const ghHost = seededHost(["scheduler", "ghs_scheduler"], ["workers", "ghs_workers"]);
+  const own = reviewerConfig(ghHost);
+  assert.equal(tokenOf(ghHost.run({ HERDR_WORKSPACE_ID: "w3", GH_CONFIG_DIR: own, AGENT_ORG_GH_ROLE: "scheduler" }, "pr", "list").stdout), "ghs_scheduler",
     "a caller that declares its role is not second-guessed by its directory");
-  assert.equal(tokenOf(h.run({ GH_CONFIG_DIR: own }, "pr", "list").stdout), "none", "no workspace and a directory of its own: the account the directory names");
-  assert.equal(tokenOf(h.run({ GH_CONFIG_DIR: WORKERS_CFG(h) }, "pr", "list").stdout), "ghs_scheduler", "no workspace and the workers' directory is still the scheduler");
+  assert.equal(tokenOf(ghHost.run({ GH_CONFIG_DIR: own }, "pr", "list").stdout), "none", "no workspace and a directory of its own: the account the directory names");
+  assert.equal(tokenOf(ghHost.run({ GH_CONFIG_DIR: WORKERS_CFG(ghHost) }, "pr", "list").stdout), "ghs_scheduler", "no workspace and the workers' directory is still the scheduler");
 });
 
 test("#4900: a role a caller declares (`AGENT_ORG_GH_ROLE`) outranks the workspace, and an unknown value is ignored", () => {
-  const h = host();
-  h.seed("scheduler", "ghs_scheduler"); h.seed("workers", "ghs_workers");
-  assert.equal(tokenOf(h.run({ HERDR_WORKSPACE_ID: "w3", AGENT_ORG_GH_ROLE: "scheduler" }, "pr", "list").stdout), "ghs_scheduler");
-  assert.equal(tokenOf(h.run({ HERDR_WORKSPACE_ID: "w3", AGENT_ORG_GH_ROLE: "root" }, "pr", "list").stdout), "ghs_workers");
+  const ghHost = host();
+  ghHost.seed("scheduler", "ghs_scheduler"); ghHost.seed("workers", "ghs_workers");
+  assert.equal(tokenOf(ghHost.run({ HERDR_WORKSPACE_ID: "w3", AGENT_ORG_GH_ROLE: "scheduler" }, "pr", "list").stdout), "ghs_scheduler");
+  assert.equal(tokenOf(ghHost.run({ HERDR_WORKSPACE_ID: "w3", AGENT_ORG_GH_ROLE: "root" }, "pr", "list").stdout), "ghs_workers");
 });
 
 test("#4900: THE DEFAULT IS TODAY'S: no app roles, or a role without one, reaches `gh-real` with no token and the account in the ledger", () => {
-  const h = host();
-  h.seed("scheduler", "ghs_scheduler"); h.seed("workers", "ghs_workers");
-  const off = h.run({ A11Y_APP_ROLES: "", HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
+  const ghHost = host();
+  ghHost.seed("scheduler", "ghs_scheduler"); ghHost.seed("workers", "ghs_workers");
+  const off = ghHost.run({ A11Y_APP_ROLES: "", HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
   assert.equal(off.stdout, "token=none args=pr list\n", "POSITIVE CONTROL: the stub ran, and it saw no token");
-  const mixed = h.run({ A11Y_APP_ROLES: "scheduler", HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
+  const mixed = ghHost.run({ A11Y_APP_ROLES: "scheduler", HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
   assert.equal(tokenOf(mixed.stdout), "none", "the per-role mix: workers stays on its account while the scheduler is on an app");
-  assert.deepEqual(h.lines().map((l) => parseLine(l)?.account), ["a11ign-ai-workers", "a11ign-ai-workers"]);
-  assert.equal(h.mints(), 0);
+  assert.deepEqual(ghHost.lines().map((line) => parseLine(line)?.account), ["a11ign-ai-workers", "a11ign-ai-workers"]);
+  assert.equal(ghHost.mints(), 0);
 });
 
 test("#4900: an explicit GH_TOKEN or GITHUB_TOKEN is not re-routed, and the ledger names the app for a call made as one", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers");
-  assert.equal(tokenOf(h.run({ HERDR_WORKSPACE_ID: "w3", GH_TOKEN: "ghp_explicit" }, "pr", "list").stdout), "ghp_explicit");
-  assert.equal(tokenOf(h.run({ HERDR_WORKSPACE_ID: "w3", GITHUB_TOKEN: "ghp_other" }, "pr", "list").stdout), "none", "GITHUB_TOKEN is the runner's: gh-real reads it, the wrapper stays out");
-  h.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
-  assert.equal(parseLine(h.lines()[2])?.account, "app:workers", "the pool is charged to the app that spent it");
+  const ghHost = host();
+  ghHost.seed("workers", "ghs_workers");
+  assert.equal(tokenOf(ghHost.run({ HERDR_WORKSPACE_ID: "w3", GH_TOKEN: "ghp_explicit" }, "pr", "list").stdout), "ghp_explicit");
+  assert.equal(tokenOf(ghHost.run({ HERDR_WORKSPACE_ID: "w3", GITHUB_TOKEN: "ghp_other" }, "pr", "list").stdout), "none", "GITHUB_TOKEN is the runner's: gh-real reads it, the wrapper stays out");
+  ghHost.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
+  assert.equal(parseLine(ghHost.lines()[2])?.account, "app:workers", "the pool is charged to the app that spent it");
 });
 
 test("#4900: a stale token (under the margin) is replaced by ONE mint and the next call is served from the file", () => {
-  const h = host();
-  h.seed("workers", "ghs_old", REFRESH_MARGIN_SECONDS - 1);
-  const first = h.run({ HERDR_WORKSPACE_ID: "w3", MINT_TOKEN: "ghs_new" }, "pr", "list");
-  const second = h.run({ HERDR_WORKSPACE_ID: "w3", MINT_TOKEN: "ghs_never" }, "pr", "list");
-  assert.deepEqual([tokenOf(first.stdout), tokenOf(second.stdout), h.mints()], ["ghs_new", "ghs_new", 1]);
+  const ghHost = host();
+  ghHost.seed("workers", "ghs_old", REFRESH_MARGIN_SECONDS - 1);
+  const first = ghHost.run({ HERDR_WORKSPACE_ID: "w3", MINT_TOKEN: "ghs_new" }, "pr", "list");
+  const second = ghHost.run({ HERDR_WORKSPACE_ID: "w3", MINT_TOKEN: "ghs_never" }, "pr", "list");
+  assert.deepEqual([tokenOf(first.stdout), tokenOf(second.stdout), ghHost.mints()], ["ghs_new", "ghs_new", 1]);
 });
 
 test("#4900: FALLBACK: a mint that fails sends the call through as the account, leaves ONE incident line, and is not retried inside the window", () => {
-  const h = host();
+  const ghHost = host();
   const fail = { HERDR_WORKSPACE_ID: "w3", MINT_FAIL: "app token: key: /keys/w.pem cannot be read" };
-  const first = h.run({ ...fail, STUB_STATUS: "0" }, "pr", "list");
+  const first = ghHost.run({ ...fail, STUB_STATUS: "0" }, "pr", "list");
   assert.deepEqual([first.status, tokenOf(first.stdout)], [0, "none"], "the call went through, as today's account");
   assert.equal(first.stderr, "", "the minter's complaint is not the caller's stderr");
-  const incidents = h.lines().map((l) => parseLine(l)).filter((e) => e?.resource === "incident");
+  const incidents = ghHost.lines().map((line) => parseLine(line)).filter((e) => e?.resource === "incident");
   assert.equal(incidents.length, 1, "one incident");
   assert.deepEqual([incidents[0]?.status, incidents[0]?.command], [1, "app-token workers"]);
   assert.match(incidents[0]?.caller ?? "", /cannot be read/, "the stage and reason are on the line");
-  assert.ok(!existsSync(join(h.tokens, "workers.token")), "no token file came of it");
-  const calls = h.lines().map((l) => parseLine(l)).filter((e) => e !== null && e.resource !== "incident");
+  assert.ok(!existsSync(join(ghHost.tokens, "workers.token")), "no token file came of it");
+  const calls = ghHost.lines().map((line) => parseLine(line)).filter((e) => e !== null && e.resource !== "incident");
   assert.deepEqual(calls.map((e) => e?.account), ["a11ign-ai-workers"], "the call that fell back is charged to the account it spent, not to an app that never answered");
 
-  h.run(fail, "pr", "list");
-  assert.deepEqual([h.mints(), h.lines().filter((l) => l.includes("\tincident\t")).length], [1, 1], "inside the window: no second mint, no second incident");
+  ghHost.run(fail, "pr", "list");
+  assert.deepEqual([ghHost.mints(), ghHost.lines().filter((line) => line.includes("\tincident\t")).length], [1, 1], "inside the window: no second mint, no second incident");
 
-  writeFileSync(join(h.tokens, "workers.failed"), `${nowSeconds() - 61}\n`);
-  h.run(fail, "pr", "list");
-  assert.deepEqual([h.mints(), h.lines().filter((l) => l.includes("\tincident\t")).length], [2, 2], "after the window the role is asked again");
+  writeFileSync(join(ghHost.tokens, "workers.failed"), `${nowSeconds() - 61}\n`);
+  ghHost.run(fail, "pr", "list");
+  assert.deepEqual([ghHost.mints(), ghHost.lines().filter((line) => line.includes("\tincident\t")).length], [2, 2], "after the window the role is asked again");
 });
 
 // #1347: THE REVIEWER IS REFUSED, NOT FALLEN BACK. A reviewer's call sent as the account counts as the account's approval on `main` (agent-org#1242),
@@ -332,57 +332,57 @@ test("#4900: FALLBACK: a mint that fails sends the call through as the account, 
 // #1399: the refusal is behind `AGENT_ORG_REVIEWER_REFUSAL=1`, OFF by default; this test runs with it ON.
 test("#1347 (switch on by #1399): a reviewer whose App token cannot be minted is REFUSED: nothing is sent, the reason is on stderr; another role still falls back", () => {
   const reviewerApp = { mode: "github-apps", appId: "id-reviewer", keyPath: "/nonexistent-4900/reviewer.pem" };
-  const h = host(wrapperFor({ ...THREE_APPS, reviewer: reviewerApp }));
+  const ghHost = host(wrapperFor({ ...THREE_APPS, reviewer: reviewerApp }));
   const roles = "scheduler workers managers reviewer";
   const cause = "app token: key: /keys/reviewer.pem cannot be read";
-  const reviewerDir = reviewerConfig(h);
-  const asReviewer = { AGENT_ORG_GH_ROLE: "reviewer", GH_CONFIG_DIR: reviewerDir, A11Y_APP_ROLES: roles, MINT_FAIL: cause, TMPDIR: h.root, AGENT_ORG_REVIEWER_REFUSAL: "1" };
-  const refused = h.run(asReviewer, "pr", "review", "42", "--approve");
+  const reviewerDir = reviewerConfig(ghHost);
+  const asReviewer = { AGENT_ORG_GH_ROLE: "reviewer", GH_CONFIG_DIR: reviewerDir, A11Y_APP_ROLES: roles, MINT_FAIL: cause, TMPDIR: ghHost.root, AGENT_ORG_REVIEWER_REFUSAL: "1" };
+  const refused = ghHost.run(asReviewer, "pr", "review", "42", "--approve");
   assert.deepEqual([refused.status, refused.stdout], [1, ""], "REFUSED: non-zero, and the stub that would have sent the call never ran");
   assert.match(refused.stderr, /^gh: refused: the reviewer call is NOT sent as the account\. app-token reviewer failed for App id-reviewer: app token: key: \/keys\/reviewer\.pem cannot be read \(exit 1\)\n$/,
     "the stderr line names the role, the App and the mint failure");
-  assert.equal(h.mints(), 1, "the minter was asked once");
-  const reviewerLedger = readFileSync(join(reviewerDir, "gh-calls.tsv"), "utf8").split("\n").filter(Boolean).map((l) => parseLine(l));
+  assert.equal(ghHost.mints(), 1, "the minter was asked once");
+  const reviewerLedger = readFileSync(join(reviewerDir, "gh-calls.tsv"), "utf8").split("\n").filter(Boolean).map((line) => parseLine(line));
   assert.ok(reviewerLedger.some((e) => e?.resource === "incident" && /cannot be read \(exit 1\)$/.test(e.caller ?? "")), "the incident is on the reviewer's ledger as well as on stderr");
 
-  const again = h.run(asReviewer, "pr", "review", "42", "--approve");
+  const again = ghHost.run(asReviewer, "pr", "review", "42", "--approve");
   assert.deepEqual([again.status, again.stdout], [1, ""], "inside the 60-second window the reviewer is still refused, with no second mint");
   assert.match(again.stderr, /cannot be read \(exit 1\)\n$/, "the reason is kept for the window too");
-  assert.equal(h.mints(), 1);
+  assert.equal(ghHost.mints(), 1);
 
-  const fallback = h.run({ HERDR_WORKSPACE_ID: "w3", MINT_FAIL: cause }, "pr", "list");
+  const fallback = ghHost.run({ HERDR_WORKSPACE_ID: "w3", MINT_FAIL: cause }, "pr", "list");
   assert.deepEqual([fallback.status, tokenOf(fallback.stdout), fallback.stderr], [0, "none", ""],
     "POSITIVE CONTROL: the same failure for a worker still goes through as the account, so the refusal is the reviewer's and not a dead wrapper");
 });
 
 test("#4900: the call's status and stdin are the caller's own through an app, and the minter never sees the stdin", () => {
-  const h = host();
+  const ghHost = host();
   const spawnWithStdin = spawnSync("sh", [WRAPPER, "issue", "create", "--body-file", "-"], {
     encoding: "utf8", input: "the body\n",
-    env: { PATH: process.env.PATH ?? "", A11Y_GH_REAL: join(h.root, "gh-real"), A11Y_WORKERS_DIR: join(h.root, "workers"), A11Y_LEADS_DIR: join(h.root, "leads"),
-      A11Y_GH_READ_CACHE: "off", A11Y_APP_ROLES: "workers", A11Y_APP_TOKEN_DIR: h.tokens, A11Y_APP_NODE: "sh", A11Y_APP_TOKEN_SCRIPT: join(h.root, "mint.sh"),
+    env: { PATH: process.env.PATH ?? "", A11Y_GH_REAL: join(ghHost.root, "gh-real"), A11Y_WORKERS_DIR: join(ghHost.root, "workers"), A11Y_LEADS_DIR: join(ghHost.root, "leads"),
+      A11Y_GH_READ_CACHE: "off", A11Y_APP_ROLES: "workers", A11Y_APP_TOKEN_DIR: ghHost.tokens, A11Y_APP_NODE: "sh", A11Y_APP_TOKEN_SCRIPT: join(ghHost.root, "mint.sh"),
       MINT_TOKEN: "ghs_minted", HERDR_WORKSPACE_ID: "w3", STUB_STDIN: "1", STUB_STATUS: "7" },
   });
   assert.equal(spawnWithStdin.status, 7, "gh-real's own status");
   assert.match(spawnWithStdin.stdout, /^token=ghs_minted args=issue create --body-file -\nstdin=the body\n$/, "the mint ran (it consumes its stdin) and the body still arrived");
-  assert.equal(h.mints(), 1, "POSITIVE CONTROL: the minter did run, so its `cat` had a stdin to take");
+  assert.equal(ghHost.mints(), 1, "POSITIVE CONTROL: the minter did run, so its `cat` had a stdin to take");
 });
 
 test("#4900: the minter is handed the role's declared app, quoted for `sh`: an id, a key path with a space and a quote, and an installation", () => {
   const awkward = "/home/h/it's here/workers.pem";
-  const h = host(wrapperFor({ ...THREE_APPS, workers: { mode: "github-apps", appId: "4242", keyPath: awkward, installationId: "99" } }));
-  h.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
-  assert.equal(h.handed(), `4242|${awkward}|99|workers`);
-  h.run({ HERDR_WORKSPACE_ID: "w6", GH_CONFIG_DIR: "" }, "pr", "list", "--json", "number", "--limit", "30");
-  assert.equal(h.handed(), "id-managers|/nonexistent-4900/managers.pem||managers", "the other role's app, and no installation when none is declared");
+  const ghHost = host(wrapperFor({ ...THREE_APPS, workers: { mode: "github-apps", appId: "4242", keyPath: awkward, installationId: "99" } }));
+  ghHost.run({ HERDR_WORKSPACE_ID: "w3" }, "pr", "list");
+  assert.equal(ghHost.handed(), `4242|${awkward}|99|workers`);
+  ghHost.run({ HERDR_WORKSPACE_ID: "w6", GH_CONFIG_DIR: "" }, "pr", "list", "--json", "number", "--limit", "30");
+  assert.equal(ghHost.handed(), "id-managers|/nonexistent-4900/managers.pem||managers", "the other role's app, and no installation when none is declared");
 });
 
 test("#4900: the REAL minter, run by the wrapper from a directory in no project: a missing key falls back and says `key` on the incident line", () => {
-  const h = host();
-  const r = h.run({ A11Y_APP_NODE: process.execPath, A11Y_APP_TOKEN_SCRIPT: fileURLToPath(new URL("./app-token.ts", import.meta.url)),
-    HERDR_WORKSPACE_ID: "w3", TMPDIR: h.root }, "pr", "list");
-  assert.deepEqual([r.status, tokenOf(r.stdout)], [0, "none"]);
-  const incident = h.lines().map((l) => parseLine(l)).find((e) => e?.resource === "incident");
+  const ghHost = host();
+  const call = ghHost.run({ A11Y_APP_NODE: process.execPath, A11Y_APP_TOKEN_SCRIPT: fileURLToPath(new URL("./app-token.ts", import.meta.url)),
+    HERDR_WORKSPACE_ID: "w3", TMPDIR: ghHost.root }, "pr", "list");
+  assert.deepEqual([call.status, tokenOf(call.stdout)], [0, "none"]);
+  const incident = ghHost.lines().map((line) => parseLine(line)).find((e) => e?.resource === "incident");
   assert.match(incident?.caller ?? "", /app token: key: \/nonexistent-4900\/workers\.pem cannot be read/, "the minter ran, read the app the wrapper handed it and named the stage");
 });
 

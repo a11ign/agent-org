@@ -74,9 +74,9 @@ export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snap
       try {
         const pr = ghViewOf(got.node);
         if (typeof pr.headRefOid !== "string") return null;
-        const reviews: Review[] = (pr.reviews ?? []).map((r: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
-          author: String(r.author?.login ?? ""), state: String(r.state ?? ""), commit: String(r.commit?.oid ?? ""),
-          at: Date.parse(String(r.submittedAt ?? "")) || 0,
+        const reviews: Review[] = (pr.reviews ?? []).map((review: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
+          author: String(review.author?.login ?? ""), state: String(review.state ?? ""), commit: String(review.commit?.oid ?? ""),
+          at: Date.parse(String(review.submittedAt ?? "")) || 0,
         }));
         // A rollup of more than one page is not all seen: green checks seen say nothing of the ones not, so it is never settled, and no check is named unrequired.
         const { cut } = rollupOf(got.node);

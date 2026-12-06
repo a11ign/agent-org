@@ -15,7 +15,7 @@ const repository = ({ autoMerge = true, isPrivate = false, arm = true, bot = fal
 const flowOf = (answer: Record<string, unknown>) => readMergeFlow("a11ign/plugin", answering({ r0: answer }).run);
 
 /** A `run` that answers the one query with `data` (its aliases `r0`, `r1`, ...), and records each call. `failing` makes `gh` exit non-zero WITH the answer, as it does when GitHub could not read one repository. */
-function answering(data: Record<string, unknown>, failing = false) {
+function answering(data: Record<string, unknown>, { failing = false }: { failing?: boolean } = {}) {
   const calls: string[][] = [];
   const run = (args: string[]): string => {
     calls.push(args);
@@ -47,7 +47,7 @@ test("A11-291: a private repository is read as private, and whether it holds the
 });
 
 test("A11-291: many repositories are one call, each answered by its alias, and a repository GitHub would not read is null while the others are read", () => {
-  const { run, calls } = answering({ r0: repository(), r1: null, r2: repository({ autoMerge: false, arm: false }) }, true);
+  const { run, calls } = answering({ r0: repository(), r1: null, r2: repository({ autoMerge: false, arm: false }) }, { failing: true });
   assert.deepEqual(readMergeFlows(["a11ign/lab", "a11ign/gone", "a11ign/plugin"], run), {
     "a11ign/lab": { autoMerge: true, armWorkflow: true, defaultBranch: "main", private: false, mergeBot: false }, "a11ign/gone": null,
     "a11ign/plugin": { autoMerge: false, armWorkflow: false, defaultBranch: "main", private: false, mergeBot: false },
@@ -76,7 +76,7 @@ test("A11-344: a pull request head holds the merge bot when GitHub finds the fil
   const query = calls[0].find((arg) => arg.startsWith("query=")) ?? "";
   assert.match(query, /repository\(owner: "a11ign", name: "auth-capture-check"\) \{ headBot: object\(expression: "refs\/pull\/20\/head:\.github\/workflows\/merge-bot\.yml"\)/);
   assert.equal(readHeadHoldsMergeBot("a11ign/auth-capture-check", 20, answering({ r0: { headBot: null } }).run), false, "a head without the file (or one that deletes it)");
-  assert.equal(readHeadHoldsMergeBot("a11ign/auth-capture-check", 20, answering({ r0: null }, true).run), false, "a repository GitHub would not read");
+  assert.equal(readHeadHoldsMergeBot("a11ign/auth-capture-check", 20, answering({ r0: null }, { failing: true }).run), false, "a repository GitHub would not read");
   assert.equal(readHeadHoldsMergeBot("not a repository", 20, run), false);
   assert.equal(readHeadHoldsMergeBot("a11ign/auth-capture-check", 20, () => { throw new Error("boom"); }), false);
 });
@@ -97,8 +97,8 @@ function paging(pages: readonly unknown[][]) {
   const calls: string[][] = [];
   const run = (args: string[]): string => {
     calls.push(args);
-    const n = calls.length - 1;
-    return JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: n < pages.length - 1, endCursor: `c${n}` }, nodes: pages[n] } } } });
+    const pageIndex = calls.length - 1;
+    return JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: pageIndex < pages.length - 1, endCursor: `c${pageIndex}` }, nodes: pages[pageIndex] } } } });
   };
   return { calls, run };
 }

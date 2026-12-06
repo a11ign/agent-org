@@ -43,13 +43,13 @@ test("the newest review, conversation comment or inline comment by anyone but th
 });
 
 test("the failing checks are the required ones, or every one where none is required, newest per name, and a cancelled run is not a failure", async () => {
-  const run = (name: string, conclusion: string | null, minute: number, isRequired = false) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), isRequired });
+  const run = (name: string, conclusion: string | null, minute: number, { isRequired = false }: { isRequired?: boolean } = {}) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), isRequired });
   const unrequired = await readPullFeedback(URL, "me", answering(pullWith({ checks: [
     run("typecheck", "FAILURE", 10), run("typecheck", "SUCCESS", 20), run("suite", "TIMED_OUT", 30), run("lint", "CANCELLED", 40),
     { __typename: "StatusContext", context: "netlify", state: "ERROR", createdAt: at(35), isRequired: false },
   ] })).run);
   assert.deepEqual([unrequired?.failing, unrequired?.failedAt], [["suite", "netlify"], ms(35)], "a re-run that passed replaces the failure it re-ran");
-  const required = await readPullFeedback(URL, "me", answering(pullWith({ checks: [run("gate", "SUCCESS", 10, true), run("suite", "FAILURE", 30)] })).run);
+  const required = await readPullFeedback(URL, "me", answering(pullWith({ checks: [run("gate", "SUCCESS", 10, { isRequired: true }), run("suite", "FAILURE", 30)] })).run);
   assert.deepEqual([required?.failing, required?.failedAt], [[], null], "with a required check, only the required ones count");
 });
 
@@ -68,15 +68,15 @@ test("A11-82: a pull request that conflicts with its base is conflicting, whiche
   }
   const read = await conflicting({ base: "release/2", files: ["src/ticket-mode/pool.ts", "src/ticket-mode/server.ts"] });
   assert.deepEqual([read?.base, read?.files], ["release/2", ["src/ticket-mode/pool.ts", "src/ticket-mode/server.ts"]], "the base and the files it changes are read");
-  const page = (paths: string[], hasNextPage: boolean, endCursor: string | null) => ({ nodes: paths.map((path) => ({ path })), pageInfo: { hasNextPage, endCursor } });
+  const page = (paths: string[], { hasNextPage, endCursor }: { hasNextPage: boolean; endCursor: string | null }) => ({ nodes: paths.map((path) => ({ path })), pageInfo: { hasNextPage, endCursor } });
   const paged = (pages: { first: unknown; second?: unknown }) => snapshotsHolding({ ...pullWith(), files: pages.first }, { files: pages.second === undefined ? {} : { c1: pages.second } });
-  const paging = await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], true, "c1"), second: page(["b.ts"], false, null) }));
+  const paging = await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], { hasNextPage: true, endCursor: "c1" }), second: page(["b.ts"], { hasNextPage: false, endCursor: null }) }));
   assert.deepEqual([paging?.files, paging?.filesComplete], [["a.ts", "b.ts"], true], "every page is read, and the list is then complete");
   let calls = 0;
-  const forever = snapshotsHolding({ ...pullWith(), files: page(["a.ts"], true, "c1") }, { files: () => { calls += 1; return page(["a.ts"], true, "c1"); } });
+  const forever = snapshotsHolding({ ...pullWith(), files: page(["a.ts"], { hasNextPage: true, endCursor: "c1" }) }, { files: () => { calls += 1; return page(["a.ts"], { hasNextPage: true, endCursor: "c1" }); } });
   const cut = await readPullFeedback(URL, "me", forever);
   assert.deepEqual([cut?.filesComplete, calls], [false, MAX_FILE_PAGES - 1], "pages past the cap are not read (the first page came with the pull request), and the list says it is cut short");
-  assert.equal(await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], true, "c1") })), null, "a page that cannot be read is no reading at all");
+  assert.equal(await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], { hasNextPage: true, endCursor: "c1" }) })), null, "a page that cannot be read is no reading at all");
   const answered = async (files: unknown) => (await readPullFeedback(URL, "me", snapshotsHolding({ ...pullWith(), files })));
   for (const [why, files] of [
     ["missing", undefined], ["null", null], ["not an object", "all of them"], ["without its nodes", { pageInfo: { hasNextPage: false, endCursor: null } }],
@@ -85,8 +85,8 @@ test("A11-82: a pull request that conflicts with its base is conflicting, whiche
   ] as const) {
     assert.equal((await answered(files))?.filesComplete, false, `a first page ${why} leaves the files unknown, not none`);
   }
-  assert.deepEqual([(await answered(page([], false, null)))?.files, (await answered(page([], false, null)))?.filesComplete], [[], true], "a page of no files that says no more follow is a complete, empty list");
-  const brokenSecond = await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], true, "c1"), second: { nodes: [{ path: "b.ts" }] } }));
+  assert.deepEqual([(await answered(page([], { hasNextPage: false, endCursor: null })))?.files, (await answered(page([], { hasNextPage: false, endCursor: null })))?.filesComplete], [[], true], "a page of no files that says no more follow is a complete, empty list");
+  const brokenSecond = await readPullFeedback(URL, "me", paged({ first: page(["a.ts"], { hasNextPage: true, endCursor: "c1" }), second: { nodes: [{ path: "b.ts" }] } }));
   assert.deepEqual([brokenSecond?.files, brokenSecond?.filesComplete], [["a.ts"], false], "a later page of another shape adds nothing and leaves the list incomplete");
 });
 
@@ -136,11 +136,11 @@ test("A11-154: each failing check carries the address of its job's page, from th
 });
 
 test("A11-154: a job behind a required roll-up that failed is listed with the checks, though the board answers only the required one", async () => {
-  const run = (name: string, minute: number, isRequired: boolean) => ({ __typename: "CheckRun", name, conclusion: "FAILURE", completedAt: at(minute), detailsUrl: `https://github.com/x/y/actions/runs/${minute}/job/${minute + 1}`, isRequired });
-  const read = await readPullFeedback(URL, "me", answering(pullWith({ head: "a".repeat(40), checks: [run("gate", 30, true), run("suite", 20, false), run("lint", 10, false)] })).run);
+  const run = (name: string, minute: number, { isRequired }: { isRequired: boolean }) => ({ __typename: "CheckRun", name, conclusion: "FAILURE", completedAt: at(minute), detailsUrl: `https://github.com/x/y/actions/runs/${minute}/job/${minute + 1}`, isRequired });
+  const read = await readPullFeedback(URL, "me", answering(pullWith({ head: "a".repeat(40), checks: [run("gate", 30, { isRequired: true }), run("suite", 20, { isRequired: false }), run("lint", 10, { isRequired: false })] })).run);
   assert.deepEqual(read?.failing, ["gate"], "only the required check is answered");
   assert.deepEqual(read?.failures?.map(({ name }) => name), ["gate", "suite", "lint"], "and the jobs behind it are listed with it");
-  const passing = await readPullFeedback(URL, "me", answering(pullWith({ checks: [{ ...run("gate", 30, true), conclusion: "SUCCESS" }, run("suite", 20, false)] })).run);
+  const passing = await readPullFeedback(URL, "me", answering(pullWith({ checks: [{ ...run("gate", 30, { isRequired: true }), conclusion: "SUCCESS" }, run("suite", 20, { isRequired: false })] })).run);
   assert.deepEqual([passing?.failing, passing?.failures?.map(({ name }) => name)], [[], ["suite"]], "a non-required check that is red beside a required one that passed answers nothing");
 });
 
@@ -165,14 +165,14 @@ test("A11-179: GitHub's review decision is read in the board's words, null for a
 });
 
 test("A11-179: the checks that have not passed are named, newest run per name: running, cancelled or stale ones, and only the required ones where any is required", async () => {
-  const run = (name: string, conclusion: string | null, minute: number, isRequired: boolean) => ({ __typename: "CheckRun", name, conclusion, startedAt: at(minute), completedAt: conclusion === null ? null : at(minute), isRequired });
+  const run = (name: string, conclusion: string | null, minute: number, { isRequired }: { isRequired: boolean }) => ({ __typename: "CheckRun", name, conclusion, startedAt: at(minute), completedAt: conclusion === null ? null : at(minute), isRequired });
   const pending = async (checks: unknown[]) => (await readPullFeedback(URL, "me", answering(pullWith({ checks })).run))?.pendingRequired;
-  assert.deepEqual(await pending([run("gate", null, 10, true), run("suite", null, 11, false), run("lint", "SUCCESS", 12, true)]), ["gate"], "a required check with no conclusion is pending; one that is not required, or has passed, is not");
-  assert.deepEqual(await pending([run("gate", "CANCELLED", 10, true), run("lint", "STALE", 11, true), run("docs", "SKIPPED", 12, true), run("types", "NEUTRAL", 13, true)]), ["gate", "lint"], "GitHub holds a merge on a cancelled or stale required check, and not on a skipped or neutral one");
-  assert.deepEqual(await pending([run("gate", "FAILURE", 10, true)]), [], "a failure is red, which `failing` says, and not pending");
-  assert.deepEqual(await pending([run("gate", "FAILURE", 10, true), run("gate", null, 20, true)]), ["gate"], "a rerun that is under way replaces the failure it re-runs");
-  assert.deepEqual(await pending([run("gate", null, 10, true), run("gate", "SUCCESS", 20, true)]), [], "and a run that finished after it replaces one still shown running");
-  assert.deepEqual(await pending([run("suite", null, 10, false), run("lint", "SUCCESS", 11, false), run("docs", "CANCELLED", 12, false)]), ["suite", "docs"], "with no required check every check counts, as it does for the red ones");
+  assert.deepEqual(await pending([run("gate", null, 10, { isRequired: true }), run("suite", null, 11, { isRequired: false }), run("lint", "SUCCESS", 12, { isRequired: true })]), ["gate"], "a required check with no conclusion is pending; one that is not required, or has passed, is not");
+  assert.deepEqual(await pending([run("gate", "CANCELLED", 10, { isRequired: true }), run("lint", "STALE", 11, { isRequired: true }), run("docs", "SKIPPED", 12, { isRequired: true }), run("types", "NEUTRAL", 13, { isRequired: true })]), ["gate", "lint"], "GitHub holds a merge on a cancelled or stale required check, and not on a skipped or neutral one");
+  assert.deepEqual(await pending([run("gate", "FAILURE", 10, { isRequired: true })]), [], "a failure is red, which `failing` says, and not pending");
+  assert.deepEqual(await pending([run("gate", "FAILURE", 10, { isRequired: true }), run("gate", null, 20, { isRequired: true })]), ["gate"], "a rerun that is under way replaces the failure it re-runs");
+  assert.deepEqual(await pending([run("gate", null, 10, { isRequired: true }), run("gate", "SUCCESS", 20, { isRequired: true })]), [], "and a run that finished after it replaces one still shown running");
+  assert.deepEqual(await pending([run("suite", null, 10, { isRequired: false }), run("lint", "SUCCESS", 11, { isRequired: false }), run("docs", "CANCELLED", 12, { isRequired: false })]), ["suite", "docs"], "with no required check every check counts, as it does for the red ones");
   assert.deepEqual(await pending([{ __typename: "StatusContext", context: "netlify", state: "PENDING", createdAt: at(5), isRequired: true }, { __typename: "StatusContext", context: "audit", state: "SUCCESS", createdAt: at(5), isRequired: true }]), ["netlify"], "a commit status is pending while it says so");
   assert.deepEqual(await pending([]), [], "a head with no checks has none pending");
 });
@@ -191,7 +191,7 @@ test("A11-291: `armed` says whether auto-merge is on for the pull request, and i
 });
 
 const RUN_URL = (run: number, job: number) => `https://github.com/a11ign/announcement-emulator/actions/runs/${run}/job/${job}`;
-const gateRun = (conclusion: string | null, run: number, minute: number, isRequired = true, name = "gate") => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), detailsUrl: RUN_URL(run, run + 1), isRequired });
+const gateRun = (conclusion: string | null, run: number, minute: number, { isRequired = true, name = "gate" }: { isRequired?: boolean; name?: string } = {}) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), detailsUrl: RUN_URL(run, run + 1), isRequired });
 
 test("A11-342: BLOCKED reads as blocked, and CLEAN, BEHIND and a pull request still being computed as not", async () => {
   const blockedOf = async (mergeStateStatus: string) => (await readPullFeedback(URL, "me", answering(pullWith({ mergeStateStatus })).run))?.blocked;
@@ -206,28 +206,28 @@ test("A11-342: a required check whose runs on the head are one green and one can
 
 test("A11-342: a required run that failed or is still running, beside a cancelled one, leaves the list empty: the pull request waits on something else", async () => {
   const listed = async (checks: unknown[]) => (await readPullFeedback(URL, "me", answering(pullWith({ mergeStateStatus: "BLOCKED", checks })).run))?.cancelledRequired;
-  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30), gateRun("FAILURE", 3, 31, true, "suite")]), [], "a red required check");
-  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30), gateRun(null, 3, 31, true, "suite")]), [], "a required check still running");
+  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30), gateRun("FAILURE", 3, 31, { name: "suite" })]), [], "a red required check");
+  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30), gateRun(null, 3, 31, { name: "suite" })]), [], "a required check still running");
   assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30), { __typename: "StatusContext", context: "netlify", state: "PENDING", createdAt: at(32), isRequired: true }]), [], "a required commit status that has not passed");
-  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30, false), gateRun("SUCCESS", 3, 31)]), [], "a cancelled run of a check that is not required blocks nothing");
-  assert.deepEqual(await listed([gateRun("SUCCESS", 1, 30), gateRun("SKIPPED", 3, 31, true, "docs"), gateRun("NEUTRAL", 5, 32, true, "types")]), [], "all green, skipped and neutral: nothing is cancelled");
+  assert.deepEqual(await listed([gateRun("CANCELLED", 1, 30, { isRequired: false }), gateRun("SUCCESS", 3, 31)]), [], "a cancelled run of a check that is not required blocks nothing");
+  assert.deepEqual(await listed([gateRun("SUCCESS", 1, 30), gateRun("SKIPPED", 3, 31, { name: "docs" }), gateRun("NEUTRAL", 5, 32, { name: "types" })]), [], "all green, skipped and neutral: nothing is cancelled");
 });
 
 test("A11-342: a rollup cut at 100 entries says nothing is only cancelled, since a red or running required run may be past the cut", async () => {
   const pull = pullWith({ mergeStateStatus: "BLOCKED", checks: [gateRun("SUCCESS", 1, 30), gateRun("CANCELLED", 3, 31)] });
-  const cut = (hasNextPage: boolean) => ({ ...pull, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage }, nodes: pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes } } } }] } });
-  assert.deepEqual((await readPullFeedback(URL, "me", answering(cut(false)).run))?.cancelledRequired?.map(({ name }) => name), ["gate"]);
-  assert.deepEqual((await readPullFeedback(URL, "me", answering(cut(true)).run))?.cancelledRequired, []);
+  const cut = ({ hasNextPage }: { hasNextPage: boolean }) => ({ ...pull, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage }, nodes: pull.commits.nodes[0].commit.statusCheckRollup.contexts.nodes } } } }] } });
+  assert.deepEqual((await readPullFeedback(URL, "me", answering(cut({ hasNextPage: false })).run))?.cancelledRequired?.map(({ name }) => name), ["gate"]);
+  assert.deepEqual((await readPullFeedback(URL, "me", answering(cut({ hasNextPage: true })).run))?.cancelledRequired, []);
 });
 
 /** The feedback read of a pull request in a repository that is `private` and holds the merge bot on its default branch (`bot`) or on the pull request's head (`headBot`) or not; the snapshots it is read from are returned beside it. */
-const readInRepository = async (repository: { isPrivate?: boolean; bot?: unknown; headBot?: unknown }, checks: unknown[], hasNextPage = false) => {
+const readInRepository = async (repository: { isPrivate?: boolean; bot?: unknown; headBot?: unknown }, checks: unknown[], { hasNextPage = false }: { hasNextPage?: boolean } = {}) => {
   const pull = pullWith({ checks, head: "b".repeat(40) });
   pull.commits.nodes[0].commit.statusCheckRollup.contexts = { pageInfo: { hasNextPage }, nodes: checks } as never;
   const snapshots = snapshotsHolding(pull, { flow: { private: repository.isPrivate === true, mergeBot: repository.bot !== null && repository.bot !== undefined }, headBots: repository.headBot === null || repository.headBot === undefined ? {} : { [`806@${"b".repeat(40)}`]: true } });
   return Object.assign((await readPullFeedback(URL, "me", snapshots)) ?? {}, { snapshots }) as NonNullable<Awaited<ReturnType<typeof readPullFeedback>>> & { snapshots: typeof snapshots };
 };
-const check = (name: string, conclusion: string | null, minute: number, isRequired = false) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), isRequired });
+const check = (name: string, conclusion: string | null, minute: number, { isRequired = false }: { isRequired?: boolean } = {}) => ({ __typename: "CheckRun", name, conclusion, completedAt: at(minute), isRequired });
 const MERGE_BOT = { isPrivate: true, bot: { __typename: "Blob" } };
 
 test("A11-341: in a merge-bot repository with no required check, `gate` is the one the pull request waits on: a red check that is not the merge condition is listed and holds nothing", async () => {
@@ -250,14 +250,14 @@ test("A11-341: a repository with neither a ruleset nor the merge bot counts ever
   for (const repository of [{ isPrivate: false, bot: null }, { isPrivate: true, bot: null }, { isPrivate: false, bot: { __typename: "Blob" } }, {}]) {
     assert.deepEqual((await readInRepository(repository, checks))?.failing, ["capture"], JSON.stringify(repository));
   }
-  const ruleset = await readInRepository(MERGE_BOT, [check("gate", "SUCCESS", 10), check("capture", "FAILURE", 20, true)]);
+  const ruleset = await readInRepository(MERGE_BOT, [check("gate", "SUCCESS", 10), check("capture", "FAILURE", 20, { isRequired: true })]);
   assert.deepEqual(ruleset?.failing, ["capture"], "GitHub names capture required: that is the condition, not gate");
 });
 
 test("A11-341: a rollup of more than one page is not read in full, so `gate` is not taken as the one required check: the checks seen count as before", async () => {
   const checks = [check("gate", "SUCCESS", 10), check("capture", "FAILURE", 20)];
-  assert.deepEqual((await readInRepository(MERGE_BOT, checks, true))?.failing, ["capture"]);
-  assert.deepEqual((await readInRepository(MERGE_BOT, checks, false))?.failing, []);
+  assert.deepEqual((await readInRepository(MERGE_BOT, checks, { hasNextPage: true }))?.failing, ["capture"]);
+  assert.deepEqual((await readInRepository(MERGE_BOT, checks, { hasNextPage: false }))?.failing, []);
 });
 
 test("A11-344: the pull request that adds the merge bot waits on `gate` alone: the default branch has none, its head holds it", async () => {
@@ -280,6 +280,6 @@ test("A11-344: the head's file is asked only for a private repository without th
   assert.deepEqual((await readInRepository({ isPrivate: true, bot: null }, checks)).snapshots.reads.heads, [`806@${"b".repeat(40)}`]);
   assert.deepEqual((await readInRepository(MERGE_BOT, checks)).snapshots.reads.heads, [], "the default branch holds the bot: the head is not asked");
   assert.deepEqual((await readInRepository({ isPrivate: false, bot: null }, checks)).snapshots.reads.heads, [], "a public repository has no merge bot flow");
-  assert.deepEqual((await readInRepository({ isPrivate: true, bot: null }, [check("gate", "SUCCESS", 10, true)])).snapshots.reads.heads, [], "a required check decides: the head is not asked");
-  assert.deepEqual((await readInRepository({ isPrivate: true, bot: null }, checks, true)).snapshots.reads.heads, [], "a rollup cut at a page counts the checks seen: the head is not asked");
+  assert.deepEqual((await readInRepository({ isPrivate: true, bot: null }, [check("gate", "SUCCESS", 10, { isRequired: true })])).snapshots.reads.heads, [], "a required check decides: the head is not asked");
+  assert.deepEqual((await readInRepository({ isPrivate: true, bot: null }, checks, { hasNextPage: true })).snapshots.reads.heads, [], "a rollup cut at a page counts the checks seen: the head is not asked");
 });

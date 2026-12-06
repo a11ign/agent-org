@@ -25,9 +25,9 @@ export function pullHeadRefsPageOf({ repo, page, pageSize, run }: { repo: string
   }
   if (!Array.isArray(parsed)) return { unreadable: `gh's PR list (page ${page}) was not an array -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}` };
   const refs: string[] = [];
-  for (const [i, row] of parsed.entries()) {
+  for (const [index, row] of parsed.entries()) {
     const ref = (row as { ref?: unknown })?.ref;
-    if (typeof ref !== "string") return { unreadable: `PR entry ${i} on page ${page} has no head ref -- refusing to guess. Got: ${JSON.stringify(row).slice(0, 200)}` };
+    if (typeof ref !== "string") return { unreadable: `PR entry ${index} on page ${page} has no head ref -- refusing to guess. Got: ${JSON.stringify(row).slice(0, 200)}` };
     refs.push(ref);
   }
   return { refs };
