@@ -37,7 +37,7 @@ export async function syncTicketlessPulls(ctx: PoolContext, repositoriesOf: Watc
 }
 
 /** The reviewer's repositories of the board `ctx`, from its `settings.clones` (`reviewer-port.ts`). THROWS where the reviewer's gate does not load. */
-async function reviewedRepositories(ctx: PoolContext): Promise<readonly string[]> {
+export async function reviewedRepositories(ctx: PoolContext): Promise<readonly string[]> {
   const { clones } = ctx.settings;
   return reviewedRepositoriesOf(clones, await warmOrigins(clones));
 }

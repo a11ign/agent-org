@@ -1,5 +1,5 @@
 // @ts-check
-// module: the reviewer contract, version 2.1 -- `ReviewerPort`, moved as it was, with the two calls the pool makes before it starts one (A11-158)
+// module: the reviewer contract, version 2.2 -- `ReviewerPort`, moved as it was, with the two calls the pool makes before it starts one (A11-158)
 //
 // 2.0 (A11-379): every call of the port that spawns a program ANSWERS A PROMISE, where it answered the value, which is a MAJOR change: `start`, `live`, `settled`, `close`, `retire`, `listedPulls`, `repostVerdict`, `reprompt` and `unblock`. A reviewer
 // start held the board's loop about nine times, about 10 s in all, because its `herdr`, `git`, install, token mint and claim calls were synchronous spawns on the board's thread. A promise resolves to what the call answered before, and the port runs its programs
@@ -43,8 +43,8 @@
 // A TYPE FILE: it imports nothing at run time. The atomic reviewer (`plugins/atomic-reviewer`, A11-161) implements it; `ticket-mode/reviewer-port.ts` re-exports these types,
 // so no caller changed when the contract moved. A machine with no enabled reviewer plugin starts none: "none" is the absence of one.
 
-/** The reviewer contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). 2.1 (A11-496) adds the optional `text` and `trust` of a `stuck` {@link ReviewerDialog}. */
-export const REVIEWER_CONTRACT_VERSION = "2.1";
+/** The reviewer contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). 2.1 (A11-496) adds the optional `text` and `trust` of a `stuck` {@link ReviewerDialog}. 2.2 (A11-549) adds the optional `approvalOnlyRed` of a {@link ReviewBrief}. */
+export const REVIEWER_CONTRACT_VERSION = "2.2";
 
 /** A pull request at one head: its url, and the commit the reviewer reads and the verdict is on. */
 export type ReviewerRef = Readonly<{ pr: string; head: string }>;
@@ -70,8 +70,9 @@ export type ReviewBodyLine = Readonly<{ kind: "removed" | "added"; text: string 
  * `rereview.planDecisions` (contract 1.10, A11-290) is the lines of the plan's decisions that changed since the reviewer's last look at the head, absent when they did not change.
  * `rereview.decisions` (contract 1.7, A11-250) is the lines of those decisions that changed since the reviewer's last look at the head, absent when they did not change; `rereview.unsupported` (contract 1.7) is each reply or new
  * description line that claims a person decided something and does not link the ticket's decisions, absent when none does.
+ * `approvalOnlyRed` (contract 2.2, A11-549) is true when the head's checks have not settled green and the only red among them is the refusal that its approval does not cover it: the reviewer is started for it, and told that its verdict is what clears that red. Absent otherwise.
  */
-export type ReviewBrief = Readonly<{ doneWhen: string | null; decisions?: string; planDecisions?: string; escalation?: string; closedWork?: string; step?: ReviewStep; closing?: ReviewClosing; rereview?: Readonly<{ replies: readonly ReviewerReply[]; body?: readonly ReviewBodyLine[]; decisions?: readonly ReviewBodyLine[]; planDecisions?: readonly ReviewBodyLine[]; unsupported?: readonly string[] }> }>;
+export type ReviewBrief = Readonly<{ doneWhen: string | null; decisions?: string; planDecisions?: string; escalation?: string; closedWork?: string; step?: ReviewStep; closing?: ReviewClosing; approvalOnlyRed?: true; rereview?: Readonly<{ replies: readonly ReviewerReply[]; body?: readonly ReviewBodyLine[]; decisions?: readonly ReviewBodyLine[]; planDecisions?: readonly ReviewBodyLine[]; unsupported?: readonly string[] }> }>;
 
 /** The plan step a pull request finishes: step `step` of `of`, and the plan's text for it, or null when the pool found none. */
 export type ReviewStep = Readonly<{ step: number; of: number; section: string | null }>;

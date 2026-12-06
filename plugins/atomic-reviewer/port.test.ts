@@ -374,6 +374,20 @@ test("the atomic reviewer starts nothing for a head whose checks have not settle
   assert.deepEqual(spawned, []);
 });
 
+test("A11-549: a head not settled green gets its reviewer when the pool says it is red only for approval coverage, and is told its checks have not settled", async () => {
+  await loadReviewerGate();
+  const herd = herdr(new Map());
+  const checks = [{ name: "deliberateRefusals", status: "COMPLETED", conclusion: "FAILURE" }];
+  const port = atomicReviewerPort({ session: "tickets", instance: "work", run: herd.run, ...claiming(ghFor({ head: "h1", checks })),
+    spawn: async (order) => ({ label: order.session, workspace: "w7", profile: { kind: "codex", model: "m", effort: "e" } }),
+    checkout: async () => ({ path: "/work/pr-7", head: "h1" }) });
+  assert.match(refusalOf(await port.start({ pr: PR_URL, head: "h1" })), /have not settled green/, "without the flag the refusal stands");
+  assert.deepEqual(await port.start({ pr: PR_URL, head: "h1" }, { doneWhen: null, approvalOnlyRed: true }), { label: "reviewer-7" });
+  const sent = herd.calls.find((args) => args.includes("prompt"))!.join(" ");
+  assert.match(sent, /Correction to that line: this head's checks have not settled green/);
+  assert.match(sent, /`deliberateRefusals`/);
+});
+
 test("a port given the heads a pool remembers is live for the head its reviewer was started for, across a restart", async () => {
   await loadReviewerGate();
   const herd = herdr(new Map([["reviewer-7", "working"]]));
