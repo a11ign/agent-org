@@ -21,6 +21,7 @@ import type { Judged } from "../wait-on/wait-verdict.ts";
 import type { Wait } from "../wait-on/wait-types.ts";
 import { BACKGROUND_GONE, BACKGROUND_GONE_MS, LIVE, SETTLED, find, isLive, replace, reviewRound, reviewable, type Background, type Entry, type Outcome, type PublishRun, type PullRequest, type Queue, type WorkingNote, writerLive } from "./queue-entries-and-outcomes.ts";
 import { withoutKeys } from "../../lib/without-keys.ts";
+import { onStepBranches } from "./queue-step-branches.ts";
 
 /**
  * A person asked the worker to answer the current feedback on a finished run's open pull requests, whatever its outcome ended on: Ready to merge, Published,
@@ -584,7 +585,7 @@ export function recordBlockers(queue: Queue, blockers: ReadonlyMap<string, reado
     const found = blockers.get(entry.ticket.key);
     if (entry.phase !== "queued" || found === undefined) return entry;
     const rest = withoutKeys(entry, "blockersFailure", "blockersReadAt");
-    return { ...rest, blockers: found.map((blocker) => withKnownHead(blocker, entry.blockers)), ...(readAt === undefined ? {} : { blockersReadAt: readAt }) };
+    return { ...rest, blockers: onStepBranches(found.map((blocker) => withKnownHead(blocker, entry.blockers)), queue.entries), ...(readAt === undefined ? {} : { blockersReadAt: readAt }) };
   }) };
 }
 

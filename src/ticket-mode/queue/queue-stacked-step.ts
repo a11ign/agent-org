@@ -2,8 +2,8 @@
 import { isParked, repoOf, repoOfPull } from "../board-view/pull-status-and-notes.ts";
 import { afterPartialMerge, stepNamed, type MergedStep, type PlanStep, type StepBase } from "../board-view/plan-steps.ts";
 import { isStackedOnOpenStep, stepPaused } from "../board-view/step-stack.ts";
-import { openPulls, pullsOf, type PullHead, type ViewBlocker, type ViewEntry } from "../board-view/view-types-and-filters.ts";
-import { stackBlockersOf, waitEndsIn } from "../board-view/waits-on.ts";
+import { openPulls, pullsOf, type PullHead } from "../board-view/view-types-and-filters.ts";
+import { isStackedOnBlocker } from "../board-view/chained-step.ts";
 import { withoutKeys } from "../../lib/without-keys.ts";
 import { find, replace, reviewRound, SETTLED, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
 import { roundsLeft } from "./queue-round-cap.ts";
@@ -72,20 +72,6 @@ const isNone = (checks: readonly string[] | undefined): boolean => (checks ?? []
 
 /** Whether a pull request is green at the head the board read, `head`: its required checks have none red and none pending, and no review asks for changes. A head not read yet is not green, so nothing starts on it. */
 const isGreen = (head: PullHead | undefined): head is PullHead => head !== undefined && isNone(head.red) && isNone(head.pending) && head.review !== "changes-requested";
-
-/**
- * Whether the run `entry`'s own pull request is built on a blocker's or an overlapping run's branch whose pull request is still open, over `entries`: a step stacked on it too would make a stack three deep, which the board does not build. A base the run
- * recorded that is no longer on the queue holds nothing. PURE.
- */
-function isStackedOnBlocker(entry: ViewEntry, entries: readonly ViewEntry[]): boolean {
-  return stackBlockersOf(entry, entries).some((blocker) => holdsOpenPull(blocker) && isBaseOnQueue(blocker.key, entry, entries));
-}
-
-/** Whether the blocker `blocker` has a branch to build on and a pull request that is still open. */
-const holdsOpenPull = (blocker: ViewBlocker): boolean => blocker.branch !== undefined && !waitEndsIn(blocker.state) && Object.values(blocker.pulls ?? {}).includes("open");
-
-/** Whether the base `key` of the run `entry` can still hold it: it is a listed blocker, or the run it overlaps, which is still on `entries`. */
-const isBaseOnQueue = (key: string, entry: ViewEntry, entries: readonly ViewEntry[]): boolean => key !== entry.overlapStack?.key || entries.some((other) => other.ticket.key === key);
 
 /**
  * Record that the pull request `key`'s run is stacked on ended, `merged` or `closed`: the run's `stepBase` keeps its branch, which the run's own pull request is moved off, and no longer counts toward the stack's depth; the step it finished

@@ -5,6 +5,7 @@ import type { MergedStep, StepBase } from "./board-view/plan-steps.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { log, update } from "./pool-state.ts";
 import { nextStepRuns, queueNextStep } from "./queue/queue-next-step.ts";
+import { recordStepBranches } from "./queue/queue-step-branches.ts";
 import { answerStepReview, recordStepEnded, recordStepReview, stackedStepRuns, type StackedStep } from "./queue/queue-stacked-step.ts";
 import { pullHeadsOf } from "./pool-settle.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
@@ -17,13 +18,17 @@ const ENDS: Readonly<Record<string, "merged" | "closed">> = { MERGED: "merged", 
 
 /**
  * Queue the next plan step of each run, when its partial pull requests merged (A11-168) or, while they are still in review, when they are open with green checks and the step stacks on them (A11-557). First the runs stacked on the open pull request of the step
- * before them are told when it ended, so a step that is not started yet and a stack that is two deep read what is true now. Run on every sweep of the pool `ctx`.
+ * before them are told when it ended, so a step that is not started yet and a stack that is two deep read what is true now. Last, the blockers of each queued run are put on the branch of the step their run is on now, which a step queued above moves
+ * (`recordStepBranches`, A11-557). Run on every sweep of the pool `ctx`.
  */
 export async function queueSteps(ctx: PoolContext): Promise<void> {
   await settleStepBases(ctx);
   answerStepReviews(ctx);
   queueNextSteps(ctx);
   queueStackedSteps(ctx);
+  const queue = ctx.store.get();
+  const recorded = recordStepBranches(queue);
+  if (recorded !== queue) ctx.store.set(recorded);
 }
 
 /**
