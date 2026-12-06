@@ -6,7 +6,7 @@ import { openPulls } from "../board-view/view-types-and-filters.ts";
 import type { PoolContext } from "../pool-context.ts";
 import { log, messageOf } from "../pool-state.ts";
 import type { Git } from "../worktree.ts";
-import { type Generated, GENERATED_DECLARATION, parseGenerated } from "./declared.ts";
+import { type Generated, GENERATED_DECLARATION, parseGenerated, prefixedGenerated } from "./declared.ts";
 
 /** How long the board keeps what it read of a repository's declaration before it reads it again. */
 export const GENERATED_TTL_MS = 10 * 60_000;
@@ -17,7 +17,7 @@ export const DEFAULT_BRANCH_REFS = ["origin/HEAD", "origin/main", "origin/master
 /** What the board kept of one repository: when it was last asked for (moved back after a read that failed, so it is read again sooner), and the files the declaration named (none when it could not be read). */
 type Kept = Readonly<{ at: number; files: readonly Generated[] }>;
 
-/** What each pool kept, by repository. */
+/** What each pool (its context) kept, by repository. */
 const kept = new WeakMap<object, Map<string, Kept>>();
 
 /**
@@ -26,8 +26,8 @@ const kept = new WeakMap<object, Map<string, Kept>>();
  */
 export const generatedOf = (ctx: PoolContext, repo: string): readonly Generated[] => keptFor(ctx).get(repo)?.files ?? [];
 
-/** Every repository the pool `ctx` has read a declaration of, with its files. */
-export const generatedByRepo = (ctx: PoolContext): ReadonlyMap<string, readonly Generated[]> => new Map([...keptFor(ctx)].map(([repo, { files }]) => [repo, files]));
+/** Every file the pool `ctx` has read a declaration of, repository-prefixed (`<repo>:<path>`) as the overlap names them. */
+export const declaredPaths = (ctx: PoolContext): string[] => [...keptFor(ctx)].flatMap(([repo, { files }]) => prefixedGenerated(repo, files));
 
 /**
  * The repositories of the pool `ctx` whose declaration is to be read now: those a queued or live run, or a run with a pull request open, works in, that this machine has a clone of, and that were never read or were read {@link GENERATED_TTL_MS}
@@ -52,14 +52,14 @@ const keptAfter = (at: number, files: readonly Generated[] | null): Kept =>
 
 /** What the pool `ctx` kept, by repository. */
 function keptFor(ctx: PoolContext): Map<string, Kept> {
-  const found = kept.get(ctx.store) ?? new Map<string, Kept>();
-  kept.set(ctx.store, found);
+  const found = kept.get(ctx) ?? new Map<string, Kept>();
+  kept.set(ctx, found);
   return found;
 }
 
 /** The repositories the queued and live runs of the pool `ctx` work in, and those of the runs with a pull request still open. */
 const reposAtWork = (ctx: PoolContext): Set<string> =>
-  new Set(ctx.store.get().entries.filter((entry) => entry.phase !== "finished" || openPulls(entry).length > 0).flatMap((entry) => [repoOf(entry), ...entry.repos, ...openPulls(entry).map(({ repo }) => repo)]).filter((repo): repo is string => typeof repo === "string"));
+  new Set(ctx.store.get().entries.filter((entry) => entry.phase !== "finished" || openPulls(entry).length > 0).flatMap((entry) => [repoOf(entry), ...(entry.repos ?? []), ...openPulls(entry).map(({ repo }) => repo)]).filter((repo): repo is string => typeof repo === "string"));
 
 /** What the declaration of `repo` says in the clone the pool `ctx` has of it: its files, or null, with the reason said, when it could not be read or was refused. */
 async function readOne(ctx: PoolContext, repo: string): Promise<readonly Generated[] | null> {

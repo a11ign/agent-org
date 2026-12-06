@@ -24,5 +24,5 @@ export function queueRegenerationWords(generated: readonly Generated[]): string 
 const generatedAmong = (files: readonly string[], generated: readonly Generated[]): Generated[] =>
   [...new Set(files)].flatMap((file) => generated.filter(({ path }) => path === file));
 
-/** Each of the `among` files with the command that rebuilds it: "`npx eslint ...` (eslint-suppressions.json)". PURE. */
+/** Each of the `among` files with the command that rebuilds it: "`<command>` (eslint-suppressions.json)". PURE. */
 const commandsOf = (among: readonly Generated[]): string => among.map(({ path, regenerate }) => `\`${regenerate}\` (${path})`).join("; ");

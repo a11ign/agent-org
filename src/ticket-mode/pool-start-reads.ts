@@ -10,7 +10,8 @@ import { dueBlockerKeys, duePaths, recordBlockersFailure } from "./queue/queue-s
 import { READ_RETRY_MS, retryTime } from "./queue/start-reads.ts";
 import { headsToRead, readBlockers, readHeads, readPaths } from "./pool-start.ts";
 import { readCommittedFiles, readPushedHeads, takeBranchesToRead, takeWorktreesToRead } from "./pool-overlap.ts";
-import { readGenerated, takeGeneratedToRead } from "./generated-files/read.ts";
+import { declaredPaths, readGenerated, takeGeneratedToRead } from "./generated-files/read.ts";
+import { sameList } from "./queue/queue-overlap-stack.ts";
 import { log, messageOf, update } from "./pool-state.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { attempt, attemptAsync } from "../lib/attempt.ts";
@@ -54,12 +55,14 @@ export function refreshStartReads(ctx: PoolContext, wake: () => Promise<void>): 
 
 /**
  * Read beside the pass the generated files each repository declares (A11-558), which the overlap hold leaves out of every claim: the repositories of the pool `ctx` whose declaration was never read or was read ten minutes ago, one read at a
- * time, and `wake` decides what the answer lets start.
+ * time. The pass is woken only when the read changed what the pool knows of the declarations, since only then does a start decided on them differ.
  */
 function readGeneratedBeside(ctx: PoolContext, wake: () => Promise<void>): void {
   if (ctx.startReads.reading.has(GENERATED_READING)) return;
   const declarations = takeGeneratedToRead(ctx);
-  if (declarations.length > 0) readBeside(ctx, [GENERATED_READING], () => readGenerated(ctx, declarations), wake);
+  const before = declaredPaths(ctx);
+  const wakeIfChanged = (): Promise<void> => (sameList(before, declaredPaths(ctx)) ? Promise.resolve() : wake());
+  if (declarations.length > 0) readBeside(ctx, [GENERATED_READING], () => readGenerated(ctx, declarations), wakeIfChanged);
 }
 
 /** Start `read` beside the pass, not waiting for it, holding `held` against a second read: when it ends they are free to be read again and `wake` decides what its answer lets start. */

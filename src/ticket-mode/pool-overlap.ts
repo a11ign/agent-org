@@ -15,8 +15,7 @@ import { pullsOf } from "./board-view/view-types-and-filters.ts";
 import type { Git } from "./worktree.ts";
 import { regionClaimsOf } from "./region-claims.ts";
 import { remoteHead } from "./stack-rebase.ts";
-import { prefixedGenerated } from "./generated-files/declared.ts";
-import { DEFAULT_BRANCH_REFS, generatedByRepo } from "./generated-files/read.ts";
+import { DEFAULT_BRANCH_REFS, declaredPaths } from "./generated-files/read.ts";
 import { withinTime } from "../install/time-limit.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { withoutKeys } from "../lib/without-keys.ts";
@@ -42,7 +41,7 @@ export function followOverlaps(ctx: PoolContext): void {
  * whose list is already the one read is left as it is, so nothing is written when nothing changed. A repository whose declaration is missing, refused or unread has no files, and a run holding a list from before drops it: every file counts then.
  */
 function stampGenerated(ctx: PoolContext, queue: Queue): Queue {
-  const declared = [...generatedByRepo(ctx)].flatMap(([repo, files]) => prefixedGenerated(repo, files));
+  const declared = declaredPaths(ctx);
   const stamped = queue.entries.map((entry) => (sameList(entry.generated ?? [], declared) ? entry : withGenerated(entry, declared)));
   return stamped.some((entry, at) => entry !== queue.entries[at]) ? { ...queue, entries: stamped } : queue;
 }
