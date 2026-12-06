@@ -1,0 +1,122 @@
+name: changeset-sweep
+
+# THE `.changeset/` SWEEP (A11-540): ONE pull request a day deletes the changesets the newest release has already consumed.
+#
+# WHY THE FOLDER GROWS: agent-org releases through toolchain's `release-per-merge.yml` (`release.yml`, `kind: tag`): "A RELEASE IS A GIT TAG, AND NOTHING ELSE". The release
+# commit is made on no branch and `main` is never written, so a changeset a release consumed stays on `main` for ever. toolchain tells released from unreleased itself (a
+# released changeset is one a release tag's commit deleted from its first parent), so the stale files are harmless to releasing; but the folder reached the 1000 entries the
+# Contents API lists (A11-540), and it grows without bound.
+#
+# WHY A SWEEP AND NOT A RELEASE THAT WRITES `main`: that workflow is shared by every repository and its contract is that `main` is never written. A sweep is local to agent-org.
+#
+# WHAT IT DELETES: the changesets the NEWEST release tag consumed, which are the `.changeset/*.md` files in the tag's first parent (`<tag>^1`) and absent from the tag, that are
+# still on `main`. Every release consumes every pending changeset, so this is every file that was on `main` when that release was cut; a changeset added to `main` after that
+# point stays. `config.json` and `README.md` are never touched. The newest tag is the highest `v*` tag by version.
+#
+# THE LIST IS CHECKED BEFORE ANYTHING IS DELETED: each path must match `^\.changeset/[^/]+\.md$` (and not be `README.md`), and a path that does not is refused rather than
+# removed. The commit is checked again before it is pushed: everything it changed is under `.changeset/` or is the one acceptance file.
+#
+# ONE PULL REQUEST AT A TIME. If a sweep pull request is open the run says so and stops. The branch is dated (`automation/changeset-sweep-YYYY-MM-DD`) so its `.acceptance/`
+# file is a NEW path every run, never a modification of a file already on `main` (CI reads the file the pull request ADDS).
+#
+# THE PULL REQUEST CARRIES ITS OWN ACCEPTANCE FILE: a `## Swept` list and, as its last section, an `## Acceptance` block with ONE command, `scripts/changeset-sweep-gone.ts`, which
+# fails naming any listed path that still exists, an empty list, or a path outside `.changeset/*.md`.
+#
+# THE TOKEN: pushes and pull requests made with `GITHUB_TOKEN` fire no workflow, so the sweep pull request would have no `ci.yml` run and never become mergeable (#416). It is
+# written with an Octo STS token (`.github/chainguard/changeset-sweep.sts.yaml`), bound to this workflow as it is on `main`, with no fallback to `GITHUB_TOKEN`. The job that
+# holds `id-token` runs `git` and `gh` and NO repository code: no install, no node, no pnpm. The pull request still needs the approving review `main` requires.
+on:
+  schedule:
+    # Daily and OFF THE HOUR (a11ign/a11ign#965: the :00 starts ran hours late four days running); a11ign's own sweeps run at 06:17 and 06:27.
+    - cron: "41 6 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: changeset-sweep
+  cancel-in-progress: false
+
+jobs:
+  sweep:
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    steps:
+      - name: Mint a token that may push a branch and open a pull request, for this workflow as it is on main (no fallback to GITHUB_TOKEN)
+        id: octo-sts
+        uses: octo-sts/action@f603d3be9d8dd9871a265776e625a27b00effe05 # v1.1.1
+        with:
+          scope: ${{ github.repository }}
+          identity: changeset-sweep
+      - name: Check out main with its whole history and its tags, because what a release consumed is read from its tag
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Delete the changesets the newest release consumed, and open one pull request unless one is open
+        env:
+          GH_TOKEN: ${{ steps.octo-sts.outputs.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1. Nothing was pushed."; exit 1; }
+          [ -n "${GH_TOKEN:-}" ] || fail "the Octo STS token (step octo-sts) is empty"
+          open="$(gh api "repos/${REPO}/pulls?state=open&per_page=100" --jq '[.[] | select(.head.ref | startswith("automation/changeset-sweep-"))][0].number // empty')"
+          if [ -n "$open" ]; then
+            echo "::notice::sweep pull request #${open} is still open, so this run opens no second one"
+            exit 0
+          fi
+          tag="$(git tag --list 'v*' --sort=-v:refname | head -n 1)"
+          if [ -z "$tag" ]; then
+            echo "::notice::there is no release tag, so no release has consumed a changeset"
+            exit 0
+          fi
+          git rev-parse --verify --quiet "${tag}^1^{commit}" > /dev/null || fail "the release tag ${tag} has no first parent to read what it consumed from"
+          # What the release consumed: the files its commit deleted from its first parent. Of those, the ones still on main (this checkout) are the sweep.
+          consumed="$(mktemp)"
+          swept="$(mktemp)"
+          git diff -z --name-only --diff-filter=D "${tag}^1" "$tag" -- .changeset > "$consumed"
+          while IFS= read -r -d '' path; do
+            [[ "$path" != *$'\n'* ]] || fail "a path read from ${tag} holds a newline"
+            [[ "$path" =~ ^\.changeset/[^/]+\.md$ ]] || fail "'$path' (deleted by ${tag}) is not a file directly under .changeset/"
+            [ "$path" != ".changeset/README.md" ] || continue
+            if [ -f "$path" ]; then printf '%s\n' "$path" >> "$swept"; fi
+          done < "$consumed"
+          count="$(wc -l < "$swept")"
+          if [ "$count" = 0 ]; then
+            echo "::notice::no changeset that ${tag} consumed is still on main, so there is nothing to sweep"
+            exit 0
+          fi
+          day="$(date -u +%F)"
+          branch="automation/changeset-sweep-${day}"
+          acceptance=".acceptance/${branch//\//'~'}.md"
+          git switch -c "$branch"
+          xargs -d '\n' git rm --quiet -- < "$swept"
+          mkdir -p .acceptance
+          {
+            printf '## What\n\nDeletes the %s changesets that release %s consumed (A11-540). Nothing reads a consumed changeset: the release script tells released from unreleased by what a release tag deleted, not by what `main` holds. It touches no other path.\n\n' "$count" "$tag"
+            printf '## Swept\n\n'
+            while IFS= read -r path; do printf -- '- `%s`\n' "$path"; done < "$swept"
+            printf '\n## Acceptance\n\n```bash\nnode scripts/changeset-sweep-gone.ts --file=%s\n```\n' "$acceptance"
+          } > "$acceptance"
+          git add -- "$acceptance"
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit --quiet -m "chore(changesets): sweep ${count} changesets that ${tag} consumed (A11-540)"
+          # Everything this commit changed is a changeset or its acceptance file; say so before pushing anything.
+          if git diff --name-only --no-renames HEAD~1 HEAD | grep -qvE "^(\.changeset/[^/]+\.md|${acceptance//./\\.})$"; then fail "the commit touches a path outside .changeset/ and its acceptance file"; fi
+          git -c "http.https://github.com/.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+            push --quiet "https://github.com/${REPO}.git" "$branch"
+          body_file="$(mktemp)"
+          cat > "$body_file" <<EOF
+          Deletes the ${count} changesets that release ${tag} consumed. Opened by \`changeset-sweep.yml\` (A11-540); it touches no other path.
+
+          Acceptance file: ${acceptance}
+
+          no-release: deletes changesets a release already consumed
+          Closes: none -- scheduled sweep of .changeset/ (A11-540)
+          EOF
+          gh api --method POST "repos/${REPO}/pulls" -f title="chore(changesets): sweep ${count} changesets that ${tag} consumed" \
+            -f head="$branch" -f base=main -F body=@"$body_file" --jq '"::notice::opened sweep pull request #\(.number)"'
