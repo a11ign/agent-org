@@ -100,11 +100,11 @@ export function createConverse({ chairman, queuePath, ledger, send, maxText = 40
    * `refusals` is the first line of each queue's refusal, in the order asked: the ledger's, and never the chat's. `delivery` is how the taker got it.
    * `words` is the order's text, with the note saying why it came to the fallback when it did.
    */
-  function submit(q: QueuePort, words: (note: string | null) => string): { verdict: "delivered" | "queued" | typeof REROUTED | "refused" | "unverified"; delivery: "delivered" | "queued" | null; taker: string | null; handoff: string | null; refusals: string[]; } {
-    const first = attempt(q, RECIPIENT, words(null), route);
+  function submit(queuePort: QueuePort, words: (note: string | null) => string): { verdict: "delivered" | "queued" | typeof REROUTED | "refused" | "unverified"; delivery: "delivered" | "queued" | null; taker: string | null; handoff: string | null; refusals: string[]; } {
+    const first = attempt(queuePort, RECIPIENT, words(null), route);
     if (first.reason === null) return { verdict: first.verdict as "delivered" | "queued", delivery: first.verdict as "delivered" | "queued", taker: RECIPIENT, handoff: first.handoff, refusals: [] };
     const refusal = firstLine(first.reason);
-    const second = attempt(q, FALLBACK_RECIPIENT, words(reroutedNote(refusal)), route);
+    const second = attempt(queuePort, FALLBACK_RECIPIENT, words(reroutedNote(refusal)), route);
     if (second.reason === null) return { verdict: REROUTED, delivery: second.verdict as "delivered" | "queued", taker: FALLBACK_RECIPIENT, handoff: second.handoff, refusals: [refusal] };
     return { verdict: second.verdict, delivery: null, taker: null, handoff: null, refusals: [refusal, firstLine(second.reason)] };
   }
@@ -170,30 +170,30 @@ export function createConverse({ chairman, queuePath, ledger, send, maxText = 40
  *
  * A REFUSED code with no queue prefix on its words is the order that WENT and came back with a caution (`prompt:session`: the text landed, a `/clear` was refused), so it is delivered.
  */
-function attempt(q: QueuePort, recipient: string, text: string, route: Route): { verdict: "delivered" | "queued" | "refused" | "unverified"; reason: string | null; handoff: string | null; } {
-  const { code, stderr } = dispatch(q, recipient, text, route);
-  const wentAnyway = code === q.EXIT.REFUSED && !stderr.includes(q.NOT_QUEUED_PREFIX);
-  if (code === q.EXIT.OK || wentAnyway) return { verdict: "delivered", reason: null, handoff: null };
-  if (code !== q.EXIT.QUEUED) return { verdict: "refused", reason: stderr.trim() || "the queue refused the message and said nothing", handoff: null };
-  const handoff = verifiedEntry(q, recipient, text, route);
+function attempt(queuePort: QueuePort, recipient: string, text: string, route: Route): { verdict: "delivered" | "queued" | "refused" | "unverified"; reason: string | null; handoff: string | null; } {
+  const { code, stderr } = dispatch(queuePort, recipient, text, route);
+  const wentAnyway = code === queuePort.EXIT.REFUSED && !stderr.includes(queuePort.NOT_QUEUED_PREFIX);
+  if (code === queuePort.EXIT.OK || wentAnyway) return { verdict: "delivered", reason: null, handoff: null };
+  if (code !== queuePort.EXIT.QUEUED) return { verdict: "refused", reason: stderr.trim() || "the queue refused the message and said nothing", handoff: null };
+  const handoff = verifiedEntry(queuePort, recipient, text, route);
   return handoff === null
     ? { verdict: "unverified", reason: "the queue said it held the message, but its entry is not in the queue file", handoff }
     : { verdict: "queued", reason: null, handoff };
 }
 
 /** What `promptOrQueue` decided, and what it said: it delivers to an idle seat and queues for a busy one */
-function dispatch(q: QueuePort, recipient: string, text: string, route: Route): { code: number; stderr: string; } {
+function dispatch(queuePort: QueuePort, recipient: string, text: string, route: Route): { code: number; stderr: string; } {
   // The path and the roster are read OUTSIDE the try, as they always were: a queue path that cannot be had and a roster that cannot be read are the listener's to report, and only the call that touches herdr is a refusal.
-  const path = pathOf(q, route);
+  const path = pathOf(queuePort, route);
   const roster = route.agents();
   const { value, stderr } = capturingStderr(() => {
     try {
       // A REAL ORDER, NOT THE CLI DEFAULT (#3562): an undeclared order to a lead seat reads as an FYI and is HELD for the seat's next real order, and the chairman's message is the one order that must wake it. `ORDER` and not `DECISION`, because a decision is exempt from the deep-queue refusal this module's reroute depends on.
-      return q.promptOrQueue({ run: q.run, label: recipient, text, agents: roster, path, stance: q.STANCE.ORDER, sender: CHAIRMAN_SENDER, ...q.delivery });
+      return queuePort.promptOrQueue({ run: queuePort.run, label: recipient, text, agents: roster, path, stance: queuePort.STANCE.ORDER, sender: CHAIRMAN_SENDER, ...queuePort.delivery });
     } catch (error) {
       // herdr missing or hung is a refusal like any other, and the next recipient is tried: this must not end the listener's turn with the message unrecorded.
-      process.stderr.write(`${q.NOT_QUEUED_PREFIX}${describeError(error)}\n`);
-      return q.EXIT.REFUSED;
+      process.stderr.write(`${queuePort.NOT_QUEUED_PREFIX}${describeError(error)}\n`);
+      return queuePort.EXIT.REFUSED;
     }
   });
   return { code: value, stderr };
@@ -218,16 +218,16 @@ function capturingStderr<T>(run: () => T): { value: T; stderr: string; } {
   }
 }
 
-function pathOf(q: QueuePort, { queuePath }: Route): string {
-  const path = queuePath ?? q.defaultQueuePath?.();
+function pathOf(queuePort: QueuePort, { queuePath }: Route): string {
+  const path = queuePath ?? queuePort.defaultQueuePath?.();
   if (path === undefined) throw new Error("converse: no queue path was given and the queue port names none");
   return path;
 }
 
 /** The id of the entry, read back from the queue file; null when it is not there */
-function verifiedEntry(q: QueuePort, recipient: string, text: string, route: Route): string | null {
-  const id = q.handoffId(recipient, q.attributed(text, CHAIRMAN_SENDER));
-  return q.readHandoffs(pathOf(q, route)).some((entry) => entry.id === id && entry.session === recipient) ? id : null;
+function verifiedEntry(queuePort: QueuePort, recipient: string, text: string, route: Route): string | null {
+  const id = queuePort.handoffId(recipient, queuePort.attributed(text, CHAIRMAN_SENDER));
+  return queuePort.readHandoffs(pathOf(queuePort, route)).some((entry) => entry.id === id && entry.session === recipient) ? id : null;
 }
 
 /** `text`, cut to what the provider will carry and SAYING so when it had to be */

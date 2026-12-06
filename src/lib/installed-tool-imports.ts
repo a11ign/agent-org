@@ -28,9 +28,9 @@ const TOOL_IMPORT = new RegExp(String.raw`import\s+(?:([^;]*?)\s+from\s+)?['"]($
 export function toolImports(file: string): { target: string; names: string[]; }[] {
   const src = stripComments(readFileSync(file, "utf8"));
   const out = /** @type {{ target: string, names: string[] }[]} */ ([]);
-  for (const m of src.matchAll(TOOL_IMPORT)) {
-    const target = installedFile(dirname(file), m[2] ?? m[3]);
-    if (target !== null) out.push({ target, names: m[1] ? boundNames(m[1]) : [] });
+  for (const match of src.matchAll(TOOL_IMPORT)) {
+    const target = installedFile(dirname(file), match[2] ?? match[3]);
+    if (target !== null) out.push({ target, names: match[1] ? boundNames(match[1]) : [] });
   }
   return out;
 }

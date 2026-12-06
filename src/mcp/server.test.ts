@@ -183,6 +183,13 @@ test("A11-506: arm is offered and listed, and, a generic name, is refused to a r
   assert.ok(!OWN_TOOL_NAMES.includes("arm"));
 });
 
+test("A11-555: rerun_checks and ask_rebase are offered last, are listed, and, generic names, are refused to a run only under agent-org", () => {
+  const names = boardTools(fakeBoard({})).map(({ name }) => name);
+  assert.deepEqual(names.slice(-2), ["rerun_checks", "ask_rebase"]);
+  assert.deepEqual(MCP_TOOL_NAMES.slice(-2), ["rerun_checks", "ask_rebase"]);
+  assert.ok(!OWN_TOOL_NAMES.includes("rerun_checks" as never) && !OWN_TOOL_NAMES.includes("ask_rebase" as never));
+});
+
 test("A11-505: the Done-when's call, repo_file {repo: \"agent-org\", path: \"docs/human-waits.md\"}, through agent-org mcp returns the file from the board's route over the code host", async () => {
   const stateDir = tmpDir("mcp-repo-file-");
   const text = "# Human waits\n\nA11-462's follow-ups.\n";

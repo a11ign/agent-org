@@ -58,11 +58,11 @@ describe("each kind declares its audience, and the plan carries it", () => {
 
   test("planNotification carries the audience of the event's kind on a send, and only on a send", () => {
     const config = resolveConfig();
-    const plan = (kind: string, resolved = false) =>
+    const plan = (kind: string, { resolved = false }: { resolved?: boolean } = {}) =>
       planNotification({ key: "k", kind, severity: "info", firstSeenAt: START, text: "t", links: [], resolved, state: "", actions: [] }, undefined, START, config);
     assert.deepEqual(plan("request"), { action: "send", kind: "first", audience: "ask" });
     assert.deepEqual(plan("release"), { action: "send", kind: "first", audience: "announcement" });
-    assert.deepEqual(plan("request", true), { action: "none", why: "resolved-before-sent" }, "a plan that sends nothing names no audience");
+    assert.deepEqual(plan("request", { resolved: true }), { action: "none", why: "resolved-before-sent" }, "a plan that sends nothing names no audience");
   });
 });
 

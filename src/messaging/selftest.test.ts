@@ -44,8 +44,8 @@ function take(path: string, id: string) {
 
 /** A fresh harness built with `options`, the self-test sent through it, and the verdict once the seat has had its wait. */
 async function judgeHarness(options?: Parameters<typeof harness>[0]) {
-  const h = harness(options);
-  return judgeWaiting(await sendSelftest(h.deps), { now: h.now, sleep: h.sleep });
+  const rig = harness(options);
+  return judgeWaiting(await sendSelftest(rig.deps), { now: rig.now, sleep: rig.sleep });
 }
 
 /** @param {{ roster?: { label: string, status: string }[] | null, port?: ReturnType<typeof fakePort>, recorder?: ReturnType<typeof createRecorder>, prefill?: Record<string, number> }} [options] */
@@ -104,59 +104,59 @@ function fillQueue(path: string, count: number, session: string) {
 
 describe("done-when 1: a green path is read, from the ledger file", () => {
   test("a busy liaison: queued, the entry is taken, the acknowledgement came back -> pass, and the line holds the verdict, the ack and the handoff", async () => {
-    const h = harness();
-    const reading = await sendSelftest(h.deps);
+    const rig = harness();
+    const reading = await sendSelftest(rig.deps);
     const handoff = reading.line?.handoff;
     assert.match(String(handoff), /^handoff\/liaison\//);
-    const verdict = await judgeWaiting(reading, { now: h.now, sleep: async (ms) => { h.clock.at += ms; take(h.queuePath, handoff); } });
+    const verdict = await judgeWaiting(reading, { now: rig.now, sleep: async (ms) => { rig.clock.at += ms; take(rig.queuePath, handoff); } });
     assert.equal(verdict.result, "pass", JSON.stringify(verdict.stages));
     assert.deepEqual(verdict.stages.map((stage) => [stage.name, stage.ok]), [["listen", true], ["queue", true], ["seat", true], ["back", true]]);
-    const [inbound, converse] = h.ledgerLines();
+    const [inbound, converse] = rig.ledgerLines();
     assert.equal(inbound.direction, "in");
     assert.equal(converse.origin, "converse");
     assert.equal(converse.verdict, "queued");
     assert.equal(converse.taker, RECIPIENT);
     assert.equal(converse.handoff, handoff);
     assert.equal(converse.ackRef, "selftest-1");
-    assert.deepEqual(h.recorder.sent.map((message) => message.text), [ACKNOWLEDGEMENT]);
+    assert.deepEqual(rig.recorder.sent.map((message) => message.text), [ACKNOWLEDGEMENT]);
   });
 
   test("an idle liaison is typed into at once: nothing to wait for, pass", async () => {
-    const h = harness({ roster: IDLE });
-    const verdict = await judgeWaiting(await sendSelftest(h.deps), { now: h.now, sleep: h.sleep });
+    const rig = harness({ roster: IDLE });
+    const verdict = await judgeWaiting(await sendSelftest(rig.deps), { now: rig.now, sleep: rig.sleep });
     assert.equal(verdict.result, "pass");
     assert.equal(verdict.waitedMs, 0);
   });
 
   test("the order the seat reads says it is synthetic and asks for no action and nothing sent to the chat", async () => {
-    const h = harness({ roster: IDLE });
-    await sendSelftest(h.deps);
-    const [order] = h.port.typed;
+    const rig = harness({ roster: IDLE });
+    await sendSelftest(rig.deps);
+    const [order] = rig.port.typed;
     assert.equal(order.label, RECIPIENT);
     assert.match(order.text, /SYNTHETIC SELF-TEST \d+, NOT THE CHAIRMAN/);
     assert.match(order.text, /Take no action, send nothing to the chat/);
   });
 
   test("two runs are two updates and two orders: the update id is the ledger's next, so a replay is not mistaken for the first", async () => {
-    const h = harness({ roster: IDLE });
-    await sendSelftest(h.deps);
-    const second = await sendSelftest(h.deps);
+    const rig = harness({ roster: IDLE });
+    await sendSelftest(rig.deps);
+    const second = await sendSelftest(rig.deps);
     assert.equal(second.updateId, 2);
     assert.equal(second.line?.verdict, "delivered");
-    assert.equal(h.port.typed.length, 2);
+    assert.equal(rig.port.typed.length, 2);
   });
 });
 
 describe("done-when 2: each stage's failure is named, and the absent seat is the positive control", () => {
   test("POSITIVE CONTROL, the failure of 19:44Z: the liaison is absent -> degraded, naming ceo, never green and never red", async () => {
-    const h = harness({ roster: [{ label: "ceo", status: "working" }] });
-    const reading = await sendSelftest(h.deps);
-    const verdict = await judgeWaiting(reading, { now: h.now, sleep: async (ms) => { h.clock.at += ms; take(h.queuePath, reading.line?.handoff); } });
+    const rig = harness({ roster: [{ label: "ceo", status: "working" }] });
+    const reading = await sendSelftest(rig.deps);
+    const verdict = await judgeWaiting(reading, { now: rig.now, sleep: async (ms) => { rig.clock.at += ms; take(rig.queuePath, reading.line?.handoff); } });
     assert.equal(verdict.result, "degraded");
     assert.match(verdict.detail, /ceo did \(/);
     assert.match(verdict.detail, /no session named "liaison"/);
     assert.equal(reading.line?.taker, FALLBACK_RECIPIENT);
-    assert.ok(h.recorder.sent.some((message) => message.text === PASSED_SEAT_ABSENT), "the chairman's would-be explanation was recorded, not sent");
+    assert.ok(rig.recorder.sent.some((message) => message.text === PASSED_SEAT_ABSENT), "the chairman's would-be explanation was recorded, not sent");
   });
 
   test("the absent seat with ceo absent too is RED at queue: the message would have been lost", async () => {
@@ -179,10 +179,10 @@ describe("done-when 2: each stage's failure is named, and the absent seat is the
 
   test("an acknowledgement that never came back is RED at back, with the provider's own error as the reason", async () => {
     const recorder = { sent: [], send: async () => { throw new Error("the recorder refuses"); } };
-    const h = harness({ roster: IDLE, recorder: /** @type {any} */ (recorder) });
-    const reading = await sendSelftest(h.deps);
+    const rig = harness({ roster: IDLE, recorder: /** @type {any} */ (recorder) });
+    const reading = await sendSelftest(rig.deps);
     assert.match(String(reading.thrown), /acknowledgement could not be sent/);
-    const verdict = await judgeWaiting(reading, { now: h.now, sleep: h.sleep });
+    const verdict = await judgeWaiting(reading, { now: rig.now, sleep: rig.sleep });
     assert.equal(verdict.result, "red");
     assert.equal(verdict.stage, "back");
     assert.match(verdict.detail, /the recorder refuses/);
@@ -220,19 +220,19 @@ describe("done-when 3: it never reaches the chat, and its line is not a message"
   };
 
   test("a provider handed in under any name is never sent through: the run still passes and the recorder holds the acknowledgement", async () => {
-    const h = harness({ roster: IDLE });
+    const rig = harness({ roster: IDLE });
     const trap = tripwire();
-    const reading = await sendSelftest({ ...h.deps, ...trap.deps });
+    const reading = await sendSelftest({ ...rig.deps, ...trap.deps });
     assert.deepEqual(trap.calls, []);
-    assert.deepEqual(h.recorder.sent.map((message) => message.text), [ACKNOWLEDGEMENT]);
+    assert.deepEqual(rig.recorder.sent.map((message) => message.text), [ACKNOWLEDGEMENT]);
     assert.equal(reading.line?.ackRef, "selftest-1");
   });
 
   test("the tick's call and the command's main refuse the same way: no send leaves the recorder", async () => {
     const trap = tripwire();
-    const h = harness({ roster: IDLE });
-    await tickSelftest({ ...h.deps, ...trap.deps, current: "v1.0.0", recorder: undefined });
-    await main([], { home: h.home, now: h.now, queue: h.port.port, agents: () => IDLE, out: () => {}, ...trap.deps });
+    const rig = harness({ roster: IDLE });
+    await tickSelftest({ ...rig.deps, ...trap.deps, current: "v1.0.0", recorder: undefined });
+    await main([], { home: rig.home, now: rig.now, queue: rig.port.port, agents: () => IDLE, out: () => {}, ...trap.deps });
     assert.deepEqual(trap.calls, []);
   });
 
@@ -243,20 +243,20 @@ describe("done-when 3: it never reaches the chat, and its line is not a message"
   });
 
   test("the synthetic line is absent from measure.ts's count for a window containing it, and would not be if it had landed in the chairman's ledger", async () => {
-    const h = harness({ roster: IDLE });
-    const chairmanPath = defaultLedgerPath(h.home);
+    const rig = harness({ roster: IDLE });
+    const chairmanPath = defaultLedgerPath(rig.home);
     mkdirSync(dirname(chairmanPath), { recursive: true });
     const real = [
       { direction: "in", updateId: 500, verdict: "forward", kind: "message", ts: new Date(START).toISOString() },
       { direction: "in", origin: "converse", updateId: 500, messageRef: "77", verdict: "queued", ackRef: "9", ackAt: new Date(START + 1000).toISOString(), ts: new Date(START + 2000).toISOString() },
     ];
     writeFileSync(chairmanPath, real.map((line) => `${JSON.stringify(line)}\n`).join(""));
-    await sendSelftest(h.deps);
+    await sendSelftest(rig.deps);
     const window = { since: START - 60_000, until: START + 60_000 };
     const counted = (/** @type {Record<string, any>[]} */ lines: Record<string, any>[]) => { const report = measure(lines, window); return report.empty ? 0 : report.messages.length; };
-    assert.notEqual(selftestPaths(h.home).ledger, chairmanPath);
+    assert.notEqual(selftestPaths(rig.home).ledger, chairmanPath);
     assert.equal(counted(readLedgerLines(chairmanPath)), 1, "only the chairman's own message is counted");
-    assert.equal(counted(h.ledgerLines()), 1, "POSITIVE CONTROL: the synthetic line IS countable, so its absence above is the file it is in and not a blind measure");
+    assert.equal(counted(rig.ledgerLines()), 1, "POSITIVE CONTROL: the synthetic line IS countable, so its absence above is the file it is in and not a blind measure");
     assert.deepEqual(readLedgerLines(chairmanPath), real, "the chairman's ledger was not written to");
   });
 });
@@ -301,32 +301,32 @@ describe("the tick's call: records a PASS only, retries a red, settles a queued 
   const changed = () => ["src/messaging/converse.ts"];
 
   test("first run on an idle seat passes and records the version; the next tick on the same tag is a no-op that says why", async () => {
-    const h = harness({ roster: IDLE });
-    const first = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    const rig = harness({ roster: IDLE });
+    const first = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.match(first.lines[0], /PASS for v1\.0\.0/);
     assert.equal(first.report, null);
-    assert.equal(readState(selftestPaths(h.home).state).lastPassed, "v1.0.0");
-    const second = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    assert.equal(readState(selftestPaths(rig.home).state).lastPassed, "v1.0.0");
+    const second = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.deepEqual(second, { lines: ["messaging selftest: not run, v1.0.0 already passed"], report: null });
-    assert.equal(h.port.typed.length, 1, "the seat was not asked twice");
-    assert.equal(h.ledgerLines().at(-1)?.direction, "selftest");
+    assert.equal(rig.port.typed.length, 1, "the seat was not asked twice");
+    assert.equal(rig.ledgerLines().at(-1)?.direction, "selftest");
   });
 
   test("a red run is NOT recorded as passed, reaches ceo once as a report naming the stage, and is retried after the back-off with the same report suppressed", async () => {
-    const h = harness({ roster: [], port: fakePort() });
-    const red = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    const rig = harness({ roster: [], port: fakePort() });
+    const red = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.match(red.lines[0], /RED at queue/);
     assert.match(String(red.report), /RED at the queue stage/);
     assert.match(String(red.report), /sent nothing and has not been told/);
-    assert.equal(readState(selftestPaths(h.home).state).lastPassed, null);
-    h.clock.at += 60_000;
-    const waiting = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    assert.equal(readState(selftestPaths(rig.home).state).lastPassed, null);
+    rig.clock.at += 60_000;
+    const waiting = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.match(waiting.lines[0], /back-off has not passed/);
-    h.clock.at += RETRY_AFTER_MS;
-    const retry = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    rig.clock.at += RETRY_AFTER_MS;
+    const retry = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.match(retry.lines[0], /RED at queue/);
     assert.equal(retry.report, null, "ceo was told this failure already");
-    assert.equal(h.ledgerLines().filter((line) => line.direction === "selftest").length, 2);
+    assert.equal(rig.ledgerLines().filter((line) => line.direction === "selftest").length, 2);
   });
 
   test("a queued entry is pending, not waited for: a later tick passes it when it has left, and fails the seat stage when it has not within the bound", async () => {
@@ -350,20 +350,20 @@ describe("the tick's call: records a PASS only, retries a red, settles a queued 
   });
 
   test("an absent liaison is recorded as passed-but-degraded and ceo is told it was degraded, once", async () => {
-    const h = harness({ roster: [{ label: "ceo", status: "idle" }] });
-    const run = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: changed });
+    const rig = harness({ roster: [{ label: "ceo", status: "idle" }] });
+    const run = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: changed });
     assert.match(run.lines[0], /DEGRADED for v1\.0\.0/);
     assert.match(String(run.report), /DEGRADED, not green/);
-    assert.equal(readState(selftestPaths(h.home).state).lastPassed, "v1.0.0");
+    assert.equal(readState(selftestPaths(rig.home).state).lastPassed, "v1.0.0");
   });
 });
 
 describe("the command", () => {
   test("prints the four stages, the ledger path and the line, and exits 0 / 3 / 1 for pass / degraded / red", async () => {
     const run = async (/** @type {Parameters<typeof harness>[0]} */ options: Parameters<typeof harness>[0]) => {
-      const h = harness(options);
+      const rig = harness(options);
       const out: string[] = /** @type {string[]} */ ([]);
-      const code = await main([], { home: h.home, now: h.now, sleep: h.sleep, queue: h.port.port, agents: () => (options?.roster ?? WORKING), out: (text) => out.push(text), err: (text) => out.push(text) });
+      const code = await main([], { home: rig.home, now: rig.now, sleep: rig.sleep, queue: rig.port.port, agents: () => (options?.roster ?? WORKING), out: (text) => out.push(text), err: (text) => out.push(text) });
       return { code, out };
     };
     const pass = await run({ roster: IDLE });
@@ -376,11 +376,11 @@ describe("the command", () => {
   });
 
   test("a flag it does not read is refused and nothing is sent", async () => {
-    const h = harness({ roster: IDLE });
+    const rig = harness({ roster: IDLE });
     const messages = /** @type {string[]} */ ([]);
-    const code = await main(["--send-to-chat"], { home: h.home, now: h.now, queue: h.port.port, agents: () => IDLE, err: (text) => messages.push(text) });
+    const code = await main(["--send-to-chat"], { home: rig.home, now: rig.now, queue: rig.port.port, agents: () => IDLE, err: (text) => messages.push(text) });
     assert.equal(code, 2);
-    assert.deepEqual(h.port.typed, []);
+    assert.deepEqual(rig.port.typed, []);
   });
 });
 
@@ -443,14 +443,14 @@ describe("a quiet tick starts no process and asks no model", () => {
   });
 
   test("a release that changed no messaging path is remembered as decided, so the NEXT tick spawns nothing either", async () => {
-    const h = harness({ roster: IDLE });
-    await tickSelftest({ ...h.deps, current: "v0.9.0", changedFiles: () => ["src/messaging/converse.ts"] });
-    const quiet = await tickSelftest({ ...h.deps, current: "v1.0.0", changedFiles: () => ["README.md"] });
+    const rig = harness({ roster: IDLE });
+    await tickSelftest({ ...rig.deps, current: "v0.9.0", changedFiles: () => ["src/messaging/converse.ts"] });
+    const quiet = await tickSelftest({ ...rig.deps, current: "v1.0.0", changedFiles: () => ["README.md"] });
     assert.match(quiet.lines[0], /touches no messaging path/);
-    const state = readState(selftestPaths(h.home).state);
+    const state = readState(selftestPaths(rig.home).state);
     assert.equal(state.decidedFor, "v1.0.0");
-    assert.equal(worthAChild({ state, current: "v1.0.0", now: h.now() }).spawn, false);
-    assert.equal(worthAChild({ state, current: "v1.0.1", now: h.now() }).spawn, true, "the next release asks again");
+    assert.equal(worthAChild({ state, current: "v1.0.0", now: rig.now() }).spawn, false);
+    assert.equal(worthAChild({ state, current: "v1.0.1", now: rig.now() }).spawn, true, "the next release asks again");
   });
 
   test("the step in wake.ts starts no process when the question says there is nothing to do, and says so when it cannot ask", { skip: skipUnlessLoaded }, () => {

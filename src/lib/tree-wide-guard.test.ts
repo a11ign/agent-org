@@ -146,14 +146,14 @@ test("(1503 d) the verdict: an ineligible pull request makes no checkout and run
 });
 
 test("(1503 e) two families gate one arming: the first that is not a pass wins, a pass needs every family at ONE head, and no family is no verdict", () => {
-  const v = (kind: OrgSideVerdict["kind"], head: string | null, why: string): OrgSideVerdict => ({ kind, head, lines: [], why });
+  const verdict = (kind: OrgSideVerdict["kind"], head: string | null, why: string): OrgSideVerdict => ({ kind, head, lines: [], why });
   assert.equal(firstRefusalOf([]), null, "both switched off: the org said nothing");
-  assert.equal(firstRefusalOf([v("pass", HEAD, "a")])?.why, "a");
-  assert.equal(firstRefusalOf([v("pass", HEAD, "a"), v("fail", HEAD, "g")])?.why, "g", "one family failing refuses");
-  assert.equal(firstRefusalOf([v("not-run", HEAD, "n"), v("fail", HEAD, "g")])?.why, "n", "the first refusal is the one named");
-  assert.equal(firstRefusalOf([v("pass", HEAD, "a"), v("pass", HEAD, "g")])?.kind, "pass");
-  assert.equal(firstRefusalOf([v("pass", HEAD, "a"), v("pass", "2222", "g")])?.kind, "not-run", "passes at two heads are not one pass");
-  const gated = acceptanceGateOf([1, 2], { prOf: (n) => ({ headRefOid: HEAD, n }) as any, gateOf: (pr: any) => (pr.n === 1 ? firstRefusalOf([v("pass", HEAD, "a"), v("pass", HEAD, "g")]) : firstRefusalOf([v("pass", HEAD, "a"), v("fail", HEAD, "tree-wide guards FAILED")])) });
+  assert.equal(firstRefusalOf([verdict("pass", HEAD, "a")])?.why, "a");
+  assert.equal(firstRefusalOf([verdict("pass", HEAD, "a"), verdict("fail", HEAD, "g")])?.why, "g", "one family failing refuses");
+  assert.equal(firstRefusalOf([verdict("not-run", HEAD, "n"), verdict("fail", HEAD, "g")])?.why, "n", "the first refusal is the one named");
+  assert.equal(firstRefusalOf([verdict("pass", HEAD, "a"), verdict("pass", HEAD, "g")])?.kind, "pass");
+  assert.equal(firstRefusalOf([verdict("pass", HEAD, "a"), verdict("pass", "2222", "g")])?.kind, "not-run", "passes at two heads are not one pass");
+  const gated = acceptanceGateOf([1, 2], { prOf: (n) => ({ headRefOid: HEAD, n }) as any, gateOf: (pr: any) => (pr.n === 1 ? firstRefusalOf([verdict("pass", HEAD, "a"), verdict("pass", HEAD, "g")]) : firstRefusalOf([verdict("pass", HEAD, "a"), verdict("fail", HEAD, "tree-wide guards FAILED")])) });
   assert.deepEqual(gated.armable, [1]);
   assert.match(gated.withheld[0].why, /tree-wide guards FAILED/);
 });

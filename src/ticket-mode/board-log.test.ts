@@ -49,6 +49,7 @@ testEach("kindsOf names each kind by its rule", [
   { name: "error: says failed", unit: "instance", text: "Linear: a call failed (ETIMEDOUT), trying again", kinds: ["error"] },
   { name: "error: says could not", unit: "instance", text: "A11-9: the talk session could not start (gone)", kinds: ["error"] },
   { name: "error: systemd's failure line", unit: "instance", text: "agent-org-instance.service: Main process exited, code=exited, status=143/n/a", kinds: ["error"] },
+  { name: "operator: a line of the operator run is of its own kind, whatever words the model's reason or a refusal holds (A11-555)", unit: "instance", text: "operator: A11-1: refused retry: the pull request could not be read; the review failed", kinds: ["operator"] },
   { name: "none: a line no rule names", unit: "instance", text: "github: sweep of 2026-12-04T20:54:49.642Z made 23 calls", kinds: [] },
 ] satisfies readonly { name: string; unit: LogUnit; text: string; kinds: LogKind[] }[], ({ unit, text, kinds }) => {
   assert.deepEqual(kindsOf(unit, text), kinds);

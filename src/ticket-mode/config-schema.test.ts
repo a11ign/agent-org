@@ -71,6 +71,7 @@ const HOST = {
     stallMinutes: 30,
     overlapReserveMinutes: 30,
     filing: { afterHours: 6, dailyCap: 10 },
+    operator: { enabled: true, runsPerDay: 24, actionsPerRun: 8, model: "haiku", maxBudgetUsd: 0.5 },
     evalTokenCap: 300000000,
     updateMaxDeferHours: 2,
     reviewComments: [{ author: "ci-bot", startsWith: "Review finished" }],

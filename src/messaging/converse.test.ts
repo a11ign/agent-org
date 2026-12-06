@@ -664,8 +664,8 @@ describe("done-when 1: no queue entry is ever addressed to anyone but the liaiso
     assert.match(code, /export const FALLBACK_RECIPIENT = "ceo";/);
     assert.equal((code.match(/\.promptOrQueue\(/g) ?? []).length, 1, "one call to the queue: `promptOrQueue`, which delivers to an idle seat and queues for a busy one");
     assert.deepEqual(code.match(/\blabel: [^,;]+,/g), ["label: recipient,"], "the call's label is a parameter; no other `label:` is passed anywhere");
-    assert.equal([...code.matchAll(/(?<!function )\bdispatch\(q, recipient, /g)].length, 1, "dispatch is reached only through attempt");
-    const attempts = [...code.matchAll(/(?<!function )\battempt\(q, (\w+), /g)].map((match) => match[1]);
+    assert.equal([...code.matchAll(/(?<!function )\bdispatch\(queuePort, recipient, /g)].length, 1, "dispatch is reached only through attempt");
+    const attempts = [...code.matchAll(/(?<!function )\battempt\(queuePort, (\w+), /g)].map((match) => match[1]);
     assert.deepEqual(attempts, ["RECIPIENT", "FALLBACK_RECIPIENT"], "attempt is reached twice, the liaison first and the fallback second, by the constants");
     assert.equal([...code.matchAll(/(?<!function )\bsubmit\(await port\(\), /g)].length, 2, "submit is reached twice: once for a message, once for a button, and neither names a recipient");
     assert.equal((code.match(/"ceo"/g) ?? []).length, 1, "ceo is named once, as the fallback constant, and nowhere else");

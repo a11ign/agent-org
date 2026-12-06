@@ -50,7 +50,7 @@ async function runHost(options: Parameters<typeof host>[0]) {
 /** @param {{ root: string, home: string }} world @param {typeof fetch} fetchImpl */
 async function run({ root, home }: { root: string; home: string; }, fetchImpl: typeof fetch) {
   const sink = { out: /** @type {string[]} */ ([]), err: /** @type {string[]} */ ([]) };
-  const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github, fetch: fetchImpl, now: () => NOW, out: (l) => sink.out.push(l), err: (l) => sink.err.push(l) });
+  const code = await main({ root, home, env: { GH_CONFIG_DIR: "/x/gh" }, github, fetch: fetchImpl, now: () => NOW, out: (line) => sink.out.push(line), err: (line) => sink.err.push(line) });
   return { code, ...sink, lines: [...sink.out, ...sink.err].join("\n") };
 }
 

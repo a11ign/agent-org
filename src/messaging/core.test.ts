@@ -532,9 +532,9 @@ describe("the audience guard refuses an announcement that asks, before any send 
   testEach("an announcement that asks is refused, however the rest reads", [
     { name: "a line ends in '?'", key: "incident:fix", text: "Trunk is red again.\nIs it fixed?" },
     { name: "a request marker outside a release key", key: "incident:rota", text: "rota gap, needs:chairman today" },
-  ], async (c) => {
+  ], async (scenario) => {
     const run = harness({ refuses: true });
-    const [decision] = await run.tick([announcement({ key: c.key, text: c.text })]);
+    const [decision] = await run.tick([announcement({ key: scenario.key, text: scenario.text })]);
     assert.equal(decision.action, "invalid");
     assert.equal(run.provider.sent.length, 0);
   });

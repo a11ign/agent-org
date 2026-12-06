@@ -47,13 +47,13 @@ const press = (id: number, data: string, messageId: string) => ({
   update_id: id, callback_query: { id: `cbq-${id}`, from: { id: CHAIRMAN.userId }, data, message: { message_id: Number(messageId), chat: { id: CHAIRMAN.chatId, type: "private" } } },
 });
 
-/** @param {ReturnType<typeof watcher>} w @param {Record<string, any>} github @returns {{ press: (data: string, id: number) => Promise<any> }} the listener's half, over the same ledger */
-function listener(w: ReturnType<typeof watcher>, github: Record<string, any>): { press: (data: string, id: number) => Promise<any>; } {
-  const inbound = createInbound({ ledger: w.ledger(), chairman: CHAIRMAN });
-  const answers = createAnswers({ ledger: w.ledger(), github: /** @type {import("./answers.ts").GithubWriter} */ (github), chairman: CHAIRMAN, answerLabel: "answer:ceo", now: w.now });
+/** @param {ReturnType<typeof watcher>} rig @param {Record<string, any>} github @returns {{ press: (data: string, id: number) => Promise<any> }} the listener's half, over the same ledger */
+function listener(rig: ReturnType<typeof watcher>, github: Record<string, any>): { press: (data: string, id: number) => Promise<any>; } {
+  const inbound = createInbound({ ledger: rig.ledger(), chairman: CHAIRMAN });
+  const answers = createAnswers({ ledger: rig.ledger(), github: /** @type {import("./answers.ts").GithubWriter} */ (github), chairman: CHAIRMAN, answerLabel: "answer:ceo", now: rig.now });
   return {
     async press(data, id) {
-      const messageId = w.lines().find((line) => line.key === KEY && line.status === "sent")?.providerMessageId;
+      const messageId = rig.lines().find((line) => line.key === KEY && line.status === "sent")?.providerMessageId;
       const handled = /** @type {any} */ (inbound.handle(press(id, data, messageId)));
       assert.equal(handled.action, "forward", JSON.stringify(handled));
       return answers.answer(handled.accepted);
@@ -79,34 +79,34 @@ function watcher({ rows, provider }: { rows: Record<string, unknown>[]; provider
 function rowWriter(): Record<string, any> {
   const labels = new Set(["ready", NEEDS_CHAIRMAN]);
   return {
-    readRow: async () => ({ state: "OPEN", labels: [...labels], comments: /** @type {any[]} */ (row(true).comments) }),
+    readRow: async () => ({ state: "OPEN", labels: [...labels], comments: /** @type {any[]} */ (row({ withOptions: true }).comments) }),
     comment: async () => {}, removeLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.delete(label); }, addLabel: async (/** @type {any} */ _row: any, /** @type {string} */ label: string) => { labels.add(label); },
   };
 }
 
-/** @param {boolean} options @returns {Record<string, unknown>} a labelled row whose newest brief is complete */
-function row(options: boolean): Record<string, unknown> {
-  const head = options ? "**ceo — BRIEF for the chairman: decide.**\n<!-- chairman-options: A=publish now; B=hold -->" : "**ceo — BRIEF for the chairman: decide.**";
+/** @returns {Record<string, unknown>} a labelled row whose newest brief is complete, with the chairman's options in it when `withOptions` */
+function row({ withOptions = false }: { withOptions?: boolean } = {}): Record<string, unknown> {
+  const head = withOptions ? "**ceo — BRIEF for the chairman: decide.**\n<!-- chairman-options: A=publish now; B=hold -->" : "**ceo — BRIEF for the chairman: decide.**";
   return {
     number: ROW, title: "Publish decision", url: `https://github.com/${REPO}/issues/${ROW}`,
-    comments: [{ body: `${head}\n${options ? WITH_OPTIONS : WITHOUT_OPTIONS}`, createdAt: "2026-10-04T08:00:00Z", authorAssociation: "MEMBER" }],
+    comments: [{ body: `${head}\n${withOptions ? WITH_OPTIONS : WITHOUT_OPTIONS}`, createdAt: "2026-10-04T08:00:00Z", authorAssociation: "MEMBER" }],
   };
 }
 
 describe("the whole loop, over the in-memory provider: drawn, pressed, answered", () => {
   test("the buttons the provider was given are what the inbound accepts, and a press on them resolves the request", async () => {
     const provider = numericProvider();
-    const w = watcher({ rows: [row(true)], provider });
-    await w.pass();
+    const rig = watcher({ rows: [row({ withOptions: true })], provider });
+    await rig.pass();
     assert.equal(provider.sent.length, 1);
     const buttons = provider.sent[0].actions as { label: string; data: string }[];
     assert.deepEqual(buttons.map((button) => button.data), ["ans:A", "ans:B", "act:explain", "act:later"]);
 
     const github = rowWriter();
-    const result = await listener(w, github).press(buttons[0].data, 1);
+    const result = await listener(rig, github).press(buttons[0].data, 1);
     assert.equal(result.reason, "answered");
     assert.equal(result.clearKeyboard, "501");
-    const steps = w.lines().filter((line) => line.direction === "answer" && ["comment", "remove-label", "set-answer"].includes(line.step)).map((line) => line.step);
+    const steps = rig.lines().filter((line) => line.direction === "answer" && ["comment", "remove-label", "set-answer"].includes(line.step)).map((line) => line.step);
     assert.deepEqual(steps, ["comment", "remove-label", "set-answer"], "the ledger's answer lines");
   });
 });
