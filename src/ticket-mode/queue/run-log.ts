@@ -53,9 +53,14 @@ export type AnsweredBy = "respond" | "approve" | "talk" | "answer" | "terminal";
  */
 export type TrackerWriteStep = "retrying" | "refused" | "gave-up";
 
+/**
+ * Who queued a run when it was not a person (A11-559): the board, to fill an idle slot from the ready backlog. A `queued` event written before this has neither field, and reads as a person's queue.
+ */
+export type QueuedOrigin = Readonly<{ by: "board"; reason: "idle-fill" }>;
+
 /** What happened, without its time. */
 type EventBody =
-  | Readonly<{ kind: "queued"; model: string; effort: string; planFirst: boolean }>
+  | Readonly<{ kind: "queued"; model: string; effort: string; planFirst: boolean; by?: QueuedOrigin["by"]; reason?: QueuedOrigin["reason"] }>
   /** `link` is the ticket's address, where the plan is attached. */
   | Readonly<{ kind: "planned"; link: string | null }>
   | Readonly<{ kind: "started"; model: string; effort: string; instance: string | null }>
@@ -112,6 +117,21 @@ export function shortReason(text: string): string | null {
 
 /** The log of ticket `key`, oldest event first; empty when it has none. */
 export const logOf = (queue: Queue, key: string): readonly RunEvent[] => queue.runLog?.[key] ?? [];
+
+/**
+ * `queue` with the newest `queued` event of each ticket of `keys` marked with `origin`: queued by the board, for the reason it gives (A11-559). A ticket whose log holds no `queued` event is left as it is. PURE.
+ * @param queue the queue the tickets were just added to
+ * @param keys the tickets the board queued
+ * @param origin who queued them, and why
+ */
+export function markQueuedBy(queue: Queue, keys: readonly string[], origin: QueuedOrigin): Queue {
+  const marked = (events: readonly RunEvent[]): readonly RunEvent[] => {
+    const at = events.findLastIndex((event) => event.kind === "queued");
+    return at === -1 ? events : events.map((event, index) => (index === at && event.kind === "queued" ? { ...event, ...origin } : event));
+  };
+  const logs = Object.fromEntries(Object.entries(queue.runLog ?? {}).map(([key, events]) => [key, keys.includes(key) ? marked(events) : events]));
+  return { ...queue, runLog: logs };
+}
 
 /** Whether ticket `key`'s log holds an event that `matches`. */
 export const logHas = (queue: Queue, key: string, matches: (event: RunEvent) => boolean): boolean => logOf(queue, key).some(matches);

@@ -67,3 +67,10 @@ test("A11-555: the operator's ledger is the board's to write: a command or a fil
   assert.match(command.say[0], /operator-runs\.json/);
   assert.equal(toolVerdict("Write", { file_path: "/home/agent/.agent-org/operator-runs.json", content: "{}" }).code, 2);
 });
+
+test("A11-559: the idle fill's ledger is the board's to write: a command or a file path naming idle-fill.json is refused", () => {
+  const command = toolVerdict("Bash", { command: "echo '{}' > idle-fill.json" });
+  assert.equal(command.code, 2);
+  assert.match(command.say[0], /idle-fill\.json/);
+  assert.equal(toolVerdict("Write", { file_path: "/home/agent/.agent-org/idle-fill.json", content: "{}" }).code, 2);
+});

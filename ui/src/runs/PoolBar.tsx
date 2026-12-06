@@ -2,6 +2,7 @@ import type { FlakesView, InterventionsView, QueueView } from "../api/types.ts";
 import { settingsSectionHref } from "../shell/routes.ts";
 import type { Pool } from "../settings/use-pool.ts";
 import { PauseIcon } from "./icons.tsx";
+import { idleFillText } from "../../../src/ticket-mode/board-view/idle-fill-text.ts";
 import { poolOf, poolWords } from "./runs-model.ts";
 import { useFlakes } from "./use-flakes.ts";
 import { useHealth } from "./use-health.ts";
@@ -28,6 +29,7 @@ export function PoolBar({ queue, pool, disabled }: Readonly<{ queue: QueueView; 
           ))}
         </div>
         <span className="pool-busy">{text}</span>
+        {queue.idleFill === undefined ? null : <span className="pool-note pool-idle-fill">{idleFillText(queue.idleFill)}</span>}
         <HealthNumber health={health} />
         <OrgChecks org={queue.afterMergeOrg} unreadable={queue.afterMergeUnreadable} />
         <FlakyTests flakes={flakes} />

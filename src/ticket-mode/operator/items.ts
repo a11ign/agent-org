@@ -55,6 +55,7 @@ const PERSONS: Readonly<Record<string, string>> = {
   "needs-you": "a person decides",
   "tracker-full": "access: the tracker's plan limit",
   "filing-held": "a finding held for the escalation list or the daily cap",
+  "idle-fill-cap": "the daily cap on runs the board queues itself is a usage limit a person raises or queues past",
 };
 
 /** How long the operator waits on an item it acted on, and the window and count after which an item that is still listed is routed to the chairman. */

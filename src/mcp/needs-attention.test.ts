@@ -237,3 +237,10 @@ test("A11-554: a filing-held item is listed after a stalled one and before a con
   assert.deepEqual(items.map(({ kind }) => kind), ["stalled", "filing-held"]);
   assert.equal(items[1].target, "stalled:A11-77");
 });
+
+test("A11-559: an idle-fill-cap item is listed after a stalled one and before a filing-held one, and says what to do", () => {
+  const cap: BoardSignal = { kind: "idle-fill-cap", key: null, reason: "Idle fill reached its cap of 10 runs today (UTC); 1 ready ticket waits: A11-11", since: NOW - HOUR, act: "queue(keys: [A11-11]) to queue them yourself, or raise tickets.idleFill.perDay" };
+  const held: BoardSignal = { kind: "filing-held", key: null, target: "stalled:A11-77", reason: "held by the daily cap", since: NOW - HOUR, act: "no board action" };
+  const items = attentionItems({ asks: [], queue: queueOf([]), health: quiet, signals: [held, cap, stalledSignal(FREE_PULL)] }, NOW);
+  assert.deepEqual(items.map(({ kind }) => kind), ["stalled", "idle-fill-cap", "filing-held"]);
+});
