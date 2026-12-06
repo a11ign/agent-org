@@ -5,7 +5,9 @@ import type { MergedStep, StepBase } from "./board-view/plan-steps.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { log, update } from "./pool-state.ts";
 import { nextStepRuns, queueNextStep } from "./queue/queue-next-step.ts";
-import { recordStepEnded, stackedStepRuns, type StackedStep } from "./queue/queue-stacked-step.ts";
+import { answerStepReview, recordStepEnded, recordStepReview, stackedStepRuns, type StackedStep } from "./queue/queue-stacked-step.ts";
+import { pullHeadsOf } from "./pool-settle.ts";
+import { readFeedbackOf } from "./read-feedback.ts";
 
 /** A run's ticket key, and the open pull request of the step before it that the run is stacked on. */
 type StackedOn = Readonly<{ key: string; base: StepBase }>;
@@ -19,6 +21,7 @@ const ENDS: Readonly<Record<string, "merged" | "closed">> = { MERGED: "merged", 
  */
 export async function queueSteps(ctx: PoolContext): Promise<void> {
   await settleStepBases(ctx);
+  answerStepReviews(ctx);
   queueNextSteps(ctx);
   queueStackedSteps(ctx);
 }
@@ -54,8 +57,8 @@ function queueStackedStep(ctx: PoolContext, { entry, step, base }: StackedStep):
 }
 
 /**
- * Tell each run stacked on the open pull request of the step before it when that pull request merged or closed, which the run's own entry cannot read: the earlier step's finished run was replaced by this one. A pull request the code host does not answer for stays
- * as it is, and the next sweep of `ctx` asks again. Read one at a time, since a run has one base and a ticket's stack is two deep.
+ * Tell each run stacked on the open pull request of the step before it when that pull request merged or closed, which the run's own entry cannot read: the earlier step's finished run was replaced by this one. While it is open, read its review, which pauses the run
+ * when it asks for changes (A11-557). A pull request the code host does not answer for stays as it is, and the next sweep of `ctx` asks again. Read one at a time, since a run has one base and a ticket's stack is two deep.
  */
 async function settleStepBases(ctx: PoolContext): Promise<void> {
   for (const { ticket, stepBase } of ctx.store.get().entries) {
@@ -69,6 +72,43 @@ async function settleStepBase(ctx: PoolContext, stacked: StackedOn): Promise<voi
   if (!read.ok) return sayUnread(ctx, stacked, read.error);
   const ended = ENDS[read.value ?? ""];
   if (ended !== undefined) endStep(ctx, stacked, ended);
+  else if (read.value !== null) await settleStepReview(ctx, stacked);
+}
+
+/**
+ * Read the review of the open pull request `stacked` is built on, and record the head it has changes requested at, or that it has none (A11-557). A feedback the code host does not answer for, or an account of the workers' that cannot be read, leaves the record as it is, and the next sweep of `ctx` asks again:
+ * a step is paused only by a review the board read. A host that says nothing of the review (no verdict, no decision) leaves the record as it is: it neither lifts the pause nor forgets which head was answered.
+ */
+async function settleStepReview(ctx: PoolContext, stacked: StackedOn): Promise<void> {
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(ctx.codeHost);
+  if (self === null) return;
+  const read = await attemptAsync(() => readFeedbackOf(ctx, stacked.base.url, self));
+  if (!read.ok || read.value === null) return;
+  const { review, head } = pullHeadsOf([{ url: stacked.base.url, read: read.value }])[stacked.base.url] ?? {};
+  if (review === undefined || head === undefined) return;
+  const queue = ctx.store.get();
+  const recorded = recordStepReview(queue, stacked.key, review === "changes-requested" ? head : null);
+  if (recorded !== queue) ctx.store.set(recorded);
+}
+
+/**
+ * Start the round that answers the review of the step below each queued step that is paused by it (A11-557), ahead of the step: a lower pull request that asks for changes is answered by a round on its own branch, which is not the step above's to answer. Run on every sweep of `ctx`.
+ * A pass of the pool that is filling slots holds the queue's entries from before, so nothing is replaced under it: the next sweep decides again.
+ */
+function answerStepReviews(ctx: PoolContext): void {
+  if (ctx.tickState.busy) return;
+  for (const { ticket, stepBase } of ctx.store.get().entries) {
+    if (stepBase?.changesRequested !== undefined) answerReviewBelow(ctx, { key: ticket.key, base: stepBase });
+  }
+}
+
+/** Start the round that answers the review of the pull request `stacked` is built on, in the pool `ctx`, when the run may take one, and say so in the log. */
+function answerReviewBelow(ctx: PoolContext, stacked: StackedOn): void {
+  const queue = ctx.store.get();
+  const answered = answerStepReview(queue, stacked.key, ctx.now());
+  if (answered === queue) return;
+  ctx.store.set(answered);
+  log(`${stacked.key}: ${pullLabel(stacked.base.url)}, which step ${stacked.base.step + 1} is stacked on, has changes requested; a round answers them on ${stacked.base.branch} before step ${stacked.base.step + 1} starts`);
 }
 
 /** Say in the log of `ctx`, once for each run and reason, that the pull request `stacked` is built on could not be read, with `error`. */

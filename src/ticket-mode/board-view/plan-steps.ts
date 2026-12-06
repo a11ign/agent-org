@@ -25,8 +25,12 @@ export type MergedStep = StepRecord & Readonly<{ prs: readonly string[]; cleared
 /**
  * The open pull request of the step before a run, which the run is stacked on (A11-557): the step it finished, the repository and web address of its pull request, its branch, and the commit that branch was at when the next step was queued
  * (`head`, null when unread). `started` is set when a worker of the step was started and the run queued again: its worktree is on its own branch. `ended` is set once the pull request merged or closed: the run's own pull request is then moved to the default branch, and the run no longer counts toward the stack's depth.
+ * `changesRequested` is set while the sweep reads the pull request with changes requested at its head, naming that head (A11-557): the run is paused, and `answered` is set once the board started the round that answers that head, so one head is answered once.
  */
-export type StepBase = Readonly<{ step: number; repo: string; url: string; branch: string; head: string | null; started?: true; ended?: "merged" | "closed" }>;
+export type StepBase = Readonly<{ step: number; repo: string; url: string; branch: string; head: string | null; started?: true; ended?: "merged" | "closed"; changesRequested?: StepReview }>;
+
+/** The review that holds the run above a step: the head of the step's pull request that changes were requested at, and whether the board started the round that answers it. */
+export type StepReview = Readonly<{ head: string; answered?: true }>;
 
 /** A step branch's suffix: `-step-<n>`. */
 const STEP_BRANCH_SUFFIX = /-step-\d+$/;

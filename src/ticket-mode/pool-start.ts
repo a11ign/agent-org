@@ -1,6 +1,7 @@
 // @ts-check
 // module: starting a run -- its workspace and agent, the start dialogs it may answer, and the fill of the free slots
 
+import { stepPausedLine } from "./board-view/step-stack.ts";
 import { type Entry, leaveBatch, type Queue, recordMove, replace, SETTLED } from "./queue/queue-entries-and-outcomes.ts";
 import { fallbackLeft, withFallback } from "./fallback-once.ts";
 import { isCapPlanner } from "./queue/queue-cap.ts";
@@ -387,7 +388,7 @@ export function whyNothingStarts(queue: Queue, load: number, cores: number, now:
 
 /** What holds a queued run now, as the board says it: its blockers or plan not read (or read too long ago), or the wait its card shows. PURE. */
 function heldNote(entry: Entry, entries: readonly Entry[], now: number): string {
-  return startReadHold(entry, now, SAID_ONCE) ?? waitNote(entry, entries) ?? "nothing holds it";
+  return startReadHold(entry, now, SAID_ONCE) ?? waitNote(entry, entries) ?? (entry.talk === true ? null : stepPausedLine(entry)) ?? "nothing holds it";
 }
 
 /** Say why `fill` starts nothing, when it is not what it said last (`ctx.idleSaid`). `null` is a pass that has no reason to give, and makes the next reason new. */
