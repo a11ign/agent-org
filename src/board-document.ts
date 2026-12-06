@@ -33,7 +33,7 @@ import { productHome, PRODUCT_HOME_SOURCE } from "@a11ign/toolchain/lib/product-
 import { HOME_CHECKOUT } from "./project-config.ts";
 import { rows } from "./plugins/rows.ts";
 
-// Module scope, not inside main(): `section5` reads it, and `document()` is exported for the renderer
+// Module scope, not inside main(): `fleetAskSection` reads it, and `document()` is exported for the renderer
 // test, which builds a real document without ever calling main().
 
 const SUMMARY_WORDS = 120;
@@ -56,8 +56,8 @@ const MONTHS = ["January", "February", "March", "April", "May", "June", "July", 
 /** "20 September 2026" -- a board reads dates, not timestamps. */
 /** @param {string} iso */
 const longDate = (iso: string) => {
-  const d = new Date(iso);
-  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+  const date = new Date(iso);
+  return `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
 };
 
 /**
@@ -70,7 +70,7 @@ const longDate = (iso: string) => {
 // hand-type the expected value beside a regex naming its sentence; the achievements/decisions/risks/stages
 // counts were never added to that list because adding a fourth entry per edition is exactly the habit
 // that let the first three drift silently. Reading these three lists' real `.length` at test time -- the
-// same value `section4`/`section5` read to render -- means a wrong count beside ANY of them fails without
+// same value `decisionsSection`/`fleetAskSection` read to render -- means a wrong count beside ANY of them fails without
 // anyone having to name the sentence.
 export const DECISIONS = [
   { ask: "Approve the definition of version one.", costsNothing: true,
@@ -225,16 +225,16 @@ function main() {
   const wantsPublishedSummary = argv.includes("--pdf") || argv.includes("--release") || discussion || late;
   const summary = wantsPublishedSummary ? requirePublishedSummary() : previewSummary();
   const lateAt = late ? requireLateEditionPermitted(summary) : undefined;
-  const d = collect(flagOf("--since") ?? new Date(Date.now() - 24 * HOURS_MS).toISOString());
+  const factSet = collect(flagOf("--since") ?? new Date(Date.now() - 24 * HOURS_MS).toISOString());
   // THE WORLD-MOVED CHECK RUNS FIRST, before the markdown is built: a stale claim should not be
   // rendered at all, and this is the cheaper of the two refusals. The body cap needs `md` and so must
   // follow it.
-  refuseIfTheWorldMoved(d.achievements);
-  const md = document(d, summary, { lateAt });
+  refuseIfTheWorldMoved(factSet.achievements);
+  const md = document(factSet, summary, { lateAt });
   // UNCONDITIONAL, unlike the summary check above: a body over the cap is wrong in the plain markdown
   // preview too, not only when publishing, and catching it earlier is the whole point of issue #88 (the
   // agent who hit this had already reached the render-a-PDF step before the cap said anything).
-  requireBodyWithinCap(d, md);
+  requireBodyWithinCap(factSet, md);
 
   if (!argv.includes("--pdf") && !discussion) {
     process.stdout.write(md + "\n");
@@ -377,9 +377,9 @@ function previewSummary() {
   return summary;
 }
 
-/** @param {any} d @param {string} md */
-function requireBodyWithinCap(d: any, md: string) {
-  const refusal = bodyCapRefusal(d, md);
+/** @param {any} factSet @param {string} md */
+function requireBodyWithinCap(factSet: any, md: string) {
+  const refusal = bodyCapRefusal(factSet, md);
   if (!refusal) return;
   console.error(refusal);
   process.exit(5);
@@ -404,22 +404,22 @@ function requireBodyWithinCap(d: any, md: string) {
  * fits. Split from `requireBodyWithinCap` below purely so a test can assert on the TEXT without spawning
  * the CLI or trapping `process.exit`.
  */
-/** @param {any} d @param {string} md */
-export function bodyCapRefusal(d: any, md: string) {
+/** @param {any} factSet @param {string} md */
+export function bodyCapRefusal(factSet: any, md: string) {
   const words = wordCount(bodyOnly(md));
   if (words <= BODY_WORD_CAP) return null;
   const over = words - BODY_WORD_CAP;
   const lines = [`board:document REFUSES — the body is ${words} words against a ${BODY_WORD_CAP} cap.`,
     `Retiring or shortening ${over} word(s) worth of content would fit.`];
-  if (d.achievements.length === 0) {
+  if (factSet.achievements.length === 0) {
     lines.push("No achievements are recorded to retire, so the overflow is in the other sections' prose "
       + "— cut repetition or move detail to the appendix.");
   } else {
     lines.push("The achievements, oldest first:");
-    const oldestFirst = [...d.achievements].sort((a, b) => Date.parse(a.at ?? 0) - Date.parse(b.at ?? 0));
-    oldestFirst.forEach((a, i) => {
-      const text = a.boardClaim ?? a.claim;
-      lines.push(`  [${i}] "${preview(text)}"   written ${dateLabel(a.at)}, ${wordCount(text)} words`);
+    const oldestFirst = [...factSet.achievements].sort((a, b) => Date.parse(a.at ?? 0) - Date.parse(b.at ?? 0));
+    oldestFirst.forEach((achievement, position) => {
+      const text = achievement.boardClaim ?? achievement.claim;
+      lines.push(`  [${position}] "${preview(text)}"   written ${dateLabel(achievement.at)}, ${wordCount(text)} words`);
     });
     lines.push("Retire one, or shorten the entry you are adding.");
   }
@@ -442,9 +442,9 @@ export function bodyOnly(md: string) {
   return md.slice(from === -1 ? 0 : from, to === -1 ? undefined : to);
 }
 
-/** @param {any} d @param {{text: string} | null} [summary] */
-/** @param {any} d @param {{text: string} | null} [summary] @param {{ lateAt?: string }} [opts] */
-export function document(d: any, summary?: { text: string; } | null, opts?: { lateAt?: string; }) {
+/** @param {any} factSet @param {{text: string} | null} [summary] */
+/** @param {any} factSet @param {{text: string} | null} [summary] @param {{ lateAt?: string }} [opts] */
+export function document(factSet: any, summary?: { text: string; } | null, opts?: { lateAt?: string; }) {
   return [
     `# a11ign — board report, ${longDate(new Date().toISOString())}`,
     "",
@@ -456,15 +456,15 @@ export function document(d: any, summary?: { text: string; } | null, opts?: { la
     + "failures that automated scanners structurally cannot reach. Nothing is published yet.*",
     "",
     ...(summary ? ["## Executive summary", "", summary.text, ""] : []),
-    section1(d), "", section2(), "", section3(d), "", section4(d), "", section5(d), "", appendix(d),
+    releaseDateSection(factSet), "", outsideUserSection(), "", demonstrableSection(factSet), "", decisionsSection(factSet), "", fleetAskSection(factSet), "", appendix(factSet),
   ].join("\n");
 }
 
-/** @param {any} d */
-function section1(d: any) {
-  const { word, days, unbounded } = trackStatus(d.release, d.open);
-  const due = d.release?.due_on ? longDate(d.release.due_on) : "no date";
-  const count = d.release?.open_issues ?? 0;
+/** @param {any} factSet */
+function releaseDateSection(factSet: any) {
+  const { word, days, unbounded } = trackStatus(factSet.release, factSet.open);
+  const due = factSet.release?.due_on ? longDate(factSet.release.due_on) : "no date";
+  const count = factSet.release?.open_issues ?? 0;
   return [
     `## The first public release is dated ${due} and ${word}.`,
     "",
@@ -499,7 +499,7 @@ function trackStatus(release: any, open: any[]) {
   return { word: "is on track", days, unbounded: 0 };
 }
 
-function section2() {
+function outsideUserSection() {
   return [
     "## Version one has no date until the outside user is named.",
     "",
@@ -522,8 +522,8 @@ function section2() {
   ].join("\n");
 }
 
-/** @param {any} d */
-function section3(d: any) {
+/** @param {any} factSet */
+function demonstrableSection(factSet: any) {
   // THE COUNT COMES FROM THE LIST, and this line is why the rule exists. It read "four" as a literal
   // while the section rendered THREE bullets, and it went to the board that way on 2026-09-07 -- read
   // by five people including the one who wrote it, caught by nobody, because a numeral in prose looks
@@ -533,25 +533,25 @@ function section3(d: any) {
   // rather than only at the loop below. `ceo`'s first wording had the bullets filter and the count not,
   // which would have printed "We made five things demonstrable today" above three bullets -- #284's exact
   // defect, reintroduced by the fix for a different one. Corrected in the ruling the same hour.
-  const shown = inBody(d.achievements);
-  const n = shown.length;
-  const L = [`## We made ${numberWord(n).toLowerCase()} thing${n === 1 ? "" : "s"} demonstrable today `
-    + `that ${n === 1 ? "was" : "were"} previously only claimed.`];
-  L.push("");
-  if (n === 0) {
-    L.push("Nothing was recorded for this period. That is a statement about our record-keeping and not "
+  const shown = inBody(factSet.achievements);
+  const count = shown.length;
+  const lines = [`## We made ${numberWord(count).toLowerCase()} thing${count === 1 ? "" : "s"} demonstrable today `
+    + `that ${count === 1 ? "was" : "were"} previously only claimed.`];
+  lines.push("");
+  if (count === 0) {
+    lines.push("Nothing was recorded for this period. That is a statement about our record-keeping and not "
       + "necessarily about the work: this section is written by hand, because no automated source can "
       + "tell you what the product can now do that it could not before. An empty section means nobody "
       + "wrote one.");
-    return L.join("\n");
+    return lines.join("\n");
   }
-  L.push("These are capabilities rather than activity, and the evidence for each is in the "
+  lines.push("These are capabilities rather than activity, and the evidence for each is in the "
     + "appendix.");
-  L.push("");
-  for (const a of shown) L.push(`- **${a.boardClaim ?? a.claim}**`);
-  L.push("");
+  lines.push("");
+  for (const a of shown) lines.push(`- **${a.boardClaim ?? a.claim}**`);
+  lines.push("");
 
-  return L.join("\n");
+  return lines.join("\n");
 }
 
 /**
@@ -581,9 +581,9 @@ export function numberWord(n: number) {
   return ["zero", "one", "Two", "Three", "Four", "Five", "Six", "Seven"][n] ?? String(n);
 }
 
-/** @param {any} d */
-function section4(d: any) {
-  const blockers = d.open.filter((i: any) => i.milestone?.title === MILESTONE);
+/** @param {any} factSet */
+function decisionsSection(factSet: any) {
+  const blockers = factSet.open.filter((i: any) => i.milestone?.title === MILESTONE);
   return [
     `## The board is asked for ${numberWord(DECISIONS.length).toLowerCase()} decisions, and `
     + `${numberWord(DECISIONS.filter((x) => x.costsNothing).length).toLowerCase()} of them cost nothing `
@@ -612,9 +612,9 @@ function section4(d: any) {
   ].join("\n");
 }
 
-/** @param {any} d */
-function section5(d: any) {
-  const fh = d.fleetHours;
+/** @param {any} factSet */
+function fleetAskSection(factSet: any) {
+  const fh = factSet.fleetHours;
   // THE HEADING COMES FROM THE SAME SOURCE AS THE BODY, and the CLAIM comes before the caveats.
   //
   // It read "We are not asking for money" above a body recommending a purchase -- the headings test
@@ -623,44 +623,44 @@ function section5(d: any) {
   // paragraphs saying we cannot cost the fleet and have not established what a page should cost, and
   // only then reached the recommendation, under a second heading repeating the first. A reader met the
   // caveats before the claim.
-  const scaling = scalingArms(d);
-  const L = [scaling
+  const scaling = scalingArms(factSet);
+  const lines = [scaling
     ? "## We are asking for the five pre-approved machines, and the measurement that justifies it is in."
     : "## We are not asking for money, and the measurement that would justify asking is "
     + "scheduled.", ""];
 
   if (scaling) {
     const { ten, five, ratio } = scaling;
-    L.push(`**Twice the machines record a page in the same time each.** Ten take a median of `
+    lines.push(`**Twice the machines record a page in the same time each.** Ten take a median of `
       + `${ten.medianSeconds} seconds per page against ${five.medianSeconds} on five — `
       + `${(ten.medianSeconds - five.medianSeconds).toFixed(1)} seconds apart inside a spread of about `
       + `${Math.round((ten.iqrSeconds + five.iqrSeconds) / 2)}, unchanged at this sample size. They do `
       + `${ratio} times the work in the same hour.`);
-    L.push("");
-    L.push("**The outcome that would have argued against buying — each machine getting slower as "
+    lines.push("");
+    lines.push("**The outcome that would have argued against buying — each machine getting slower as "
       + "machines are added — did not occur.**");
   } else {
-    L.push("**The number that would decide it is how long one page takes to record with ten machines "
+    lines.push("**The number that would decide it is how long one page takes to record with ten machines "
       + "against five.** Unchanged, and machines buy speed in proportion. Higher, and they do not — "
       + "which is what happened last time, on older hardware, where they competed for one disk.");
   }
-  L.push("");
+  lines.push("");
 
   // The fleet-hours line is NOT in the body: the appendix table carries it with its source, and a
   // caveat about what we cannot yet measure does not belong above the thing we have measured.
   if (fh && fh.status !== "not instrumented") {
-    L.push(`**The capture machines consumed ${fh.total} on their most recent full run.** That counts `
+    lines.push(`**The capture machines consumed ${fh.total} on their most recent full run.** That counts `
       + "only time spent actively reading a page: not waiting between pages, setup, restarts or "
       + "electricity.");
-    L.push("");
+    lines.push("");
   }
-  L.push("**A capture takes about a minute at median on our last sample**, and **we have not established "
+  lines.push("**A capture takes about a minute at median on our last sample**, and **we have not established "
     + "what it should cost on the current recording format** — the first of "
     + `${numberWord(STAGES.length).toLowerCase()} stages in a programme opened today, outside the release: `
     + "nothing in it delays September. The appendix lists them.");
-  L.push("");
-  L.push("**The architect's two findings are planned in; the appendix says what was done with each.**");
-  L.push("");
+  lines.push("");
+  lines.push("**The architect's two findings are planned in; the appendix says what was done with each.**");
+  lines.push("");
   // #1113: THE HOME IS READ, NOT WRITTEN. This line used to carry the domain as a LITERAL, and it was
   // the EIGHTH place the homepage was stated -- the only one outside `homepage-agreement.test.ts`'s
   // population, and the one the BOARD reads. The domain did not resolve, so the document told the
@@ -674,10 +674,10 @@ function section5(d: any) {
       + "cannot say where the product lives. REFUSING to render rather than inventing one or dropping the "
       + "sentence: a board document that quietly stops making a claim reads as the claim being withdrawn.");
   }
-  L.push(`**The product has a name and a home: a11ign, at ${home}**, and the board has decided it is `
+  lines.push(`**The product has a name and a home: a11ign, at ${home}**, and the board has decided it is `
     + "an all-in-one accessibility tool rather than a screen-reader one — so its parts are renamed "
     + "around that **before** publication. The appendix says what that costs.");
-  return L.join("\n");
+  return lines.join("\n");
 }
 
 /** The scaling measurement, read out of the recorded gate rather than restated.
@@ -686,13 +686,13 @@ function section5(d: any) {
  * honest state and was the TRUE state until the re-run landed. What must never happen is the section
  * saying it is missing while the record holds it.
  */
-/** @param {any} d */
-function scalingArms(d: any) {
-  const gate = (d.gates ?? []).find((g: any) => /medianSeconds/.test(g.output ?? ""));
+/** @param {any} factSet */
+function scalingArms(factSet: any) {
+  const gate = (factSet.gates ?? []).find((g: any) => /medianSeconds/.test(g.output ?? ""));
   if (!gate) return null;
   /** @param {string} name */
   const arm = (name: string) => {
-    const line = (gate.output.split("\n").find((l: string) => l.trim().startsWith(name)) ?? "");
+    const line = (gate.output.split("\n").find((outputLine: string) => outputLine.trim().startsWith(name)) ?? "");
     const json = line.slice(line.indexOf("{"));
     try { return JSON.parse(json); } catch { return null; }
   };
@@ -704,9 +704,9 @@ function scalingArms(d: any) {
   return ratio ? { ten, five, ratio } : null;
 }
 
-/** @param {any} d */
-function appendix(d: any) {
-  const L = [
+/** @param {any} factSet */
+function appendix(factSet: any) {
+  const lines = [
     "## Appendix: every figure above, and where it came from.",
     "",
     "**No number in this report is estimated.** Where something is not measured it says so, in those "
@@ -719,97 +719,97 @@ function appendix(d: any) {
     "",
     "| | | source |",
     "|---|---|---|",
-    ...sourceTable(d),
+    ...sourceTable(factSet),
     "",
   ];
-  throughputBackground(L);
-  if (d.achievements.length > 0) {
+  throughputBackground(lines);
+  if (factSet.achievements.length > 0) {
     // THE APPENDIX DOES NOT FILTER, and its heading carries the total so the whole number is on the page
     // without spending body words on it. "Lives in the record and the appendix" is what retirement MEANS:
     // a retired achievement is still a thing the product can do, and a reader who wants the full list must
     // not have to ask for it.
-    L.push(`### Evidence for every achievement to date: ${d.achievements.length}.`);
-    L.push("");
-    L.push(`The ${inBody(d.achievements).length} listed in section 3 are the most recent; the rest were `
+    lines.push(`### Evidence for every achievement to date: ${factSet.achievements.length}.`);
+    lines.push("");
+    lines.push(`The ${inBody(factSet.achievements).length} listed in section 3 are the most recent; the rest were `
       + "carried in earlier editions and are kept here.");
-    L.push("");
-    for (const a of d.achievements) {
-      L.push(`**${a.boardClaim ?? a.claim}**`);
-      L.push("");
-      L.push(`> ${a.evidence}`);
-      L.push("");
+    lines.push("");
+    for (const achievement of factSet.achievements) {
+      lines.push(`**${achievement.boardClaim ?? achievement.claim}**`);
+      lines.push("");
+      lines.push(`> ${achievement.evidence}`);
+      lines.push("");
     }
   }
-  L.push(`*Generated from the project's issue tracker and version history at `
+  lines.push(`*Generated from the project's issue tracker and version history at `
     + `${new Date().toISOString()}. A daily engineering edition carrying the same figures is published `
     + "alongside this document and shares its data source, so the two cannot disagree.*");
-  return L.join("\n");
+  return lines.join("\n");
 }
 
 /** Why re-reading the library is expensive, and the programme opened for it. */
-/** @param {string[]} L */
-function throughputBackground(L: string[]) {
-  renameBackground(L);
-  pushBlock(L, "### The architect's two findings, and what was done with each.");
-  pushBlock(L, "**Our development copies read one another's build output rather than their own**, because they "
+/** @param {string[]} lines */
+function throughputBackground(lines: string[]) {
+  renameBackground(lines);
+  pushBlock(lines, "### The architect's two findings, and what was done with each.");
+  pushBlock(lines, "**Our development copies read one another's build output rather than their own**, because they "
     + "share one dependency folder between them — so building in your own copy changes nothing the tools "
     + "see, which cost an engineer an hour convinced a component was broken when it was faithfully using "
     + "two-hour-old code. The fix is a different dependency tool that gives each copy its own; it is "
     + "**scheduled for after publication**, because that tool sits on the publishing path and changing it "
     + "a fortnight before the one irreversible step is the wrong order.");
-  pushBlock(L, "**What accumulates on the single machine we run everything from is now measured rather than "
+  pushBlock(lines, "**What accumulates on the single machine we run everything from is now measured rather than "
     + "guessed at** — thirty-six working copies, 4.4 gigabytes of them, a gigabyte of Python "
     + "environments, and a 417-megabyte local copy of the test library. **Each now gets a rule or a "
     + "recorded decision that it needs none**, rather than a clear-out that decays: the one accumulator "
     + "that was given a rule today is the one that stopped growing.");
-  pushBlock(L, "### Why re-reading every test page is expensive, and the programme opened for it.");
-  pushBlock(L, "The tool learns from several thousand recordings of a screen reader reading web pages. "
+  pushBlock(lines, "### Why re-reading every test page is expensive, and the programme opened for it.");
+  pushBlock(lines, "The tool learns from several thousand recordings of a screen reader reading web pages. "
     + "Changing anything that alters what those recordings contain means making them all again, which "
     + "costs hours of machine time — and that is why a list of improvements sits deferred. The "
     + `${numberWord(STAGES.length).toLowerCase()} stages are: ${STAGES.join("; ")}.`);
-  pushBlock(L, "### Why the capacity measure is not instrumented yet, and what the first design got wrong.");
-  pushBlock(L, "The measure is the gap between a session finishing a piece of work and being given the next. "
+  pushBlock(lines, "### Why the capacity measure is not instrumented yet, and what the first design got wrong.");
+  pushBlock(lines, "The measure is the gap between a session finishing a piece of work and being given the next. "
     + "The first design keyed it on who a row was assigned to — and **every session in this project "
     + "operates as the same account**, of which there are two assignable and nine sessions. It could "
     + "have recorded *assigned* and never *which*, accruing a week of data that could not answer the "
     + "question it was collected for. It now keys on a per-session label instead, which carries "
     + "attribution and timing in one mechanism.");
-  pushBlock(L, "**One thing that will distort the first week, recorded now so it cannot be read as progress:** "
+  pushBlock(lines, "**One thing that will distort the first week, recorded now so it cannot be read as progress:** "
     + "the rule for taking the next piece of work changed today, from taking it after reporting to "
     + "taking it before. The measured gap becomes structurally smaller from that moment. A first week "
     + "spanning the change will show an improvement that is a definition change rather than anyone "
     + "waiting less.");
-  pushBlock(L, "**WITHDRAWN: a figure this board was given yesterday.** Yesterday's edition said our own "
+  pushBlock(lines, "**WITHDRAWN: a figure this board was given yesterday.** Yesterday's edition said our own "
     + "documentation claimed 12.4 seconds to record a page while measurement showed 48.7 — a fourfold "
     + "gap presented as the thing to explain. **Checked on 6 September against everything on disk, it "
     + "cannot be derived.** No document in the project produces 48.7, and the 12.4 comes from three "
     + "retired machines under an older recording format, measured as a median where the other number is "
     + "a rate. Three different things compared as one ratio. There is no fourfold gap, and the stage that "
     + "was to explain it is now the stage that establishes what a page should cost.");
-  pushBlock(L, "**What the same check did establish, on the sample it could read:** the four costliest steps "
+  pushBlock(lines, "**What the same check did establish, on the sample it could read:** the four costliest steps "
     + "in recording a page are all the screen reader answering, and everything our own software controls "
     + "sums to under two and a half seconds. If that holds on the current machines, faster software is "
     + "not the lever.");
-  pushBlock(L, "**One figure to discard if the board has heard it: twelve format changes in thirty-two days "
+  pushBlock(lines, "**One figure to discard if the board has heard it: twelve format changes in thirty-two days "
     + "is not twelve re-readings of the library.** Five of those versions produced almost no recordings "
     + "at all, and grouping changes together is already done deliberately. We are measuring the true "
     + "rate and expect it several times lower.");
 }
 
 /** Adds one block of Markdown and the blank line the document keeps after it. */
-/** @param {string[]} L @param {string} text */
-function pushBlock(L: string[], text: string) {
-  L.push(text);
-  L.push("");
+/** @param {string[]} lines @param {string} text */
+function pushBlock(lines: string[], text: string) {
+  lines.push(text);
+  lines.push("");
 }
 
 /** What the rename costs, and why the naming rule is more than a coat of paint. */
-/** @param {string[]} L */
-function renameBackground(L: string[]) {
+/** @param {string[]} lines */
+function renameBackground(lines: string[]) {
   const counts = criteriaCounts();
   if (counts) {
-    pushBlock(L, "### What the tool claims about how many accessibility rules, and the one it withdrew.");
-    pushBlock(L, `Counted from the source rather than maintained by hand: **${counts.assessed} rules it `
+    pushBlock(lines, "### What the tool claims about how many accessibility rules, and the one it withdrew.");
+    pushBlock(lines, `Counted from the source rather than maintained by hand: **${counts.assessed} rules it `
       + `assesses**, **${counts.partial} it assesses in part**, and **${counts.reachable} it could reach `
       + "and does not yet.**");
     // THE CLAIM IS GONE RATHER THAN RE-DERIVED. It read "None of those numbers moved today" beside three
@@ -817,11 +817,11 @@ function renameBackground(L: string[]) {
     // today's 12/10/6, #251's 4.1.3 partial). Prose asserting a diff nobody computed is the failure this
     // document exists to prevent, and the honest fix is to stop asserting it: nothing records yesterday's
     // counts, so the day's diff cannot be derived here without inventing the comparison.
-    pushBlock(L, "**One of them nearly moved.** Content on hover or focus is "
+    pushBlock(lines, "**One of them nearly moved.** Content on hover or focus is "
       + "claimed as partly assessed. Downgrading it to *reachable* was ruled and then **refused by our "
       + "own coverage test**: the rule still produces findings, and calling it unassessed would document "
       + "a criterion we report on as one we do not. **Partial is true as written**, and it stays.");
-    pushBlock(L, "**What changed is what the check says when it cannot see.** A page that FAILS this rule "
+    pushBlock(lines, "**What changed is what the check says when it cannot see.** A page that FAILS this rule "
       + "leaves its panel open, so the check compared a changed page against a changed page and found no "
       + "change. **On a page that passes, the same check is correct** — which is why it read as working "
       + "for exactly as long as it was only ever asked about pages that pass. It now speaks only from a "
@@ -829,19 +829,19 @@ function renameBackground(L: string[]) {
       + "Widening it is tracked work.");
   }
 
-  pushBlock(L, "### Commit authorship, disclosed rather than listed as a risk.");
-  pushBlock(L, "An automated test overwrote our identity settings, so some saved changes carry the wrong "
+  pushBlock(lines, "### Commit authorship, disclosed rather than listed as a risk.");
+  pushBlock(lines, "An automated test overwrote our identity settings, so some saved changes carry the wrong "
     + "author's name — the count and its window are in the table above. **The settings are fixed; the "
     + "record is not**, and we leave it rather than rewrite history other people are building on. It is "
     + "here rather than among the risks because it changes no decision: it is disclosed so that nobody "
     + "discovers it and wonders what else was not mentioned.");
 
-  pushBlock(L, "### The rename, and what it costs to do it before publication rather than after.");
-  pushBlock(L, "Three hundred and fifty-two files in the project mention the old name, and every one of the "
+  pushBlock(lines, "### The rename, and what it costs to do it before publication rather than after.");
+  pushBlock(lines, "Three hundred and fifty-two files in the project mention the old name, and every one of the "
     + "six things we will publish changes its name. **Doing it now costs a fortnight's care; doing it "
     + "after publication would cost every person who had already installed it** — and there is nobody in "
     + "that position yet, which is exactly why now is the moment.");
-  pushBlock(L, "**The naming rule is what makes it worth more than a coat of paint.** A part that produces one "
+  pushBlock(lines, "**The naming rule is what makes it worth more than a coat of paint.** A part that produces one "
     + "kind of evidence carries that in its name; a part belonging to the product itself never does. So "
     + "the screen-reader pieces say so, and the pieces that would serve any future kind of checking do "
     + "not. A second kind of checking can then join without a second rename, which is the debt this "
@@ -870,16 +870,16 @@ function criteriaCounts(root = ROOT) {
 }
 
 /** The source table: every figure the body states, with where it came from.
- * @param {any} d */
-function sourceTable(d: any) {
+ * @param {any} factSet */
+function sourceTable(factSet: any) {
   const rows: string[] = [];
   /** @param {string} what @param {string} value @param {string} source */
   const push = (what: string, value: string, source: string) => rows.push(`| ${what} | ${value} | ${source} |`);
-  push("First public release, planned date", d.release?.due_on ? longDate(d.release.due_on) : "no date",
+  push("First public release, planned date", factSet.release?.due_on ? longDate(factSet.release.due_on) : "no date",
     "the project's issue tracker, on the release milestone; every change of this date is logged against "
     + "it (GitHub milestone `v0.1.0 — first publish`)");
   push("Pieces of work blocking that release",
-    String(d.open.filter((i: any) => i.milestone?.title === MILESTONE).length),
+    String(factSet.open.filter((i: any) => i.milestone?.title === MILESTONE).length),
     "the project's issue tracker (GitHub Issues API)");
   // THE EXCLUSION IS PRINTED, NEVER SILENT. A count that quietly drops rows is worse than one that
   // counts the wrong thing, because a reader cannot tell. `meta` rows are containers rather than work --
@@ -891,47 +891,47 @@ function sourceTable(d: any) {
   // working it out -- the same rule as #284, that a count stated next to another count is a claim about
   // both. An UNCLASSIFIED row is reported rather than absorbed, because tolerating it silently would
   // rebuild the fault inside its own fix.
-  push("Open work items in total", String(d.open.length),
+  push("Open work items in total", String(factSet.open.length),
     "the project's issue tracker, excluding rows marked as containers rather than work — the daily "
     + "report's own issue is one of these, and counting it would inflate this figure for ever. "
-    + reconciliation(d));
-  push("Work items closed in this period", String(d.closed.length), "the project's issue tracker");
-  push("Saved changes merged in this period", String(d.merges.length),
+    + reconciliation(factSet));
+  push("Work items closed in this period", String(factSet.closed.length), "the project's issue tracker");
+  push("Saved changes merged in this period", String(factSet.merges.length),
     "the project's own version history, over the stated window — two correct counts over different "
-    + `windows read as a disagreement, so the window is named (\`git log main --merges --since=${d.since}\`)`);
+    + `windows read as a disagreement, so the window is named (\`git log main --merges --since=${factSet.since}\`)`);
   push("Unpublished local changes",
-    d.unpushed === null ? "could not be compared" : `${d.unpushed} change(s)`,
+    factSet.unpushed === null ? "could not be compared" : `${factSet.unpushed} change(s)`,
     "compared directly against the published copy, checked rather than assumed "
     + "(`git rev-list --count origin/main..main`)");
-  push("Changes carrying the wrong author", String(d.strays.length),
+  push("Changes carrying the wrong author", String(factSet.strays.length),
     `the project's own version history, over the SAME window as the merge count above (since `
-    + `${d.since}); the cause is diagnosed and the record is kept by decision`);
+    + `${factSet.since}); the cause is diagnosed and the record is kept by decision`);
   // THE CHAIRMAN FINDING A THING IS COUNTED, with the target zero beside it (#4124). The appendix, not the body: sections one to five are capped in words.
-  push("Rows the chairman found, last seven UTC days", foundByChairmanLine(d.foundByChairman),
+  push("Rows the chairman found, last seven UTC days", foundByChairmanLine(factSet.foundByChairman),
     "the project's issue tracker: rows labelled `found-by-chairman`, counted in the week their opening falls in. The label is applied by hand "
     + "from the chairman's own message or answer, so a row whose origin is not shown is not counted; the target is zero");
-  const captureAge = d.latestGate ? realPageCaptureAge(d.latestGate.output) : null;
+  const captureAge = factSet.latestGate ? realPageCaptureAge(factSet.latestGate.output) : null;
   // THE VERDICT COMES FIRST, because the board could not previously see one. This row quoted the COMMAND
   // and the capture spread; whether the check PASSED appeared nowhere in the document, while
   // `board-report.ts` printed the gate's whole output into the GitHub edition. Two editions that would
   // have disagreed about whether a check passed, with the silent one being the one the board reads.
-  const worst = d.latestGate ? worstVerdict(d.latestGate.output) : null;
+  const worst = factSet.latestGate ? worstVerdict(factSet.latestGate.output) : null;
   push("Most recent conformance check result",
-    d.latestGate
-      ? gateHeadline(d.latestGate, worst, { fresh: d.gateIsFresh })
+    factSet.latestGate
+      ? gateHeadline(factSet.latestGate, worst, { fresh: factSet.gateIsFresh })
       : "**not reported**",
-    d.latestGate
-      ? gateSource(d.latestGate, captureAge, worst)
+    factSet.latestGate
+      ? gateSource(factSet.latestGate, captureAge, worst)
       : "no result has been recorded. This report does not run these checks itself: they read a library "
         + "of recordings, and a local copy of that library is only as current as its last synchronisation "
         + "— one measured here was 89 hours old and answered cleanly having examined a library that no "
         + "longer existed");
   push("Machine time consumed by the capture fleet",
-    d.fleetHours?.status === "not instrumented" ? "**not instrumented**" : String(d.fleetHours.total),
-    d.fleetHours?.status === "not instrumented"
+    factSet.fleetHours?.status === "not instrumented" ? "**not instrumented**" : String(factSet.fleetHours.total),
+    factSet.fleetHours?.status === "not instrumented"
       ? "printed rather than estimated. The report refuses a total that cannot name the finished run it "
         + "came from, so no figure appears until one does"
-      : `measured from ${d.fleetHours.run}`);
+      : `measured from ${factSet.fleetHours.run}`);
   push("Version one, planned date", "**none — version one is undefined**",
     "the project's planning documents, all checked; a definition is proposed in section 2 for approval "
     + "(`PLAN.md`, `README.md`, `docs/backlog.md`)");
@@ -949,21 +949,21 @@ function sourceTable(d: any) {
  * defined to, so it could never fail, verified nothing, and looked exactly like a check. Counting it
  * independently means the four can genuinely disagree -- and the sentence says so when they do, rather
  * than printing a total that hides it.
- * @param {any} d
+ * @param {any} factSet
  */
-function reconciliation(d: any) {
-  const onRelease = d.open.filter((i: any) => i.milestone?.title === MILESTONE).length;
-  const out = outOfRelease(d.open).length;
-  const none = unclassified(d.open).length;
-  const later = d.open.filter((i: any) => i.milestone && i.milestone.title !== MILESTONE
+function reconciliation(factSet: any) {
+  const onRelease = factSet.open.filter((i: any) => i.milestone?.title === MILESTONE).length;
+  const out = outOfRelease(factSet.open).length;
+  const none = unclassified(factSet.open).length;
+  const later = factSet.open.filter((i: any) => i.milestone && i.milestone.title !== MILESTONE
     && !outOfRelease([i]).length).length;
   const sum = onRelease + later + out + none;
   const unclassifiedClause = none === 0
     ? ", and none are unclassified"
     : `, and ${none} carr${none === 1 ? "ies" : "y"} neither a milestone nor that label, which the rule `
       + "does not allow — they are counted here and in no milestone figure";
-  const disagreement = sum === d.open.length ? ""
-    : `, which does NOT equal the ${d.open.length} above — a row is being counted twice or not at all, `
+  const disagreement = sum === factSet.open.length ? ""
+    : `, which does NOT equal the ${factSet.open.length} above — a row is being counted twice or not at all, `
       + "and this figure should not be relied on until that is explained";
   return `It reconciles with the figure above: ${onRelease} block this release, ${later} sit on a later `
     + `milestone, ${out} ${out === 1 ? "is" : "are"} deliberately out of the release`
@@ -1230,10 +1230,10 @@ export function lateEditionRefusal({ summary, stated, editionExists, londonNow }
  * @param {string | undefined | null} hhmm @returns {number | null}
  */
 export function minutesOfDay(hhmm: string | undefined | null): number | null {
-  const m = typeof hhmm === "string" ? hhmm.match(/^(\d{2}):(\d{2})$/) : null;
-  if (!m) return null;
-  const [h, min] = [Number(m[1]), Number(m[2])];
-  return h < 24 && min < 60 ? h * 60 + min : null;
+  const match = typeof hhmm === "string" ? hhmm.match(/^(\d{2}):(\d{2})$/) : null;
+  if (!match) return null;
+  const [hours, min] = [Number(match[1]), Number(match[2])];
+  return hours < 24 && min < 60 ? hours * 60 + min : null;
 }
 
 /** London's wall clock as `HH:MM`, the one string every part of the late path agrees on. */

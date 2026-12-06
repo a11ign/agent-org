@@ -119,34 +119,34 @@ export function editionPosted({ day, issue, now = new Date(), run = gh }: { day:
 }
 
 /**
- * @param {any} d
+ * @param {any} factSet
  * @param {Date} [now] the render instant: the title's day is London's, from editionDay (#1442)
  * @param {() => string} [readVersion] the tool version line (#3468); injected so a test reads no git
  */
-export function render(d: any, now: Date = new Date(), readVersion: () => string = () => readToolVersionLine()) {
-  const { sinceLabel } = d;
-  const L = [];
-  L.push(`# Board report — ${editionDay(now)}`);
-  L.push("");
-  L.push(`Generated from GitHub and git by \`pnpm run board:report\`. Nothing here is taken from what an `
+export function render(factSet: any, now: Date = new Date(), readVersion: () => string = () => readToolVersionLine()) {
+  const { sinceLabel } = factSet;
+  const lines = [];
+  lines.push(`# Board report — ${editionDay(now)}`);
+  lines.push("");
+  lines.push(`Generated from GitHub and git by \`pnpm run board:report\`. Nothing here is taken from what an `
     + `agent said: issues and the milestone are read from the API, merges from \`git log main\`, and the `
     + `two figures neither can supply are quoted from \`docs/board/reported/\` with their measurer `
     + `named — or declared unreported. Window: ${sinceLabel}.`);
-  L.push("");
-  L.push(toolVersionParagraph(readVersion));
-  L.push("");
-  release(d, L);
-  blockerTable(d, L);
-  issuesClosed(d, L);
-  whatMerged(d, L);
-  authorship(d, L);
-  lastGate(d, L);
-  fleetHoursSection(d, L);
-  conflictMetricsSection(d, L);
-  queue(d, L);
-  flow(d, L);
-  otherTrackerSections(d, L);
-  return L.join("\n");
+  lines.push("");
+  lines.push(toolVersionParagraph(readVersion));
+  lines.push("");
+  release(factSet, lines);
+  blockerTable(factSet, lines);
+  issuesClosed(factSet, lines);
+  whatMerged(factSet, lines);
+  authorship(factSet, lines);
+  lastGate(factSet, lines);
+  fleetHoursSection(factSet, lines);
+  conflictMetricsSection(factSet, lines);
+  queue(factSet, lines);
+  flow(factSet, lines);
+  otherTrackerSections(factSet, lines);
+  return lines.join("\n");
 }
 
 /** ONE FUNCTION PER SECTION, and not as a style preference.
@@ -160,69 +160,69 @@ export function render(d: any, now: Date = new Date(), readVersion: () => string
  * Each section takes the whole fact set and destructures only what it reads, so what a section depends on
  * is visible in its first line rather than inferred from its body.
  */
-/** @param {any} d @param {string[]} L */
-export function release(d: any, L: string[]) {
-  const { ms } = d;
-  L.push("## Release");
+/** @param {any} factSet @param {string[]} lines */
+export function release(factSet: any, lines: string[]) {
+  const { ms } = factSet;
+  lines.push("## Release");
   if (ms) {
-    const d = ms.due_on ? daysUntil(ms.due_on) : null;
-    L.push(`**${ms.title}** — due ${ms.due_on ? ms.due_on.slice(0, 10) : "no date set"}`
-      + `${d === null ? "" : ` (${d} day${d === 1 ? "" : "s"} out)`}, `
+    const daysOut = ms.due_on ? daysUntil(ms.due_on) : null;
+    lines.push(`**${ms.title}** — due ${ms.due_on ? ms.due_on.slice(0, 10) : "no date set"}`
+      + `${daysOut === null ? "" : ` (${daysOut} day${daysOut === 1 ? "" : "s"} out)`}, `
       + `**${ms.open_issues} open**, ${ms.closed_issues} closed.`);
-    L.push("");
-    L.push("Every move of that date is recorded on the milestone itself, naming what moved it and which "
+    lines.push("");
+    lines.push("Every move of that date is recorded on the milestone itself, naming what moved it and which "
       + "gate found it. If the date below has changed since the last report and the milestone carries no "
       + "reason, that is the defect — not the slip.");
   } else {
-    L.push(`No milestone titled \`${MILESTONE}\` exists. That is a tracker fault, not a schedule one.`);
+    lines.push(`No milestone titled \`${MILESTONE}\` exists. That is a tracker fault, not a schedule one.`);
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function blockerTable(d: any, L: string[]) {
-  const { blockers } = d;
-  L.push("## Blockers");
+/** @param {any} factSet @param {string[]} lines */
+export function blockerTable(factSet: any, lines: string[]) {
+  const { blockers } = factSet;
+  lines.push("## Blockers");
   if (blockers.length === 0) {
-    L.push("None open on the milestone.");
+    lines.push("None open on the milestone.");
   } else {
-    L.push("| # | blocker | found by |");
-    L.push("|---|---|---|");
-    for (const b of blockers) {
-      const by = b.labelNames.includes("gate-found") ? "a gate" : "inspection";
-      L.push(`| [#${b.number}](${b.url}) | ${b.title.replace(/\|/g, "\\|")} | ${by} |`);
+    lines.push("| # | blocker | found by |");
+    lines.push("|---|---|---|");
+    for (const blocker of blockers) {
+      const by = blocker.labelNames.includes("gate-found") ? "a gate" : "inspection";
+      lines.push(`| [#${blocker.number}](${blocker.url}) | ${blocker.title.replace(/\|/g, "\\|")} | ${by} |`);
     }
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function issuesClosed(d: any, L: string[]) {
-  const { merges, closed } = d;
-  L.push("## Issues closed");
+/** @param {any} factSet @param {string[]} lines */
+export function issuesClosed(factSet: any, lines: string[]) {
+  const { merges, closed } = factSet;
+  lines.push("## Issues closed");
   if (closed.length === 0) {
-    L.push(`None in this window. **That is a fact about the window, not about the work** — `
+    lines.push(`None in this window. **That is a fact about the window, not about the work** — `
       + `${merges.length} merge${merges.length === 1 ? "" : "s"} landed in it.`);
   } else {
-    for (const c of closed) L.push(`- [#${c.number}](${c.url}) ${c.title}`);
+    for (const c of closed) lines.push(`- [#${c.number}](${c.url}) ${c.title}`);
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function whatMerged(d: any, L: string[]) {
-  const { merges, unpushed, since } = d;
-  L.push("## What merged");
-  L.push(`**${merges.length}** merge${merges.length === 1 ? "" : "s"} to \`main\` since \`${since}\`, read `
+/** @param {any} factSet @param {string[]} lines */
+export function whatMerged(factSet: any, lines: string[]) {
+  const { merges, unpushed, since } = factSet;
+  lines.push("## What merged");
+  lines.push(`**${merges.length}** merge${merges.length === 1 ? "" : "s"} to \`main\` since \`${since}\`, read `
     + "from `git log main --merges`, not from GitHub. **The window is stated because two correct counts "
     + "over different windows read as a disagreement** — measured on this report's first edition, where a "
     + "peer's 17 (since 09:00) and this script's 42 (since midnight) were both right.");
-  L.push("");
+  lines.push("");
   // ALWAYS PRINTED, INCLUDING WHEN IT IS ZERO. A push state that appears only when it is interesting is
   // one the reader cannot tell from a check that did not run — the `unchecked is not clean` rule, on the
   // one number that decides whether anything read from GitHub's default branch is current.
   if (unpushed === null) {
-    L.push("**`origin/main` could not be compared** — no such ref in this checkout. Reported as unknown "
+    lines.push("**`origin/main` could not be compared** — no such ref in this checkout. Reported as unknown "
       + "rather than as zero: \"nothing is waiting to push\" and \"we could not ask\" are different answers.");
   } else if (unpushed === 0) {
     // THIS LINE MEANS LESS THAN IT DID, AND SAYS SO. It was written when the report ran from a laptop,
@@ -231,64 +231,64 @@ export function whatMerged(d: any, L: string[]) {
     // evidence that nothing is unpushed. It is evidence that the runner cannot tell. The rule that
     // replaces it is that all work is pushed; the dispatcher's own branch count is what would contradict
     // it, and if a branch is ever found unpushed this report says so rather than staying silent.
-    L.push("All work is on GitHub: `main` and `origin/main` are level "
+    lines.push("All work is on GitHub: `main` and `origin/main` are level "
       + `(\`${git(["rev-parse", "--short", "main"])}\`), checked. **This report cannot itself detect an `
       + "unpushed local branch** — it runs from GitHub, which has only what was pushed — so this line "
       + "records the rule rather than proving it. A branch found unpushed by the dispatcher's count "
       + "appears here as an exception.");
   } else {
-    L.push(`**${unpushed} commit${unpushed === 1 ? "" : "s"} are on local \`main\` and not on `
+    lines.push(`**${unpushed} commit${unpushed === 1 ? "" : "s"} are on local \`main\` and not on `
       + `\`origin/main\`.** A flat \`origin/main\` on GitHub is therefore a HOLD, not a stall — anything `
       + "read from GitHub's default branch today is behind the work.");
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function authorship(d: any, L: string[]) {
-  const { strays } = d;
+/** @param {any} factSet @param {string[]} lines */
+export function authorship(factSet: any, lines: string[]) {
+  const { strays } = factSet;
   if (strays.length > 0) {
-    L.push("## Commit authorship — a known defect, not a discovery");
-    L.push(`${strays.length} commit${strays.length === 1 ? "" : "s"} in this window are authored by an `
+    lines.push("## Commit authorship — a known defect, not a discovery");
+    lines.push(`${strays.length} commit${strays.length === 1 ? "" : "s"} in this window are authored by an `
       + `address that is not the repository owner's: ${[...new Set(strays.map((s: any) => s.email))].join(", ")}.`);
-    L.push("");
-    L.push("Cause, measured: a test spawned git with `cwd: tmpdir` but no sanitised `env`, and under the "
+    lines.push("");
+    lines.push("Cause, measured: a test spawned git with `cwd: tmpdir` but no sanitised `env`, and under the "
       + "pre-push hook `GIT_DIR` beats `cwd`, so it wrote its identity into the real config. **cwd is not "
       + "isolation for a git subprocess.** Decision on record: history stays — no force-push while agents "
       + "hold branches off `main`. Tracked as an issue; the fix that matters is the discovery test over "
       + "every git-shelling test, not the config unset.");
-    L.push("");
+    lines.push("");
   }
 }
 
-/** @param {any} d @param {string[]} L */
-export function lastGate(d: any, L: string[]) {
-  const { latestGate, gateIsFresh } = d;
+/** @param {any} factSet @param {string[]} lines */
+export function lastGate(factSet: any, lines: string[]) {
+  const { latestGate, gateIsFresh } = factSet;
   // WHICH GATE, named (#429): `latestGate` is the newest CONFORMANCE result, not the newest entry of any kind.
-  L.push("## Last conformance gate result (`rules-real-pages`)");
+  lines.push("## Last conformance gate result (`rules-real-pages`)");
   if (latestGate) {
-    L.push(`\`${latestGate.command}\` — run by **${latestGate.reportedBy}** at ${latestGate.at}`
+    lines.push(`\`${latestGate.command}\` — run by **${latestGate.reportedBy}** at ${latestGate.at}`
       + `${gateIsFresh ? "" : " — **STALE**, older than this report's freshness window, so it describes an "
         + "earlier state of the corpus and not necessarily the current one"}.`);
-    L.push("");
-    L.push("```");
-    L.push(String(latestGate.output).trimEnd());
-    L.push("```");
+    lines.push("");
+    lines.push("```");
+    lines.push(String(latestGate.output).trimEnd());
+    lines.push("```");
   } else {
-    L.push("**Not reported.** No gate output has been recorded in `docs/board/reported/`. This report "
+    lines.push("**Not reported.** No gate output has been recorded in `docs/board/reported/`. This report "
       + "does not read gates itself and must not: a checkout's `runs/` is only as fresh as its last sync "
       + "— one measured here was 89 hours old and answered cleanly having examined a corpus that no "
       + "longer existed.");
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function fleetHoursSection(d: any, L: string[]) {
-  const { fleetHours } = d;
-  L.push("## Fleet hours");
+/** @param {any} factSet @param {string[]} lines */
+export function fleetHoursSection(factSet: any, lines: string[]) {
+  const { fleetHours } = factSet;
+  lines.push("## Fleet hours");
   if (!fleetHours || fleetHours.status === "not instrumented") {
-    L.push("**not instrumented.** " + (fleetHours?.note ?? ""));
+    lines.push("**not instrumented.** " + (fleetHours?.note ?? ""));
   } else if (!fleetHours.run || !fleetHours.runFinishedAt) {
     // A TOTAL WITH NO RUN BEHIND IT IS REFUSED, not printed with a caveat.
     //
@@ -304,140 +304,140 @@ export function fleetHoursSection(d: any, L: string[]) {
       ? "names a run with no `runFinishedAt`, so that run had not finished and the total cannot have come "
         + "from it"
       : "does not name the run it was computed from";
-    L.push(`**REFUSED — a fleet-hours total was recorded that ${missing}.** The entry reads `
+    lines.push(`**REFUSED — a fleet-hours total was recorded that ${missing}.** The entry reads `
       + `\`${fleetHours.total}\`, measured by ${fleetHours.reportedBy ?? "nobody named"}`
       + `${fleetHours.run ? `, citing \`${fleetHours.run}\`` : ""}. A total whose run is unstated or `
       + "unfinished cannot be checked, re-derived, or compared with the next edition, so it is not "
       + "printed. See `docs/board/reported/` for the shape.");
   } else {
-    L.push(`**${fleetHours.total}**, computed from **${fleetHours.run}**, which finished `
+    lines.push(`**${fleetHours.total}**, computed from **${fleetHours.run}**, which finished `
       + `${fleetHours.runFinishedAt} — measured by ${fleetHours.reportedBy} at ${fleetHours.at}.`);
-    L.push("");
-    L.push(`Method: ${fleetHours.method}`);
-    L.push("");
-    L.push("**This is capture OCCUPANCY**, not the fleet's cost. It excludes idle time between "
+    lines.push("");
+    lines.push(`Method: ${fleetHours.method}`);
+    lines.push("");
+    lines.push("**This is capture OCCUPANCY**, not the fleet's cost. It excludes idle time between "
       + "dispatches, provisioning, reboots and power. A reader comparing it with an electricity bill is "
       + "comparing two different quantities.");
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function conflictMetricsSection(d: any, L: string[]) {
-  const { conflict, since } = d;
-  L.push("## Conflict metrics");
-  L.push(`Since \`${since}\`. Method: ${conflict.method}`);
-  L.push("");
-  L.push(`**${conflict.opened}** opened · **${conflict.merged}** merged · `
+/** @param {any} factSet @param {string[]} lines */
+export function conflictMetricsSection(factSet: any, lines: string[]) {
+  const { conflict, since } = factSet;
+  lines.push("## Conflict metrics");
+  lines.push(`Since \`${since}\`. Method: ${conflict.method}`);
+  lines.push("");
+  lines.push(`**${conflict.opened}** opened · **${conflict.merged}** merged · `
     + `**${conflict.closedUnmerged}** closed unmerged.`);
-  L.push("");
+  lines.push("");
   const { count, medianMinutes, p90Minutes } = conflict.lifetimeMinutes;
   if (count === 0) {
-    L.push("**Lifetime to merge: not measured** — no PR merged in this window.");
+    lines.push("**Lifetime to merge: not measured** — no PR merged in this window.");
   } else {
-    L.push(`**Lifetime to merge** (${count} merged PR${count === 1 ? "" : "s"}): median `
+    lines.push(`**Lifetime to merge** (${count} merged PR${count === 1 ? "" : "s"}): median `
       + `${medianMinutes.toFixed(0)} min, p90 ${p90Minutes.toFixed(0)} min.`);
   }
-  L.push("");
+  lines.push("");
   const { neededReconciliation, of, unresolvable } = conflict.reconciliation;
   if (of === 0) {
-    L.push("**Conflicts: not measured** — no PR merged in this window.");
+    lines.push("**Conflicts: not measured** — no PR merged in this window.");
   } else {
-    L.push(`**${neededReconciliation} of ${of}** merged PRs needed to reconcile with a diverged `
+    lines.push(`**${neededReconciliation} of ${of}** merged PRs needed to reconcile with a diverged `
       + `\`main\` (the closest signal git retains after the fact — see method above; this is not the `
       + "same claim as \"hit a textual conflict\").");
     // REFUSED RATHER THAN FOLDED IN: an uninspectable PR (no merge commit to read, a lookup failure) is
     // never silently counted as "no conflict" -- "no conflicts found" and "could not look" must not
     // print the same line.
     if (unresolvable > 0) {
-      L.push(`**${unresolvable}** of those merges could not be inspected (no readable merge commit) and `
+      lines.push(`**${unresolvable}** of those merges could not be inspected (no readable merge commit) and `
         + "are excluded from both sides of that count, not folded into the zero.");
     }
   }
-  L.push("");
+  lines.push("");
   if (conflict.hotspotFiles.length === 0) {
-    L.push("No file was touched by more than one PR in this window.");
+    lines.push("No file was touched by more than one PR in this window.");
   } else {
-    L.push("Most-touched files (by distinct PR, not by commit):");
-    L.push("");
-    L.push("| file | PRs |");
-    L.push("|---|---|");
-    for (const h of conflict.hotspotFiles) L.push(`| \`${h.path}\` | ${h.prCount} |`);
+    lines.push("Most-touched files (by distinct PR, not by commit):");
+    lines.push("");
+    lines.push("| file | PRs |");
+    lines.push("|---|---|");
+    for (const h of conflict.hotspotFiles) lines.push(`| \`${h.path}\` | ${h.prCount} |`);
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function queue(d: any, L: string[]) {
-  const { open, ready, awaiting } = d;
-  L.push("## Queue");
-  L.push(`**Ready ${ready.length}** · **Awaiting merge ${awaiting.length}** · **Open ${open.length}**`);
+/** @param {any} factSet @param {string[]} lines */
+export function queue(factSet: any, lines: string[]) {
+  const { open, ready, awaiting } = factSet;
+  lines.push("## Queue");
+  lines.push(`**Ready ${ready.length}** · **Awaiting merge ${awaiting.length}** · **Open ${open.length}**`);
   if (ready.length === 0) {
-    L.push("");
-    L.push("An empty Ready column is a legitimate end state, not a broken filter — the other columns "
+    lines.push("");
+    lines.push("An empty Ready column is a legitimate end state, not a broken filter — the other columns "
       + `still hold ${open.length - ready.length} row(s), which is what tells the two apart.`);
   }
 }
 
-/** @param {any} d @param {string[]} L */
-export function flow(d: any, L: string[]) {
-  L.push("");
-  L.push("## Queue flow");
-  L.push("**This report sets no threshold and proposes no ceiling.** It prints three readings so a ceiling on "
+/** @param {any} factSet @param {string[]} lines */
+export function flow(factSet: any, lines: string[]) {
+  lines.push("");
+  lines.push("## Queue flow");
+  lines.push("**This report sets no threshold and proposes no ceiling.** It prints three readings so a ceiling on "
     + "open rows, if one is ever ruled, is ruled by `ceo` from two weeks of them and not from a feeling.");
-  L.push("");
-  flowPerDay(d, L);
-  flowLatency(d, L);
-  flowAges(d, L);
+  lines.push("");
+  flowPerDay(factSet, lines);
+  flowLatency(factSet, lines);
+  flowAges(factSet, lines);
 }
 
-/** @param {any} d @param {string[]} L */
-export function flowAges(d: any, L: string[]) {
-  const { ages, now } = d.flow;
-  L.push(`### Age of open rows — from \`createdAt\` to ${new Date(now).toISOString()}`);
-  L.push("Meta rows excluded, as in the Queue section, so the three groups sum to its **Open** count.");
-  if (d.flow.capped) {
-    L.push("**The listing is at its cap, so an open row older than its oldest row is missed: every count here, "
+/** @param {any} factSet @param {string[]} lines */
+export function flowAges(factSet: any, lines: string[]) {
+  const { ages, now } = factSet.flow;
+  lines.push(`### Age of open rows — from \`createdAt\` to ${new Date(now).toISOString()}`);
+  lines.push("Meta rows excluded, as in the Queue section, so the three groups sum to its **Open** count.");
+  if (factSet.flow.capped) {
+    lines.push("**The listing is at its cap, so an open row older than its oldest row is missed: every count here, "
       + `and the over-${AGING_DAYS}-days column most of all, is a FLOOR.**`);
   }
-  L.push("");
-  L.push(`| group | under ${YOUNG_DAYS} days | ${YOUNG_DAYS} to ${AGING_DAYS} days | over ${AGING_DAYS} days |`);
-  L.push("|---|---|---|---|");
-  for (const [name, a] of Object.entries(ages) as [string, any][]) L.push(`| ${name} | ${a.young} | ${a.aging} | ${a.old} |`);
-  L.push("");
+  lines.push("");
+  lines.push(`| group | under ${YOUNG_DAYS} days | ${YOUNG_DAYS} to ${AGING_DAYS} days | over ${AGING_DAYS} days |`);
+  lines.push("|---|---|---|---|");
+  for (const [name, a] of Object.entries(ages) as [string, any][]) lines.push(`| ${name} | ${a.young} | ${a.aging} | ${a.old} |`);
+  lines.push("");
 }
 
-/** @param {any} d @param {string[]} L */
-export function flowLatency(d: any, L: string[]) {
-  const { latency, capped } = d.flow;
-  L.push(`### Ready-to-claim latency — claims that began in the last ${FLOW_DAYS} days`);
+/** @param {any} factSet @param {string[]} lines */
+export function flowLatency(factSet: any, lines: string[]) {
+  const { latency, capped } = factSet.flow;
+  lines.push(`### Ready-to-claim latency — claims that began in the last ${FLOW_DAYS} days`);
   if (latency.status === "unread") {
-    L.push(`**Not read: ${latency.reason}.** Reported as unread rather than as no claims: "could not ask" `
+    lines.push(`**Not read: ${latency.reason}.** Reported as unread rather than as no claims: "could not ask" `
       + "and \"nobody claimed\" are different answers.");
   } else if (latency.waitsMs.length === 0) {
-    L.push(latency.unmeasurable === 0
+    lines.push(latency.unmeasurable === 0
       ? "**No claims in the window**, so there is no latency to report — not a latency of zero."
       : `**No claim in the window could be timed** (${latency.unmeasurable} began, none with a \`${READY_LABEL}\` event `
         + "before it), so there is no latency to report — not a latency of zero.");
   } else {
     const sorted = [...latency.waitsMs].sort((a, b) => a - b);
     const median = nearestRank(sorted, MEDIAN);
-    L.push(`**${sorted.length}** claim${sorted.length === 1 ? "" : "s"}: median **${duration(median)}**, `
+    lines.push(`**${sorted.length}** claim${sorted.length === 1 ? "" : "s"}: median **${duration(median)}**, `
       + `worst **${duration(sorted[sorted.length - 1])}**. Read from the repository's whole label-event log `
       + `(paginated, not a sample): the time from a row's latest \`${READY_LABEL}\` label to the \`${SESSION_PREFIX}\` label that `
       + `claimed it. ${latency.unmeasurable} claim${latency.unmeasurable === 1 ? "" : "s"} in the window `
       + `had no \`${READY_LABEL}\` event before them or no recorded start, and are left out of these figures, not counted as zero.`);
   }
   if (capped && latency.status === "read") {
-    L.push("**The row listing is at its cap, so a claim on a row older than the listing is also missed: the "
+    lines.push("**The row listing is at its cap, so a claim on a row older than the listing is also missed: the "
       + "counts are floors.**");
   }
-  L.push("");
+  lines.push("");
 }
 
-/** @param {number[]} sortedAscending @param {number} p 0..1 */
-function nearestRank(sortedAscending: number[], p: number) {
-  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(p * sortedAscending.length) - 1));
+/** @param {number[]} sortedAscending @param {number} fraction 0..1 */
+function nearestRank(sortedAscending: number[], fraction: number) {
+  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(fraction * sortedAscending.length) - 1));
   return sortedAscending[index];
 }
 
@@ -449,21 +449,21 @@ function duration(ms: number) {
   return hours < HOURS_PER_DAY * 2 ? `${hours.toFixed(1)} h` : `${(hours / HOURS_PER_DAY).toFixed(1)} d`;
 }
 
-/** @param {any} d @param {string[]} L */
-export function flowPerDay(d: any, L: string[]) {
-  const { perDay, listed, capped, source } = d.flow;
+/** @param {any} factSet @param {string[]} lines */
+export function flowPerDay(factSet: any, lines: string[]) {
+  const { perDay, listed, capped, source } = factSet.flow;
   const total: (k: "filed" | "closed") => number = (k): number => perDay.reduce((n: number, x: any) => n + x[k], 0);
-  L.push(`### Filed and closed per day — last ${FLOW_DAYS} London days, today partial`);
-  L.push(`Read from ${source}, which returned **${listed}** rows. `
-    + (capped ? capNote(d.flow) : "That listing is complete, so neither column is a floor for that reason.")
+  lines.push(`### Filed and closed per day — last ${FLOW_DAYS} London days, today partial`);
+  lines.push(`Read from ${source}, which returned **${listed}** rows. `
+    + (capped ? capNote(factSet.flow) : "That listing is complete, so neither column is a floor for that reason.")
     + " **Closed counts every close** (sweeps and not-planned included) by each row's latest `closedAt`, "
     + "so it is not engineer throughput.");
-  L.push("");
-  L.push("| day (London) | filed | closed | net |");
-  L.push("|---|---|---|---|");
-  for (const { day, filed, closed } of perDay) L.push(`| ${day} | ${filed} | ${closed} | ${filed - closed >= 0 ? "+" : ""}${filed - closed} |`);
-  L.push(`| **total** | **${total("filed")}** | **${total("closed")}** | **${total("filed") - total("closed")}** |`);
-  L.push("");
+  lines.push("");
+  lines.push("| day (London) | filed | closed | net |");
+  lines.push("|---|---|---|---|");
+  for (const { day, filed, closed } of perDay) lines.push(`| ${day} | ${filed} | ${closed} | ${filed - closed >= 0 ? "+" : ""}${filed - closed} |`);
+  lines.push(`| **total** | **${total("filed")}** | **${total("closed")}** | **${total("filed") - total("closed")}** |`);
+  lines.push("");
 }
 
 /** What a listing AT its cap does and does not lose. FILED is complete whenever the listing reaches back past
@@ -489,20 +489,20 @@ function londonDay(iso: string | null | undefined): string | null {
 /**
  * One section per tracker beyond the home one (#4080), after the home queue and its flow. Rows carry the key form so a row 7 here is not the home tracker's. The queue flow
  * and the milestone are the home tracker's alone: the flow reads that repository's label-event log, and a second tracker has no `v1` milestone to be late against.
- * @param {any} d @param {string[]} L
+ * @param {any} factSet @param {string[]} lines
  */
-export function otherTrackerSections(d: any, L: string[]) {
-  for (const t of d.otherTrackers ?? []) {
-    L.push("");
-    L.push(`## Tracker${t.key === "" ? "" : ` \`${t.key}\``} (${t.repo})`);
-    if (t.unread !== undefined) {
-      L.push(`**NOT READ** — ${t.unread}. The rows of \`${t.repo}\` are absent from this edition, which is not the same as there being none.`);
+export function otherTrackerSections(factSet: any, lines: string[]) {
+  for (const tracker of factSet.otherTrackers ?? []) {
+    lines.push("");
+    lines.push(`## Tracker${tracker.key === "" ? "" : ` \`${tracker.key}\``} (${tracker.repo})`);
+    if (tracker.unread !== undefined) {
+      lines.push(`**NOT READ** — ${tracker.unread}. The rows of \`${tracker.repo}\` are absent from this edition, which is not the same as there being none.`);
       continue;
     }
-    L.push(`**Ready ${t.ready.length}** · **Open ${t.open.length}** · **Closed in this window ${t.closed.length}**`);
-    const link = (r: any) => `- [${trackerRowName(t.key, r.number)}](${r.url}) ${r.title}`;
-    if (t.ready.length > 0) L.push("", "Ready:", ...t.ready.map(link));
-    if (t.closed.length > 0) L.push("", "Closed:", ...t.closed.map(link));
+    lines.push(`**Ready ${tracker.ready.length}** · **Open ${tracker.open.length}** · **Closed in this window ${tracker.closed.length}**`);
+    const link = (r: any) => `- [${trackerRowName(tracker.key, r.number)}](${r.url}) ${r.title}`;
+    if (tracker.ready.length > 0) lines.push("", "Ready:", ...tracker.ready.map(link));
+    if (tracker.closed.length > 0) lines.push("", "Closed:", ...tracker.closed.map(link));
   }
 }
 
@@ -624,7 +624,7 @@ function jsonLines(raw: string) {
 export function flowReadings({ rows, listLimit = FLOW_LIST_LIMIT, source, capped = rows.length >= listLimit, events, eventsError, now }: { rows: any[]; listLimit?: number; source?: string; capped?: boolean; events: Map<number, any[]> | null; eventsError?: string; now: number; }) {
   const sinceMs = now - FLOW_DAYS * DAY_MS;
   const open = rows.filter((r) => r.state === "OPEN")
-    .map((r) => ({ ...r, labelNames: r.labelNames ?? r.labels.map((l: any) => l.name) }));
+    .map((r) => ({ ...r, labelNames: r.labelNames ?? r.labels.map((label: any) => label.name) }));
   const perDay = filedAndClosedPerDay(rows, now);
   // The repository's event log is ISSUES AND PULL REQUESTS together, and a PR carries `session:` labels of
   // its own. Only a row in the issue listing is a row that was ever claimed, so the log is cut to those.
@@ -648,10 +648,10 @@ export function flowReadings({ rows, listLimit = FLOW_LIST_LIMIT, source, capped
 export function filedAndClosedPerDay(rows: { createdAt?: string; closedAt?: string | null; state: string; }[], now: number): { day: string; filed: number; closed: number; }[] {
   const days = lastDays(now).map((day) => ({ day, filed: 0, closed: 0 }));
   const byDay = new Map(days.map((d) => [d.day, d]));
-  for (const r of rows) {
-    const filed = byDay.get(londonDay(r.createdAt) ?? "");
+  for (const row of rows) {
+    const filed = byDay.get(londonDay(row.createdAt) ?? "");
     if (filed) filed.filed += 1;
-    const closed = r.state === "CLOSED" ? byDay.get(londonDay(r.closedAt) ?? "") : undefined;
+    const closed = row.state === "CLOSED" ? byDay.get(londonDay(row.closedAt) ?? "") : undefined;
     if (closed) closed.closed += 1;
   }
   return days;
@@ -686,14 +686,14 @@ export function readyToClaimWaits(byNumber: Map<number, import("./claim-provenan
     const readyAt = events.filter((e) => e.event === "labeled" && e.label === READY_LABEL)
       .map((e) => Date.parse(e.at)).sort((a, b) => a - b);
     const claims = claimsFromEvents(events);
-    claims.forEach((claim, i) => {
+    claims.forEach((claim, position) => {
       const from = claim.from ? Date.parse(claim.from) : NaN;
       if (Number.isNaN(from)) {
         if (claim.to && Date.parse(claim.to) >= sinceMs) unmeasurable += 1;
         return;
       }
       if (from < sinceMs) return;
-      const priorEnds = claims.slice(0, i).map((c) => (c.to ? Date.parse(c.to) : NaN)).filter((t) => t <= from);
+      const priorEnds = claims.slice(0, position).map((c) => (c.to ? Date.parse(c.to) : NaN)).filter((t) => t <= from);
       const anchor = Math.max(-Infinity, ...readyAt.filter((t) => t <= from), ...priorEnds);
       if (anchor === -Infinity) unmeasurable += 1;
       else waitsMs.push(from - anchor);
@@ -710,10 +710,10 @@ export function readyToClaimWaits(byNumber: Map<number, import("./claim-provenan
 export function openRowAges(open: { createdAt?: string; labelNames: string[]; }[], now: number) {
   const empty = () => ({ young: 0, aging: 0, old: 0 });
   const split = { ready: empty(), backlog: empty(), other: empty() };
-  for (const r of open) {
-    const ageDays = (now - Date.parse(r.createdAt ?? "")) / DAY_MS;
-    const group = r.labelNames.includes(READY_LABEL) ? split.ready
-      : r.labelNames.includes(BACKLOG_LABEL) ? split.backlog : split.other;
+  for (const row of open) {
+    const ageDays = (now - Date.parse(row.createdAt ?? "")) / DAY_MS;
+    const group = row.labelNames.includes(READY_LABEL) ? split.ready
+      : row.labelNames.includes(BACKLOG_LABEL) ? split.backlog : split.other;
     if (ageDays < YOUNG_DAYS) group.young += 1;
     else if (ageDays <= AGING_DAYS) group.aging += 1;
     else group.old += 1;

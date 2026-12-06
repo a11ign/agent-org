@@ -54,7 +54,7 @@ type CiFailureFacts = {
 };
 export type CiFailure = CiFailureFacts & { errorLines: readonly string[] };
 type CiFailureDecision = {
-  klass: CiFailureClass;
+  failureClass: CiFailureClass;
   route: CiFailureRoute;
   /** `jev` when the provider chose the class, else `none`. */
   via: "jev" | "none";
@@ -94,7 +94,7 @@ const stateOf = (failure: CiFailure, errorLines: readonly string[]) => ({
 
 /** The classes the provider may pick: {@link STALE_REF} only when its fact was read, so a provider cannot route an ordinary red to a push. */
 const criteriaFor = (failure: CiFailure): Readonly<Record<string, string>> =>
-  Object.fromEntries(Object.entries(CRITERIA).filter(([klass]) => klass !== STALE_REF || failure.staleMergeRef === true));
+  Object.fromEntries(Object.entries(CRITERIA).filter(([failureClass]) => failureClass !== STALE_REF || failure.staleMergeRef === true));
 
 const isClass = (value: unknown, failure: CiFailure): value is CiFailureClass =>
   typeof value === "string" && Object.hasOwn(criteriaFor(failure), value);
@@ -110,10 +110,10 @@ export async function classifyCiFailure(failure: CiFailure, deps: DecisionDeps):
   const decision = await decide("ci-failure-class", state, { [QUESTION]: question }, deps);
   const answer = decision.answers[QUESTION];
   // The seam checks a choice against the criteria, so this is the belt to its braces: a value that is no class is the rule's.
-  const klass = isClass(answer.value, failure) ? answer.value : fallback;
+  const failureClass = isClass(answer.value, failure) ? answer.value : fallback;
   return {
-    klass,
-    route: routeFor(klass, { rerunAlready: failure.rerunAlready }),
+    failureClass,
+    route: routeFor(failureClass, { rerunAlready: failure.rerunAlready }),
     via: decision.via,
     fellBack: decision.fellBack,
     ...(answer.reason === undefined && decision.reason === undefined ? {} : { reason: answer.reason ?? decision.reason }),
@@ -136,8 +136,8 @@ export function trimErrorLines(lines: readonly string[]): string[] {
 }
 
 /** The class's route. A flaky failure is rerun ONCE: one already rerun goes to its owner, never a second rerun. */
-export function routeFor(klass: CiFailureClass, { rerunAlready }: { rerunAlready: boolean; }): CiFailureRoute {
-  return klass === "flaky" && rerunAlready ? ROUTES["own-defect"] : ROUTES[klass];
+export function routeFor(failureClass: CiFailureClass, { rerunAlready }: { rerunAlready: boolean; }): CiFailureRoute {
+  return failureClass === "flaky" && rerunAlready ? ROUTES["own-defect"] : ROUTES[failureClass];
 }
 
 /**
@@ -152,7 +152,7 @@ export function fallbackClass(facts: Pick<CiFailureFacts, "redOnMain" | "rateLim
 }
 
 /** The line the order and the decision log carry: the class, the route and who chose. */
-export const classLine = (d: CiFailureDecision): string => `CI failure class: ${d.klass} -> ${d.route} (${d.via === "jev" ? "provider" : "rule"}${d.reason === undefined ? "" : `: ${d.reason}`})`;
+export const classLine = (d: CiFailureDecision): string => `CI failure class: ${d.failureClass} -> ${d.route} (${d.via === "jev" ? "provider" : "rule"}${d.reason === undefined ? "" : `: ${d.reason}`})`;
 
 // THE FACTS (#4888). Read from GitHub by CODE and handed to {@link classifyCiFailure} as state. Every read is REST (`gh api`, the core pool the gate does not lean on), a failed read is
 // `null` -- "could not determine", never "not red" -- and the caller then sends today's order unchanged.
@@ -331,9 +331,9 @@ const releasedWords = (group: SharedGroup, standing: Extract<Standing, { hold: f
 
 // ---- the incident row
 const hashOf = (key: string): string => {
-  let h = 0;
-  for (const ch of key) h = (Math.imul(h, 31) + ch.charCodeAt(0)) >>> 0;
-  return h.toString(16).padStart(8, "0");
+  let hash = 0;
+  for (const ch of key) hash = (Math.imul(hash, 31) + ch.charCodeAt(0)) >>> 0;
+  return hash.toString(16).padStart(8, "0");
 };
 const markerOf = (key: string): string => `<!-- ${SHARED_FAILURE_LABEL}:${hashOf(key)} -->`;
 const PRS_LINE = /^Shared-failure-prs: (.*)$/m;
@@ -364,8 +364,8 @@ const bodyOf = (group: SharedGroup, prs: readonly string[]): string => [
 // all -- a second item-add is refused or duplicates it, and `isIssueOnBoard` is the read that tells "absent" from "on it with no Status". An unreadable board throws: the next tick retries.
 const BOARD_STATUS = "Backlog";
 const parseRef = (ref: string): { repo: string; number: number } | null => {
-  const m = /^([^/\s]+\/[^#\s]+)#(\d+)$/.exec(ref);
-  return m === null ? null : { repo: m[1], number: Number(m[2]) };
+  const match = /^([^/\s]+\/[^#\s]+)#(\d+)$/.exec(ref);
+  return match === null ? null : { repo: match[1], number: Number(match[2]) };
 };
 
 const mergedFixAt = (row: IncidentRow, run: Run): number | null => {
@@ -386,9 +386,9 @@ const refusedOf = (incidents: readonly IncidentRow[]): string[] => incidents.fla
  * THE TICK'S ONE CALL. Refresh what a merged fix owes, hold what a shared failure owes nobody, file or join the incident, and return what remains. Never throws: a tick that cannot
  * do this sends the orders as it always did. A group is held only while {@link standingOf} says so AND its incident row is on record: a row that cannot be filed releases it.
  */
-export function sharedFailureTick<O extends OrderLike>(
-  orders: readonly O[], deps: { prs: readonly RedPr[]; run: Run; log?: (line: string) => void; nowMs?: number },
-): { orders: O[]; held: HeldOrder[]; released: ReleasedOrder[]; refreshed: string[] } {
+export function sharedFailureTick<Order extends OrderLike>(
+  orders: readonly Order[], deps: { prs: readonly RedPr[]; run: Run; log?: (line: string) => void; nowMs?: number },
+): { orders: Order[]; held: HeldOrder[]; released: ReleasedOrder[]; refreshed: string[] } {
   const log = deps.log ?? ((line: string) => void process.stderr.write(line));
   const nowMs = deps.nowMs ?? Date.now();
   try {
@@ -579,9 +579,9 @@ export function standingOf(group: SharedGroup, { open, closed, nowMs }: { open: 
  * which are never held again. `standing` is what the incident rows say about a group (absent: hold it); a RELEASED group's orders go out carrying the failing job's own line (#5098).
  * Pure given `run`.
  */
-export function holdSharedFailures<O extends OrderLike>(
-  orders: readonly O[], { prs, run, refused = [], standing = () => ({ hold: true }) }: { prs: readonly RedPr[]; run: Run; refused?: readonly string[]; standing?: (group: SharedGroup) => Standing },
-): { orders: O[]; held: HeldOrder[]; released: ReleasedOrder[]; groups: SharedGroup[] } {
+export function holdSharedFailures<Order extends OrderLike>(
+  orders: readonly Order[], { prs, run, refused = [], standing = () => ({ hold: true }) }: { prs: readonly RedPr[]; run: Run; refused?: readonly string[]; standing?: (group: SharedGroup) => Standing },
+): { orders: Order[]; held: HeldOrder[]; released: ReleasedOrder[]; groups: SharedGroup[] } {
   const ordered = new Set(orders.filter((o) => o.cause === "pr-checks-failing" && o.discriminator !== "hung-check" && o.discriminator !== "ejected").map((o) => o.subject));
   const open = candidates(prs.filter((pr) => ordered.has(pr.ref)));
   const released = new Set(prs.filter((pr) => refused.includes(notedAs(pr))).map((pr) => pr.ref));
@@ -593,13 +593,13 @@ export function holdSharedFailures<O extends OrderLike>(
   const groupOf = new Map(groups.flatMap((g) => g.prs.filter((ref) => !released.has(ref)).map((ref) => [ref, g] as const)));
   const held: HeldOrder[] = [];
   const freed: ReleasedOrder[] = [];
-  const kept = orders.flatMap((o): O[] => {
-    const group = o.cause === "pr-checks-failing" ? groupOf.get(String(o.subject)) : undefined;
-    if (group === undefined) return [o];
+  const kept = orders.flatMap((order): Order[] => {
+    const group = order.cause === "pr-checks-failing" ? groupOf.get(String(order.subject)) : undefined;
+    if (group === undefined) return [order];
     const verdict = standingFor(group);
-    if (verdict.hold) { held.push({ subject: String(o.subject), session: String(o.session), key: group.key }); return []; }
-    freed.push({ subject: String(o.subject), session: String(o.session), key: group.key, why: verdict.why, line: group.signature.line });
-    return [{ ...o, prompt: `${o.prompt === undefined ? "" : `${o.prompt}\n\n`}${releasedWords(group, verdict)}` }];
+    if (verdict.hold) { held.push({ subject: String(order.subject), session: String(order.session), key: group.key }); return []; }
+    freed.push({ subject: String(order.subject), session: String(order.session), key: group.key, why: verdict.why, line: group.signature.line });
+    return [{ ...order, prompt: `${order.prompt === undefined ? "" : `${order.prompt}\n\n`}${releasedWords(group, verdict)}` }];
   });
   return { orders: kept, held, released: freed, groups };
 }

@@ -69,8 +69,8 @@ test("an episode that ended and began again is a second incident", () => {
   const incidents: Incident[] = [];
   // 35 minutes shelved, one tick below the row count, then 35 minutes shelved again
   const ticks = [...Array(36).fill(holdings), quiet, ...Array(36).fill(holdings)];
-  ticks.forEach((held, i) => {
-    const step = advance(record, { now: T0 + i * MINUTE, holdings: held });
+  ticks.forEach((held, index) => {
+    const step = advance(record, { now: T0 + index * MINUTE, holdings: held });
     record = step.record;
     incidents.push(...step.incidents);
   });
@@ -267,7 +267,7 @@ test("the daily report prints the top blocker line, and says so when nothing was
   for (let minute = 0; minute <= 10; minute += 1) record = advance(record, { now: T0 + minute * MINUTE, holdings }).record;
   const now = T0 + 10 * MINUTE;
   const reads = { merged: [], openPrs: [], journal: "", ledger: "", turns: [], handFixes: null };
-  const line = (blockingRecord: string | null) => renderReport(buildReport({ ...reads, blockingRecord }, now)).split("\n").find((l) => l.startsWith("- Top blocker"));
+  const line = (blockingRecord: string | null) => renderReport(buildReport({ ...reads, blockingRecord }, now)).split("\n").find((reportLine) => reportLine.startsWith("- Top blocker"));
   assert.match(line(JSON.stringify(record))!, /Top blocker.*worker-a.*#100.*6 rows.*10m/);
   assert.match(line(JSON.stringify({ at: now, episodes: {}, samples: [] }))!, /nothing was shelved/);
   assert.match(line(null)!, /unknown/, "an unread record is unknown, never 'nothing shelved'");
@@ -436,32 +436,32 @@ test("two episodes of one holder are two ledger refs, which is what makes the cl
 test("a record that cannot be written is reported and writes no row comment", () => {
   inScratch((dir) => {
     const seen = { comments: [] as [number, string][], log: [] as string[] };
-    const orders = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0, write: () => { throw new Error("disk full"); }, comment: (r, b) => { seen.comments.push([r, b]); }, log: (l) => seen.log.push(l) });
+    const orders = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0, write: () => { throw new Error("disk full"); }, comment: (r, b) => { seen.comments.push([r, b]); }, log: (message) => seen.log.push(message) });
     assert.deepEqual(orders, [], "one tick is no episode");
     const record = advance(null, { now: T0, holdings: holdingsOf(behind(100, 5), resolve).holdings }).record;
     const open = { ...record, at: T0 + 31 * MINUTE - MINUTE };
     const later = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0 + 31 * MINUTE, read: () => JSON.stringify(open), write: () => { throw new Error("disk full"); },
-      comment: (r, b) => { seen.comments.push([r, b]); }, log: (l) => seen.log.push(l) });
+      comment: (r, b) => { seen.comments.push([r, b]); }, log: (message) => seen.log.push(message) });
     assert.equal(later.length, 1, "the order still goes");
     assert.deepEqual(seen.comments, [], "the row comment would repeat every tick, so it waits for a record that holds");
-    assert.ok(seen.log.some((l) => /was not written \(disk full\)/.test(l)));
+    assert.ok(seen.log.some((message) => /was not written \(disk full\)/.test(message)));
   });
 });
 
 test("an unreadable record is reported and starts afresh, and a refused row write does not stop the order", () => {
   inScratch((dir) => {
     const log: string[] = [];
-    const orders = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0, read: () => "not json", log: (l) => log.push(l) });
+    const orders = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0, read: () => "not json", log: (message) => log.push(message) });
     assert.deepEqual(orders, []);
-    assert.ok(log.some((l) => /could not be read/.test(l)), "a corrupt file is said, not mistaken for a first tick");
+    assert.ok(log.some((message) => /could not be read/.test(message)), "a corrupt file is said, not mistaken for a first tick");
     assert.throws(() => parseRecord("{}"));
   });
   inScratch((dir) => {
     const log: string[] = [];
     const refused = { comments: [] as [number, string][], log };
     assert.deepEqual(tickThrough(dir, { from: 0, to: 25, count: 5 }, refused), []);
-    const second = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0 + 30 * MINUTE, comment: () => { throw new Error("rate limited"); }, log: (l) => log.push(l) });
+    const second = blockingImpactTick({ blocked: behind(100, 5), resolve, stateDir: dir, now: T0 + 30 * MINUTE, comment: () => { throw new Error("rate limited"); }, log: (message) => log.push(message) });
     assert.equal(second.length, 1);
-    assert.ok(log.some((l) => /row write on #100 was refused \(rate limited\)/.test(l)));
+    assert.ok(log.some((message) => /row write on #100 was refused \(rate limited\)/.test(message)));
   });
 });

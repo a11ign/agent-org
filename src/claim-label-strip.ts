@@ -15,21 +15,21 @@ import { rows } from "./plugins/rows.ts";
  * gate's timed one) and `say` (`console.log` for a close, STDERR for the gate, whose stdout is its orders and nothing else).
  *
  * The result says which of the three happened, because "nothing to strip" and "could not strip" must not read the same to a caller that counts what it did.
- * @param {number} n @param {string[]} labels @param {string} repo
+ * @param {number} rowNumber @param {string[]} labels @param {string} repo
  * @param {{ gh: (args: string[]) => unknown, say: (line: string) => void, logPrefix?: string }} deps
  *   `logPrefix`: the immediate path logs `CLOSE-ROWS:`, the sweep logs `SWEEP:`, the gate `GATE:` -- callers must stay distinguishable in the log, the same
  *   reason close-rows-sweep.ts's own header gives for never reusing `CLOSE-ROWS:` itself: which path did the work is a fact about the pipeline's health.
  * @returns {"nothing" | "stripped" | "failed"}
  */
-export function stripClaimLabelsVia(n: number, labels: string[], repo: string, { gh, say, logPrefix = "CLOSE-ROWS" }: { gh: (args: string[]) => unknown; say: (line: string) => void; logPrefix?: string; }): "nothing" | "stripped" | "failed" {
+export function stripClaimLabelsVia(rowNumber: number, labels: string[], repo: string, { gh, say, logPrefix = "CLOSE-ROWS" }: { gh: (args: string[]) => unknown; say: (line: string) => void; logPrefix?: string; }): "nothing" | "stripped" | "failed" {
   const toStrip = labelsToStrip(labels);
   if (toStrip.length === 0) return "nothing";
   try {
-    rows().removeLabelsFromRow({ repo, number: n, labels: toStrip, run: (args) => String(gh(args)) });
-    say(`${logPrefix}: #${n} stripped ${toStrip.join(", ")}.`);
+    rows().removeLabelsFromRow({ repo, number: rowNumber, labels: toStrip, run: (args) => String(gh(args)) });
+    say(`${logPrefix}: #${rowNumber} stripped ${toStrip.join(", ")}.`);
     return "stripped";
   } catch (cause) {
-    say(`${logPrefix}: #${n} closed but COULD NOT STRIP ${toStrip.join(", ")} -- `
+    say(`${logPrefix}: #${rowNumber} closed but COULD NOT STRIP ${toStrip.join(", ")} -- `
       + `${cause instanceof Error ? cause.message : cause}`);
     return "failed";
   }

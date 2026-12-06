@@ -70,7 +70,7 @@ function scriptProblems(pins: Pins): string[] {
 }
 
 /** `ui/` is a private package of its own: the layout check refuses a workspace file, and the tool's `files` do not ship `ui/` (A11-191 ships its build). */
-function standaloneProblems(pins: Pins, ui: { private?: boolean }, hasWorkspaceFile: boolean): string[] {
+function standaloneProblems(pins: Pins, ui: { private?: boolean }, { hasWorkspaceFile }: { hasWorkspaceFile: boolean }): string[] {
   return [
     ...(hasWorkspaceFile ? ["the repository has a pnpm-workspace.yaml, which the layout check refuses"] : []),
     ...(ui.private === true ? [] : ["ui/package.json is not private"]),
@@ -87,7 +87,7 @@ test("the real files pass every UI check: the ui job, gate, the root scripts and
   assert.deepEqual(uiJobProblems(ci), []);
   assert.deepEqual(gateProblems(ci), []);
   assert.deepEqual(scriptProblems(pins), []);
-  assert.deepEqual(standaloneProblems(pins, uiPackage, existsSync(`${REPO}pnpm-workspace.yaml`)), []);
+  assert.deepEqual(standaloneProblems(pins, uiPackage, { hasWorkspaceFile: existsSync(`${REPO}pnpm-workspace.yaml`) }), []);
 });
 
 test("the ui job check sees each thing it checks, broken on a copy", () => {
@@ -139,9 +139,9 @@ test("the script check sees a root script that calls something else, and a lint 
 });
 
 test("the standalone check sees a workspace file, a public package and a shipped ui/, on a copy", () => {
-  assert.match(standaloneProblems(pins, uiPackage, true).join("\n"), /pnpm-workspace/);
-  assert.match(standaloneProblems(pins, { private: false }, false).join("\n"), /not private/);
-  assert.match(standaloneProblems({ ...pins, files: [...(pins.files ?? []), "ui"] }, uiPackage, false).join("\n"), /ships ui/);
+  assert.match(standaloneProblems(pins, uiPackage, { hasWorkspaceFile: true }).join("\n"), /pnpm-workspace/);
+  assert.match(standaloneProblems(pins, { private: false }, { hasWorkspaceFile: false }).join("\n"), /not private/);
+  assert.match(standaloneProblems({ ...pins, files: [...(pins.files ?? []), "ui"] }, uiPackage, { hasWorkspaceFile: false }).join("\n"), /ships ui/);
 });
 
 test("eslint.config.ts reaches .tsx and .astro files and leaves the UI's build out", () => {

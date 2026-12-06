@@ -114,8 +114,8 @@ export function gateVerdicts(gateOutput: string | undefined) {
     const line = raw.trim();
     // A verdict is the word at the head of its own clause, so `RULES: PASS -- ...` and `PASS -- ...`
     // both count and the word inside a sentence ("a page that FAILS this rule") does not.
-    const m = /^(?:[A-Za-z: ]{0,24}?\b)?(PASS|FAIL|BLOCKED|INCONCLUSIVE)\b\s*(?:[—-]\s*(.*))?$/.exec(line);
-    if (m) found.push({ verdict: m[1], line });
+    const match = /^(?:[A-Za-z: ]{0,24}?\b)?(PASS|FAIL|BLOCKED|INCONCLUSIVE)\b\s*(?:[—-]\s*(.*))?$/.exec(line);
+    if (match) found.push({ verdict: match[1], line });
   }
   return found;
 }

@@ -41,12 +41,12 @@ function rig(opts: { triage?: unknown; on?: boolean; reply?: Reply; readKey?: (p
   };
   return { deps, net, lines };
 }
-function fakeFetch(r: Reply) {
+function fakeFetch(reply: Reply) {
   const calls: { body: any }[] = [];
   const fn = (async (_url: string, init: any) => {
     calls.push({ body: JSON.parse(init.body) });
-    if (r.throws) throw new Error("connection refused");
-    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
+    if (reply.throws) throw new Error("connection refused");
+    return { ok: (reply.status ?? 200) < 400, status: reply.status ?? 200, json: async () => reply.body };
   }) as unknown as typeof fetch;
   return { fn, calls };
 }
@@ -72,7 +72,7 @@ test("provider absent: no triage block, or provider none, asks nobody and takes 
   for (const triage of [undefined, { provider: "none" }]) {
     const { deps, net, lines } = rig({ triage });
     const out = await classifyCiFailure(failure({ redOnMain: true }), deps);
-    assert.deepEqual([out.klass, out.route, out.via, out.fellBack], ["another-repository-changed", "cross-repo-incident", "none", true]);
+    assert.deepEqual([out.failureClass, out.route, out.via, out.fellBack], ["another-repository-changed", "cross-repo-incident", "none", true]);
     assert.equal(net.calls.length, 0);
     assert.deepEqual(lines, []);
   }
@@ -81,7 +81,7 @@ test("provider absent: no triage block, or provider none, asks nobody and takes 
 test("key missing: the rule, no request, and one diagnostic that does not name the path", async () => {
   const { deps, net, lines } = rig({ readKey: () => { throw new Error("ENOENT /fake/key"); } });
   const out = await classifyCiFailure(failure({ rateLimitOrRunnerLost: true }), deps);
-  assert.deepEqual([out.klass, out.via], ["infrastructure", "none"]);
+  assert.deepEqual([out.failureClass, out.via], ["infrastructure", "none"]);
   assert.equal(net.calls.length, 0);
   assert.equal(lines.length, 1);
   assert.doesNotMatch(lines[0], /\/fake\/key/);
@@ -90,7 +90,7 @@ test("key missing: the rule, no request, and one diagnostic that does not name t
 test("use switched off: the rule, no request; the same inputs switched on ask the provider (the positive control)", async () => {
   const off = rig({ on: false });
   const offOut = await classifyCiFailure(failure(), off.deps);
-  assert.deepEqual([offOut.klass, offOut.via, offOut.reason], ["own-defect", "none", "the use is switched off"]);
+  assert.deepEqual([offOut.failureClass, offOut.via, offOut.reason], ["own-defect", "none", "the use is switched off"]);
   assert.equal(off.net.calls.length, 0);
   const on = rig({ on: true });
   await classifyCiFailure(failure(), on.deps);
@@ -98,10 +98,10 @@ test("use switched off: the rule, no request; the same inputs switched on ask th
 });
 
 test("provider on: its class and route win, for each of the five classes (the fifth is offered only with its fact)", async () => {
-  for (const klass of CI_FAILURE_CLASSES) {
-    const { deps, net } = rig({ reply: { body: answer(klass) } });
+  for (const failureClass of CI_FAILURE_CLASSES) {
+    const { deps, net } = rig({ reply: { body: answer(failureClass) } });
     const out = await classifyCiFailure(failure({ staleMergeRef: true }), deps);
-    assert.deepEqual([out.klass, out.route, out.via, out.fellBack, out.confidence], [klass, routeFor(klass, { rerunAlready: false }), "jev", false, 0.95]);
+    assert.deepEqual([out.failureClass, out.route, out.via, out.fellBack, out.confidence], [failureClass, routeFor(failureClass, { rerunAlready: false }), "jev", false, 0.95]);
     assert.equal(net.calls.length, 1);
   }
 });
@@ -112,13 +112,13 @@ test("provider on: the request carries the trimmed state and the four criteria (
   const sent = net.calls[0].body;
   assert.deepEqual(Object.keys(sent.state).sort(), ["errorLines", "readsOutsideRepository", "rateLimitOrRunnerLost", "redOnMain", "redOnOtherPrs"].sort());
   assert.equal(sent.state.redOnOtherPrs, true);
-  assert.deepEqual(Object.keys(sent.questions.class.criteria), CI_FAILURE_CLASSES.filter((klass) => klass !== "stale-merge-ref"));
+  assert.deepEqual(Object.keys(sent.questions.class.criteria), CI_FAILURE_CLASSES.filter((failureClass) => failureClass !== "stale-merge-ref"));
 });
 
 test("a flaky answer on a run already rerun routes to the owner and keeps the class", async () => {
   const { deps } = rig({ reply: { body: answer("flaky") } });
   const out = await classifyCiFailure(failure({ rerunAlready: true }), deps);
-  assert.deepEqual([out.klass, out.route], ["flaky", "owner"]);
+  assert.deepEqual([out.failureClass, out.route], ["flaky", "owner"]);
 });
 
 test("every way the provider can fail takes the rule: a refusal, a timeout, a thrown fetch, a malformed answer, a class that is none, a confidence under the floor", async () => {
@@ -132,18 +132,18 @@ test("every way the provider can fail takes the rule: a refusal, a timeout, a th
   for (const [name, reply] of Object.entries(cases)) {
     const { deps } = rig({ reply });
     const out = await classifyCiFailure(failure({ redOnMain: true }), deps);
-    assert.deepEqual([out.klass, out.fellBack], ["another-repository-changed", true], name);
+    assert.deepEqual([out.failureClass, out.fellBack], ["another-repository-changed", true], name);
   }
   // the floor is the boundary: 0.9 is taken, 0.89 above is not
   const atFloor = await classifyCiFailure(failure({ redOnMain: true }), rig({ reply: { body: answer("flaky", 0.9) } }).deps);
-  assert.deepEqual([atFloor.klass, atFloor.fellBack], ["flaky", false]);
+  assert.deepEqual([atFloor.failureClass, atFloor.fellBack], ["flaky", false]);
 });
 
 test("trimming: at most 40 non-blank lines, colour codes stripped, each line cut, and the state fits the seam's limit", () => {
   const long = Array.from({ length: 100 }, (_, i) => `\u001b[31mline ${i}\u001b[0m ${"x".repeat(500)}`);
   const kept = trimErrorLines(["", "   ", ...long]);
   assert.ok(kept.length > 0 && kept.length <= MAX_ERROR_LINES);
-  assert.ok(kept.every((l) => l.length <= 160 && !l.includes("\u001b")));
+  assert.ok(kept.every((line) => line.length <= 160 && !line.includes("\u001b")));
   assert.ok(kept[0].startsWith("line 0"));
   assert.ok(Buffer.byteLength(JSON.stringify({ errorLines: kept })) < MAX_STATE_BYTES);
   // the line cap binds on its own when the lines are short enough for the byte budget not to
@@ -495,8 +495,8 @@ test("#1524 the rule: stale-merge-ref comes after a lost runner and before main,
   const without = rig({ reply: { body: answer("stale-merge-ref") } });
   const out = await classifyCiFailure(failure(), without.deps);
   assert.ok(!Object.keys(without.net.calls[0].body.questions.class.criteria).includes("stale-merge-ref"));
-  assert.equal(out.klass, "own-defect", "an answer outside the offered classes is the rule's");
+  assert.equal(out.failureClass, "own-defect", "an answer outside the offered classes is the rule's");
   const withFact = rig({ reply: { body: answer("stale-merge-ref") } });
-  assert.equal((await classifyCiFailure(failure({ staleMergeRef: true }), withFact.deps)).klass, "stale-merge-ref");
+  assert.equal((await classifyCiFailure(failure({ staleMergeRef: true }), withFact.deps)).failureClass, "stale-merge-ref");
   assert.equal(withFact.net.calls[0].body.state.staleMergeRef, true);
 });

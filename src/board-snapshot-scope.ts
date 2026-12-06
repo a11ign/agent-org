@@ -345,10 +345,10 @@ export function describeGraphqlErrors(errors: GraphqlError[]) {
 export function graphqlErrors(parsed: unknown): GraphqlError[] | null {
   const errors = (parsed as any)?.errors;
   if (!Array.isArray(errors) || errors.length === 0) return null;
-  return errors.map((e: any) => ({
-    type: typeof e?.type === "string" ? e.type : "UNKNOWN",
-    message: typeof e?.message === "string" ? e.message : JSON.stringify(e).slice(0, 200),
-    path: Array.isArray(e?.path) ? e.path.join(".") : null,
+  return errors.map((error: any) => ({
+    type: typeof error?.type === "string" ? error.type : "UNKNOWN",
+    message: typeof error?.message === "string" ? error.message : JSON.stringify(error).slice(0, 200),
+    path: Array.isArray(error?.path) ? error.path.join(".") : null,
   }));
 }
 

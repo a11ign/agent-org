@@ -136,7 +136,7 @@ export function branchesWithTips({ run = defaultRun } = {}) {
   run("git", ["fetch", "--prune", "origin"]);
   const out = run("git", ["for-each-ref", "--format=%(refname:lstrip=3)\t%(objectname:short)\t%(committerdate:iso-strict)",
     "refs/remotes/origin", "--exclude=refs/remotes/origin/HEAD"]);
-  return out.split("\n").filter((l) => l.trim() !== "").map((line) => {
+  return out.split("\n").filter((line) => line.trim() !== "").map((line) => {
     const [branch, sha, at] = line.split("\t");
     return { branch, lastCommit: { sha, at } };
   }).filter((b) => b.branch !== "main");

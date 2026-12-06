@@ -39,7 +39,7 @@ const startsBlock = (line: string, next: string = "") => /^```/.test(line) || /^
   || /^\s*[-*]\s+/.test(line) || /^\s*\d+\.\s+/.test(line)
   || (/^\|/.test(line) && /^\|[\s:|-]+\|?\s*$/.test(next));
 
-export type BlockHandler = (lines: string[], i: number) => [string, number] | null;
+export type BlockHandler = (lines: string[], cursor: number) => [string, number] | null;
 
 // ONE HANDLER PER BLOCK KIND. Each takes the lines and the cursor, and returns `[html, nextIndex]` when
 // it claims the line or `null` when it does not -- so `toHtml` is a loop over handlers rather than a
@@ -60,9 +60,9 @@ function endOfRun(lines: string[], start: number, isPart: (line: string) => bool
 const blank: BlockHandler = (lines, i) => (/^\s*$/.test(lines[i]) ? ["", i + 1] : null);
 const rule: BlockHandler = (lines, i) => (/^---+\s*$/.test(lines[i]) ? ["<hr/>", i + 1] : null);
 
-const heading: BlockHandler = (lines, i) => {
-  const m = /^(#{1,4})\s+(.*)$/.exec(lines[i]);
-  return m ? [`<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`, i + 1] : null;
+const heading: BlockHandler = (lines, cursor) => {
+  const match = /^(#{1,4})\s+(.*)$/.exec(lines[cursor]);
+  return match ? [`<h${match[1].length}>${inline(match[2])}</h${match[1].length}>`, cursor + 1] : null;
 };
 
 /**
@@ -71,22 +71,22 @@ const heading: BlockHandler = (lines, i) => {
  */
 export function inline(text: string) {
   const codes: string[] = [];
-  let s = escape(text).replace(/`([^`]+)`/g, (_, c) => SLOT(codes.push(c) - 1));
-  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
-  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
-  return s.replace(/§CODE(\d+)§/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
+  let html = escape(text).replace(/`([^`]+)`/g, (_, c) => SLOT(codes.push(c) - 1));
+  html = html.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  html = html.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  html = html.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+  return html.replace(/§CODE(\d+)§/g, (_, i) => `<code>${codes[Number(i)]}</code>`);
 }
 
-const table: BlockHandler = (lines, i) => {
-  if (!/^\|/.test(lines[i]) || !/^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "")) return null;
-  const head = cells(lines[i]);
+const table: BlockHandler = (lines, cursor) => {
+  if (!/^\|/.test(lines[cursor]) || !/^\|[\s:|-]+\|?\s*$/.test(lines[cursor + 1] ?? "")) return null;
+  const head = cells(lines[cursor]);
   const rows: string[][] = [];
-  let j = i + 2;
-  for (; j < lines.length && /^\|/.test(lines[j]); j++) rows.push(cells(lines[j]));
+  let end = cursor + 2;
+  for (; end < lines.length && /^\|/.test(lines[end]); end++) rows.push(cells(lines[end]));
   return [`<table><thead><tr>${head.map((h) => `<th>${inline(h)}</th>`).join("")}</tr></thead>`
     + `<tbody>${rows.map((r) => `<tr>${r.map((c) => `<td>${inline(c)}</td>`).join("")}</tr>`).join("")}`
-    + "</tbody></table>", j];
+    + "</tbody></table>", end];
 };
 
 const quote: BlockHandler = (lines, start) => {
@@ -111,19 +111,19 @@ const HANDLERS: BlockHandler[] = [fence, blank, rule, heading, table, quote,
 export function toHtml(md: string) {
   const lines = md.split("\n");
   const out: string[] = [];
-  for (let i = 0; i < lines.length;) {
-    const claimed = HANDLERS.reduce((hit: [string, number] | null, handler) => hit ?? handler(lines, i), null);
+  for (let cursor = 0; cursor < lines.length;) {
+    const claimed = HANDLERS.reduce((hit: [string, number] | null, handler) => hit ?? handler(lines, cursor), null);
     if (claimed) {
       const [html, next] = claimed;
       if (html) out.push(html);
-      i = next;
+      cursor = next;
       continue;
     }
     // UNCONDITIONAL FALLBACK. Every handler has declined, so this is a paragraph -- the first line is
     // taken without asking and only the CONTINUATION is guarded. A fallback that can decline is a
     // fallback that can delete; see the note at the top of this file for what that cost.
-    const para = [lines[i++]];
-    for (; i < lines.length && !startsBlock(lines[i], lines[i + 1] ?? ""); i++) para.push(lines[i]);
+    const para = [lines[cursor++]];
+    for (; cursor < lines.length && !startsBlock(lines[cursor], lines[cursor + 1] ?? ""); cursor++) para.push(lines[cursor]);
     out.push(`<p>${inline(para.join(" "))}</p>`);
   }
   return out.join("\n");

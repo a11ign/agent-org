@@ -99,7 +99,7 @@ function isBeingFiled(row: { createdAt?: string; }, now: number | undefined) {
 
 /** @param {{ labels?: (string | { name?: string })[] }} row @returns {string[]} the held state labels, in `STATE_LABELS` order */
 function heldStatesOf(row: { labels?: (string | { name?: string; })[]; }): string[] {
-  const names = (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+  const names = (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
   return STATE_LABELS.filter((state) => names.includes(state));
 }
 

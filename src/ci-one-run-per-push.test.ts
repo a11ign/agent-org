@@ -164,7 +164,7 @@ function runRepair(world: World, env: Record<string, string> = {}) {
   const dir = tmpDir("pr-body-edit-");
   const step = bodyEdit.jobs.repair!.steps![0]!;
   writeWorld(dir, world);
-  writeFakeGh(dir, world.failApi === true);
+  writeFakeGh(dir, { failApi: world.failApi === true });
   writeFileSync(join(dir, "script.sh"), step.run!);
   const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", join(dir, "script.sh")], {
     encoding: "utf8",
@@ -175,7 +175,7 @@ function runRepair(world: World, env: Record<string, string> = {}) {
 }
 
 /** A stand-in `gh` that answers the three reads the step makes from the world's files, through the `--jq` filter it was given, and logs every call. Any other call exits 99. */
-function writeFakeGh(dir: string, failApi: boolean): void {
+function writeFakeGh(dir: string, { failApi }: { failApi: boolean }): void {
   const fake = join(dir, "gh");
   writeFileSync(fake, `#!/bin/bash
 echo "$*" >> "${dir}/calls"

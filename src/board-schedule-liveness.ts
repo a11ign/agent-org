@@ -276,8 +276,8 @@ export function daysSince(day: string, now: Date): number {
 export function missedDays({ lastDay, now, hasSummary }: { lastDay: string | null; now: Date; hasSummary: (day: string) => boolean; }): { day: string; summary: boolean; }[] {
   const out = [];
   const start = lastDay ? Date.parse(`${lastDay}T00:00:00Z`) + DAY_MS : now.getTime() - STALE_AFTER_DAYS * DAY_MS;
-  for (let t = start; t < now.getTime(); t += DAY_MS) {
-    const day = new Date(t).toISOString().slice(0, 10);
+  for (let timestamp = start; timestamp < now.getTime(); timestamp += DAY_MS) {
+    const day = new Date(timestamp).toISOString().slice(0, 10);
     out.push({ day, summary: hasSummary(day) });
   }
   return out;

@@ -136,7 +136,7 @@ export function unclassified(list: any[]) {
 
 /** @param {any} i */
 function labelsOf(i: any) {
-  return i.labelNames ?? i.labels?.map((l: any) => l.name) ?? [];
+  return i.labelNames ?? i.labels?.map((label: any) => label.name) ?? [];
 }
 
 /**
@@ -420,12 +420,12 @@ export function prsClosedUnmerged(since: string, { run }: { run?: (args: string[
 
 /**
  * @param {number[]} sortedAscending
- * @param {number} p 0..1
+ * @param {number} fraction 0..1
  * @returns {number | null}
  */
-function percentile(sortedAscending: number[], p: number): number | null {
+function percentile(sortedAscending: number[], fraction: number): number | null {
   if (sortedAscending.length === 0) return null;
-  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(p * sortedAscending.length) - 1));
+  const index = Math.min(sortedAscending.length - 1, Math.max(0, Math.ceil(fraction * sortedAscending.length) - 1));
   return sortedAscending[index];
 }
 
@@ -615,7 +615,7 @@ export function milestone() {
 /** The rows the document COUNTS. `issues()` stays complete -- a meta row still needs its state resolved.
  * @param {any[]} list */
 export function countable(list: any[]) {
-  return list.filter((i) => !(i.labelNames ?? i.labels?.map((l: any) => l.name) ?? []).includes(META_LABEL));
+  return list.filter((i) => !(i.labelNames ?? i.labels?.map((label: any) => label.name) ?? []).includes(META_LABEL));
 }
 
 /** Every issue in the repository, open and closed, or a thrown refusal that names why it could not prove
@@ -627,7 +627,7 @@ export function issues({ run = gh, repo = REPO }: { run?: (args: string[]) => st
   let after = null;
   let totalCount = 0;
   try {
-    for (let n = 0; n < MAX_ISSUE_PAGES; n++) {
+    for (let pageIndex = 0; pageIndex < MAX_ISSUE_PAGES; pageIndex++) {
       const page = issuePage(run, after, repo);
       totalCount = page.totalCount;
       nodes.push(...page.nodes);
@@ -670,7 +670,7 @@ function issueRow(node: any) {
     throw new Error(`#${node.number} carries ${node.labels.totalCount} labels and only ${node.labels.nodes.length} were read`);
   }
   const { labels, ...rest } = node;
-  return { ...rest, labels: labels.nodes, labelNames: labels.nodes.map((l: any) => l.name) };
+  return { ...rest, labels: labels.nodes, labelNames: labels.nodes.map((label: any) => label.name) };
 }
 
 /** Commits whose author is not the repository owner — a KNOWN DEFECT, printed so the board reads it as
@@ -679,7 +679,7 @@ function issueRow(node: any) {
 export function misAuthored(since: string) {
   const log = git(["log", "main", `--since=${since}`, "--format=%h\t%ae"]);
   if (!log) return [];
-  return log.split("\n").map((l) => l.split("\t"))
+  return log.split("\n").map((line) => line.split("\t"))
     .filter(([, email]) => !email.endsWith("@users.noreply.github.com") && email !== "")
     .map(([sha, email]) => ({ sha, email }));
 }
@@ -695,8 +695,8 @@ export function misAuthored(since: string) {
  */
 export function mergeState(since: string) {
   const log = git(["log", "main", "--merges", `--since=${since}`, "--format=%h\t%aI\t%s"]);
-  const merges = log ? log.split("\n").map((l: string) => {
-    const [sha, at, ...rest] = l.split("\t");
+  const merges = log ? log.split("\n").map((line: string) => {
+    const [sha, at, ...rest] = line.split("\t");
     return { sha, at, subject: rest.join("\t") };
   }) : [];
   let unpushed;

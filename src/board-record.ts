@@ -190,9 +190,9 @@ export function refusalForDraft(draft: any, capRefusal: (d: any, md: string) => 
  * @returns {string[]}
  */
 export function missingFields(draft: any): string[] {
-  return REQUIRED_FIELDS.filter((f) => {
-    const v = draft?.[f];
-    return v === undefined || v === null || (typeof v === "string" && v.trim() === "");
+  return REQUIRED_FIELDS.filter((field) => {
+    const supplied = draft?.[field];
+    return supplied === undefined || supplied === null || (typeof supplied === "string" && supplied.trim() === "");
   });
 }
 
@@ -231,9 +231,9 @@ export function collisionRefusal(draft: any, records: { issue: unknown; order: u
  */
 export function existingRecords(dir: string): { issue: unknown; order: unknown; file: string; }[] {
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => {
-    const body = JSON.parse(readFileSync(path.join(dir, f), "utf8"));
-    return { issue: body.issue, order: body.order, file: f };
+  return readdirSync(dir).filter((f) => f.endsWith(".json")).map((file) => {
+    const body = JSON.parse(readFileSync(path.join(dir, file), "utf8"));
+    return { issue: body.issue, order: body.order, file };
   });
 }
 

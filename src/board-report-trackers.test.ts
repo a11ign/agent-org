@@ -101,7 +101,7 @@ test("with ONE declared tracker the edition equals today's: nothing is read for 
   assert.equal(report.readOtherTrackers({ trackers: TRACKERS, since: SINCE })[0].unread?.includes("502"), true, "CONTROL: asked for the second tracker, the same world refuses");
   assert.equal(edition([]), render(MINIMAL_FACTS), "an empty list prints what a fact set without the field prints");
   const out = render(MINIMAL_FACTS);
-  const headings = out.split("\n").filter((l) => l.startsWith("## "));
+  const headings = out.split("\n").filter((line) => line.startsWith("## "));
   assert.deepEqual(headings, ["## Release", "## Blockers", "## Issues closed", "## What merged",
     "## Last conformance gate result (`rules-real-pages`)", "## Fleet hours", "## Conflict metrics", "## Queue", "## Queue flow"], "the recorded section list of the edition before #4080");
 });
