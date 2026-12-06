@@ -260,14 +260,13 @@ async function readPull(ctx: PoolContext, url: string): Promise<Reading> {
 
 /**
  * The `approval-not-covering-head` signal for `pull` at `now`, or null: its newest approval by the reviewer is at another commit than its head, no review is posted at the head, no reviewer has started for it (`pull.started`), and that has stood
- * for more than {@link STUCK_MINUTES}, counted from the head's first check run to start. A head with no check run that has started says nothing yet: it was pushed this moment. PURE.
+ * for more than {@link STUCK_MINUTES}, counted from the head's first check run to start, or from the approval's time when no check run has started (the plan's decision). PURE.
  */
 export function approvalCoverageSignal(pull: Looked, now: number): BoardSignal | null {
   const { url, state } = pull;
   const approval = newestApproval(state.reviews);
   if (approval === null || isCovered(pull, approval)) return null;
-  const since = firstCheckStart(state);
-  if (since === null) return null;
+  const since = firstCheckStart(state) ?? approval.at;
   if (now - since <= STUCK_MINUTES * MINUTE_MS) return null;
   const reason = `${coverageLead(url)}${approval.commit.slice(0, SHORT_HEAD)}, its head is ${state.head.slice(0, SHORT_HEAD)}, and no reviewer has started for the head`;
   return { kind: "approval-not-covering-head", key: pull.key, since, reason, act: "no board action: a reviewer starts for a head whose checks are green or red only for approval coverage; if the head is red for another reason, fix that, and if it is not, approve the head and rerun its failed checks" };

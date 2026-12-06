@@ -327,11 +327,12 @@ test("A11-549: a pull request a ticket's run holds is listed under the ticket's 
   assert.deepEqual(signals.map(({ key, reason }) => [key, reason.split(" was")[0]]), [["A11-537", "a11ign/a11ign #5760"]]);
 });
 
-test("A11-549: a head with no check run that has started says nothing yet, however old the approval, and a started reviewer clears the item", () => {
+test("A11-549: a head with no check run that has started is counted from the newest approval, and a started reviewer clears the item", () => {
   const looked = { url: STUCK, state: stale(0, { view: { statusCheckRollup: [] } }), started: false, key: null };
-  assert.equal(approvalCoverageSignal(looked, NOW), null, "a head just pushed, with no check run registered, is not listed for an old approval");
+  assert.equal(approvalCoverageSignal(looked, NOW)?.since, NOW - 600 * MIN, "no check run at all: the approval's time");
+  assert.equal(approvalCoverageSignal(looked, NOW - 590 * MIN), null, "an approval 5 minutes old is not stale");
   const queued = stale(0, { view: { statusCheckRollup: [{ name: "ts", startedAt: "0001-01-01T00:00:00Z" }, { name: "gate" }] } });
-  assert.equal(approvalCoverageSignal({ ...looked, state: queued }, NOW), null, "nor with its runs all queued");
+  assert.equal(approvalCoverageSignal({ ...looked, state: queued }, NOW)?.since, NOW - 600 * MIN, "runs all queued: the approval's time too");
   assert.equal(approvalCoverageSignal({ ...looked, state: stale(40), started: true }, NOW), null, "a started reviewer clears it");
 });
 
