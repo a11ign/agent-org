@@ -75,16 +75,31 @@ function explainedKeys(entries: readonly Entry[], asked: ReadonlySet<string>): R
 }
 
 /**
- * The open pull requests of each watched repository, or null (logged) when the repositories could not be read, which keeps the last pull request signals.
+ * The open pull requests of each watched repository, or null (logged) when the repositories themselves could not be read, which keeps every last pull request signal. A repository whose own list could not be read is
+ * one `Watch` with no urls, so only its signals are kept.
  * @param ctx the board
  * @param repositoriesOf the watched repositories
  */
 async function watchedPulls(ctx: PoolContext, repositoriesOf: WatchedRepositories): Promise<readonly Watch[] | null> {
   try {
-    return await Promise.all((await repositoriesOf(ctx)).map(async (repository) => ({ repository, urls: await ctx.codeHost.openPullUrlsOf(repository) })));
+    return await Promise.all((await repositoriesOf(ctx)).map((repository) => watchOf(ctx, repository)));
   } catch (err) {
     log(`board signals: stalls could not read the watched repositories: ${messageOf(err)}`);
     return null;
+  }
+}
+
+/**
+ * One watched repository and its open pull requests, with no urls (logged) when its list could not be read, so that the failure stays that repository's.
+ * @param ctx the board
+ * @param repository the repository, as `owner/name`
+ */
+async function watchOf(ctx: PoolContext, repository: string): Promise<Watch> {
+  try {
+    return { repository, urls: await ctx.codeHost.openPullUrlsOf(repository) };
+  } catch (err) {
+    log(`board signals: stalls could not read the open pull requests of ${repository}: ${messageOf(err)}`);
+    return { repository, urls: null };
   }
 }
 

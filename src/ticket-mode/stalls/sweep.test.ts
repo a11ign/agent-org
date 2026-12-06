@@ -20,6 +20,7 @@ const ELSEWHERE = "https://github.com/a11ign/control/pull/9";
 type World = {
   urls: string[] | null; states: Record<string, ReviewState | null>; entries: Entry[]; reviewerOn: boolean; feedback?: Record<string, PullFeedback | null>;
   timeouts?: { run: number; pull: number }; repositories?: () => Promise<readonly string[]>;
+  control?: string[]; rejects?: string;
 };
 
 /** A board over `world`, with a state directory of its own: the queue is `world.entries`, each with its `queued` event in the log. */
@@ -27,7 +28,10 @@ function boardOf(world: World): { ctx: PoolContext; stateDir: string } {
   const stateDir = tmpDir("stalls-");
   const codeHost = {
     readOwnLogin: async () => "a11ign-worker[bot]",
-    openPullUrlsOf: async (repository: string) => (repository === REPOSITORY ? world.urls : []),
+    openPullUrlsOf: async (repository: string) => {
+      if (repository === world.rejects) throw new Error("HTTP 502");
+      return repository === REPOSITORY ? world.urls : (world.control ?? []);
+    },
     readReviewState: async (url: string) => world.states[url] ?? null,
     readPullFeedback: async (url: string) => world.feedback?.[url] ?? null,
   };
@@ -94,6 +98,19 @@ test("A11-552: a repository whose open-pull list cannot be read keeps the last s
   setSignals(readDir, "stalls", [kept]);
   await sync(read);
   assert.deepEqual(stalled(readDir), [], "a list that reads empty clears it");
+});
+
+test("A11-552: of two watched repositories, the one whose list rejects keeps its last signals and the one that reads is judged anew: its old signal for a pull request no longer open is cleared", async () => {
+  const keptOf = (target: string): BoardSignal => ({ kind: "stalled", key: null, target, since: NOW - 6 * HOUR, reason: "x", act: "x" });
+  const twoRepositories = async (): Promise<readonly string[]> => [REPOSITORY, "a11ign/control"];
+  const { ctx, stateDir } = boardOf(world({ rejects: REPOSITORY, control: [] }));
+  setSignals(stateDir, "stalls", [keptOf(FREE), keptOf(ELSEWHERE)]);
+  await syncStalls(ctx, twoRepositories);
+  assert.deepEqual(stalled(stateDir).map(({ target }) => target), [FREE], "the unread repository's signal stands; the read one's, no longer open, is gone");
+  const { ctx: both, stateDir: bothDir } = boardOf(world({ urls: [], control: [ELSEWHERE], states: { [ELSEWHERE]: pullState(5 * HOUR) } }));
+  setSignals(bothDir, "stalls", [keptOf(FREE)]);
+  await syncStalls(both, twoRepositories);
+  assert.deepEqual(stalled(bothDir).map(({ target }) => target), [ELSEWHERE], "with both read, the first's old signal is cleared and the second's pull request is listed");
 });
 
 test("A11-552: a pull request whose state cannot be read keeps its last signal, and writes none it had not", async () => {
