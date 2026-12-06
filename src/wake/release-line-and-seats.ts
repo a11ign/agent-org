@@ -684,7 +684,7 @@ function installOfClaimLine(output: string): string | undefined {
  * A ROW THAT CANNOT BE READ GETS THE ORDINARY PROFILE, EVEN WITH A ROUTE IN THE MAP, and the log says so. That is the fail-safe outcome, not a fail-open one: every label this reads
  * can only LOWER the worker (`tier:haiku`, a cheaper route rung) or SWAP its product (`agent:`), and the refusing labels (`lane:ceo`, `needs:chairman`, a CI Region) only refuse
  * those lowerings -- each refusal yields exactly this ordinary profile. So an unread row is never granted a lowering or another product, and it gets what a refused label gets.
- * Refusing the spawn instead would release a row whose claim has already landed over a read that failed.
+ * Refusing the spawn instead would release a row whose claim has already landed over a read that failed. The chairman's decision, recorded in A11-561's Decisions (2026-12-06).
  */
 function tierOfRow(ref: RowRef, { readRow, switchPath, routes }: { readRow: (row: number, key?: string) => RowForTier; switchPath?: string; routes?: ReadonlyMap<RouteKey, Routed> }): TierProfile | null {
   const read = readForTier(ref, readRow);
