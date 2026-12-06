@@ -112,16 +112,16 @@ test("1. POSITIVE (the sweep): the #716 body closes row 560 and files ONE verify
   assert.equal(plans[0].notBefore, null, "no item names a time, so there is no Not-before");
   assert.doesNotMatch(plans[0].body, /Not-before/);
   assert.deepEqual(calls, ["create Verify The hand-fix ledger counts Dependabot pull requests as hand fixes", "sub 9001 500", "board 9001"], "no blocked-by edge, under its epic, boarded");
-  assert.ok(said.some((l) => /^SWEEP: #716 GitHub resolved NO closing reference, but its `Closes: none` reason names #560/.test(l)), "the sweep says why it closed a row GitHub did not");
-  assert.ok(said.some((l) => /^SWEEP: VERIFY-ROW: #560 verify row #9001 FILED \(no Not-before\)/.test(l)), "and names the verify row it filed");
+  assert.ok(said.some((line) => /^SWEEP: #716 GitHub resolved NO closing reference, but its `Closes: none` reason names #560/.test(line)), "the sweep says why it closed a row GitHub did not");
+  assert.ok(said.some((line) => /^SWEEP: VERIFY-ROW: #560 verify row #9001 FILED \(no Not-before\)/.test(line)), "and names the verify row it filed");
 });
 
 test("2. CONTROL of 1, the same PR with the `Closes: none` line removed closes nothing (the row and the claim are the same)", () => {
   const { effects, plans, calls } = store();
-  const { closed, said } = sweepPr({ ...PR, body: BODY_716.split("\n").filter((l) => !l.startsWith("Closes: none")).join("\n") }, [row()], effects);
+  const { closed, said } = sweepPr({ ...PR, body: BODY_716.split("\n").filter((line) => !line.startsWith("Closes: none")).join("\n") }, [row()], effects);
   assert.deepEqual(closed, []);
   assert.deepEqual([plans.length, calls.length], [0, 0]);
-  assert.ok(said.some((l) => l.includes("declared NO closing references")));
+  assert.ok(said.some((line) => line.includes("declared NO closing references")));
 });
 
 test("3. NEGATIVE: `Closes: none -- docs only` closes nothing and files nothing, on the same branch and the same claimed row", () => {
@@ -151,15 +151,15 @@ test("4. NEGATIVE: a reason that names ANOTHER row than the branch's is not the 
 
 test("5. NEGATIVE: a row nobody holds (open, no claim) is left alone and said so; a row that could not be read is named and fails, never closed", () => {
   const unheld = store();
-  const a = sweepPr(PR, [row({ labels: ["lane:any"] })], unheld.effects);
-  assert.deepEqual(a.closed, []);
-  assert.equal(a.world.rows.get(560)?.state, "OPEN");
+  const unheldSweep = sweepPr(PR, [row({ labels: ["lane:any"] })], unheld.effects);
+  assert.deepEqual(unheldSweep.closed, []);
+  assert.equal(unheldSweep.world.rows.get(560)?.state, "OPEN");
   assert.equal(unheld.plans.length, 0);
-  assert.ok(a.said.some((l) => /open and not claimed -- nobody holds it, so it is left/.test(l)));
+  assert.ok(unheldSweep.said.some((line) => /open and not claimed -- nobody holds it, so it is left/.test(line)));
   const unread = store();
-  const b = sweepPr(PR, [row()], unread.effects, { unreadable: [560] });
-  assert.deepEqual(b.closed, []);
-  assert.deepEqual(b.result.failed, [560], "named, so the sweep exits non-zero");
+  const unreadSweep = sweepPr(PR, [row()], unread.effects, { unreadable: [560] });
+  assert.deepEqual(unreadSweep.closed, []);
+  assert.deepEqual(unreadSweep.result.failed, [560], "named, so the sweep exits non-zero");
   assert.equal(unread.plans.length, 0);
 });
 
@@ -178,7 +178,7 @@ test("7. NEGATIVE: the same PR merged twice files ONE verify row, not two (the s
   assert.deepEqual(first.closed, [560]);
   assert.deepEqual(second.closed, [], "the second pass closed nothing: the row was closed");
   assert.equal(plans.length, 1, "one create across both passes");
-  assert.ok(second.said.some((l) => /VERIFY-ROW: #560 /.test(l)), "and the second pass SAID it found the row already filed, rather than staying silent");
+  assert.ok(second.said.some((line) => /VERIFY-ROW: #560 /.test(line)), "and the second pass SAID it found the row already filed, rather than staying silent");
 });
 
 test("8. POSITIVE (the dispatch path): `planClosesNone` plans the close, `applyClosurePlan` closes it with the closes-none sentence, `fileVerifyRowsFor` files the leftover", () => {

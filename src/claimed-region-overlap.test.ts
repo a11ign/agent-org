@@ -58,13 +58,13 @@ const TRACKER = "a11ign/a11ign";
 const AGENT_ORG = { key: "agent-org", repo: "a11ign/agent-org" };
 
 /** #3414's Region, as filed (measured 2026-10-04 off the row's body). */
-const REGION_3414 = [
+const MILESTONES_REGION = [
   "agent-org:src/messaging/sources/milestones.ts", "agent-org:src/messaging/sources/milestones.test.ts",
   "agent-org:src/messaging/config.ts", "agent-org:src/messaging/config.test.ts", "agent-org:src/messaging/check.ts",
   "agent-org:src/messaging/watch.ts", "agent-org:src/messaging/event.ts", "agent-org:src/messaging/core.ts",
 ];
 /** #3423's Region, as filed: 17 entries. */
-const REGION_3423 = [
+const TELEGRAM_REGION = [
   "agent-org:src/messaging/providers/telegram/send.ts", "agent-org:src/messaging/providers/telegram/send.test.ts",
   "agent-org:src/messaging/answers.ts", "agent-org:src/messaging/answers.test.ts", "agent-org:src/messaging/inbound.ts",
   "agent-org:src/messaging/inbound.test.ts", "agent-org:src/messaging/watch.ts", "agent-org:src/messaging/event.ts",
@@ -75,7 +75,7 @@ const REGION_3423 = [
 ];
 const SHARED = ["agent-org:src/messaging/core.ts", "agent-org:src/messaging/event.ts", "agent-org:src/messaging/watch.ts"];
 
-const claimed3423 = { number: 3423, files: REGION_3423, blockedBy: [] as number[] };
+const claimed3423 = { number: 3423, files: TELEGRAM_REGION, blockedBy: [] as number[] };
 
 /** The entries a refusal says the two Regions share: the text between `declares: ` and the sentence that follows. */
 const namedIn = (reason: string | null): string[] => (/declares: (.*?)\. B4:/.exec(reason ?? "")?.[1] ?? "").split(", ").filter(Boolean).sort();
@@ -127,14 +127,14 @@ function ghFor({ own, claimedRows, prs = [], claimedRefused = false }: {
 // --- (1) the #3414 fixture
 
 test("(1) the #3414 fixture: #3423 is claimed with no pull request, and B4 REFUSES #3414, naming #3423 and exactly core, event and watch", () => {
-  const reason = claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, openPrs: [] });
+  const reason = claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414, openPrs: [] });
   assert.match(reason ?? "", /#3423/);
   assert.deepEqual(namedIn(reason), [...SHARED].sort());
   assert.match(reason ?? "", /stack/, "the other way out is named in the refusal: stacking is a person's choice");
 });
 
 test("(1) AT THE CLAIM: the same inputs through `sessionEligibilityReason` refuse #3414 with an empty open-PR list", () => {
-  const run = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [claimedRow(3423, REGION_3423)] });
+  const run = ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [claimedRow(3423, TELEGRAM_REGION)] });
   const reason = claimFor(3414, "worker-3414", run);
   assert.match(reason ?? "", /overlaps the Region of #3423/);
   assert.deepEqual(namedIn(reason), [...SHARED].sort());
@@ -143,17 +143,17 @@ test("(1) AT THE CLAIM: the same inputs through `sessionEligibilityReason` refus
 // --- (2) the negative control: one fact different
 
 test("(2) #3423 released (no `in-progress`) or closed (not listed): no refusal -- at the claim, and in the pure rule", () => {
-  const released = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [claimedRow(3423, REGION_3423, { labels: ["ready"] })] });
-  const closed = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [] });
+  const released = ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [claimedRow(3423, TELEGRAM_REGION, { labels: ["ready"] })] });
+  const closed = ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [] });
   assert.equal(claimFor(3414, "worker-3414", released), null);
   assert.equal(claimFor(3414, "worker-3414", closed), null);
-  assert.equal(claimedRegionOverlapReason(REGION_3414, [], { rowNumber: 3414 }), null);
-  assert.notEqual(claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414 }), null, "the control: one claimed row is the only difference");
+  assert.equal(claimedRegionOverlapReason(MILESTONES_REGION, [], { rowNumber: 3414 }), null);
+  assert.notEqual(claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414 }), null, "the control: one claimed row is the only difference");
 });
 
 test("(2) a claimed row that shares NO file is no competitor, whatever else it holds", () => {
   const elsewhere = { number: 3500, files: ["agent-org:src/other/thing.mjs"], blockedBy: [] };
-  assert.equal(claimedRegionOverlapReason(REGION_3414, [elsewhere], { rowNumber: 3414 }), null);
+  assert.equal(claimedRegionOverlapReason(MILESTONES_REGION, [elsewhere], { rowNumber: 3414 }), null);
 });
 
 // --- (3) a claimed row WITH an open pull request is counted once, by the pull request
@@ -161,7 +161,7 @@ test("(2) a claimed row that shares NO file is no competitor, whatever else it h
 test("(3) #3423 WITH an open pull request declaring `Closes`: refused once, naming the pull request, and the row is not named twice", () => {
   const pr148 = { number: 148, changedFiles: 3, headRefName: "agent/x-3423", body: "Closes a11ign/a11ign#3423",
     files: SHARED.map((entry) => ({ path: entry.replace("agent-org:", "") })), labels: [] };
-  const run = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [claimedRow(3423, REGION_3423)], prs: [pr148] });
+  const run = ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [claimedRow(3423, TELEGRAM_REGION)], prs: [pr148] });
   const reason = claimFor(3414, "worker-3414", run);
   assert.match(reason ?? "", /overlaps #148 in a11ign\/agent-org/);
   assert.doesNotMatch(reason ?? "", /already claimed/, "the PR's files are the truth once they exist; the row is not named as well");
@@ -169,25 +169,25 @@ test("(3) #3423 WITH an open pull request declaring `Closes`: refused once, nami
 
 test("(3) the pull request's files are the truth: a PR that declares `Closes #3423` and touches none of the shared files frees the row's Region", () => {
   const openPrs = [{ closes: [3423] }];
-  assert.equal(claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, openPrs }), null);
-  assert.notEqual(claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, openPrs: [{ closes: [9999] }] }), null,
+  assert.equal(claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414, openPrs }), null);
+  assert.notEqual(claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414, openPrs: [{ closes: [9999] }] }), null,
     "control: a pull request closing ANOTHER row excuses nothing");
-  assert.notEqual(claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, openPrs: [{ closes: [] }] }), null,
+  assert.notEqual(claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414, openPrs: [{ closes: [] }] }), null,
     "control: `Closes: none` closes no row, so the row is still counted by its Region");
 });
 
 // --- (4) the asking row is never its own competitor
 
 test("(4) the asking row is never its own competitor", () => {
-  const itself = { number: 3414, files: REGION_3414, blockedBy: [] };
-  assert.equal(claimedRegionOverlapReason(REGION_3414, [itself], { rowNumber: 3414 }), null);
-  assert.notEqual(claimedRegionOverlapReason(REGION_3414, [itself], { rowNumber: 9999 }), null, "control: the same list, asked by another row");
+  const itself = { number: 3414, files: MILESTONES_REGION, blockedBy: [] };
+  assert.equal(claimedRegionOverlapReason(MILESTONES_REGION, [itself], { rowNumber: 3414 }), null);
+  assert.notEqual(claimedRegionOverlapReason(MILESTONES_REGION, [itself], { rowNumber: 9999 }), null, "control: the same list, asked by another row");
 });
 
 test("(4) two rows BOTH already `in-progress` (dispatched together) do not refuse each other forever: the lower number proceeds", () => {
-  const both = [claimedRow(3414, REGION_3414), claimedRow(3423, REGION_3423)];
-  assert.equal(claimFor(3414, "worker-3414", ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: both })), null);
-  assert.match(claimFor(3423, "worker-3423", ghFor({ own: { number: 3423, region: REGION_3423 }, claimedRows: both })) ?? "", /Region of #3414/);
+  const both = [claimedRow(3414, MILESTONES_REGION), claimedRow(3423, TELEGRAM_REGION)];
+  assert.equal(claimFor(3414, "worker-3414", ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: both })), null);
+  assert.match(claimFor(3423, "worker-3423", ghFor({ own: { number: 3423, region: TELEGRAM_REGION }, claimedRows: both })) ?? "", /Region of #3414/);
 });
 
 // --- (5) a blockedBy edge in either direction excuses
@@ -195,7 +195,7 @@ test("(4) two rows BOTH already `in-progress` (dispatched together) do not refus
 test("(5) a `blockedBy` edge excuses, whichever row names the other -- and an unrelated edge excuses nothing", () => {
   const edges = new Map<number, number[]>();
   const blockersOf = (row: number) => edges.get(row) ?? null;
-  const ask = () => claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414, blockersOf });
+  const ask = () => claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414, blockersOf });
   edges.set(3423, [1]);
   assert.notEqual(ask(), null, "control: an edge that names neither row");
   edges.set(3423, [3414]);
@@ -206,8 +206,8 @@ test("(5) a `blockedBy` edge excuses, whichever row names the other -- and an un
 });
 
 test("(5) at the claim, the claimed row's own `blockedBy` edge on the asker excuses", () => {
-  const blockedOnAsker = claimedRow(3423, REGION_3423, { blockedBy: [3414] });
-  assert.equal(claimFor(3414, "worker-3414", ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [blockedOnAsker] })), null);
+  const blockedOnAsker = claimedRow(3423, TELEGRAM_REGION, { blockedBy: [3414] });
+  assert.equal(claimFor(3414, "worker-3414", ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [blockedOnAsker] })), null);
 });
 
 // --- (6) a changeset-only overlap is no overlap
@@ -232,7 +232,7 @@ test("(7) the claimed-row read failing is `null`, never `[]`: a throw, a bad pay
 });
 
 test("(7) the claim REFUSES as INCONCLUSIVE when it cannot read who holds what -- and only when it had a Region to compare", () => {
-  const run = ghFor({ own: { number: 3414, region: REGION_3414 }, claimedRows: [], claimedRefused: true });
+  const run = ghFor({ own: { number: 3414, region: MILESTONES_REGION }, claimedRows: [], claimedRefused: true });
   assert.match(claimFor(3414, "worker-3414", run) ?? "", /COULD NOT BE ASKED which rows are already claimed.*INCONCLUSIVE/);
   const noRegion = ghFor({ own: { number: 3414, region: [] }, claimedRows: [], claimedRefused: true });
   assert.equal(claimFor(3414, "worker-3414", noRegion), null, "control: a row declaring no file has nothing to compare, so no read is asked of it");
@@ -241,7 +241,7 @@ test("(7) the claim REFUSES as INCONCLUSIVE when it cannot read who holds what -
 test("(7) `check` says the same: refused, could-not-ask, or clear -- never silence", () => {
   const say = (claimed: NonNullable<NonNullable<Parameters<typeof reportB4>[1]>["claimed"]>) => {
     const out: string[] = [];
-    reportB4(3414, { write: (t: string) => out.push(t), mine: () => REGION_3414, others: () => [], claimed, repo: TRACKER });
+    reportB4(3414, { write: (t: string) => out.push(t), mine: () => MILESTONES_REGION, others: () => [], claimed, repo: TRACKER });
     return out.join("");
   };
   assert.match(say(() => [claimed3423]), /B4 REFUSES THIS CLAIM: overlaps the Region of #3423/);
@@ -250,7 +250,7 @@ test("(7) `check` says the same: refused, could-not-ask, or clear -- never silen
 });
 
 test("(7) THE GATE treats an unread list as today: nothing is shelved, the row is offered, and the claim still asks", () => {
-  const ready = readyRow(3414, REGION_3414);
+  const ready = readyRow(3414, MILESTONES_REGION);
   for (const openRows of [undefined, null]) {
     const { offerable, blocked } = partitionUnclaimed([ready], [], { rootFiles: new Set(), openRows });
     assert.deepEqual([offerable.length, blocked.length], [1, 0]);
@@ -277,36 +277,36 @@ test("(8) a directory entry meets every entry under it, and the refusal names th
 // --- (9) THE GATE
 
 test("(9) a Ready row whose Region shares a file with an `in-progress` row is SHELVED with that row's number, and offered once the holder is gone", () => {
-  const ready = readyRow(3414, REGION_3414);
+  const ready = readyRow(3414, MILESTONES_REGION);
   const options = (openRows: unknown[]) => ({ rootFiles: new Set<string>(), openRows });
 
-  const held = partitionUnclaimed([ready], [], options([claimedRow(3423, REGION_3423)]));
+  const held = partitionUnclaimed([ready], [], options([claimedRow(3423, TELEGRAM_REGION)]));
   assert.deepEqual(held.offerable, []);
   assert.equal(held.blocked.length, 1);
   assert.equal(held.blocked[0].number, 3414);
   assert.match(held.blocked[0].reason, /#3423/);
 
-  const gone = partitionUnclaimed([ready], [], options([claimedRow(3423, REGION_3423, { labels: ["ready"] })]));
+  const gone = partitionUnclaimed([ready], [], options([claimedRow(3423, TELEGRAM_REGION, { labels: ["ready"] })]));
   assert.deepEqual([gone.offerable.length, gone.blocked.length], [1, 0], "released: the same row is offered");
   const closed = partitionUnclaimed([ready], [], options([]));
   assert.deepEqual([closed.offerable.length, closed.blocked.length], [1, 0], "closed: likewise");
 });
 
 test("(9) the gate counts a claimed row once: its open pull request's files decide, and its `blockedBy` edge excuses", () => {
-  const ready = readyRow(3414, REGION_3414);
-  const holder = claimedRow(3423, REGION_3423);
+  const ready = readyRow(3414, MILESTONES_REGION);
+  const holder = claimedRow(3423, TELEGRAM_REGION);
   const rootFiles = new Set<string>();
   const clear = partitionUnclaimed([ready], [{ number: 148, files: ["somewhere/else.mjs"], changedFiles: 1, closes: [3423] }], { rootFiles, openRows: [holder] });
   assert.deepEqual([clear.offerable.length, clear.blocked.length], [1, 0]);
-  const excused = partitionUnclaimed([ready], [], { rootFiles, openRows: [claimedRow(3423, REGION_3423, { blockedBy: [3414] })] });
+  const excused = partitionUnclaimed([ready], [], { rootFiles, openRows: [claimedRow(3423, TELEGRAM_REGION, { blockedBy: [3414] })] });
   assert.deepEqual([excused.offerable.length, excused.blocked.length], [1, 0]);
   const refused = partitionUnclaimed([ready], [], { rootFiles, openRows: [holder] });
   assert.equal(refused.blocked.length, 1, "control: without the pull request or the edge, the same holder shelves the row");
 });
 
 test("the Regions in this file are read by the tree's own parser as the rules read them (the fixtures are not a second dialect)", () => {
-  assert.deepEqual(declaredRegionFiles(rowBody(...REGION_3414), { rootFiles: new Set() }), REGION_3414);
-  assert.deepEqual(declaredRegionFiles(rowBody(...REGION_3423), { rootFiles: new Set() }), REGION_3423);
+  assert.deepEqual(declaredRegionFiles(rowBody(...MILESTONES_REGION), { rootFiles: new Set() }), MILESTONES_REGION);
+  assert.deepEqual(declaredRegionFiles(rowBody(...TELEGRAM_REGION), { rootFiles: new Set() }), TELEGRAM_REGION);
 });
 
 // --- (10) #3541: A CLAIMED ROW THAT HOLDS NO CODE STOPS RESERVING ITS REGION
@@ -330,20 +330,20 @@ const offered = (ready: unknown, openRows: unknown[], prFiles: Parameters<typeof
   partitionUnclaimed([ready], prFiles, { ...ROOT, openRows }).offerable.length;
 
 test("(10)(1) THE INCIDENT: a claimed row labelled `no-code-left` does not shelve a ready row on its Region; the same two rows without the label DO", () => {
-  const ready = readyRow(3509, REGION_3423);
-  const unlabelled = claimedRow(3418, REGION_3423);
-  const labelled = claimedRow(3418, REGION_3423, { labels: ["in-progress", NO_CODE_LEFT_LABEL] });
+  const ready = readyRow(3509, TELEGRAM_REGION);
+  const unlabelled = claimedRow(3418, TELEGRAM_REGION);
+  const labelled = claimedRow(3418, TELEGRAM_REGION, { labels: ["in-progress", NO_CODE_LEFT_LABEL] });
   assert.equal(shelvedBy(ready, [unlabelled]).length, 1, "control: without the label the holder shelves the row (the non-empty case)");
   assert.deepEqual(shelvedBy(ready, [labelled]), []);
   assert.equal(offered(ready, [labelled]), 1);
-  assert.equal(claimFor(3509, "worker-3509", ghFor({ own: { number: 3509, region: REGION_3423 }, claimedRows: [unlabelled] }))?.includes("#3418"), true, "control, at the claim");
-  assert.equal(claimFor(3509, "worker-3509", ghFor({ own: { number: 3509, region: REGION_3423 }, claimedRows: [labelled] })), null, "at the claim too");
+  assert.equal(claimFor(3509, "worker-3509", ghFor({ own: { number: 3509, region: TELEGRAM_REGION }, claimedRows: [unlabelled] }))?.includes("#3418"), true, "control, at the claim");
+  assert.equal(claimFor(3509, "worker-3509", ghFor({ own: { number: 3509, region: TELEGRAM_REGION }, claimedRows: [labelled] })), null, "at the claim too");
   assert.deepEqual(claimedRegionsOf([labelled]), [], "and the holder is not in the list the rule reads");
 });
 
 test("(10)(2) the label drops ONLY the claimed-row reservation: an open pull request declaring `Closes #<row>` still decides, naming the pull request", () => {
-  const ready = readyRow(3509, REGION_3423);
-  const labelled = claimedRow(3418, REGION_3423, { labels: ["in-progress", NO_CODE_LEFT_LABEL] });
+  const ready = readyRow(3509, TELEGRAM_REGION);
+  const labelled = claimedRow(3418, TELEGRAM_REGION, { labels: ["in-progress", NO_CODE_LEFT_LABEL] });
   const touching = { number: 148, repoKey: "agent-org", repo: "a11ign/agent-org", files: ["docs/messaging.md"], changedFiles: 1, closes: [3418] };
   const blocked = shelvedBy(ready, [labelled], [touching]);
   assert.equal(blocked.length, 1, "the pull request touches a file the ready row declares");
@@ -351,7 +351,7 @@ test("(10)(2) the label drops ONLY the claimed-row reservation: an open pull req
   assert.doesNotMatch(blocked[0].reason, /already claimed/, "named by its pull request, not as a claimed row");
   const elsewhere = { ...touching, files: ["somewhere/else.mjs"] };
   assert.equal(offered(ready, [labelled], [elsewhere]), 1, "control: the same pull request touching nothing shared leaves the row offered");
-  const run = ghFor({ own: { number: 3509, region: REGION_3423 }, claimedRows: [labelled],
+  const run = ghFor({ own: { number: 3509, region: TELEGRAM_REGION }, claimedRows: [labelled],
     prs: [{ number: 148, changedFiles: 1, headRefName: "agent/x-3418", body: "Closes a11ign/a11ign#3418", files: [{ path: "docs/messaging.md" }], labels: [] }] });
   assert.match(claimFor(3509, "worker-3509", run) ?? "", /overlaps #148 in a11ign\/agent-org/, "at the claim as well");
 });
@@ -377,25 +377,25 @@ test("(10)(4) NO FENCE READS AS TODAY: a Region section with no fenced block sti
 });
 
 test("(10)(5) THE SHELVING REASON NAMES THE LABEL, and the name is the constant the filter reads -- not a second copy", () => {
-  const reason = claimedRegionOverlapReason(REGION_3414, [claimed3423], { rowNumber: 3414 }) ?? "";
+  const reason = claimedRegionOverlapReason(MILESTONES_REGION, [claimed3423], { rowNumber: 3414 }) ?? "";
   assert.ok(reason.includes(`\`${NO_CODE_LEFT_LABEL}\``), "the pure rule's refusal names the label");
   assert.match(reason, /holds no code/);
-  const gated = shelvedBy(readyRow(3414, REGION_3414), [claimedRow(3423, REGION_3423)]);
+  const gated = shelvedBy(readyRow(3414, MILESTONES_REGION), [claimedRow(3423, TELEGRAM_REGION)]);
   assert.ok(gated[0].reason.includes(NO_CODE_LEFT_LABEL), "so does the gate's shelving line");
   assert.equal(NO_CODE_LEFT_LABEL, "no-code-left", "the row's own spelling");
-  const filtered = claimedRegionsOf([claimedRow(3423, REGION_3423, { labels: ["in-progress", NO_CODE_LEFT_LABEL] })]);
+  const filtered = claimedRegionsOf([claimedRow(3423, TELEGRAM_REGION, { labels: ["in-progress", NO_CODE_LEFT_LABEL] })]);
   assert.deepEqual(filtered, [], "the filter honours exactly the constant the message names");
-  assert.equal(claimedRegionsOf([claimedRow(3423, REGION_3423, { labels: ["in-progress", "no-code-left-yet"] })])?.length, 1,
+  assert.equal(claimedRegionsOf([claimedRow(3423, TELEGRAM_REGION, { labels: ["in-progress", "no-code-left-yet"] })])?.length, 1,
     "control: a label that merely starts with the name is not it");
 });
 
 test("(10)(6) A LABEL NOT ON THE CLAIMED ROW CHANGES NOTHING: on a ready row, or a row that is not `in-progress`, it is not read", () => {
-  const labelledReady = { ...readyRow(3509, REGION_3423), labels: [{ name: "ready" }, { name: NO_CODE_LEFT_LABEL }] };
-  assert.equal(shelvedBy(labelledReady, [claimedRow(3418, REGION_3423)]).length, 1, "the asking row's label excuses nothing");
-  const notClaimed = claimedRow(3418, REGION_3423, { labels: ["ready", NO_CODE_LEFT_LABEL] });
+  const labelledReady = { ...readyRow(3509, TELEGRAM_REGION), labels: [{ name: "ready" }, { name: NO_CODE_LEFT_LABEL }] };
+  assert.equal(shelvedBy(labelledReady, [claimedRow(3418, TELEGRAM_REGION)]).length, 1, "the asking row's label excuses nothing");
+  const notClaimed = claimedRow(3418, TELEGRAM_REGION, { labels: ["ready", NO_CODE_LEFT_LABEL] });
   assert.deepEqual(claimedRegionsOf([notClaimed]), [], "a labelled row that is not claimed is not a claimed row, with or without the label");
-  assert.equal(offered(readyRow(3509, REGION_3423), [notClaimed]), 1);
+  assert.equal(offered(readyRow(3509, TELEGRAM_REGION), [notClaimed]), 1);
   assert.equal(lookupClaimedRegions({ run: () => { throw new Error("gh: 502"); }, repo: TRACKER }), null, "a failed read is still null, never []");
-  const body = connection([claimedRow(3418, REGION_3423, { labels: ["in-progress", NO_CODE_LEFT_LABEL] })]);
+  const body = connection([claimedRow(3418, TELEGRAM_REGION, { labels: ["in-progress", NO_CODE_LEFT_LABEL] })]);
   assert.deepEqual(lookupClaimedRegions({ run: () => body, repo: TRACKER }), [], "control: a successful read of a labelled row is [] -- a different value from null");
 });

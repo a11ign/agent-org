@@ -44,13 +44,15 @@ const prOf = (number: number, over: Pr = {}): Pr => ({
   ...over,
 });
 
-const decided = (prs: Pr[], prOwnerRouting: boolean) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting }) as Order[];
+const decisionInputs = (prs: Pr[]) => ({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES });
+const decidedWithOwnerRouting = (prs: Pr[]) => decide({ ...decisionInputs(prs), prOwnerRouting: true }) as Order[];
+const decidedWithoutOwnerRouting = (prs: Pr[]) => decide({ ...decisionInputs(prs), prOwnerRouting: false }) as Order[];
 const onlySubject = (orders: Order[], number: number) => orders.filter((o) => o.subject === `pr-agent-org#${number}`);
 const refusals = (orders: Order[], number: number) => onlySubject(orders, number).filter((o) => o.cause === "pr-review-blocked");
 
 test("DEAD OWNER, REFUSED: flag on, the refusal goes to a FRESH worker and no manager is woken; flag off, it goes to the ended label (positive control)", () => {
   const prs = [prOf(1030)];
-  const on = decided(prs, true);
+  const on = decidedWithOwnerRouting(prs);
   const [fresh, ...extra] = refusals(on, 1030);
   assert.equal(extra.length, 0, "exactly one refusal order for the pull request");
   assert.equal(fresh?.session, "engineers", "a fresh worker takes the rework");
@@ -60,7 +62,7 @@ test("DEAD OWNER, REFUSED: flag on, the refusal goes to a FRESH worker and no ma
   assert.match(fresh.prompt, /agent\/dead-owner-refusal-1030/, "the prompt names the branch the fresh worker takes up");
   assert.match(fresh.prompt, new RegExp(REFUSAL_WORDS.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")), "the reviewer's findings are carried whole");
 
-  const off = decided(prs, false);
+  const off = decidedWithoutOwnerRouting(prs);
   const [today, ...more] = refusals(off, 1030);
   assert.equal(more.length, 0, "POSITIVE CONTROL: flag off, the refusal is still ordered once");
   assert.equal(today?.session, `${ENDED}`, "POSITIVE CONTROL: flag off, it is addressed to the ended session's label, as before");
@@ -68,7 +70,7 @@ test("DEAD OWNER, REFUSED: flag on, the refusal goes to a FRESH worker and no ma
 
 test("DEAD OWNER, REFUSED, LABEL STANDING: a pull request whose session is alive keeps its refusal with that session under the flag", () => {
   const prs = [prOf(1031, { labelEnded: undefined, closingRowsClosed: undefined, labels: [{ name: "session:worker-3099" }] })];
-  const on = decided(prs, true);
+  const on = decidedWithOwnerRouting(prs);
   assert.equal(refusals(on, 1031)[0]?.session, "worker-3099", "a live owner is not bypassed");
   assert.equal(refusals(on, 1031).filter((o) => o.session === "engineers").length, 0, "no fresh worker for a pull request whose owner stands");
 });

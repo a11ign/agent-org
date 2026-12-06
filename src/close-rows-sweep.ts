@@ -204,32 +204,32 @@ export function closeOnePr(number: number, repo: string, { strip = stripClaimLab
   const unsettled = settleAlreadyClosed(already, repo, { strip, settle });
 
   // #1877: reported, never silently dropped -- same reason `already`/`none` are their own outcomes.
-  const skipped = skip.map(({ number: n }) => {
-    console.log(`SWEEP: #${n} SKIPPED -- reopened after PR #${number} merged; left alone (#1877).`);
-    return n;
+  const skipped = skip.map(({ number: rowNumber }) => {
+    console.log(`SWEEP: #${rowNumber} SKIPPED -- reopened after PR #${number} merged; left alone (#1877).`);
+    return rowNumber;
   });
 
   // "could not read" is never "closed" (#2822): a row the `Closes: none` named and the sweep could not read is named, and fails the sweep.
   const failed: number[] = [...unreadable];
-  for (const { number: n, labels } of close) {
-    const declaration = leftover?.number === n ? "`Closes: none` with a reason that names this row as the PR's own (a11ign/agent-org#750)" : `\`Closes #${n}\``;
+  for (const { number: rowNumber, labels } of close) {
+    const declaration = leftover?.number === rowNumber ? "`Closes: none` with a reason that names this row as the PR's own (a11ign/agent-org#750)" : `\`Closes #${rowNumber}\``;
     const sentence = `Closed by the pipeline's sweep: PR #${number} merged as \`${sha}\` and declared `
       + `${declaration}, but the immediate pull_request:closed trigger did not fire for it (#394).\n\n`
       + `If the work did not land, reopen and say so on the row: \`git show ${sha}\` is what actually `
       + "merged.";
     try {
-      rows().closeCompletedRow({ repo, row: n, comment: sentence, run: gh });
-      console.log(`SWEEP: #${n} CLOSED (PR #${number}, merge ${sha}) -- the immediate trigger missed this.`);
+      rows().closeCompletedRow({ repo, row: rowNumber, comment: sentence, run: gh });
+      console.log(`SWEEP: #${rowNumber} CLOSED (PR #${number}, merge ${sha}) -- the immediate trigger missed this.`);
     } catch (cause) {
-      console.log(`SWEEP: #${n} COULD NOT CLOSE -- ${cause instanceof Error ? cause.message : cause}`);
-      failed.push(n);
+      console.log(`SWEEP: #${rowNumber} COULD NOT CLOSE -- ${cause instanceof Error ? cause.message : cause}`);
+      failed.push(rowNumber);
       continue;
     }
     // #754: the identical decision the immediate path uses, imported rather than re-derived (see this
     // file's own header). "SWEEP" as the log prefix, never "CLOSE-ROWS", for the same reason every other
     // line here is distinguished -- which path did the work is a fact about the pipeline's health.
-    strip(n, labels, repo, "SWEEP");
-    unsettled.push(...settle(n).refused);
+    strip(rowNumber, labels, repo, "SWEEP");
+    unsettled.push(...settle(rowNumber).refused);
   }
   const lost = fileVerifyRows([...close.map((row) => row.number).filter((n) => !failed.includes(n)), ...already.map((row) => row.number)],
     { pr: String(number), mergedAt: prMergedAt, builds, effects: verify ?? liveVerifyEffects(repo), leftover });
@@ -258,14 +258,14 @@ function fileVerifyRows(closed: number[], { pr, mergedAt, builds, effects, lefto
  */
 function closesNoneOwnRowPlan({ number, repo, prMergedAt, headRefName, prBody }: { number: number; repo: string; prMergedAt: string | null; headRefName: string | null; prBody: string; },
   builds: Map<number, BuildRow | null>): { plan: ReturnType<typeof closurePlan>; leftover: { number: number; reason: string; }; unreadable: number[]; } | null {
-  const lookupRow = (n: number) => {
+  const lookupRow = (rowNumber: number) => {
     try {
-      const read = rows().declaredBuildRowOf({ repo, number: n, run: gh });
+      const read = rows().declaredBuildRowOf({ repo, number: rowNumber, run: gh });
       if (read === null) return null;
       builds.set(read.row.number, read.build);
       return read.row;
     } catch (cause) {
-      console.log(`SWEEP: could not read declared #${n} -- ${cause instanceof Error ? cause.message : cause}`);
+      console.log(`SWEEP: could not read declared #${rowNumber} -- ${cause instanceof Error ? cause.message : cause}`);
       return null;
     }
   };
@@ -295,10 +295,10 @@ function closesNoneOwnRowPlan({ number, repo, prMergedAt, headRefName, prBody }:
  */
 function settleAlreadyClosed(already: { number: number; labels: string[]; }[], repo: string, { strip, settle }: { strip: typeof stripClaimLabels; settle: (n: number) => SettleOutcome; }): Refusal[] {
   const unsettled: Refusal[] = [];
-  for (const { number: n, labels } of already) {
-    console.log(`SWEEP: #${n} ALREADY CLOSED -- left alone.`);
-    strip(n, labels, repo, "SWEEP");
-    unsettled.push(...settle(n).refused);
+  for (const { number: rowNumber, labels } of already) {
+    console.log(`SWEEP: #${rowNumber} ALREADY CLOSED -- left alone.`);
+    strip(rowNumber, labels, repo, "SWEEP");
+    unsettled.push(...settle(rowNumber).refused);
   }
   return unsettled;
 }

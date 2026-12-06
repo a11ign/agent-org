@@ -62,9 +62,9 @@ function fakeWorld(nodes: Node[], { mergedAt = MERGED as string | null, closeFai
   const host = createFakeCodeHost();
   const world = host.rowsWorld;
   world.repo = "o/r";
-  for (const n of nodes) {
-    world.rows.set(n.number, fakeRow(world, n.number, { title: n.title, body: n.body, state: n.state, labels: ["lane:any", "priority"], milestone: { number: 1, title: "Out of release", description: null, dueOn: null } }));
-    world.tail.closing.parents.set(n.number, 3900);
+  for (const node of nodes) {
+    world.rows.set(node.number, fakeRow(world, node.number, { title: node.title, body: node.body, state: node.state, labels: ["lane:any", "priority"], milestone: { number: 1, title: "Out of release", description: null, dueOn: null } }));
+    world.tail.closing.parents.set(node.number, 3900);
   }
   world.pulls.set(900, { number: 900, body, headRefName, labels: [], isDraft: false, armed: false, merged: true, mergedAt, createdAt: MERGED, comments: [],
     closes: nodes.map((n) => ({ number: n.number, labels: [] })) });
@@ -87,7 +87,7 @@ test("1. THE FAILING CASE: the sweep closes a row whose Done-when 2 reads \"one 
   assert.equal(plans[0].blockedBy, 4630);
   assert.equal(plans[0].item.kind, "live-check");
   assert.deepEqual(result, { failed: [], unsettled: [], skipped: [] });
-  const line = said.find((l) => l.includes("VERIFY-ROW:")) ?? "";
+  const line = said.find((message) => message.includes("VERIFY-ROW:")) ?? "";
   assert.match(line, /^SWEEP: VERIFY-ROW: #4630 verify row #9001 FILED \(Not-before 2026-10-11T18:00:00Z\)\./, "the close NAMES the verify row it filed, as a SWEEP line");
 });
 
@@ -97,7 +97,7 @@ test("2. a `seat-act` item still files NONE, and the close says plainly that it 
   assert.deepEqual(closed, [4631]);
   assert.deepEqual(calls, [], "no create, no search");
   assert.deepEqual(result, { failed: [], unsettled: [], skipped: [] });
-  const line = said.find((l) => l.includes("VERIFY-ROW:")) ?? "";
+  const line = said.find((message) => message.includes("VERIFY-ROW:")) ?? "";
   assert.match(line, /^SWEEP: VERIFY-ROW: #4631 NONE FILED -- Not taken: "ceo approves the wording\." \(a seat's act: `ceo approves`\)/);
 });
 
@@ -106,7 +106,7 @@ test("3. a build with no reading files nothing and prints no VERIFY-ROW line (th
   const { said, closed } = sweep([node({ number: 4632, body: PLAIN_BODY })], effects);
   assert.deepEqual(closed, [4632]);
   assert.deepEqual(calls, []);
-  assert.equal(said.filter((l) => l.includes("VERIFY-ROW:")).length, 0);
+  assert.equal(said.filter((message) => message.includes("VERIFY-ROW:")).length, 0);
 });
 
 test("4. a row GitHub closed natively (already closed) is filed too; a row that could not be closed is NOT", () => {
@@ -121,14 +121,14 @@ test("5. a second sweep over the same merge files no second verify row (the mark
   const { calls, effects } = recorder({ findExisting: () => 9001 });
   const { said } = sweep([node({ number: 4630, state: "CLOSED" })], effects);
   assert.deepEqual(calls, []);
-  assert.match(said.find((l) => l.includes("VERIFY-ROW:")) ?? "", /^SWEEP: VERIFY-ROW: #4630 already has verify row #9001 -- none filed\./);
+  assert.match(said.find((message) => message.includes("VERIFY-ROW:")) ?? "", /^SWEEP: VERIFY-ROW: #4630 already has verify row #9001 -- none filed\./);
 });
 
 test("6. a verify row that could not be filed is LOST: closeOnePr names it and the sweep exit cannot be DONE", () => {
   const { effects } = recorder({ create: () => { throw new Error("422"); } });
   const { result, said } = sweep([node({ number: 4630 })], effects);
   assert.deepEqual(result, { failed: [], unsettled: [], skipped: [], lost: [4630] });
-  assert.match(said.find((l) => l.includes("VERIFY-ROW:")) ?? "", /#4630 NOT FILED -- creating the verify row failed \(422\)/);
+  assert.match(said.find((message) => message.includes("VERIFY-ROW:")) ?? "", /#4630 NOT FILED -- creating the verify row failed \(422\)/);
   const exit = sweepExit(result);
   assert.equal(exit.code, EXIT.COULD_NOT_CLOSE);
   assert.match(exit.lines.join("\n"), /SWEEP: no verify row for 1 closed build row\(s\): #4630/);

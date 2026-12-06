@@ -77,11 +77,11 @@ test("the commonest reason is the one named, wherever it sits in the ledger, and
 });
 
 test("one storm is one signal and a storm with another cause is another", () => {
-  const a = claimRefusalStormReading({ now: NOW, refusals: refusals(11, STALE) });
+  const storm = claimRefusalStormReading({ now: NOW, refusals: refusals(11, STALE) });
   const later = claimRefusalStormReading({ now: NOW + 3 * MINUTE, refusals: [...refusals(11, STALE), ...refusals(2, STALE, -3)] });
   const other = claimRefusalStormReading({ now: NOW, refusals: refusals(11, TAKEN) });
-  assert.equal(a.discriminator, later.discriminator, "the same cause across ticks is one order");
-  assert.notEqual(a.discriminator, other.discriminator);
+  assert.equal(storm.discriminator, later.discriminator, "the same cause across ticks is one order");
+  assert.notEqual(storm.discriminator, other.discriminator);
 });
 
 test("it says when the storm began: the refusal that made it eleven", () => {

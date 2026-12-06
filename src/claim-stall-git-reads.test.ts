@@ -50,9 +50,9 @@ function factsOf(io: HostReads, over: { openPrs?: object[]; mergedPrs?: object[]
 }
 
 test("building a row's facts runs no git: every costly fact is read on demand", () => {
-  const h = host();
-  factsOf(h.io);
-  assert.deepEqual(h.calls, []);
+  const counting = host();
+  factsOf(counting.io);
+  assert.deepEqual(counting.calls, []);
 });
 
 test("a row an open pull request owns issues no git at all, and the same row with none does (the twin)", () => {
@@ -76,44 +76,44 @@ test("a row whose work() is never called issues no `rev-list`; the merged row's 
 });
 
 test("work() asked again is answered from the first read: one `rev-list` and one `status` per holder worktree", () => {
-  const h = host();
-  const facts = factsOf(h.io, { mergedPrs: MERGED });
+  const counting = host();
+  const facts = factsOf(counting.io, { mergedPrs: MERGED });
   readClaim(facts, CTX);
   const first = facts.work();
   assert.equal(facts.work(), first, "the same reading object, not a second one that happens to be equal");
-  assert.equal(h.count("rev-list"), 1);
-  assert.equal(h.count("status"), 1);
+  assert.equal(counting.count("rev-list"), 1);
+  assert.equal(counting.count("status"), 1);
 });
 
 test("commit(), push() and file() are each read once however many readings ask", () => {
-  const h = host();
-  const facts = factsOf(h.io);
+  const counting = host();
+  const facts = factsOf(counting.io);
   for (let i = 0; i < 3; i++) { facts.commit(); facts.push(); facts.file(); }
-  assert.equal(h.count("log"), 2, "one `log` for the branch and one for `origin/<branch>`");
-  assert.equal(h.count("rev-parse"), 2);
-  assert.equal(h.count("status"), 1);
+  assert.equal(counting.count("log"), 2, "one `log` for the branch and one for `origin/<branch>`");
+  assert.equal(counting.count("rev-parse"), 2);
+  assert.equal(counting.count("status"), 1);
 });
 
 test("a remembered nudge's second reading does not re-run the `git status` the clock just ran", () => {
-  const h = host({ dirty: ["a.mjs"] });
+  const counting = host({ dirty: ["a.mjs"] });
   const nudge = { nudgedAt: NOW - 10 * MIN, deliveredAt: NOW - 9 * MIN };
-  const reading = readClaim(factsOf(h.io), { ...CTX, nudge });
+  const reading = readClaim(factsOf(counting.io), { ...CTX, nudge });
   assert.equal(reading.kind, "moving", "the file moved a minute ago, so the held nudge is answered");
-  assert.equal(h.count("status"), 1);
+  assert.equal(counting.count("status"), 1);
 });
 
 test("a commit read that git will not answer HOLDS the row: it is neither nudged nor released", () => {
-  const h = host({ broken: "rev-parse" });
-  const reading = readClaim(factsOf(h.io), CTX);
+  const counting = host({ broken: "rev-parse" });
+  const reading = readClaim(factsOf(counting.io), CTX);
   assert.equal(reading.kind, "holding");
   assert.match((reading as { why: string }).why, /git rev-parse .* exited null/);
 });
 
 test("the tick's moves leave out a row whose commit could not be read, and say why in `skipped` (as the build-time read did)", () => {
-  const h = host({ broken: "rev-parse" });
+  const counting = host({ broken: "rev-parse" });
   const seen: { moves: Map<number, unknown>; skipped: Map<number, string> }[] = [];
   const row = { number: 4001, title: "row", labels: [{ name: "in-progress" }, { name: `session:${SESSION}` }], body: "", blockedBy: { nodes: [] } };
-  const orders = claimStallTick({ rows: [row], claimedComments: [{ number: 4001, comments: [record] }], openPrs: [], mergedPrs: [], io: h.io, repo: REPO,
+  const orders = claimStallTick({ rows: [row], claimedComments: [{ number: 4001, comments: [record] }], openPrs: [], mergedPrs: [], io: counting.io, repo: REPO,
     now: NOW, restartAt: null, agents: null, stateDir: "/state", ledger: () => "", log: () => {}, read: () => ({}), write: () => {},
     onFacts: (facts) => { if (facts !== null) seen.push(facts); } });
   assert.deepEqual(orders, [], "an unreadable git is never a nudge or a release");

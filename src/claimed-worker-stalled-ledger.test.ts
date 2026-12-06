@@ -47,9 +47,9 @@ type Order = { session: string; causeKey: string; release?: { why: string } };
 function runWindow(holders: Holder[], stateDir: string, answering: Holder[] = []): Order[] {
   const memory = new StallMemory();
   const orders: Order[] = [];
-  for (let m = 0; m <= HORIZON; m++) {
-    const standing = holders.map((holder) => (answering.includes(holder) ? answeredBy(holder, m) : holder));
-    orders.push(...tick(m, { holders: standing, stateDir, memory }));
+  for (let minute = 0; minute <= HORIZON; minute++) {
+    const standing = holders.map((holder) => (answering.includes(holder) ? answeredBy(holder, minute) : holder));
+    orders.push(...tick(minute, { holders: standing, stateDir, memory }));
   }
   return orders;
 }
@@ -113,14 +113,14 @@ test("ONE unanswered nudge beside the four answered ones is one event and NOT a 
   assert.deepEqual(repeatsOf(dir), [], "one distinct ref is not a repeat: the control for the twin below");
   withDir((again) => {
     const holder = holderOf(4826);
-    const memory = new StallMemory();
-    for (let m = 0; m <= HORIZON; m++) tick(m, { holders: [holder], stateDir: again, memory });
+    const firstMemory = new StallMemory();
+    for (let m = 0; m <= HORIZON; m++) tick(m, { holders: [holder], stateDir: again, memory: firstMemory });
     assert.equal(entriesIn(again).length, 1);
     // The released claim is claimed again by the same session (a spawned engineer's next instance) and stops again: a second nudge, never answered.
     const second = holderOf(4826);
     second.comments[0].createdAt = new Date(T0 + (HORIZON + 1) * MIN).toISOString();
-    const memory2 = new StallMemory();
-    for (let m = HORIZON + 2; m <= 2 * HORIZON + 2; m++) tick(m, { holders: [second], stateDir: again, memory: memory2 });
+    const secondMemory = new StallMemory();
+    for (let m = HORIZON + 2; m <= 2 * HORIZON + 2; m++) tick(m, { holders: [second], stateDir: again, memory: secondMemory });
     assert.equal(entriesIn(again).length, 2, "two distinct nudges, both unanswered, are two refs");
     assert.deepEqual(repeatsIn(entriesIn(again), { windowMs: 4 * DAY }).map((r) => [r.classKey, r.refs.length]), [[CLAIMED_WORKER_STALLED, 2]]);
   });

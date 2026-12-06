@@ -91,9 +91,9 @@ const REMEDY_CHECKS: { name: string; pattern: RegExp; message?: string }[] = [
   { name: "no edit", pattern: /edits nothing/ },
 ];
 
-testEach("#4437: the remedy names the line to add and the value the CLIENT already runs with", REMEDY_CHECKS, (c) => {
+testEach("#4437: the remedy names the line to add and the value the CLIENT already runs with", REMEDY_CHECKS, (check) => {
   const [finding] = codexClientDaemonDrift(host(TODAY));
-  assert.match(finding.detail, c.pattern, c.message);
+  assert.match(finding.detail, check.pattern, check.message);
 });
 
 test("#4437: the check runs only read-only programs and writes nothing", () => {

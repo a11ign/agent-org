@@ -241,11 +241,11 @@ export function workspacePackages(repoRoot: string) {
   const dir = join(repoRoot, "packages");
   const dirsWithPackageJson = readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(dir, e.name, "package.json")));
-  return dirsWithPackageJson.map((e) => {
-    const pkg = JSON.parse(readFileSync(join(dir, e.name, "package.json"), "utf8"));
+  return dirsWithPackageJson.map((entry) => {
+    const pkg = JSON.parse(readFileSync(join(dir, entry.name, "package.json"), "utf8"));
     const rootExport = pkg.exports?.["."] ?? pkg.main ?? "";
     const rootExportsDist = /(^|\/)dist\//.test(typeof rootExport === "string" ? rootExport : JSON.stringify(rootExport));
-    return { dir: e.name, name: pkg.name, rootExportsDist };
+    return { dir: entry.name, name: pkg.name, rootExportsDist };
   });
 }
 
@@ -292,11 +292,11 @@ export function packagesImportedByName(repoRoot: string, packages: WorkspacePack
     rgOut = []; // git grep exits 1 when nothing matches at all -- an empty result, not an error
   }
   const needed: Set<string> = new Set();
-  for (const p of packages) {
-    const pattern = `from "${p.name}"`;
-    if (rgOut.some((f) => !f.startsWith(`packages/${p.dir}/`)
+  for (const pkg of packages) {
+    const pattern = `from "${pkg.name}"`;
+    if (rgOut.some((f) => !f.startsWith(`packages/${pkg.dir}/`)
       && readFileSync(join(repoRoot, f), "utf8").includes(pattern))) {
-      needed.add(p.name);
+      needed.add(pkg.name);
     }
   }
   return needed;

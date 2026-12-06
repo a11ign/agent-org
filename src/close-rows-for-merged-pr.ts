@@ -162,7 +162,7 @@ const gh = (args: string[]) => rows().runnerWith({ guard: (given) => assertNoLea
 const prName = (prNumber: string) => (prNumber.includes("#") ? prNumber : `#${prNumber}`);
 const rowName = (n: number, prNumber: string) => (prNumber.includes("#") ? `${REPO}#${n}` : `#${n}`);
 
-export type ClosureEffects = { closeOne: typeof closeOneRow, strip: typeof stripClaimLabels, settle: (n: number) => import("./settle-closed-status.ts").SettleOutcome };
+export type ClosureEffects = { closeOne: typeof closeOneRow, strip: typeof stripClaimLabels, settle: (rowNumber: number) => import("./settle-closed-status.ts").SettleOutcome };
 
 /** The effects `applyClosurePlan` performs, each of which reaches GitHub when live. */
 const CLOSURE_EFFECTS = (["closeOne", "strip", "settle"] as const);
@@ -358,15 +358,15 @@ function readClosingReferences(repo: string, number: string) {
  */
 export function fileVerifyRowsFor(closed: number[], ctx: { prNumber: string; mergedAt: string; leftover?: { number: number; reason: string; }; }, deps: { read: (n: number) => BuildRow | null; effects: VerifyEffects; say: (line: string) => void; }): number[] {
   const lost: number[] = [];
-  for (const n of closed) {
-    const build = deps.read(n);
-    if (build === null) { deps.say(`VERIFY-ROW: #${n} NOT CHECKED -- the row could not be read, so whether it names a live reading is unknown.`); continue; }
-    const outcome = ctx.leftover?.number === n
+  for (const rowNumber of closed) {
+    const build = deps.read(rowNumber);
+    if (build === null) { deps.say(`VERIFY-ROW: #${rowNumber} NOT CHECKED -- the row could not be read, so whether it names a live reading is unknown.`); continue; }
+    const outcome = ctx.leftover?.number === rowNumber
       ? fileLeftoverVerifyRow(build, { pr: prName(ctx.prNumber), mergedAt: ctx.mergedAt, reason: ctx.leftover.reason }, deps.effects)
       : fileVerifyRow(build, { pr: prName(ctx.prNumber), mergedAt: ctx.mergedAt }, deps.effects);
-    const line = verifyOutcomeLine(n, outcome);
+    const line = verifyOutcomeLine(rowNumber, outcome);
     if (line !== null) deps.say(line);
-    if (outcome.kind === "failed") lost.push(n);
+    if (outcome.kind === "failed") lost.push(rowNumber);
   }
   return lost;
 }
@@ -375,12 +375,12 @@ export function fileVerifyRowsFor(closed: number[], ctx: { prNumber: string; mer
  * #4641: THE LINE EACH OUTCOME PRINTS. `none` prints nothing for a row with no live reading AND no item a verify row declined (most rows), and says why when it declined one
  * (a11ign/agent-org#719: "none filed" is a statement the close makes, never a silence). A link that failed is named beside the row it was filed.
  */
-export function verifyOutcomeLine(n: number, outcome: VerifyOutcome): string | null {
-  if (outcome.kind === "none") return outcome.declined?.length ? `VERIFY-ROW: #${n} NONE FILED --${declinedClause(outcome.declined)}` : null;
-  if (outcome.kind === "already") return `VERIFY-ROW: #${n} already has verify row #${outcome.number} -- none filed.`;
-  if (outcome.kind === "failed") return `VERIFY-ROW: #${n} NOT FILED -- ${outcome.reason}.`;
+export function verifyOutcomeLine(rowNumber: number, outcome: VerifyOutcome): string | null {
+  if (outcome.kind === "none") return outcome.declined?.length ? `VERIFY-ROW: #${rowNumber} NONE FILED --${declinedClause(outcome.declined)}` : null;
+  if (outcome.kind === "already") return `VERIFY-ROW: #${rowNumber} already has verify row #${outcome.number} -- none filed.`;
+  if (outcome.kind === "failed") return `VERIFY-ROW: #${rowNumber} NOT FILED -- ${outcome.reason}.`;
   const problems = outcome.problems.length ? ` BUT ${outcome.problems.join("; ")}` : "";
-  return `VERIFY-ROW: #${n} verify row #${outcome.number} FILED (${outcome.plan.notBefore === null ? "no Not-before" : `Not-before ${outcome.plan.notBefore}`})${problems}.${declinedClause(outcome.declined)}`;
+  return `VERIFY-ROW: #${rowNumber} verify row #${outcome.number} FILED (${outcome.plan.notBefore === null ? "no Not-before" : `Not-before ${outcome.plan.notBefore}`})${problems}.${declinedClause(outcome.declined)}`;
 }
 
 /** The clause that names what a verify row did NOT take and why (a seat's act and another row's outcome are not a reading), so a close that filed none says it plainly. */
@@ -391,11 +391,11 @@ function declinedClause(declined: DeclinedItem[] | undefined): string {
 }
 
 /** #4641: READS ONE CLOSED ROW AS A BUILD ROW -- title, Done-when body, labels, milestone and the epic above it. `null` when it cannot be read ("could not read" is not "no reading"). */
-export function liveReadBuildRow(n: number, repo: string): BuildRow | null {
+export function liveReadBuildRow(rowNumber: number, repo: string): BuildRow | null {
   try {
-    return rows().buildRowOf({ repo, number: n, run: gh });
+    return rows().buildRowOf({ repo, number: rowNumber, run: gh });
   } catch (cause) {
-    console.log(`VERIFY-ROW: could not read #${n} -- ${cause instanceof Error ? cause.message : cause}`);
+    console.log(`VERIFY-ROW: could not read #${rowNumber} -- ${cause instanceof Error ? cause.message : cause}`);
     return null;
   }
 }
@@ -559,14 +559,14 @@ export function closurePlan(issues: { number: number; state: string; labels?: st
  * #2822: READS ONE DECLARED ROW THE WAY THE MAIN LOOKUP READS A RESOLVED ONE -- state, labels and the last
  * `ReopenedEvent` -- so a row reopened after the merge is still `skip`, whatever produced the plan. `null` for
  * a number that is no issue here (a PR number, a typo) or a read that failed: "could not read" is never "closed".
- * @param {number} n @param {string} repo
+ * @param {number} rowNumber @param {string} repo
  * @returns {{ number: number, state: string, labels: string[], reopenedAt: string | null } | null}
  */
-export function liveLookupDeclaredRow(n: number, repo: string): { number: number; state: string; labels: string[]; reopenedAt: string | null; } | null {
+export function liveLookupDeclaredRow(rowNumber: number, repo: string): { number: number; state: string; labels: string[]; reopenedAt: string | null; } | null {
   try {
-    return rows().declaredRowOf({ repo, number: n, run: gh });
+    return rows().declaredRowOf({ repo, number: rowNumber, run: gh });
   } catch (cause) {
-    console.log(`CLOSE-ROWS: could not read declared #${n} -- ${cause instanceof Error ? cause.message : cause}`);
+    console.log(`CLOSE-ROWS: could not read declared #${rowNumber} -- ${cause instanceof Error ? cause.message : cause}`);
     return null;
   }
 }
@@ -634,9 +634,9 @@ export function applyClosurePlan({ close, already, skip = [], owed = [], unreada
   const unsettled: import("./settle-closed-status.ts").Refusal[] = [];
   const record = (n: number) => { unsettled.push(...settle(n).refused); };
   const owedBy = (n: number) => owed.filter((o) => o.number === n).map((o) => o.session);
-  const reportOwed = (n: number) => {
-    for (const session of owedBy(n)) {
-      console.log(`CLOSE-ROWS: #${n} IS CLOSED STILL OWING AN ANSWER from ${session} -- \`${ANSWER_PREFIX}${session}\` `
+  const reportOwed = (rowNumber: number) => {
+    for (const session of owedBy(rowNumber)) {
+      console.log(`CLOSE-ROWS: #${rowNumber} IS CLOSED STILL OWING AN ANSWER from ${session} -- \`${ANSWER_PREFIX}${session}\` `
         + "KEPT, and the gate keeps waking that session (#2202).");
     }
   };
@@ -645,27 +645,27 @@ export function applyClosurePlan({ close, already, skip = [], owed = [], unreada
   // never was. The CLAIM is not: a row that reaches this script already CLOSED is not necessarily one
   // somebody closed by hand days ago -- it may be THIS exact merge, one second earlier (GitHub's own
   // native closing-keyword resolution), and its claim is exactly as stale as a freshly-closed row's.
-  for (const { number: n, labels } of already) {
-    console.log(`CLOSE-ROWS: #${n} ALREADY CLOSED -- left alone.`);
-    reportOwed(n);
-    strip(n, labels, ctx.repo);
-    record(n);
+  for (const { number: rowNumber, labels } of already) {
+    console.log(`CLOSE-ROWS: #${rowNumber} ALREADY CLOSED -- left alone.`);
+    reportOwed(rowNumber);
+    strip(rowNumber, labels, ctx.repo);
+    record(rowNumber);
   }
 
   // #1877: reported, never silently dropped -- the same reason `already`/`none` are their own outcomes.
-  const skipped = skip.map(({ number: n }) => {
-    console.log(`CLOSE-ROWS: #${n} SKIPPED -- reopened after PR ${prName(ctx.prNumber)} merged; left alone (#1877).`);
-    return n;
+  const skipped = skip.map(({ number: rowNumber }) => {
+    console.log(`CLOSE-ROWS: #${rowNumber} SKIPPED -- reopened after PR ${prName(ctx.prNumber)} merged; left alone (#1877).`);
+    return rowNumber;
   });
 
   // #2822: a declared row that could not be READ was never planned, and is a row that was not closed: named as such.
   const failed: number[] = [...unreadable];
-  for (const { number: n, labels } of close) {
-    const closed = closeOne(n, { ...ctx, owedBy: owedBy(n) });
-    if (!closed) { failed.push(n); continue; }
-    reportOwed(n);
-    strip(n, labels, ctx.repo);
-    record(n);
+  for (const { number: rowNumber, labels } of close) {
+    const closed = closeOne(rowNumber, { ...ctx, owedBy: owedBy(rowNumber) });
+    if (!closed) { failed.push(rowNumber); continue; }
+    reportOwed(rowNumber);
+    strip(rowNumber, labels, ctx.repo);
+    record(rowNumber);
   }
   return { failed, unsettled, skipped, owed: owed.filter((o) => !failed.includes(o.number)) };
 }
@@ -684,20 +684,20 @@ export function liveOrphanEffects(repo: string): {
     comment: (n: number, text: string) => void;
 } {
   return {
-    lookupRow: (n) => {
+    lookupRow: (rowNumber) => {
       try {
-        return rows().rowNumberStateAndLabelsOf({ repo, number: n, run: gh });
+        return rows().rowNumberStateAndLabelsOf({ repo, number: rowNumber, run: gh });
       } catch (cause) {
-        console.log(`CLOSE-ROWS: could not read #${n} to report on it -- ${cause instanceof Error ? cause.message : cause}`);
+        console.log(`CLOSE-ROWS: could not read #${rowNumber} to report on it -- ${cause instanceof Error ? cause.message : cause}`);
         return null;
       }
     },
-    comment: (n, text) => {
+    comment: (rowNumber, text) => {
       const reported = attempt(() => {
-        rows().commentOnIssue({ repo, issue: n, body: text, run: gh });
-        console.log(`CLOSE-ROWS: #${n} REPORTED -- its PR merged closing no row (#2036).`);
+        rows().commentOnIssue({ repo, issue: rowNumber, body: text, run: gh });
+        console.log(`CLOSE-ROWS: #${rowNumber} REPORTED -- its PR merged closing no row (#2036).`);
       });
-      if (!reported.ok) console.log(`CLOSE-ROWS: #${n} could not be reported on -- ${reported.error instanceof Error ? reported.error.message : reported.error}`);
+      if (!reported.ok) console.log(`CLOSE-ROWS: #${rowNumber} could not be reported on -- ${reported.error instanceof Error ? reported.error.message : reported.error}`);
     },
   };
 }
@@ -719,18 +719,18 @@ export function liveClosureEffects(): ClosureEffects {
  * can decide what to do next (and, for #754, whether the label strip below should even be attempted).
  * #2202: `owedBy` names the sessions still owing an answer on this row, and the closing comment says so IN THE
  * SAME ACT as the close -- the row's own record that the question survived it and who still owes it.
- * @param {number} n
+ * @param {number} rowNumber
  * @param {{ prNumber: string, sha: string, repo: string, owedBy?: string[], basis?: ClosureBasis }} ctx
  * @returns {boolean}
  */
-function closeOneRow(n: number, { prNumber, sha, repo, owedBy = [], basis = "github" }: { prNumber: string; sha: string; repo: string; owedBy?: string[]; basis?: ClosureBasis; }): boolean {
-  const sentence = closingComment(n, { prNumber, sha, owedBy, basis });
+function closeOneRow(rowNumber: number, { prNumber, sha, repo, owedBy = [], basis = "github" }: { prNumber: string; sha: string; repo: string; owedBy?: string[]; basis?: ClosureBasis; }): boolean {
+  const sentence = closingComment(rowNumber, { prNumber, sha, owedBy, basis });
   try {
-    rows().closeCompletedRow({ repo, row: n, comment: sentence, run: gh });
-    console.log(`CLOSE-ROWS: #${n} CLOSED${basis === "body" ? " FROM THE BODY'S DECLARATION" : basis === "closes-none" ? " FROM A `Closes: none` THAT NAMES IT" : ""} (PR ${prName(prNumber)}, merge ${sha}).`);
+    rows().closeCompletedRow({ repo, row: rowNumber, comment: sentence, run: gh });
+    console.log(`CLOSE-ROWS: #${rowNumber} CLOSED${basis === "body" ? " FROM THE BODY'S DECLARATION" : basis === "closes-none" ? " FROM A `Closes: none` THAT NAMES IT" : ""} (PR ${prName(prNumber)}, merge ${sha}).`);
     return true;
   } catch (cause) {
-    console.log(`CLOSE-ROWS: #${n} COULD NOT CLOSE -- ${cause instanceof Error ? cause.message : cause}`);
+    console.log(`CLOSE-ROWS: #${rowNumber} COULD NOT CLOSE -- ${cause instanceof Error ? cause.message : cause}`);
     return false;
   }
 }
@@ -738,12 +738,12 @@ function closeOneRow(n: number, { prNumber, sha, repo, owedBy = [], basis = "git
 /**
  * The whole closing comment, PURE so a test reads the words a row will carry. The `github` basis is the comment
  * this job has always posted, byte for byte.
- * @param {number} n
+ * @param {number} rowNumber
  * @param {{ prNumber: string, sha: string, owedBy?: string[], basis?: ClosureBasis }} ctx
  * @returns {string}
  */
-export function closingComment(n: number, { prNumber, sha, owedBy = [], basis = "github" }: { prNumber: string; sha: string; owedBy?: string[]; basis?: ClosureBasis; }): string {
-  return `${openingSentence(n, prNumber, sha, basis)}If the work did not land, reopen and say so on `
+export function closingComment(rowNumber: number, { prNumber, sha, owedBy = [], basis = "github" }: { prNumber: string; sha: string; owedBy?: string[]; basis?: ClosureBasis; }): string {
+  return `${openingSentence(rowNumber, prNumber, sha, basis)}If the work did not land, reopen and say so on `
     + `the row: \`git show ${sha}\` is what actually merged.${owedNote(owedBy)}`;
 }
 
@@ -765,22 +765,22 @@ export function owedNote(owedBy: string[]): string {
 /**
  * #2822: THE SENTENCE A CLOSING COMMENT OPENS WITH. A closure made from the body's declaration says so, and
  * says why, because a reader of the row would otherwise take GitHub's silence for a closure GitHub made.
- * @param {number} n @param {string} prNumber @param {string} sha @param {ClosureBasis} basis
+ * @param {number} rowNumber @param {string} prNumber @param {string} sha @param {ClosureBasis} basis
  * @returns {string}
  */
-function openingSentence(n: number, prNumber: string, sha: string, basis: ClosureBasis): string {
+function openingSentence(rowNumber: number, prNumber: string, sha: string, basis: ClosureBasis): string {
   if (basis === "closes-none") {
-    return `Closed by the pipeline: PR ${prName(prNumber)} merged as \`${sha}\` and declared \`Closes: none\` with a reason that names this row (${rowName(n, prNumber)}) as `
+    return `Closed by the pipeline: PR ${prName(prNumber)} merged as \`${sha}\` and declared \`Closes: none\` with a reason that names this row (${rowName(rowNumber, prNumber)}) as `
       + "the pull request's own, so the merge is the row's deliverable and the row closes with it (agent-org#750; the chairman, a11ign#4437: a row closes when its "
       + "deliverable merges). What the reason says is still to do is filed as this row's verify row by the same pass.\n\n";
   }
   if (basis === "body") {
     return `Closed by the pipeline FROM THE PR BODY'S DECLARATION: PR ${prName(prNumber)} merged as \`${sha}\` and `
-      + `declared \`Closes ${rowName(n, prNumber)}\`, but GitHub resolved NO closing reference for it (a repo-wide condition from `
+      + `declared \`Closes ${rowName(rowNumber, prNumber)}\`, but GitHub resolved NO closing reference for it (a repo-wide condition from `
       + `2026-09-30, #2822), so this closure is that declaration read directly from the body rather than GitHub's `
       + "answer.\n\n";
   }
-  return `Closed by the pipeline: PR ${prName(prNumber)} merged as \`${sha}\` and declared \`Closes ${rowName(n, prNumber)}\`.\n\n`
+  return `Closed by the pipeline: PR ${prName(prNumber)} merged as \`${sha}\` and declared \`Closes ${rowName(rowNumber, prNumber)}\`.\n\n`
     + `GitHub does not apply a closing reference when the merge is performed by `
     + `\`github-actions[bot]\` -- measured on #310, #321 and #344 (see #298), where three of three bot `
     + `merges left their rows open while two of two human merges closed theirs. This comment and this `
@@ -917,7 +917,7 @@ export function orphanedRowReport({ row, prNumber, sha, branch, declaration }: {
  * @param {string} body @returns {string} the declaration as written, or a stated absence -- never a guess
  */
 function declarationLine(body: string): string {
-  const line = (body ?? "").split(/\r?\n/).map((l) => l.trim()).find((l) => /^closes:/i.test(l));
+  const line = (body ?? "").split(/\r?\n/).map((bodyLine) => bodyLine.trim()).find((bodyLine) => /^closes:/i.test(bodyLine));
   return line ? `\`${line}\`` : "_(no `Closes:` line found in the PR body)_";
 }
 

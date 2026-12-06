@@ -124,7 +124,7 @@ test("#3639 a label the repository lacks is CREATED before it is added; one it h
 test("#3639 a failure to ask or to create is reported, never swallowed, and the create is not retried", () => {
   const seen: string[] = [];
   const ran: string[][] = [];
-  const code = sendToGitHub("create", ["--draft"], { run: (a) => { ran.push(a); }, git: () => "", err: (l) => { seen.push(l); },
+  const code = sendToGitHub("create", ["--draft"], { run: (a) => { ran.push(a); }, git: () => "", err: (line) => { seen.push(line); },
     owner: () => "ceo", labelExists: () => { throw new Error("HTTP 401"); } });
   assert.equal(code, 0);
   assert.match(seen.join(""), /labelling it failed -- HTTP 401[\s\S]*Apply it by hand: `gh pr edit <n> --add-label session:ceo`/);

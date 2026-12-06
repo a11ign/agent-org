@@ -34,12 +34,12 @@ const AT = "2026-10-10T09:00:00Z";
 const comment = (body: string, createdAt = AT) => ({ body, createdAt, author: { login: "a11ign-ai-workers" } });
 const claim = (branch: string, session = "worker-4770") => comment(claimRecordComment({ session, branch, worktree: "../wt" }));
 const release = () => comment(claimRecordComment({ session: "worker-4770", released: true }), "2026-10-10T10:00:00Z");
-const row = (number: number, comments: ReturnType<typeof comment>[], unreadable = false, repo?: string): ClaimedRow => ({ number, repo, comments, unreadable });
+const row = (number: number, comments: ReturnType<typeof comment>[], { unreadable = false, repo }: { unreadable?: boolean; repo?: string } = {}): ClaimedRow => ({ number, repo, comments, unreadable });
 // agent-org#744: a declared tracker other than the default one (the machinery rows of `a11ign/agent-org`, in a11ign's own declaration).
 const OTHER = homeProjectDeclaration().tracker.map((tracker) => tracker.repo).find((repo) => repo !== REPO) ?? "a11ign/agent-org";
 const OTHER_BRANCH = "agent/a-pull-request-that-agent-org-744";
-const OTHER_ROWS = [row(744, [claim(OTHER_BRANCH, "worker-agent-org-744")], false, OTHER)];
-const head = (branch: string, fork = false): PrHead => ({ branch, fork });
+const OTHER_ROWS = [row(744, [claim(OTHER_BRANCH, "worker-agent-org-744")], { repo: OTHER })];
+const head = (branch: string, { fork = false }: { fork?: boolean } = {}): PrHead => ({ branch, fork });
 
 const ROWS = [row(4770, [comment("an ordinary comment"), claim(BRANCH)]), row(4800, [claim("agent/something-else-4800", "worker-4800")])];
 
@@ -89,7 +89,7 @@ test("#4770: the row named is the tracker's, in full form when the PR is in anot
 });
 
 test("#4770: a fork's branch is nobody's claim, even under a claimed name", () => {
-  assert.equal(claimedBranchReport(NONE, head(BRANCH, true), ROWS).ok, true);
+  assert.equal(claimedBranchReport(NONE, head(BRANCH, { fork: true }), ROWS).ok, true);
 });
 
 test("#4770: an unreadable head, an unreadable row list and a row whose record lies beyond the window are SKIPPED with the reason, never passed as clean", () => {
@@ -99,7 +99,7 @@ test("#4770: an unreadable head, an unreadable row list and a row whose record l
   const noRows = claimedBranchReport(NONE, head(BRANCH), null);
   assert.equal(noRows.ok, null);
   assert.match(noRows.ok === null ? noRows.reason : "", /claim records/);
-  const partial = claimedBranchReport(NONE, head(BRANCH), [row(4001, [comment("late")], true)]);
+  const partial = claimedBranchReport(NONE, head(BRANCH), [row(4001, [comment("late")], { unreadable: true })]);
   assert.equal(partial.ok, null);
   assert.match(partial.ok === null ? partial.reason : "", /#4001 lies beyond the comments read/);
   const verdict = claimedBranchVerdict(partial);
@@ -108,7 +108,7 @@ test("#4770: an unreadable head, an unreadable row list and a row whose record l
 });
 
 test("#4770: a row that does name the branch is refused even when ANOTHER row's record is unreadable", () => {
-  const report = claimedBranchReport(NONE, head(BRANCH), [row(4001, [], true), ...ROWS]);
+  const report = claimedBranchReport(NONE, head(BRANCH), [row(4001, [], { unreadable: true }), ...ROWS]);
   assert.equal(report.ok, false, "a positive match decides; only the absence of one is unprovable");
 });
 
@@ -158,7 +158,7 @@ test("#744: `trackerReposFor` is the tracker of the PR's own key first, then eve
 });
 
 test("#744: `lookupClaimedRowsOfTrackers` keeps one tracker's rows when another's read failed, and names the failed one", () => {
-  const read = (repo: string) => (repo === "o/down" ? null : [row(1, [claim("agent/x-1")], false, repo)]);
+  const read = (repo: string) => (repo === "o/down" ? null : [row(1, [claim("agent/x-1")], { repo })]);
   const got = lookupClaimedRowsOfTrackers(["o/up", "o/down"], read);
   assert.deepEqual(got.unreadTrackers, ["o/down"]);
   assert.deepEqual(got.rows.map((r) => r.repo), ["o/up"]);
@@ -458,24 +458,24 @@ type Host = {
 };
 
 function host(fact: Host = {}) {
-  const h = { author: AGENT, state: "open", headSha: HEAD, headRef: "agent/a-row-1501", headRepo: REPO, baseRepo: REPO, labels: [] as string[],
+  const pullFacts = { author: AGENT, state: "open", headSha: HEAD, headRef: "agent/a-row-1501", headRepo: REPO, baseRepo: REPO, labels: [] as string[],
     body: "Closes #1", tip: HEAD as string | null, resolved: [1] as number[] | null, pull: "ok", ...fact };
   const asked: string[][] = [];
   const run = (args: string[]): string => {
     asked.push(args);
     const path = args[0] === "api" ? args[args.length > 1 && args[1] === "--paginate" ? 2 : 1] : "";
     if (path === `repos/${REPO}/pulls/7`) {
-      if (h.pull === "unreadable") throw new Error("HTTP 502");
-      return JSON.stringify({ state: h.state, user: { login: h.author }, labels: h.labels.map((name) => ({ name })), body: h.body,
-        head: { sha: h.headSha, ref: h.headRef, repo: { full_name: h.headRepo } }, base: { repo: { full_name: h.baseRepo } } });
+      if (pullFacts.pull === "unreadable") throw new Error("HTTP 502");
+      return JSON.stringify({ state: pullFacts.state, user: { login: pullFacts.author }, labels: pullFacts.labels.map((name) => ({ name })), body: pullFacts.body,
+        head: { sha: pullFacts.headSha, ref: pullFacts.headRef, repo: { full_name: pullFacts.headRepo } }, base: { repo: { full_name: pullFacts.baseRepo } } });
     }
-    if (path === `repos/${REPO}/git/ref/heads/${h.headRef}`) {
-      if (h.tip === null) throw new Error("HTTP 404");
-      return JSON.stringify({ object: { sha: h.tip } });
+    if (path === `repos/${REPO}/git/ref/heads/${pullFacts.headRef}`) {
+      if (pullFacts.tip === null) throw new Error("HTTP 404");
+      return JSON.stringify({ object: { sha: pullFacts.tip } });
     }
     if (args.some((arg) => arg.includes("closingIssuesReferences"))) {
-      if (h.resolved === null) throw new Error("HTTP 502");
-      return JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: h.resolved.map((number) => (
+      if (pullFacts.resolved === null) throw new Error("HTTP 502");
+      return JSON.stringify({ data: { repository: { pullRequest: { closingIssuesReferences: { nodes: pullFacts.resolved.map((number) => (
         { number, title: "a row", repository: { nameWithOwner: REPO }, labels: { nodes: [] } })) } } } } });
     }
     if (path === `repos/${REPO}/issues/1`) return JSON.stringify({ body: "a row naming no test" });
@@ -526,10 +526,10 @@ test("#1501: a fork's head, and a pull request by no org identity, are met by NE
 });
 
 test("#1501: a caller that already holds a non-org author asks GitHub NOTHING -- the outside pull request pays no read", () => {
-  const h = host({ tip: OTHER_TIP });
-  const out = deliberateRefusalVerdict({ number: 7, repo: REPO, run: h.run, author: "an-outside-contributor" });
+  const movedTip = host({ tip: OTHER_TIP });
+  const out = deliberateRefusalVerdict({ number: 7, repo: REPO, run: movedTip.run, author: "an-outside-contributor" });
   assert.deepEqual(out, { kind: "clear" });
-  assert.equal(h.asked.length, 0);
+  assert.equal(movedTip.asked.length, 0);
 });
 
 test("#1501: every spelling of the org's logins is an org identity, so each is refused on the same stale head", () => {
