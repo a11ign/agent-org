@@ -232,3 +232,18 @@ test("A11-219: a re-review is logged as a round of the run's own, with how the b
   const logged = events();
   assert.deepEqual(logged.map((event) => (event.kind === "round" ? event.cause : event.kind)), ["rereview", "cap-planner"], "no round was left, so the deciding agent's round was queued, once");
 });
+
+test("A11-549: a block answered by a description edit is re-reviewed though the head's only red is the refusal that its approval did not cover it, which the block leaves red", async () => {
+  const { host, reviewer, pool, pull } = await blockedRun();
+  const job = `https://github.com/${REPO}/actions/runs/500/job/51`;
+  const check = (name: string, conclusion: string, over: Record<string, unknown> = {}) => ({ name, status: "COMPLETED", conclusion, startedAt: "2026-12-06T10:00:00Z", ...over });
+  pull.settled = false;
+  pull.view = { statusCheckRollup: [check("deliberateRefusals", "FAILURE", { detailsUrl: job }), check("gate", "FAILURE"), check("ts", "SUCCESS")] };
+  pull.body = FIXED;
+  await pool.reviewNewHeads();
+  assert.equal(reviewer.started.length, 1, "a refusal whose log is not read is not known to be for approval alone, so the red head waits");
+  host.checksAndClaims.logs.set(job, `REFUSING to auto-arm #1:\n- APPROVAL DOES NOT COVER THE HEAD: approved by ${REVIEWER_LOGIN} at h0; the head is ${HEAD}.\n  A commit after the approval is not a merge from main.`);
+  clock.ms += 6 * MINUTE;
+  await pool.reviewNewHeads();
+  assert.equal(reviewer.started.length, 2, "a refusal for approval alone does not hold the re-review");
+});

@@ -19,20 +19,24 @@ const repoPath = (path: string): [string, string] => {
 };
 
 /**
- * Whether a repository-prefixed path counts for overlap: it names a file, and it is not the scaffolding of a ticket's own file (see
- * {@link SCAFFOLD_DIRS}). An empty name is a list cut short, which names no file. PURE.
+ * Whether a repository-prefixed `path` counts for overlap for the run `entry`: it names a file, and it is not a file its repository declares generated (`entry.generated`, A11-558): such a file is rebuilt by a command, so two runs that both
+ * change it are not held against each other. PURE.
  */
-const countsForOverlap = (path: string): boolean => {
-  const [, inRepo] = repoPath(path);
-  return inRepo !== "" && !SCAFFOLD_DIRS.some((dir) => inRepo.startsWith(dir));
-};
+const countsForOverlap = (entry: Pick<ViewEntry, "generated">, path: string): boolean => namesContestedFile(repoPath(path)[1]) && !(entry.generated ?? []).includes(path);
+
+/** Whether `inRepo`, a path within its repository, names a file and not the scaffolding of a ticket's own file (see {@link SCAFFOLD_DIRS}). An empty name is a list cut short, which names no file. PURE. */
+const namesContestedFile = (inRepo: string): boolean => inRepo !== "" && !SCAFFOLD_DIRS.some((dir) => inRepo.startsWith(dir));
+
+/** Whether `paths`, a plan's list, names files and every one of them is declared generated for `entry` (A11-558): the plan says which files the work changes, and those are not contested, so it claims nothing and not its whole repository. PURE. */
+const namesOnlyGenerated = (entry: Pick<ViewEntry, "generated">, paths: readonly string[]): boolean =>
+  paths.length > 0 && paths.every((path) => (entry.generated ?? []).includes(path));
 
 /**
  * The files each open pull request of a run changes, each in the repository that pull request is in, without the scaffolding (see {@link countsForOverlap}). A pull request whose list was cut short holds the files listed, and no
  * others: the files past those are unknown, not untouched, and an empty name marks them. PURE.
  */
 export const pullFootprintOf = (entry: ViewEntry): string[] =>
-  openPulls(entry).flatMap(({ url, repo }) => (repo === undefined ? [] : (entry.pullFiles?.[url] ?? []).map((file) => `${repo}:${file}`))).filter(countsForOverlap);
+  openPulls(entry).flatMap(({ url, repo }) => (repo === undefined ? [] : (entry.pullFiles?.[url] ?? []).map((file) => `${repo}:${file}`))).filter((path) => countsForOverlap(entry, path));
 
 /**
  * What a run claims of a repository's files (A11-374): counted `paths`, or, when it has no file to name, its whole `repoWide` repository. A repository-wide claim overlaps every run that is live in that repository or holds a path in it,
@@ -164,15 +168,20 @@ function overlapWith(entry: ViewEntry, mine: Claim, holder: ViewEntry): Overlapp
  */
 export function holderClaimOf(entry: ViewEntry): Claim {
   // A run with a pull request holds that pull request's files, which are exact: the committed files read before it opened are no longer its own.
-  const committed = openPulls(entry).length > 0 ? [] : (entry.committedFiles ?? []).filter(countsForOverlap);
+  const committedFiles = openPulls(entry).length > 0 ? [] : (entry.committedFiles ?? []);
+  const committed = committedFiles.filter((path) => countsForOverlap(entry, path));
   const footprint = [...new Set([...footprintOf(entry), ...committed])];
   const worksOnCommits = committed.length > 0 && isLive(entry) && entry.plan === undefined;
   if (worksOnCommits) return { paths: [...new Set([...footprint, ...regionPathsOf(entry)])], repoWide: null };
-  if (footprint.length > 0 || !isLive(entry) || entry.plan !== undefined) return { paths: footprint, repoWide: null };
+  if (footprint.length > 0 || knowsItsFiles(entry, committedFiles)) return { paths: footprint, repoWide: null };
   const region = regionPathsOf(entry);
   if (region.length > 0) return { paths: region, repoWide: null };
   return waitsOnPerson(entry) && entry.committedFiles !== undefined ? NO_CLAIM : { paths: [], repoWide: repoOf(entry) };
 }
+
+/** Whether the files of `entry` are known without reading its worktree: it is not at work, it is planning, or its plan and the files it has `committed` name only generated files, which no run contests (A11-558). PURE. */
+const knowsItsFiles = (entry: ViewEntry, committed: readonly string[]): boolean =>
+  !isLive(entry) || entry.plan !== undefined || namesOnlyGenerated(entry, [...heldPlanPaths(entry), ...committed]);
 
 /** The paths the run's ticket Region names (A11-374), each in the run's repository, or in the repository it names; none where no repository is known for a bare one. PURE. */
 function regionPathsOf(entry: ViewEntry): string[] {
@@ -181,14 +190,14 @@ function regionPathsOf(entry: ViewEntry): string[] {
     const [named, inRepo] = repoPath(path);
     const own = named === "" ? repo : named;
     return own === null ? [] : [`${own}:${inRepo}`];
-  }).filter(countsForOverlap);
+  }).filter((path) => countsForOverlap(entry, path));
 }
 
 /**
  * A run's footprint: the paths its plan says its work touches (for a run on a step of a multi-step plan, that step's, see {@link heldPlanPaths}), and the files each of its open pull requests changes ({@link pullFootprintOf}). PURE.
  */
 export function footprintOf(entry: ViewEntry): string[] {
-  return [...heldPlanPaths(entry), ...pullFootprintOf(entry)].filter(countsForOverlap);
+  return [...heldPlanPaths(entry), ...pullFootprintOf(entry)].filter((path) => countsForOverlap(entry, path));
 }
 
 /**
@@ -243,9 +252,11 @@ function overlapOf(own: string, theirs: string, { waiting, holder }: Pair): Over
  */
 export function claimOf(entry: ViewEntry): Claim {
   if (pathless(entry) || entry.overlapOverride !== undefined) return NO_CLAIM;
-  const planned = (currentStepPaths(entry) ?? entry.paths ?? []).filter(countsForOverlap);
+  const plan = currentStepPaths(entry) ?? entry.paths ?? [];
+  const planned = plan.filter((path) => countsForOverlap(entry, path));
   const named = [planned, pullFootprintOf(entry), regionPathsOf(entry)].find((paths) => paths.length > 0);
-  return named !== undefined ? { paths: named, repoWide: null } : { paths: [], repoWide: repoOf(entry) };
+  if (named !== undefined) return { paths: named, repoWide: null };
+  return namesOnlyGenerated(entry, plan) ? NO_CLAIM : { paths: [], repoWide: repoOf(entry) };
 }
 
 /** How a finished run's open pull request that has no files read yet holds a repository one of the repositories `repos` names: it holds it alone, and no path of it is named. Null when `holder` is no such run. PURE. */

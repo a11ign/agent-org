@@ -24,6 +24,7 @@ import { handBackNote, isStackMergeNote, stackMergeRequestOf, stackMergeStep } f
 import { settledByPulls } from "./board-view/pull-settled.ts";
 import { recordClosedByBoard } from "./queue.ts";
 import type { StackMergeFacts } from "../plugins/contracts/code-host.ts";
+import { generatedOf } from "./generated-files/read.ts";
 import { afterConflictCleared, afterMerge, conflictFeedback, mergedIn, mergeBaseIn, mergeDue, protectStack, readStackBase, releaseStack, remoteHead, stackBaseFile, stackBaseIn, stackRef, type MergeResult } from "./stack-rebase.ts";
 import { worktreePath } from "./worktree.ts";
 import { followTicketTexts, learnFromBlockers } from "./pool-ticket-text.ts";
@@ -269,7 +270,7 @@ async function mergeMoved({ ctx, entry, found, record, head, worktree }: {
     return;
   }
   if (!roundable) return;
-  startStackConflictRound(ctx, key, conflictFeedback(urls, found, result.conflict), conflictOn);
+  startStackConflictRound(ctx, key, conflictFeedback(urls, found, { files: result.conflict, generated: generatedOf(ctx, found.repo) }), conflictOn);
 }
 
 /**

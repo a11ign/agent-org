@@ -69,6 +69,11 @@ test("A11-270: a run's full read is its whole entry with its log, a ticket the q
   assert.equal((await read(served, "/api/queue/A11-1%2Fextra")).status, 404, "an encoded slash is no key");
 });
 
+test("A11-558: a run's generated files are sent in the list, so the page's overlap hold counts what the board's does", () => {
+  const stamped = { ...queue.entries[0], generated: ["agent-org:eslint-suppressions.json"] } as Entry;
+  assert.deepEqual(listEntry(stamped).generated, ["agent-org:eslint-suppressions.json"]);
+});
+
 test("A11-270: a run that holds and contests no path sends none of the files it once did, and keeps which step it was on", () => {
   const settled = queue.entries.find((entry) => entry.phase === "finished" && entry.trackerState === "completed") as Entry;
   assert.ok(settled.paths !== undefined && settled.pullFiles !== undefined, "the fixture's settled run has files");

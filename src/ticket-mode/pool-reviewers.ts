@@ -18,6 +18,7 @@
 
 import { earlierReviewWord, type Look, readReviewerMemory, replyAuthorsOf, type Repost, REVIEWER_LOGIN, reviewedRepositoriesOf, type ReviewerPort, type ReviewState, newestReviewOn, reviewPostedAt, reviewVerdict, splitHeadKey, reviewWordAt, standingBlock, warmOrigins, writeReviewerMemory } from "./reviewer-port.ts";
 import { log, messageOf, update } from "./pool-state.ts";
+import { onlyApprovalRed, rerunCoveredRefusal, startedOnApprovalRedWords } from "./pool-approval-coverage.ts";
 import { recordStart } from "./reviewer-restarts.ts";
 import { REVIEW_LEASE_MS } from "../ticket-port/review-claim.ts";
 import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
@@ -137,8 +138,10 @@ export async function briefOf(ctx: PoolContext, url: string, state: ReviewState)
   // What the ticket's earlier pull requests held when they were closed unmerged: the reviewer cannot read the ticket's folder, so it is handed the list (A11-249).
   const closedWork = held === undefined ? null : closedWorkLines(closedWorkOf(ticketDir(ctx.settings, held.ticket.key)));
   const closing = held === undefined ? null : await closingOf(ctx, url, held, step);
+  const approvalOnlyRed = await onlyApprovalRed(ctx, state);
   return {
     doneWhen: doneWhenOf(held?.ticket.description),
+    ...(approvalOnlyRed ? { approvalOnlyRed } : {}),
     ...(decisions === null ? {} : { decisions }),
     ...(planned === null ? {} : { planDecisions: planned, escalation: escalationList() }),
     ...(closedWork === null ? {} : { closedWork }),
@@ -265,10 +268,11 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   // A head whose checks have not settled green gets no reviewer yet: this look passes it by, and the next one asks again. Nor does a pull request GitHub
   // does not show open: a merged one's memory is forgotten once it is retired (`releaseReviewers`), and a tracker that still reads it open must not start a
   // reviewer for it again. A new head after requested changes has no posted review, so it is started here.
-  const startable = state.settled && !posted && !reviewerStarted.has(key);
-  if (startable) noteGreen(ctx, key);
+  const startable = !posted && !reviewerStarted.has(key) && (state.settled || await onlyApprovalRed(ctx, state));
+  if (startable && state.settled) noteGreen(ctx, key);
   else forgetGreen(ctx, url, posted || !state.settled ? null : key);
   const first = startable && (await codeHost.readPullState(url)) === "OPEN" ? await (given.early === true ? startEarlyFor : startFor)(ctx, reviewer, url, state) : null;
+  if (first !== null && !state.settled && reviewerStarted.has(key)) log(startedOnApprovalRedWords(url, head));
   await closeAnsweredReviewer(ctx, reviewer, url, state);
   // A re-review the verdict door refused leaves its result on the run and on the pull request (A11-290), before another look at the head is asked for.
   await recordRefusedRereview(ctx, reviewer, url, state, (since) => repliesAfter(ctx, url, key, since));
@@ -293,6 +297,7 @@ async function lookAt(ctx: PoolContext, reviewer: ReviewerPort, url: string, giv
   if (unclaimed !== undefined) sayClaimProblem(ctx, unclaimed);
   // Whatever this look did to the refusals, the card follows it (A11-241). Asked on every look, so a run that was not finished when its refusal came or went is brought into line once it is.
   showStartRefusals(ctx, url);
+  await rerunCoveredRefusal(ctx, url, state);
   return { state, unposted };
 }
 
@@ -665,12 +670,12 @@ function unreviewedAtCap(ctx: PoolContext, held: Entry, answered: string): void 
 }
 
 /**
- * Whether the head's block may be looked at again now: the checks have settled, no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
+ * Whether the head's block may be looked at again now: the checks have settled (or are red only for approval coverage, which the block's own review leaves red until the refusal is rerun, A11-549), no reviewer is live for the head, and it was not re-reviewed before looks were kept (such a head has no look to compare with, and
  * A11-156's one re-review by reply is spent).
  */
 async function rereviewable(ctx: PoolContext, reviewer: ReviewerPort, url: string, state: ReviewState, look: Look | undefined): Promise<boolean> {
   const spent = look === undefined && ctx.reviewerRereviewed.has(`${url}@${state.head}`);
-  return !spent && state.settled && !await reviewer.live({ pr: url, head: state.head });
+  return !spent && (state.settled || await onlyApprovalRed(ctx, state)) && !await reviewer.live({ pr: url, head: state.head });
 }
 
 /**
@@ -925,7 +930,8 @@ export async function startGreenReviewers(ctx: PoolContext): Promise<void> {
       const state = await codeHost.readReviewState(url);
       if (state === null) continue;
       const key = `${url}@${state.head}`;
-      const due = state.settled && !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key) && !ctx.reviewerMemory.carried.has(key);
+      const open = !reviewPostedAt(state.reviews, state.head) && !reviewerStarted.has(key) && !refusedHeads.has(key) && !ctx.reviewerMemory.carried.has(key);
+      const due = open && (state.settled || await onlyApprovalRed(ctx, state));
       if (due) await reviewPull(ctx, reviewer, url, { state, early: true });
     }
   }

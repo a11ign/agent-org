@@ -16,7 +16,7 @@ import type { CodeHost, ReviewState } from "../../src/plugins/contracts/code-hos
 import type { CloseAnswer, PromptAnswer, RepostAnswer, RetireAnswer, ReviewBrief, ReviewerDialog, ReviewerPort, ReviewerRef, ReviewerSettled } from "../../src/plugins/contracts/reviewer.ts";
 import type { DoorRunAsync, ReviewDiff, ReviewerBoard, ReviewerGate, ReviewerHelpers } from "../../src/plugins/manifest.ts";
 import type { Ensured } from "./codex-trust.ts";
-import { reviewDiffWords, reviewWords, rereviewWords } from "./prompt.ts";
+import { approvalOnlyRedWords, reviewDiffWords, reviewWords, rereviewWords } from "./prompt.ts";
 import { answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
 
 /** The cause the reviewer is started for: the gate's `draft-awaiting-verdict`, the one a ready pull request is reviewed under. */
@@ -286,7 +286,7 @@ async function startReviewer(context: Context, ref: ReviewerRef, brief: ReviewBr
   if (state === null) return { refusal: `no reviewer for ${pr}: the pull request could not be read` };
   if (state.trust !== trust.INSIDE) return { refusal: `no reviewer for ${pr}: its author is outside the org, and the tickets' reviewer starts for the org's own pull requests only` };
   if (state.head !== head) return { refusal: `no reviewer for ${pr}: its head moved to ${state.head}, so ${head} is no longer to be reviewed` };
-  if (!state.settled) return { refusal: `no reviewer for ${pr}: its checks at ${head} have not settled green` };
+  if (!state.settled && brief?.approvalOnlyRed !== true) return { refusal: `no reviewer for ${pr}: its checks at ${head} have not settled green` };
   const agents = await listedOf(context);
   if (agents === null) return { refusal: `no reviewer for ${pr}: herdr did not list the ${board.session} session` };
   // A reviewer still holding the label is one for an earlier head: its workspace is closed before the next one starts under the same label.
@@ -461,7 +461,8 @@ function promptWords(context: Context, seat: { label: string; key: string }, { s
   if (brief?.rereview !== undefined) {
     return rereviewWords({ number: Number(state.view.number), head, pr: url, roleFile: orders.reviewerRoleFile(pr), replies: brief.rereview.replies, ...(brief.rereview.body === undefined ? {} : { body: brief.rereview.body }), ...(brief.rereview.decisions === undefined ? {} : { decided: brief.rereview.decisions }), ...(brief.rereview.planDecisions === undefined ? {} : { planChanged: brief.rereview.planDecisions }), ...(brief.rereview.unsupported === undefined ? {} : { unsupported: brief.rereview.unsupported }), doneWhen: brief.doneWhen, ...(brief.decisions === undefined ? {} : { decisions: brief.decisions }), ...(brief.planDecisions === undefined ? {} : { planDecisions: brief.planDecisions }), ...(brief.escalation === undefined ? {} : { escalation: brief.escalation }), ...(brief.step === undefined ? {} : { step: brief.step }), ...(brief.closing === undefined ? {} : { closing: brief.closing }), ...(state.unrequiredRed === undefined ? {} : { unrequiredRed: state.unrequiredRed }), diff });
   }
-  return reviewWords(`${orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled"))}\n\n${reviewDiffWords(diff)}`, brief, state.unrequiredRed);
+  const gateWords = `${orders.awaitingVerdictPrompt(pr, orders.reviewHeadsOf(state.view, head, "settled"))}${approvalOnlyRedWords(brief)}`;
+  return reviewWords(`${gateWords}\n\n${reviewDiffWords(diff)}`, brief, state.unrequiredRed);
 }
 
 /**
