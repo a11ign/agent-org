@@ -1,0 +1,10 @@
+The board files a ticket for a detector item (`workflow-not-starting`, `ticketless-pull`, `stalled`) that a pass has seen for longer than `tickets.filing.afterHours` (6 h) with no open ticket, and no ticket closed in the last 7 days, naming its target; it files a worker's finding written to `found-on-path.json`, related to the worker's ticket; it files at most `tickets.filing.dailyCap` (10) a UTC day, lists the rest as `filing-held`, files nothing while the tracker is full or for a finding in an escalation item's area, and never queues what it files (A11-554). `src/ticket-mode/board-filing/` holds the ledger, the detectors, the findings reader and the sweep, which `refreshTracker` runs after the board's signals; `fileWith` in `tracker-write-route.ts` is the one write behind `file_ticket` and the board.
+
+Acceptance:
+```bash
+npx rstest run --config scripts/rstest/rstest.config.ts src/ticket-mode/board-filing/sweep.test.ts src/ticket-mode/tracker-write-route.test.ts src/ticket-mode/brief-scope.test.ts src/ticket-mode/settings.test.ts src/ticket-mode/config-schema.test.ts src/ticket-mode/workflow-startups/detect.test.ts src/ticket-mode/workflow-startups/sweep.test.ts src/mcp/needs-attention.test.ts src/ticket-mode/board-signals/board-signals.test.ts
+npm run typecheck
+npx eslint src/ticket-mode/board-filing src/ticket-mode/tracker-write-route.ts src/ticket-mode/settings.ts src/ticket-mode/brief-scope.ts src/ticket-mode/pool-tracker.ts src/ticket-mode/hook.ts src/ticket-mode/workflow-startups src/mcp
+```
+
+Consumer-declaration: one new optional host file key, `tickets.filing` (`{ afterHours?, dailyCap? }`: hours above 0, default 6; a whole number of 0 or more, default 10; a bad value refuses the board's start by name), documented in `docs/guide/configuration.md` and `config-schema.ts`. `board-signals.json` gains a source (`board-filing`) and a kind (`filing-held`) that a board rolled back to an older release leaves unread, as `isSignalsFile` allows; a `workflow-not-starting` signal gains a `target`. A new board-owned file, `board-filing.json`, in the state directory. A worker may write `found-on-path.json` in its ticket's folder.

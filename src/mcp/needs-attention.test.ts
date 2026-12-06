@@ -230,3 +230,10 @@ test("A11-552: a stall ranks below every specific detector of the same weight: a
   const kinds = attentionItems({ asks: [], queue: queueOf([red]), health: quiet, signals: [stalledSignal(FREE_PULL), ticketless] }, NOW).map(({ kind }) => kind);
   assert.deepEqual(kinds.filter((kind) => kind === "ticketless-pull" || kind === "stalled" || kind === "pull-red"), ["ticketless-pull", "stalled", "pull-red"]);
 });
+
+test("A11-554: a filing-held item is listed after a stalled one and before a conflict, with its target", () => {
+  const held: BoardSignal = { kind: "filing-held", key: null, target: "stalled:A11-77", reason: "held by the daily cap of 10 agent-filed tickets: would file stalled: A11-77", since: NOW - HOUR, act: "no board action" };
+  const items = attentionItems({ asks: [], queue: queueOf([]), health: quiet, signals: [held, stalledSignal(FREE_PULL)] }, NOW);
+  assert.deepEqual(items.map(({ kind }) => kind), ["stalled", "filing-held"]);
+  assert.equal(items[1].target, "stalled:A11-77");
+});

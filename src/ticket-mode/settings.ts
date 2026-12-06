@@ -162,6 +162,11 @@ export type TicketSettings = Readonly<{
    * 3 hours for each kind by default.
    */
   stallTimeoutHours: StallTimeoutHours;
+  /**
+   * When the board files a ticket of its own for what `needs_attention` lists, and how many tickets agents may file in a day (A11-554): `afterHours`, the hours a detector item must have been listed with no ticket naming its target
+   * (6 by default), and `dailyCap`, the tickets the board and the workers file together per UTC day (10 by default).
+   */
+  filing: FilingSettings;
   /** How many decided past runs of one model and effort, of a kind, the queue footer needs before it suggests them (A11-435, `suggest-model.ts`). */
   suggestMinSample: number;
   /** The tokens one worker eval run may spend before it stops at the next ticket (A11-431, `run-eval.ts`). {@link DEFAULT_EVAL_TOKEN_CAP} by default. */
@@ -757,11 +762,21 @@ export type StallTimeoutHours = Readonly<{ run: number; pull: number }>;
 /** How many hours with no new event make a run, or a pull request, stalled when `tickets.stallTimeoutHours` names none (A11-552). */
 export const DEFAULT_STALL_TIMEOUT_HOURS = 3;
 
+/** How long a detector item is held before the board files it, and how many tickets agents file in a day (A11-554). */
+export type FilingSettings = Readonly<{ afterHours: number; dailyCap: number }>;
+
+/** The hours a detector item is listed with no ticket before the board files one for it, when `tickets.filing.afterHours` names none (A11-554). */
+export const DEFAULT_FILING_AFTER_HOURS = 6;
+
+/** The tickets the board and the workers file together per UTC day, when `tickets.filing.dailyCap` names none (A11-554). */
+export const DEFAULT_FILING_DAILY_CAP = 10;
+
 /** The whole-number limits on a worker's run, in the order they are checked: its idle time, the runs a suggestion needs (A11-435), an eval run's tokens (A11-431), its CI budget and how long an update may wait for it. */
-function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "stallTimeoutHours" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
+function workerLimitsOf(tickets: Readonly<Record<string, unknown>>): Pick<TicketSettings, "stallMinutes" | "stallTimeoutHours" | "filing" | "suggestMinSample" | "evalTokenCap" | "ciBudgetMinutes" | "updateMaxDeferHours"> {
   return {
     stallMinutes: positiveInteger(tickets.stallMinutes, "tickets.stallMinutes", 30),
     stallTimeoutHours: stallTimeoutOf(tickets.stallTimeoutHours),
+    filing: filingOf(tickets.filing),
     suggestMinSample: positiveInteger(tickets.suggestMinSample, "tickets.suggestMinSample", 20),
     evalTokenCap: positiveInteger(tickets.evalTokenCap, "tickets.evalTokenCap", DEFAULT_EVAL_TOKEN_CAP),
     ciBudgetMinutes: nonNegativeInteger(tickets.ciBudgetMinutes, "tickets.ciBudgetMinutes", DEFAULT_CI_BUDGET_MINUTES),
@@ -789,6 +804,28 @@ function stallTimeoutOf(value: unknown): StallTimeoutHours {
 function positiveHours(value: unknown, field: string): number {
   if (value === undefined) return DEFAULT_STALL_TIMEOUT_HOURS;
   if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new TicketSettingsRefusal(field, `must be a number of hours above 0, not ${JSON.stringify(value)}`);
+  return value;
+}
+
+/**
+ * `tickets.filing`: absent, or an object with an optional `afterHours`, a number of hours above 0 (a fraction is allowed), and an optional `dailyCap`, a whole number of 0 or more (0 files nothing). Any other key, a value that is
+ * not an object, and a value of the wrong kind are each refused by name (A11-554).
+ * @param value the setting as the host file holds it
+ */
+function filingOf(value: unknown): FilingSettings {
+  const field = "tickets.filing";
+  if (value === undefined) return Object.freeze({ afterHours: DEFAULT_FILING_AFTER_HOURS, dailyCap: DEFAULT_FILING_DAILY_CAP });
+  if (!isObject(value) || Object.keys(value).some((key) => key !== "afterHours" && key !== "dailyCap")) throw new TicketSettingsRefusal(field, `must be { "afterHours": <hours>, "dailyCap": <tickets> }, each optional, not ${JSON.stringify(value)}`);
+  return Object.freeze({ afterHours: filingHours(value.afterHours), dailyCap: nonNegativeInteger(value.dailyCap, `${field}.dailyCap`, DEFAULT_FILING_DAILY_CAP) });
+}
+
+/**
+ * `tickets.filing.afterHours`: a number of hours above 0, or {@link DEFAULT_FILING_AFTER_HOURS} when it is absent.
+ * @param value the setting as the host file holds it
+ */
+function filingHours(value: unknown): number {
+  if (value === undefined) return DEFAULT_FILING_AFTER_HOURS;
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) throw new TicketSettingsRefusal("tickets.filing.afterHours", `must be a number of hours above 0, not ${JSON.stringify(value)}`);
   return value;
 }
 

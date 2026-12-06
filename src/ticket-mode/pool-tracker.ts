@@ -39,6 +39,7 @@ import { type PoolContext } from "./pool-context.ts";
 import { syncAfterMergeChecks } from "./after-merge/sweep.ts";
 import { syncReliabilityWatches } from "./reliability/sweep.ts";
 import { syncBoardSignals } from "./board-signals/sweep.ts";
+import { syncBoardFiling } from "./board-filing/sweep.ts";
 import { attemptAsync } from "../lib/attempt.ts";
 
 /**
@@ -95,8 +96,8 @@ export async function refreshTracker(ctx: PoolContext): Promise<void> {
   if (headsToRead(ctx, queued)) await readHeads(ctx, queued);
   // Then: the After-merge lines listed above become checks of their own, which outlive their runs, and each close is posted on its ticket (A11-277). A close waiting to be posted delays none of the reads above.
   await syncAfterMergeChecks(ctx);
-  // Then the board-reliability tickets, each watched on the figure it names and reopened once when it does not hold (A11-366); last, the board's signals for `needs_attention` (A11-533).
-  await syncReliabilityWatches(ctx).then(() => syncBoardSignals(ctx));
+  // Then the board-reliability tickets, each watched on the figure it names and reopened once when it does not hold (A11-366); last, the board's signals for `needs_attention` (A11-533), and the tickets filed for them (A11-554).
+  await syncReliabilityWatches(ctx).then(() => syncBoardSignals(ctx)).then(() => syncBoardFiling(ctx));
 }
 
 /**

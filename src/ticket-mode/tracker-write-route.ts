@@ -9,7 +9,7 @@
 // THE PERSON'S DECISION IS RECORDED BEFORE THE WRITE (A11-475's rule). A state move, a link and an unlink write `<KEY>`'s Decisions first, through `recordDecision` and its lock; when that fails, nothing acts. A filed ticket carries its
 // entry in the description it is created with, so the record exists from its first moment. A comment is its own record on the ticket and writes no Decisions entry (a reviewer may change that by calling `recordDecision`).
 //
-// IT LIVES UNDER `/api/tracker/`, WHICH THE TICKET HOOK REFUSES TO EVERY RUN (`BOARD_ROUTE_REFUSAL`): runs never write the tracker this way, and workers never file tickets.
+// IT LIVES UNDER `/api/tracker/`, WHICH THE TICKET HOOK REFUSES TO EVERY RUN (`BOARD_ROUTE_REFUSAL`): runs never write the tracker this way, and workers never call these routes: the board files their findings through `fileWith` (A11-554).
 import { WHO_CHARS, withDecision } from "./answer-decision.ts";
 import { firstLine, recordDecision } from "./decision-route.ts";
 import { badName, dateOf, nameOf } from "./pool-answer.ts";
@@ -26,7 +26,8 @@ export type TrackerWriteDeps = Readonly<{ source: TicketSource; now: () => numbe
 export const LIMIT_REFUSAL = /usage limit exceeded/i;
 
 type Body = Readonly<Record<string, unknown>>;
-type Answer = [number, unknown];
+/** What a route answers: the status, and the body. */
+export type Answer = [number, unknown];
 
 /** The most characters of a title (one line), and of a description or a comment. */
 export const TITLE_CHARS = 200;
@@ -171,16 +172,33 @@ async function commentOn(deps: TrackerWriteDeps, key: string, body: Body): Promi
 async function fileTicket(deps: TrackerWriteDeps, body: Body): Promise<Answer> {
   const refusal = commonRefusal(body, "filing a ticket") ?? ticketRefusal(body);
   if (refusal !== null) return refuse(400, refusal);
-  const { source, now } = deps;
-  if (source.createTicket === undefined) return refuse(400, "this instance's tracker cannot file tickets (its plugin does not implement createTicket, tracker contract 1.10): nothing was filed");
+  const { source } = deps;
+  if (source.createTicket === undefined) return refuse(400, NO_FILING);
   const parent = typeof body.parent === "string" ? body.parent : null;
   const absent = parent === null ? null : await refusalIfMissing(source, parent, "nothing was filed");
   if (absent !== null) return absent;
-  const who = await nameOf(source, whoOf(body).who);
-  const entered = withDecision(body.description as string, { text: "filed this ticket through agent-org mcp", who, date: dateOf(now()) });
-  const title = (body.title as string).trim();
+  return fileWith(deps, { title: (body.title as string).trim(), description: body.description as string, priority: (body.priority as Priority | undefined) ?? "none", parent,
+    who: await nameOf(source, whoOf(body).who), decision: "filed this ticket through agent-org mcp" });
+}
+
+/** The sentence for a tracker whose plugin cannot file. */
+const NO_FILING = "this instance's tracker cannot file tickets (its plugin does not implement createTicket, tracker contract 1.10): nothing was filed";
+
+/** What {@link fileWith} files: the ticket's fields, and the Decisions entry its description is created with (`decision` is the entry's text, `who` the name it is recorded under). */
+export type TicketFiling = Readonly<{ title: string; description: string; priority: Priority; parent: string | null; who: string; decision: string }>;
+
+/**
+ * File `filing` through `deps`' tracker, the one write behind `file_ticket` and the board's own filings (A11-554): the ticket is created with its Decisions entry in its description, and with the instance's ticket label, which
+ * `createTicket` gives it. A refusal for the plan's limit is told to `deps.noteRefused`, and a ticket filed to `deps.noteFiled`, as the tracker's full report needs (A11-535). Answers `[200, { key, url, team, label, title, heading }]` for the
+ * ticket filed, `[400, { error }]` for a tracker that cannot file, and `[502, { error }]` for one that refused.
+ */
+export async function fileWith(deps: TrackerWriteDeps, filing: TicketFiling): Promise<Answer> {
+  const { source, now } = deps;
+  if (source.createTicket === undefined) return refuse(400, NO_FILING);
+  const entered = withDecision(filing.description, { text: filing.decision, who: filing.who, date: dateOf(now()) });
+  const { title, priority, parent } = filing;
   try {
-    return filedAnswer(deps, { ...(await source.createTicket({ title, description: entered.description, priority: (body.priority as Priority | undefined) ?? "none", parent })), title }, entered.heading);
+    return filedAnswer(deps, { ...(await source.createTicket({ title, description: entered.description, priority, parent })), title }, entered.heading);
   } catch (err) {
     return refusedFiling(deps, firstLine(err));
   }
