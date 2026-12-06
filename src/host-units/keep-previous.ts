@@ -83,17 +83,17 @@ export function changedLines(previous: string, next: string): string[] {
   if (before.length * after.length > MAX_DIFF_CELLS) return [`(too large to compare: ${before.length} lines became ${after.length})`];
   const width = after.length + 1;
   const common = new Uint32Array((before.length + 1) * width);
-  for (let i = before.length - 1; i >= 0; i--) {
-    for (let j = after.length - 1; j >= 0; j--) {
-      common[i * width + j] = before[i] === after[j] ? common[(i + 1) * width + j + 1] + 1 : Math.max(common[(i + 1) * width + j], common[i * width + j + 1]);
+  for (let beforeRow = before.length - 1; beforeRow >= 0; beforeRow--) {
+    for (let afterColumn = after.length - 1; afterColumn >= 0; afterColumn--) {
+      common[beforeRow * width + afterColumn] = before[beforeRow] === after[afterColumn] ? common[(beforeRow + 1) * width + afterColumn + 1] + 1 : Math.max(common[(beforeRow + 1) * width + afterColumn], common[beforeRow * width + afterColumn + 1]);
     }
   }
   const lines: string[] = [];
-  let [i, j] = [0, 0];
-  while (i < before.length || j < after.length) {
-    if (i < before.length && j < after.length && before[i] === after[j]) { i++; j++; continue; }
-    if (j >= after.length || (i < before.length && common[(i + 1) * width + j] >= common[i * width + j + 1])) lines.push(`- ${before[i++]}`);
-    else lines.push(`+ ${after[j++]}`);
+  let [beforeIndex, afterIndex] = [0, 0];
+  while (beforeIndex < before.length || afterIndex < after.length) {
+    if (beforeIndex < before.length && afterIndex < after.length && before[beforeIndex] === after[afterIndex]) { beforeIndex++; afterIndex++; continue; }
+    if (afterIndex >= after.length || (beforeIndex < before.length && common[(beforeIndex + 1) * width + afterIndex] >= common[beforeIndex * width + afterIndex + 1])) lines.push(`- ${before[beforeIndex++]}`);
+    else lines.push(`+ ${after[afterIndex++]}`);
   }
   return lines;
 }

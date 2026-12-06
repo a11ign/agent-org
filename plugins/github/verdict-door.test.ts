@@ -40,7 +40,7 @@ test("the plugin's installer leaves a byte-identical, executable door at the pat
 });
 
 test("the installer's default destination is the spelling every order prints: $HOME/reviewer/bin/pr-review-verdict", () => {
-  const line = readFileSync(door().installer, "utf8").split("\n").find((l) => l.startsWith("dest="));
+  const line = readFileSync(door().installer, "utf8").split("\n").find((fileLine) => fileLine.startsWith("dest="));
   assert.match(line ?? "", /\$\{A11Y_REVIEWER_BIN:-\$HOME\/reviewer\/bin\}\/pr-review-verdict\}?"?$/);
 });
 

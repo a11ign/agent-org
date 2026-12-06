@@ -53,11 +53,11 @@ const stubPort = (item: TicketItem | null) => {
 };
 
 test("POSITIVE CONTROL: the question holds the order, the default and the allowed answers, and each answer yields exactly its actions", () => {
-  const q = buildQuestion(ORDER, portOf(itemWith()));
-  assert.ok(q.text.includes(ORDER.prompt as string), "the order is in the question");
-  assert.ok(q.text.includes("org-health:ceo"));
-  assert.equal(q.default, ESCALATE);
-  assert.deepEqual(q.allowed, [...ALLOWED]);
+  const question = buildQuestion(ORDER, portOf(itemWith()));
+  assert.ok(question.text.includes(ORDER.prompt as string), "the order is in the question");
+  assert.ok(question.text.includes("org-health:ceo"));
+  assert.equal(question.default, ESCALATE);
+  assert.deepEqual(question.allowed, [...ALLOWED]);
   assert.deepEqual(actionsFor({ answer: "posted", text: TABLE }, ORDER), [{ type: "post", item: RECORD_ITEM, kind: "board-truth", text: TABLE }]);
   assert.deepEqual(actionsFor({ answer: "escalate", text: "Row 7 needs a state label.", row: "#7" }, ORDER), []);
 });
@@ -84,8 +84,8 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 });
 
 test("NEGATIVE CONTROL: an item that no longer carries the order's flag yields no action, and only `escalate` is allowed", () => {
-  const q = buildQuestion(ORDER, portOf(itemWith({ flags: [] })));
-  assert.deepEqual(q.allowed, [ESCALATE]);
+  const question = buildQuestion(ORDER, portOf(itemWith({ flags: [] })));
+  assert.deepEqual(question.allowed, [ESCALATE]);
   assert.deepEqual(actionsFor({ answer: "posted", text: TABLE }, ORDER), []);
   buildQuestion(ORDER, portOf(null));
   assert.deepEqual(actionsFor({ answer: "posted", text: TABLE }, ORDER), [], "an unreadable item");

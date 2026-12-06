@@ -186,17 +186,17 @@ async function served(decide: ServeByRunDeps["decide"]) {
 const tierAnswer = (value: string, extra: object = {}) => async () => ({ use: "model-routing", via: "jev", fellBack: false, answers: { tier: { value, fellBack: false, ...extra } } }) as never;
 
 test("POSITIVE CONTROL: served by a run, the decision and the state are written once, through the port, at Haiku", async () => {
-  const t = await served(tierAnswer(TIER_DEFAULT));
-  assert.equal(t.result.outcome, "served", JSON.stringify(t.result));
-  assert.equal(t.model, TIER_DEFAULT);
-  assert.equal(t.writes.length, 2);
-  assert.deepEqual(t.writes[1], { state: "backlog" });
+  const ran = await served(tierAnswer(TIER_DEFAULT));
+  assert.equal(ran.result.outcome, "served", JSON.stringify(ran.result));
+  assert.equal(ran.model, TIER_DEFAULT);
+  assert.equal(ran.writes.length, 2);
+  assert.deepEqual(ran.writes[1], { state: "backlog" });
 });
 
 test("NEGATIVE CONTROL: with no provider configured the tier question answers Haiku", async () => {
   const noProvider = async () => ({ use: "model-routing", via: "none", fellBack: true, answers: { tier: { value: TIER_DEFAULT, fellBack: true } } }) as never;
-  const t = await served(noProvider);
-  assert.equal(t.model, TIER_DEFAULT);
+  const ran = await served(noProvider);
+  assert.equal(ran.model, TIER_DEFAULT);
   // And with the provider's default decide (no host, no key) the answer is the same.
   assert.equal((await served(undefined)).model, TIER_DEFAULT);
 });

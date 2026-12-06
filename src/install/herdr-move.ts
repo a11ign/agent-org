@@ -101,11 +101,11 @@ async function bounded<T>(ms: number, what: string, promise: Promise<T>): Promis
 }
 
 /** Run one step of the move. A failure is refused as `step <n> of 4 (<doing>) failed: <why>. <fix>`: the person is told which step ended it, and what to do. */
-async function step<T>(n: number, doing: string, fix: string, body: () => T | Promise<T>): Promise<T> {
+async function step<T>(stepNumber: number, doing: string, fix: string, body: () => T | Promise<T>): Promise<T> {
   try {
     return await body();
   } catch (err) {
-    throw new ServiceRefusal(`step ${n} of ${MOVE_STEPS} (${doing}) failed: ${(err as Error).message.replace(/\.+$/, "")}. ${fix}`);
+    throw new ServiceRefusal(`step ${stepNumber} of ${MOVE_STEPS} (${doing}) failed: ${(err as Error).message.replace(/\.+$/, "")}. ${fix}`);
   }
 }
 

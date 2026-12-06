@@ -184,9 +184,9 @@ export async function readRounds(port: number, { rounds, forMs }: RoundLimits = 
 }
 
 /** The nearest-rank percentile of `values`. PURE. */
-export function percentile(values: readonly number[], p: number): number {
+export function percentile(values: readonly number[], percent: number): number {
   const sorted = [...values].sort((a, b) => a - b);
-  return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)];
+  return sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.ceil((percent / 100) * sorted.length) - 1)];
 }
 
 /** One timed read: how long it took in ms, and its status (0 when no answer came). */

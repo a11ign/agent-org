@@ -44,8 +44,8 @@ const key = (r: ItemRef): string => `${r.scope}#${r.id}`;
 /** A port over `{ "<scope>#<id>": overrides | null }`; the record issue and every listed row are readable unless `null`. */
 const portOf = (items: Items = {}) => ({
   readItem: (ref: ItemRef): TicketItem | null => {
-    const k = key(ref);
-    if (k in items) return items[k] === null ? null : itemFor(ref, items[k] ?? {});
+    const itemKey = key(ref);
+    if (itemKey in items) return items[itemKey] === null ? null : itemFor(ref, items[itemKey] ?? {});
     return itemFor(ref);
   },
 });
@@ -62,10 +62,10 @@ const NONE = { answer: "none-promotable", text: "Each is finished or unready.", 
 const PROMOTE_ANSWER = { answer: "promote", text: "Premise holds.", rows: ["#11"], openCheckHead: HEAD };
 
 test("POSITIVE CONTROL: the question holds the order, the default and the allowed answers, and each answer yields exactly its actions", () => {
-  const q = buildQuestion(ORDER, portOf(), NOW);
-  assert.ok(q.text.includes(ORDER.prompt as string), "the order is in the question");
-  assert.equal(q.default, NONE_PROMOTABLE);
-  assert.deepEqual(q.allowed, [...ALLOWED]);
+  const question = buildQuestion(ORDER, portOf(), NOW);
+  assert.ok(question.text.includes(ORDER.prompt as string), "the order is in the question");
+  assert.equal(question.default, NONE_PROMOTABLE);
+  assert.deepEqual(question.allowed, [...ALLOWED]);
   assert.deepEqual(actionsFor(NONE, ORDER), [
     { type: "post", item: ROW_A, kind: "none-promotable", text: NONE.text },
     { type: "post", item: ROW_B, kind: "none-promotable", text: NONE.text },
@@ -107,32 +107,32 @@ test("NEGATIVE CONTROL: a row that left the shelf, or cannot be read, yields no 
   }
   buildQuestion(ORDER, portOf({ "a11ign/a11ign#11": null }), NOW);
   assert.deepEqual(actionsFor(NONE, ORDER), [], "unreadable row");
-  const q = buildQuestion(ORDER, portOf({ "a11ign/a11ign#928": null }), NOW);
-  assert.deepEqual(q.allowed, [ESCALATE]);
+  const question = buildQuestion(ORDER, portOf({ "a11ign/a11ign#928": null }), NOW);
+  assert.deepEqual(question.allowed, [ESCALATE]);
   assert.deepEqual(actionsFor(NONE, ORDER), [], "unreadable record issue");
   const never: DecisionOrder = { causeKey: "product-manager/ready-queue-empty/99", session: "product-manager" };
   assert.deepEqual(actionsFor(NONE, never), [], "never asked");
 });
 
 test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-check is missing, no head was given or the run re-read another head", () => {
-  const A = "a11ign/a11ign#11";
+  const ROW_A_KEY = "a11ign/a11ign#11";
   const cases: [string, Items, ServeOrder, unknown][] = [
-    ["open blocker", { [A]: { relations: { ...itemFor(ROW_A).relations, blockedBy: [ROW_B] } } }, ORDER, PROMOTE_ANSWER],
-    ["waiting for", { [A]: { relations: { ...itemFor(ROW_A).relations, waitingFor: ["a ruling"] } } }, ORDER, PROMOTE_ANSWER],
-    ["not-before ahead", { [A]: { relations: { ...itemFor(ROW_A).relations, notBefore: "2026-10-13T00:00:00Z" } } }, ORDER, PROMOTE_ANSWER],
-    ["held", { [A]: { flags: ["hold"] } }, ORDER, PROMOTE_ANSWER],
-    ["no Open-check", { [A]: { body: "What it is." } }, ORDER, PROMOTE_ANSWER],
+    ["open blocker", { [ROW_A_KEY]: { relations: { ...itemFor(ROW_A).relations, blockedBy: [ROW_B] } } }, ORDER, PROMOTE_ANSWER],
+    ["waiting for", { [ROW_A_KEY]: { relations: { ...itemFor(ROW_A).relations, waitingFor: ["a ruling"] } } }, ORDER, PROMOTE_ANSWER],
+    ["not-before ahead", { [ROW_A_KEY]: { relations: { ...itemFor(ROW_A).relations, notBefore: "2026-10-13T00:00:00Z" } } }, ORDER, PROMOTE_ANSWER],
+    ["held", { [ROW_A_KEY]: { flags: ["hold"] } }, ORDER, PROMOTE_ANSWER],
+    ["no Open-check", { [ROW_A_KEY]: { body: "What it is." } }, ORDER, PROMOTE_ANSWER],
     ["no head given", {}, NO_HEAD, PROMOTE_ANSWER],
     ["another head", {}, ORDER, { ...PROMOTE_ANSWER, openCheckHead: "deadbeef" }],
     ["no head re-read", {}, ORDER, { answer: "promote", text: "x", rows: ["#11"] }],
-    ["one of two rows blocked", { [A]: {}, "a11ign/agent-org#12": { flags: ["hold"] } }, ORDER, { ...PROMOTE_ANSWER, rows: ["#11", "agent-org#12"] }],
+    ["one of two rows blocked", { [ROW_A_KEY]: {}, "a11ign/agent-org#12": { flags: ["hold"] } }, ORDER, { ...PROMOTE_ANSWER, rows: ["#11", "agent-org#12"] }],
   ];
   for (const [name, items, order, answer] of cases) {
-    const q = buildQuestion(order, portOf(items), NOW);
+    const question = buildQuestion(order, portOf(items), NOW);
     assert.deepEqual(actionsFor(answer, order), [], name);
     // Saying why is still available, so the rows carry the reason.
     assert.equal(actionsFor(NONE, order).length, 2, name);
-    if (name === "no head given") assert.deepEqual(q.allowed, [NONE_PROMOTABLE, ESCALATE]);
+    if (name === "no head given") assert.deepEqual(question.allowed, [NONE_PROMOTABLE, ESCALATE]);
   }
 });
 

@@ -16,7 +16,7 @@ beforeEach(() => {
 afterEach(cleanup);
 
 /** The Lessons page over `stateDir`; resolves once agent-org's lessons are drawn. */
-async function pageOn(stateDir = lessonsState(), on = true) {
+async function pageOn(stateDir = lessonsState(), { on = true }: { on?: boolean } = {}) {
   const fetchWith = lessonsFetch(stateDir, { on });
   render(<LessonsApp fetchWith={fetchWith} />);
   await screen.findByRole("heading", { name: "agent-org" });
@@ -45,7 +45,7 @@ describe("the Lessons page", () => {
   });
 
   it("says no brief carries the lessons while tickets.lessons is off, and still lists them", async () => {
-    await pageOn(lessonsState(), false);
+    await pageOn(lessonsState(), { on: false });
     expect(screen.getByText(/tickets.lessons is off, so no brief carries these lessons yet/)).toBeTruthy();
     expect(screen.getByText(CHANGESET)).toBeTruthy();
   });

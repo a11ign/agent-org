@@ -805,7 +805,7 @@ const loaded = (plugin: string): PluginState => ({ plugin, installs: [], loads: 
 const notLoaded = (plugin: string, why: string): PluginState => ({ plugin, installs: [], loads: false, why, installPath: null });
 const notRead = (plugin: string): PluginState => ({ plugin, installs: [], loads: null, why: null, installPath: null });
 /** The plugins check, injected with what the install record says of each plugin, and the contract rows `pluginProblems` returns for them. */
-const pluginsAs = (plugins: PluginState[], rows: ContractRow[] = [], readable = true): DoctorDeps["plugins"] => () => ({ states: { readable, plugins }, unreachable: [], rows, contracts: [] });
+const pluginsAs = (plugins: PluginState[], rows: ContractRow[] = [], { readable = true }: { readable?: boolean } = {}): DoctorDeps["plugins"] => () => ({ states: { readable, plugins }, unreachable: [], rows, contracts: [] });
 const checksWithPlugins = async (over: Partial<DoctorDeps>) => byName(await diagnose(deps({ readFile: () => PLUGINS_HOST, ...over })));
 
 test("A11-140: doctor lists each enabled plugin as ok when it loads with no contract mismatch, and asks for the plugins a worker's folder gets", async () => {
@@ -853,7 +853,7 @@ test("A11-140: doctor adds no plugin check on a host that names no plugin, or wh
 });
 
 test("A11-140: an unreadable install record is not checked, and fails nothing", async () => {
-  const checks = await checksWithPlugins({ plugins: pluginsAs([notRead("a@m"), notRead("b@m")], [], false) });
+  const checks = await checksWithPlugins({ plugins: pluginsAs([notRead("a@m"), notRead("b@m")], [], { readable: false }) });
   assert.deepEqual([checks["plugin a@m"].ok, checks["plugin a@m"].detail, checks["plugin a@m"].fix], [true, "not checked: Claude Code's install record cannot be read for it", null]);
   assert.equal(checks["plugin b@m"].ok, true);
 });
@@ -1586,11 +1586,11 @@ test("A11-292: the doctor and onboard import on a machine where no project resol
 });
 
 // A11-298: a queued run that has waited more than two hours on the same ticket is listed, with what it waits on and whether that ticket can move.
-const longWait = (key: string, on: string, moves: boolean, kind: "blocker" | "files" = "files") => ({ key, on, kind, since: Date.UTC(2026, 9, 25, 13, 0, 0), holder: { moves, words: `${on} is ${moves ? "In progress" : "Blocked"}, so it ${moves ? "can" : "cannot"} move by itself` } });
+const longWait = (key: string, on: string, { moves, kind = "files" }: { moves: boolean; kind?: "blocker" | "files" }) => ({ key, on, kind, since: Date.UTC(2026, 9, 25, 13, 0, 0), holder: { moves, words: `${on} is ${moves ? "In progress" : "Blocked"}, so it ${moves ? "can" : "cannot"} move by itself` } });
 
 test("A11-298: doctor lists each wait of more than two hours as a warning, with what it waits on and whether that ticket can move", async () => {
   const at = Date.UTC(2026, 9, 25, 13, 0, 0) + 31 * HOUR;
-  const checks = byName(await diagnose(deps({ now: () => at, longWaits: () => [longWait("A11-229", "A11-232", false), longWait("A11-254", "A11-300", true, "blocker")] })));
+  const checks = byName(await diagnose(deps({ now: () => at, longWaits: () => [longWait("A11-229", "A11-232", { moves: false }), longWait("A11-254", "A11-300", { moves: true, kind: "blocker" })] })));
   const [files, blocker] = [checks["long wait A11-229"], checks["long wait A11-254"]];
   assert.deepEqual([files.ok, files.warning, blocker.ok, blocker.warning], [true, true, true, true], "a wait is not a failure");
   assert.deepEqual([files.detail, blocker.detail], [

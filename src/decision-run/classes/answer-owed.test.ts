@@ -48,11 +48,11 @@ const stubPort = (item: TicketItem | null) => {
 };
 
 test("POSITIVE CONTROL: the question holds the order, the default and the allowed answers, and each answer yields exactly its actions", () => {
-  const q = buildQuestion(ORDER, portOf(itemWith()));
-  assert.ok(q.text.includes(ORDER.prompt as string), "the order is in the question");
-  assert.ok(q.text.includes("answer-owed:ceo"));
-  assert.equal(q.default, ESCALATE);
-  assert.deepEqual(q.allowed, [...ALLOWED]);
+  const question = buildQuestion(ORDER, portOf(itemWith()));
+  assert.ok(question.text.includes(ORDER.prompt as string), "the order is in the question");
+  assert.ok(question.text.includes("answer-owed:ceo"));
+  assert.equal(question.default, ESCALATE);
+  assert.deepEqual(question.allowed, [...ALLOWED]);
   assert.deepEqual(actionsFor({ answer: "answered", text: "Yes, it is." }, ORDER), [
     { type: "post", item: REF, kind: "answer", text: "Yes, it is." },
     { type: "change", item: REF, change: { removeFlags: ["answer-owed:ceo"] } },
@@ -83,8 +83,8 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 });
 
 test("NEGATIVE CONTROL: an item that no longer carries the order's flag yields no action, and only `escalate` is allowed", () => {
-  const q = buildQuestion(ORDER, portOf(itemWith({ flags: [] })));
-  assert.deepEqual(q.allowed, [ESCALATE]);
+  const question = buildQuestion(ORDER, portOf(itemWith({ flags: [] })));
+  assert.deepEqual(question.allowed, [ESCALATE]);
   assert.deepEqual(actionsFor({ answer: "answered", text: "Yes." }, ORDER), []);
   assert.deepEqual(actionsFor({ answer: "relabel", text: "x", session: "ceo" }, ORDER), []);
   // An unreadable item and an item the order does not name are the same: no ref, no action.
@@ -96,8 +96,8 @@ test("NEGATIVE CONTROL: an item that no longer carries the order's flag yields n
 
 test("NEGATIVE CONTROL: a question that asks for a ruling, a rule change, an admin write or a chairman decision is `escalate` only", () => {
   for (const asked of ["Please give a ruling on whether lanes may merge.", "Can we change the rule on rebases?", "Needs an admin write to branch protection.", "The chairman must decide this."]) {
-    const q = buildQuestion(ORDER, portOf(itemWith({ events: [{ at: "2026-10-12T09:00:00.000Z", actor: "worker-1", kind: "flag-added", detail: asked }] })));
-    assert.deepEqual(q.allowed, [ESCALATE], asked);
+    const question = buildQuestion(ORDER, portOf(itemWith({ events: [{ at: "2026-10-12T09:00:00.000Z", actor: "worker-1", kind: "flag-added", detail: asked }] })));
+    assert.deepEqual(question.allowed, [ESCALATE], asked);
     assert.deepEqual(actionsFor({ answer: "answered", text: "Granted." }, ORDER), [], asked);
   }
 });

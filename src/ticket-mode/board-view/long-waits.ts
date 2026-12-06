@@ -6,6 +6,7 @@
 // Runs page and by `doctor`, with the state of the ticket waited on and whether it can move by itself. Like the rest of `board-view/`, it is sent to the browser as one script with its relative imports dropped.
 import { idleBlockerOf, idleWords } from "./idle-blocker.ts";
 import { overlapWait } from "./overlap-hold.ts";
+import { reservedBy } from "./overlap-reserve.ts";
 import { waitsOn, workStatus } from "./pull-status-and-notes.ts";
 import { untilOf } from "./wait-deadline.ts";
 import { clockOf } from "./update-banner.ts";
@@ -50,12 +51,12 @@ export function longWaits(entries: readonly ViewEntry[], now: number): LongWait[
   }).sort((a, b) => a.since - b.since || (a.key < b.key ? -1 : 1));
 }
 
-/** What a queued run waits on right now: its first blocker that holds it, else the run whose files it contests; null for a run that is not queued or waits on neither. PURE. */
+/** What a queued run waits on right now: its first blocker that holds it, else the run whose files it contests or whose reservation holds it (A11-556); null for a run that is not queued or waits on neither. PURE. */
 export function waitTarget(entry: ViewEntry, entries: readonly ViewEntry[]): WaitTarget | null {
   if (entry.phase !== "queued") return null;
   const blocker = waitsOn(entry, entries)[0];
   if (blocker !== undefined) return { key: blocker.key, kind: "blocker" };
-  const holder = overlapWait(entry, entries);
+  const holder = overlapWait(entry, entries) ?? reservedBy(entry, entries);
   return holder === null ? null : { key: holder.key, kind: "files" };
 }
 
