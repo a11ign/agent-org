@@ -102,7 +102,7 @@ test("#3458 two workspaces under ONE label are BOTH closed, by id (#3482 reverse
     return "{}";
   };
   const got = endFinishedReviewers([{ label: RESTORED, status: "idle" }, { label: RESTORED, status: "unknown" }], {
-    registry: {}, now: T0, run, prState: () => "closed", removeCheckout: () => null, record: () => undefined, warn: (l: string) => warns.push(l),
+    registry: {}, now: T0, run, prState: () => "closed", removeCheckout: () => null, record: () => undefined, warn: (line: string) => warns.push(line),
   } as never);
   assert.deepEqual([got.ended, closed], [[RESTORED], ["--session org workspace close wA", "--session org workspace close wB"]]);
   assert.match(warns.join("\n"), /held 2 workspaces \(wA, wB\); 2 closed/);
@@ -128,11 +128,11 @@ test("#3458 THE TICK'S ENTRY reaches the sweep with an EMPTY registry -- the inc
     process.env.PATH = `${dir}:${savedPath}`;
     const said: string[] = [];
     tearDownReviewers(Object.entries(live).map(([label, status]) => ({ label, status })), ledger, (line) => said.push(line));
-    assert.deepEqual(said.filter((l) => l.startsWith("ENDED")), ["ENDED reviewer-36: its pull request is no longer open\n"], said.join(""));
+    assert.deepEqual(said.filter((line) => line.startsWith("ENDED")), ["ENDED reviewer-36: its pull request is no longer open\n"], said.join(""));
     assert.match(readFileSync(join(dir, "herdr-calls"), "utf8"), /workspace close w2/, "the restored workspace was closed, by its own id");
     assert.doesNotMatch(readFileSync(join(dir, "herdr-calls"), "utf8"), /workspace close w3/, "and `reviewer-2` was not");
     assert.match(readFileSync(join(dir, "gh-calls"), "utf8"), new RegExp(`repos/${REPO}/pulls/36`), "the state was asked of the project's own repository");
-    const [line] = readFileSync(paths.endings, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    const [line] = readFileSync(paths.endings, "utf8").trim().split("\n").map((text) => JSON.parse(text));
     assert.deepEqual([line.session, line.pr, line.state, line.workspace], ["reviewer-36", 36, "closed", "closed"]);
     assert.ok(existsSync(paths.registry), "the registry is written back (still empty)");
     // And with nothing to look at -- an empty registry and no instance-shaped label -- the tick still returns before any call, as before.
@@ -214,7 +214,7 @@ test("#3458 THE ORDER: the first sighting starts the clock and raises nothing; s
     const ledger = join(dir, "wake-ledger");
     const log: string[] = [];
     const stuck = herdr([{ id: "w2", label: RESTORED, status: "unknown", screen: CODEX_PICKER }]);
-    assert.deepEqual(panePromptOrdersNow({ ledgerPath: ledger, now: T0, run: stuck.run, log: (l) => log.push(l) }), [], "first seen NOW: no age yet");
+    assert.deepEqual(panePromptOrdersNow({ ledgerPath: ledger, now: T0, run: stuck.run, log: (line) => log.push(line) }), [], "first seen NOW: no age yet");
     assert.deepEqual(JSON.parse(readFileSync(join(dir, "pane-prompts"), "utf8")), { [`${RESTORED}/w2:p1`]: T0 });
     assert.deepEqual(panePromptOrdersNow({ ledgerPath: ledger, now: T0 + 15 * MINUTE, run: stuck.run }), [], "at the bound: still not over it");
     const orders = panePromptOrdersNow({ ledgerPath: ledger, now: T0 + 16 * MINUTE, run: stuck.run });
@@ -227,7 +227,7 @@ test("#3458 THE ORDER: the first sighting starts the clock and raises nothing; s
     const answered = herdr([{ id: "w2", label: RESTORED, status: "idle", screen: HEALTHY_IDLE }]);
     assert.deepEqual(panePromptOrdersNow({ ledgerPath: ledger, now: T0 + 20 * MINUTE, run: answered.run }), []);
     assert.deepEqual(JSON.parse(readFileSync(join(dir, "pane-prompts"), "utf8")), {}, "the record is rewritten from what THIS tick saw");
-    const refused = panePromptOrdersNow({ ledgerPath: ledger, now: T0 + 22 * MINUTE, run: () => { throw new Error("no"); }, log: (l) => log.push(l) });
+    const refused = panePromptOrdersNow({ ledgerPath: ledger, now: T0 + 22 * MINUTE, run: () => { throw new Error("no"); }, log: (line) => log.push(line) });
     assert.deepEqual(refused, []);
     assert.match(log.join(""), /pane-stopped-at-a-prompt UNKNOWN -- herdr's panes could not be read; it is not read as clear/);
   } finally {

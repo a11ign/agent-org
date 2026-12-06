@@ -52,8 +52,8 @@ const stepPath = (w: Workflow, find: (s: Step) => boolean): string => `${JOB_PAT
 const releaseCall = (): Record<string, unknown> => Object.values(RELEASE.jobs).find((j) => j.uses !== undefined)?.with ?? {};
 
 /** Every step after `touched` is conditional on it, and `touched` itself is not: an untouched change is a `success`, never a skip, because `gate` accepts `success` alone. */
-function scopeProblems(w: Workflow): string[] {
-  const steps = stepsOf(w);
+function scopeProblems(workflow: Workflow): string[] {
+  const steps = stepsOf(workflow);
   const at = steps.findIndex((s) => s.id === "touched");
   if (at < 0) return ["no step with id `touched`, so nothing decides whether the change touches what the release installs from"];
   const problems: string[] = [];
@@ -65,13 +65,13 @@ function scopeProblems(w: Workflow): string[] {
 }
 
 /** The job writes nothing, holds no credential, and reaches no action beyond a checkout, pnpm and Node. */
-function writeProblems(w: Workflow): string[] {
-  const job = jobOf(w);
+function writeProblems(workflow: Workflow): string[] {
+  const job = jobOf(workflow);
   const problems: string[] = [];
   if (JSON.stringify(job.permissions) !== JSON.stringify({ contents: "read" })) problems.push(`permissions are ${JSON.stringify(job.permissions)}, not {contents: read} alone`);
-  const checkout = stepsOf(w).find((s) => s.uses?.startsWith("actions/checkout@"));
+  const checkout = stepsOf(workflow).find((s) => s.uses?.startsWith("actions/checkout@"));
   if (checkout?.with?.["persist-credentials"] !== false) problems.push("the checkout keeps its credential (persist-credentials is not false)");
-  for (const step of stepsOf(w)) {
+  for (const step of stepsOf(workflow)) {
     if (step.uses !== undefined && !ALLOWED_ACTIONS.some((prefix) => step.uses?.startsWith(prefix))) problems.push(`step uses ${step.uses}, which is not a checkout, pnpm or Node setup`);
     const run = step.run ?? "";
     for (const forbidden of [/\bgit\s+push\b/, /\bgit\s+(?:tag|commit)\b/, /\bgh\s/, /\$\{\{\s*(?:secrets|github\.token)/i, /GITHUB_TOKEN|GH_TOKEN|NODE_AUTH_TOKEN/, /id-token/]) {
@@ -82,31 +82,31 @@ function writeProblems(w: Workflow): string[] {
 }
 
 /** The toolchain is the release's: the pnpm, `changeset` CLI and Node `release.yml` hands the shared workflow. */
-function toolchainProblems(w: Workflow, call: Record<string, unknown>): string[] {
+function toolchainProblems(workflow: Workflow, call: Record<string, unknown>): string[] {
   const problems: string[] = [];
-  const env = jobOf(w).env ?? {};
+  const env = jobOf(workflow).env ?? {};
   if (String(env.PNPM_VERSION) !== String(call["pnpm-version"])) problems.push(`PNPM_VERSION is ${env.PNPM_VERSION}, release.yml's pnpm-version is ${call["pnpm-version"]}`);
   if (String(env.CHANGESETS_VERSION) !== String(call["changesets-version"])) problems.push(`CHANGESETS_VERSION is ${env.CHANGESETS_VERSION}, release.yml's changesets-version is ${call["changesets-version"]}`);
-  const pnpm = stepsOf(w).find((s) => s.uses?.startsWith("pnpm/action-setup@"));
+  const pnpm = stepsOf(workflow).find((s) => s.uses?.startsWith("pnpm/action-setup@"));
   if (pnpm?.with?.version !== "${{ env.PNPM_VERSION }}") problems.push(`pnpm/action-setup does not install \`env.PNPM_VERSION\` (${JSON.stringify(pnpm?.with?.version)})`);
-  const node = stepsOf(w).find((s) => s.uses?.startsWith("actions/setup-node@"));
+  const node = stepsOf(workflow).find((s) => s.uses?.startsWith("actions/setup-node@"));
   if (String(node?.with?.["node-version"]) !== String(call["node-version"])) problems.push(`Node is ${node?.with?.["node-version"]}, release.yml's node-version is ${call["node-version"]}`);
   return problems;
 }
 
 /** The release's commands in the release's order, then the consumer's install with the consumer's flags. */
-function commandProblems(w: Workflow): string[] {
+function commandProblems(workflow: Workflow): string[] {
   const problems: string[] = [];
-  const version = versionStep(w).run ?? "";
+  const version = versionStep(workflow).run ?? "";
   const order = ["pnpm install --frozen-lockfile", "pnpm exec changeset version", "pnpm install --lockfile-only"].map((c) => version.indexOf(c));
   if (order.some((i) => i < 0) || order.join() !== [...order].sort((a, b) => a - b).join()) problems.push(`the version step does not run install --frozen-lockfile, exec changeset version, install --lockfile-only in that order (${order})`);
   if (!/pnpm dlx "@changesets\/cli@\$CHANGESETS_VERSION" version/.test(version)) problems.push("the version step has no `pnpm dlx @changesets/cli@$CHANGESETS_VERSION version` path for a tree with no lockfile");
   if (!/git clone[^\n]*"file:\/\/\$GITHUB_WORKSPACE" "\$scratch"/.test(version)) problems.push("the version step does not run in a scratch clone of the checkout");
   // `changeset version` deepens a shallow clone and hangs (agent-org#967's first run: 29 minutes), so neither the checkout nor the version step's clone may be shallow.
   if (/git clone[^\n]*--depth/.test(version)) problems.push("the version step's clone is shallow: `changeset version` deepens it and hangs");
-  const checkout = stepsOf(w).find((s) => s.uses?.startsWith("actions/checkout@"));
+  const checkout = stepsOf(workflow).find((s) => s.uses?.startsWith("actions/checkout@"));
   if (checkout?.with?.["fetch-depth"] !== 0) problems.push(`the checkout is not full-depth (fetch-depth ${JSON.stringify(checkout?.with?.["fetch-depth"])}), so the scratch clone is shallow`);
-  const consumer = consumerStep(w).run ?? "";
+  const consumer = consumerStep(workflow).run ?? "";
   if (!/npx "pnpm@\$PNPM_VERSION" install --frozen-lockfile --ignore-scripts/.test(consumer)) problems.push("the consumer step does not run `npx pnpm@$PNPM_VERSION install --frozen-lockfile --ignore-scripts`");
   if (!/npm install --no-save --no-package-lock --ignore-scripts --no-audit --no-fund/.test(consumer)) problems.push("the consumer step has no npm fresh-resolution path for a tree with no lockfile");
   if (!/if \[ -f pnpm-lock\.yaml \]/.test(consumer)) problems.push("the consumer step does not choose by whether the tree has pnpm-lock.yaml");
@@ -117,8 +117,8 @@ function commandProblems(w: Workflow): string[] {
 }
 
 /** `gate` waits for the job and reads its result, so a red dry run is a red required check. */
-function gateProblems(w: Workflow): string[] {
-  const gate = w.jobs.gate;
+function gateProblems(workflow: Workflow): string[] {
+  const gate = workflow.jobs.gate;
   const needs = Array.isArray(gate?.needs) ? gate.needs : [gate?.needs];
   const problems: string[] = [];
   if (!needs.includes(JOB)) problems.push(`gate does not need ${JOB} (needs: ${JSON.stringify(gate?.needs)})`);
@@ -182,8 +182,8 @@ const fresh = (label: string): string => { const dir = join(SCRATCH, `${label}-$
 
 const GIT_ENV = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.invalid" };
 const git = (cwd: string, ...args: string[]) => {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(GIT_ENV) });
-  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  const ran = spawnSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv(GIT_ENV) });
+  assert.equal(ran.status, 0, `git ${args.join(" ")}: ${ran.stderr}`);
 };
 
 const STUB_CLI = { "stub-cli/package.json": JSON.stringify({ name: "@changesets/cli", version: "3.0.1", bin: { changeset: "cli.js" } }), "stub-cli/cli.js": '#!/usr/bin/env node\nconsole.log("stub changeset", process.argv.slice(2).join(" "));\n' };

@@ -47,9 +47,9 @@ test("more than one runner label, none matching: both are named in the refusal",
  * own isolated test.
  */
 test("#444's literal acceptance script, run against decideClaim itself", () => {
-  const r = decideClaim(["backlog", "ready", "runner:worker-audit"], "worker-judge");
-  assert.equal(r.proceed, false);
-  assert.match((r as { reason: string }).reason, /worker-audit/);
+  const decision = decideClaim(["backlog", "ready", "runner:worker-audit"], "worker-judge");
+  assert.equal(decision.proceed, false);
+  assert.match((decision as { reason: string }).reason, /worker-audit/);
 
   const own = decideClaim(["backlog", "ready", "runner:worker-audit"], "worker-audit");
   assert.equal(own.proceed, true);
@@ -58,15 +58,15 @@ test("#444's literal acceptance script, run against decideClaim itself", () => {
 test("a runner: reservation on a row NOT YET claimed still refuses -- #324's own shape", () => {
   // No `in-progress` label at all here -- this is the case the old `decideClaim` could not express: a
   // row can be `ready` (unclaimed) and still reserved.
-  const r = decideClaim(["backlog", "ready", "runner:worker-audit"], "dispatcher");
-  assert.equal(r.proceed, false);
+  const decision = decideClaim(["backlog", "ready", "runner:worker-audit"], "dispatcher");
+  assert.equal(decision.proceed, false);
 });
 
 test("MUTATION target: removing the runner clause from decideClaim must be exactly what this test catches", () => {
   // Constructed so that WITHOUT the runner check, decideClaim would read this as unclaimed and proceed --
   // proving the clause is load-bearing, not merely present.
-  const r = decideClaim(["runner:worker-audit"], "worker-judge");
-  assert.equal(r.proceed, false, "a row with ONLY a runner: label (no in-progress) must still refuse a "
+  const decision = decideClaim(["runner:worker-audit"], "worker-judge");
+  assert.equal(decision.proceed, false, "a row with ONLY a runner: label (no in-progress) must still refuse a "
     + "non-runner session -- if this passes, the runner clause has been removed or short-circuited");
 });
 

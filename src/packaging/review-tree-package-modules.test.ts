@@ -30,61 +30,61 @@ function countingFs() {
 }
 
 test("#3558 (a): a package of the tick's checkout that has a `node_modules` gets one in the tree, with the same entry names", () => {
-  linked((w) => {
-    assert.deepEqual(readdirSync(w.cli).sort(), ["@a11ign", "@axe-core", "yaml"],
+  linked((paths) => {
+    assert.deepEqual(readdirSync(paths.cli).sort(), ["@a11ign", "@axe-core", "yaml"],
       "the entries of the tick's `packages/cli/node_modules`, bar `.bin`: the shims of a package's own workspace bins run the PRIMARY's source");
-    assert.deepEqual(readdirSync(join(w.cli, "@a11ign")).sort(), ["documents", "evidence"]);
-    assert.deepEqual(readdirSync(w.lab).sort(), ["@a11ign", "a11ign"]);
-    assert.equal(lstatSync(join(w.cli, "@a11ign")).isDirectory(), true, "a REAL scope directory: a link to the primary's would be written through");
+    assert.deepEqual(readdirSync(join(paths.cli, "@a11ign")).sort(), ["documents", "evidence"]);
+    assert.deepEqual(readdirSync(paths.lab).sort(), ["@a11ign", "a11ign"]);
+    assert.equal(lstatSync(join(paths.cli, "@a11ign")).isDirectory(), true, "a REAL scope directory: a link to the primary's would be written through");
   });
 });
 
 test("#3558 (b): a third-party entry resolves to the same real path as the tick's, and so does a registry `@a11ign/*` one", () => {
-  linked((w) => {
-    const from = join(w.primary, "packages", "cli", "node_modules");
+  linked((paths) => {
+    const from = join(paths.primary, "packages", "cli", "node_modules");
     for (const entry of ["yaml", "@a11ign/documents", "@axe-core/playwright"]) {
-      assert.equal(realpathSync(join(w.cli, entry)), realpathSync(join(from, entry)), entry);
-      assert.match(realpathSync(join(w.cli, entry)), /\/primary\/node_modules\/\.pnpm\//, `${entry} is the store's`);
+      assert.equal(realpathSync(join(paths.cli, entry)), realpathSync(join(from, entry)), entry);
+      assert.match(realpathSync(join(paths.cli, entry)), /\/primary\/node_modules\/\.pnpm\//, `${entry} is the store's`);
     }
   });
 });
 
 test("#3558 (c): a WORKSPACE entry resolves INSIDE the tree, and never to the tick's package", () => {
-  linked((w) => {
-    for (const modules of [w.cli, w.lab]) {
+  linked((paths) => {
+    for (const modules of [paths.cli, paths.lab]) {
       const real = realpathSync(join(modules, "@a11ign", "evidence"));
-      assert.equal(real, realpathSync(join(w.tree, "packages", "evidence")));
-      assert.equal(readFileSync(join(real, "marker"), "utf8"), w.tree, "this tree's source: a link copied verbatim from the tick's would read the PRIMARY's marker");
+      assert.equal(real, realpathSync(join(paths.tree, "packages", "evidence")));
+      assert.equal(readFileSync(join(real, "marker"), "utf8"), paths.tree, "this tree's source: a link copied verbatim from the tick's would read the PRIMARY's marker");
     }
-    assert.equal(realpathSync(join(w.lab, "a11ign")), realpathSync(join(w.tree, "packages", "cli")), "the unscoped workspace package too");
+    assert.equal(realpathSync(join(paths.lab, "a11ign")), realpathSync(join(paths.tree, "packages", "cli")), "the unscoped workspace package too");
   });
 });
 
 test("#3558 (d): a package with no `node_modules` in the tick's checkout gets none, and a package the tree no longer has is skipped", () => {
-  const w = world();
+  const paths = world();
   try {
-    rmSync(join(w.tree, "packages", "lab"), { recursive: true });
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.equal(existsSync(join(w.tree, "packages", "docs", "node_modules")), false, "`docs` has none in the tick's checkout");
-    assert.equal(existsSync(join(w.tree, "packages", "lab")), false, "and nothing re-creates a package the PR removed");
-    assert.equal(existsSync(w.cli), true, "CONTROL: the package that has one in both is linked in the same run");
+    rmSync(join(paths.tree, "packages", "lab"), { recursive: true });
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.equal(existsSync(join(paths.tree, "packages", "docs", "node_modules")), false, "`docs` has none in the tick's checkout");
+    assert.equal(existsSync(join(paths.tree, "packages", "lab")), false, "and nothing re-creates a package the PR removed");
+    assert.equal(existsSync(paths.cli), true, "CONTROL: the package that has one in both is linked in the same run");
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 });
 
 test("#3558 (e): running it twice changes nothing, and a `node_modules` that is a link to the primary's is replaced, never written through", () => {
-  linked((w) => {
+  linked((paths) => {
     const { writes, counting } = countingFs();
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: counting as never }) ?? null, null);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: counting as never }) ?? null, null);
     assert.deepEqual(writes, [], "a second run on a right tree writes nothing: it runs on every head-changing push");
 
-    rmSync(w.cli, { recursive: true });
-    symlinkSync(join(w.primary, "packages", "cli", "node_modules"), w.cli);
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.equal(lstatSync(w.cli).isDirectory(), true, "a real directory again");
-    assert.equal(realpathSync(join(w.cli, "@a11ign", "evidence")), realpathSync(join(w.tree, "packages", "evidence")));
-    assert.deepEqual(readdirSync(join(w.primary, "packages", "cli", "node_modules")).sort(), [".bin", "@a11ign", "@axe-core", "yaml"],
+    rmSync(paths.cli, { recursive: true });
+    symlinkSync(join(paths.primary, "packages", "cli", "node_modules"), paths.cli);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.equal(lstatSync(paths.cli).isDirectory(), true, "a real directory again");
+    assert.equal(realpathSync(join(paths.cli, "@a11ign", "evidence")), realpathSync(join(paths.tree, "packages", "evidence")));
+    assert.deepEqual(readdirSync(join(paths.primary, "packages", "cli", "node_modules")).sort(), [".bin", "@a11ign", "@axe-core", "yaml"],
       "nothing was written into the tick's checkout");
   });
 });
@@ -95,11 +95,11 @@ test("#3558 (e): running it twice changes nothing, and a `node_modules` that is 
 // there for the second. A link the second head no longer declares is a dependency its code can import and its manifest does not name.
 
 /** `linked`, then `change` what the NEXT head would differ in, then link the SAME tree again, then `body`. */
-function repointed(change: (w: ReturnType<typeof world>) => void, body: (w: ReturnType<typeof world>) => void) {
-  linked((w) => {
-    change(w);
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    body(w);
+function repointed(change: (paths: ReturnType<typeof world>) => void, body: (paths: ReturnType<typeof world>) => void) {
+  linked((paths) => {
+    change(paths);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    body(paths);
   });
 }
 
@@ -139,55 +139,55 @@ function writePackage(root: string, dir: string, name: string) {
 }
 
 /** Run `body` on a fresh world that has been linked once, and always remove it. */
-function linked(body: (w: ReturnType<typeof world>) => void) {
-  const w = world();
+function linked(body: (paths: ReturnType<typeof world>) => void) {
+  const paths = world();
   try {
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null,
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null,
       "the link itself answered null: nothing refused it");
-    body(w);
+    body(paths);
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 }
 const gone = (path: string) => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
 test("#3558 (f): a dependency the tick's package no longer holds is unlinked from the re-pointed tree, workspace or not", () => {
-  const cliModules = (w: ReturnType<typeof world>) => join(w.primary, "packages", "cli", "node_modules");
-  repointed((w) => {
-    rmSync(join(cliModules(w), "@a11ign", "evidence"));
-    rmSync(join(cliModules(w), "yaml"));
-    rmSync(join(cliModules(w), "@axe-core"), { recursive: true });
-  }, (w) => {
-    assert.deepEqual([gone(join(w.cli, "@a11ign", "evidence")), gone(join(w.cli, "yaml")), gone(join(w.cli, "@axe-core"))], [true, true, true]);
-    assert.deepEqual(readdirSync(join(w.cli, "@a11ign")), ["documents"], "CONTROL: the one it still holds is still linked");
-    assert.equal(realpathSync(join(w.lab, "@a11ign", "evidence")), realpathSync(join(w.tree, "packages", "evidence")), "and another package's own link is not touched");
+  const cliModules = (paths: ReturnType<typeof world>) => join(paths.primary, "packages", "cli", "node_modules");
+  repointed((paths) => {
+    rmSync(join(cliModules(paths), "@a11ign", "evidence"));
+    rmSync(join(cliModules(paths), "yaml"));
+    rmSync(join(cliModules(paths), "@axe-core"), { recursive: true });
+  }, (paths) => {
+    assert.deepEqual([gone(join(paths.cli, "@a11ign", "evidence")), gone(join(paths.cli, "yaml")), gone(join(paths.cli, "@axe-core"))], [true, true, true]);
+    assert.deepEqual(readdirSync(join(paths.cli, "@a11ign")), ["documents"], "CONTROL: the one it still holds is still linked");
+    assert.equal(realpathSync(join(paths.lab, "@a11ign", "evidence")), realpathSync(join(paths.tree, "packages", "evidence")), "and another package's own link is not touched");
   });
 });
 
 test("#3558 (g): a workspace package the pull request RENAMED is unlinked, and a package renamed away loses its `node_modules`", () => {
-  repointed((w) => {
-    writePackage(w.tree, "evidence", "@a11ign/evidence-core");
-    writePackage(w.tree, "lab", "@a11ign/lab-renamed");
-  }, (w) => {
-    assert.equal(gone(join(w.cli, "@a11ign", "evidence")), true, "the tick's entry still names `@a11ign/evidence`; the tree has no package of that name");
-    assert.equal(gone(join(w.lab, "..")), false, "CONTROL: the package directory is the PR's and stays");
-    assert.equal(existsSync(w.lab), false, "`lab` has no same-named package in the tick's checkout any more, so it has no dependencies to be given");
-    assert.equal(realpathSync(join(w.cli, "@a11ign", "documents")).includes("/.pnpm/"), true, "CONTROL: the registry entry survives the same re-point");
+  repointed((paths) => {
+    writePackage(paths.tree, "evidence", "@a11ign/evidence-core");
+    writePackage(paths.tree, "lab", "@a11ign/lab-renamed");
+  }, (paths) => {
+    assert.equal(gone(join(paths.cli, "@a11ign", "evidence")), true, "the tick's entry still names `@a11ign/evidence`; the tree has no package of that name");
+    assert.equal(gone(join(paths.lab, "..")), false, "CONTROL: the package directory is the PR's and stays");
+    assert.equal(existsSync(paths.lab), false, "`lab` has no same-named package in the tick's checkout any more, so it has no dependencies to be given");
+    assert.equal(realpathSync(join(paths.cli, "@a11ign", "documents")).includes("/.pnpm/"), true, "CONTROL: the registry entry survives the same re-point");
   });
 });
 
 test("#3558 (h): a stale scope that is a LINK into the primary is unlinked, never emptied through", () => {
-  const w = world();
+  const paths = world();
   try {
-    const store = join(w.primary, "node_modules", ".pnpm", "@axe-core+playwright@4", "node_modules", "@axe-core");
-    rmSync(join(w.primary, "packages", "cli", "node_modules", "@axe-core"), { recursive: true });
-    mkdirSync(join(w.tree, "packages", "cli", "node_modules"), { recursive: true });
-    symlinkSync(store, join(w.cli, "@axe-core"));
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.equal(gone(join(w.cli, "@axe-core")), true);
+    const store = join(paths.primary, "node_modules", ".pnpm", "@axe-core+playwright@4", "node_modules", "@axe-core");
+    rmSync(join(paths.primary, "packages", "cli", "node_modules", "@axe-core"), { recursive: true });
+    mkdirSync(join(paths.tree, "packages", "cli", "node_modules"), { recursive: true });
+    symlinkSync(store, join(paths.cli, "@axe-core"));
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.equal(gone(join(paths.cli, "@axe-core")), true);
     assert.equal(existsSync(join(store, "playwright")), true, "the store's package is still there: the scope was unlinked and not swept through");
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 });
 
@@ -198,74 +198,74 @@ test("#3558 (h): a stale scope that is a LINK into the primary is unlinked, neve
 // scope that was not a workspace package, so a reviewer of a PR importing one died at ERR_MODULE_NOT_FOUND before its Acceptance ran (#3806, #3834).
 
 /** Run `body` on a fresh root-scope world that has been linked once, and always remove it. */
-function rootScopeLinked(body: (w: ReturnType<typeof rootScopeWorld>) => void) {
-  const w = rootScopeWorld();
+function rootScopeLinked(body: (paths: ReturnType<typeof rootScopeWorld>) => void) {
+  const paths = rootScopeWorld();
   try {
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    body(w);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    body(paths);
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 }
 
 /** The root scope of the tick's checkout: `registry-pkg` is the store's, `ws-pkg` is its own workspace package, by the relative link pnpm writes. */
 function rootScopeWorld() {
-  const w = world();
-  writePackage(w.primary, "ws-pkg", "@a11ign/ws-pkg");
-  writePackage(w.tree, "ws-pkg", "@a11ign/ws-pkg");
-  writeFileSync(join(w.tree, "packages", "ws-pkg", "marker"), w.tree);
-  writeFileSync(join(w.primary, "packages", "ws-pkg", "marker"), w.primary);
-  const store = join(w.primary, "node_modules", ".pnpm", "@a11ign+registry-pkg@1.0.0", "node_modules", "@a11ign", "registry-pkg");
+  const paths = world();
+  writePackage(paths.primary, "ws-pkg", "@a11ign/ws-pkg");
+  writePackage(paths.tree, "ws-pkg", "@a11ign/ws-pkg");
+  writeFileSync(join(paths.tree, "packages", "ws-pkg", "marker"), paths.tree);
+  writeFileSync(join(paths.primary, "packages", "ws-pkg", "marker"), paths.primary);
+  const store = join(paths.primary, "node_modules", ".pnpm", "@a11ign+registry-pkg@1.0.0", "node_modules", "@a11ign", "registry-pkg");
   mkdirSync(store, { recursive: true });
   writeFileSync(join(store, "marker"), "the store's");
-  mkdirSync(join(w.primary, "node_modules", "@a11ign"), { recursive: true });
-  symlinkSync("../.pnpm/@a11ign+registry-pkg@1.0.0/node_modules/@a11ign/registry-pkg", join(w.primary, "node_modules", "@a11ign", "registry-pkg"));
-  symlinkSync("../../packages/ws-pkg", join(w.primary, "node_modules", "@a11ign", "ws-pkg"));
-  return { ...w, scope: join(w.tree, "node_modules", "@a11ign"), store };
+  mkdirSync(join(paths.primary, "node_modules", "@a11ign"), { recursive: true });
+  symlinkSync("../.pnpm/@a11ign+registry-pkg@1.0.0/node_modules/@a11ign/registry-pkg", join(paths.primary, "node_modules", "@a11ign", "registry-pkg"));
+  symlinkSync("../../packages/ws-pkg", join(paths.primary, "node_modules", "@a11ign", "ws-pkg"));
+  return { ...paths, scope: join(paths.tree, "node_modules", "@a11ign"), store };
 }
 
 test("#3816 (a): the root's registry `@a11ign/*` entry is linked to the store, and a workspace one to the TREE's package", () => {
-  rootScopeLinked((w) => {
-    assert.equal(realpathSync(join(w.scope, "registry-pkg")), realpathSync(w.store), "the registry's entry leads where the tick's does");
-    assert.equal(readFileSync(join(w.scope, "registry-pkg", "marker"), "utf8"), "the store's");
-    assert.equal(readFileSync(join(w.scope, "ws-pkg", "marker"), "utf8"), w.tree, "a workspace entry is THIS tree's source, never the tick's (#2181)");
-    assert.equal(lstatSync(w.scope).isDirectory() && !lstatSync(w.scope).isSymbolicLink(), true, "a REAL scope directory: a link would be written through");
+  rootScopeLinked((paths) => {
+    assert.equal(realpathSync(join(paths.scope, "registry-pkg")), realpathSync(paths.store), "the registry's entry leads where the tick's does");
+    assert.equal(readFileSync(join(paths.scope, "registry-pkg", "marker"), "utf8"), "the store's");
+    assert.equal(readFileSync(join(paths.scope, "ws-pkg", "marker"), "utf8"), paths.tree, "a workspace entry is THIS tree's source, never the tick's (#2181)");
+    assert.equal(lstatSync(paths.scope).isDirectory() && !lstatSync(paths.scope).isSymbolicLink(), true, "a REAL scope directory: a link would be written through");
   });
 });
 
 test("#3816 (b): a registry entry the tick's checkout no longer holds is unlinked, and a second run writes nothing", () => {
-  rootScopeLinked((w) => {
+  rootScopeLinked((paths) => {
     const { writes, counting } = countingFs();
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: counting as never }) ?? null, null);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: counting as never }) ?? null, null);
     assert.deepEqual(writes, [], "it runs on every head-changing push: a right tree is left alone");
 
-    assert.equal(existsSync(join(w.scope, "registry-pkg", "marker")), true, "POSITIVE CONTROL: it was linked, so its absence below is the removal and not never having been there");
-    rmSync(join(w.primary, "node_modules", "@a11ign", "registry-pkg"));
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.equal(gone(join(w.scope, "registry-pkg")), true, "a dependency the tick no longer has is not left for the reviewed code to import");
-    assert.equal(existsSync(join(w.scope, "ws-pkg", "marker")), true, "CONTROL: the workspace link is still there");
+    assert.equal(existsSync(join(paths.scope, "registry-pkg", "marker")), true, "POSITIVE CONTROL: it was linked, so its absence below is the removal and not never having been there");
+    rmSync(join(paths.primary, "node_modules", "@a11ign", "registry-pkg"));
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.equal(gone(join(paths.scope, "registry-pkg")), true, "a dependency the tick no longer has is not left for the reviewed code to import");
+    assert.equal(existsSync(join(paths.scope, "ws-pkg", "marker")), true, "CONTROL: the workspace link is still there");
   });
 });
 
 test("#3816 (c): a package the tree declares wins over a registry entry of the same name", () => {
-  const w = rootScopeWorld();
+  const paths = rootScopeWorld();
   try {
-    writePackage(w.tree, "registry-pkg", "@a11ign/registry-pkg");
-    writeFileSync(join(w.tree, "packages", "registry-pkg", "marker"), w.tree);
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.equal(readFileSync(join(w.scope, "registry-pkg", "marker"), "utf8"), w.tree, "the PR moved it into the workspace: the tree's source is what is reviewed");
+    writePackage(paths.tree, "registry-pkg", "@a11ign/registry-pkg");
+    writeFileSync(join(paths.tree, "packages", "registry-pkg", "marker"), paths.tree);
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.equal(readFileSync(join(paths.scope, "registry-pkg", "marker"), "utf8"), paths.tree, "the PR moved it into the workspace: the tree's source is what is reviewed");
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 });
 
 test("#3816 (d): a tick checkout with no root `@a11ign` scope still links, and leaves the tree's scope with only its workspace packages", () => {
-  const w = world();
+  const paths = world();
   try {
-    assert.equal(existsSync(join(w.primary, "node_modules", "@a11ign")), false, "the fixture: no scope at the root");
-    assert.equal(linkReviewDependencies({ path: w.tree, repoRoot: w.primary, fs: realFs as never }) ?? null, null);
-    assert.deepEqual(readdirSync(join(w.tree, "node_modules", "@a11ign")).sort(), ["docs", "evidence", "lab"]);
+    assert.equal(existsSync(join(paths.primary, "node_modules", "@a11ign")), false, "the fixture: no scope at the root");
+    assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
+    assert.deepEqual(readdirSync(join(paths.tree, "node_modules", "@a11ign")).sort(), ["docs", "evidence", "lab"]);
   } finally {
-    rmSync(w.dir, { recursive: true, force: true });
+    rmSync(paths.dir, { recursive: true, force: true });
   }
 });

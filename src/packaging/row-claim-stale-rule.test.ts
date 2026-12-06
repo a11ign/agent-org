@@ -97,13 +97,13 @@ testEach("#1014: a checkout BEHIND origin/main is REFUSED", [
         + "the tree they are behind, not about them");
     },
   },
-], (c) => {
+], (scenario) => {
   const { root, commit } = syntheticRepo();
   try {
-    c.arrange({ root, commit });
+    scenario.arrange({ root, commit });
     const reason = staleRuleReason({ repoRoot: root, files: SPEC });
-    assert.ok(reason, c.okMessage);
-    c.check(reason);
+    assert.ok(reason, scenario.okMessage);
+    scenario.check(reason);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

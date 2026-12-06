@@ -57,9 +57,9 @@ const scriptChangesets = (): string | undefined => /@changesets\/cli@(\d+\.\d+\.
  * pinned by `release-triggers-itself.test.ts` and `ui-asset.test.ts`), one job named `release` that is a call, pinned by full sha, with no steps of its own, a `needs`
  * of that one job and nothing else, and no secrets passed to it.
  */
-function callProblems(w: Workflow): string[] {
-  const names = Object.keys(w.jobs);
-  const job = callJob(w);
+function callProblems(workflow: Workflow): string[] {
+  const names = Object.keys(workflow.jobs);
+  const job = callJob(workflow);
   if (names.join() !== "consumer-check,release,ui-build,ui-attach") return [`jobs are [${names}], not exactly consumer-check, the call named release, and the UI build's two jobs`];
   const problems: string[] = [];
   if (!SHARED.test(job.uses ?? "")) problems.push(`uses is '${job.uses}', not the shared per-merge workflow pinned by a full sha`);
@@ -70,8 +70,8 @@ function callProblems(w: Workflow): string[] {
 }
 
 /** What the call asks for: tags only, ci.yml's required check as the gate, the node this file always ran, and the two versions the call names (pnpm-version is read here; changesets-version only where there is no lockfile, see `lockfileProblems`). */
-function inputProblems(w: Workflow): string[] {
-  const inputs = inputsOf(w);
+function inputProblems(workflow: Workflow): string[] {
+  const inputs = inputsOf(workflow);
   const problems: string[] = [];
   if (inputs["kind"] !== "tag") problems.push(`kind is '${inputs["kind"]}', not 'tag': agent-org publishes to no registry`);
   if (inputs["gate-check"] !== "gate") problems.push(`gate-check is '${inputs["gate-check"]}', not the required check 'gate'`);
@@ -94,8 +94,8 @@ interface PackageJson { packageManager?: string; scripts: Record<string, string>
  *     the input is a fallback that does nothing today, and what must be true instead is that the CLI it would fetch is the one the repository installs: a dependency, at that version, in the lockfile.
  * `lockfile` is the text of pnpm-lock.yaml, or undefined where there is none.
  */
-function lockfileProblems(w: Workflow, pkg: PackageJson, lockfile: string | undefined): string[] {
-  const inputs = inputsOf(w);
+function lockfileProblems(workflow: Workflow, pkg: PackageJson, lockfile: string | undefined): string[] {
+  const inputs = inputsOf(workflow);
   const problems: string[] = [];
   if (pkg.packageManager !== undefined) problems.push("package.json now has a packageManager: the shared workflow reads that and ignores the pnpm-version input, so drop the input");
   if (lockfile === undefined) return problems;

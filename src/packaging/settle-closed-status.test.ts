@@ -191,7 +191,7 @@ test("#1996: the imported constant is the same name the move was always sent, sp
 test("#1996: the skip and the log line follow the constant rather than a second literal", () => {
   const calls: string[] = [];
   const said: string[] = [];
-  const outcome = settleClosedStatus(13, { currentStatus: () => RESTING_STATUS, log: (l) => said.push(l),
+  const outcome = settleClosedStatus(13, { currentStatus: () => RESTING_STATUS, log: (line) => said.push(line),
     moveStatus: (_n, s) => { calls.push(s); return { moved: true }; } });
   assert.equal(calls.length, 0, "#1360's skip still fires, now keyed on the imported name");
   assert.deepEqual(outcome, { settled: true, refused: [] });
@@ -204,7 +204,7 @@ test("#1996: the skip and the log line follow the constant rather than a second 
 /** One of the pass's own source files, read as text for the structural checks below. */
 const source = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 /** Whole-line comments dropped, so a check reads the code rather than the prose beside it. */
-const codeOnly = (text: string) => text.split("\n").filter((l) => !/^\s*(\/\/|\*|\/\*)/.test(l)).join("\n");
+const codeOnly = (text: string) => text.split("\n").filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join("\n");
 
 /** The board as `board-snapshot.ts` records it, narrowed to the three fields the classifier reads. */
 type Item = { number: number | null, state: string | null, status: string | null };
@@ -229,8 +229,8 @@ const HAND_CLOSED_BOARD: Item[] = [
 /** A `settle` that records what it was asked to move and what Status the pass handed it, and always succeeds. */
 function recordingSettle() {
   const calls: Array<[number, string | null]> = [];
-  const settle = (n: number, held: string | null) => {
-    calls.push([n, held]);
+  const settle = (rowNumber: number, held: string | null) => {
+    calls.push([rowNumber, held]);
     return { settled: true, refused: [] } as ReturnType<typeof settleClosedStatus>;
   };
   return { calls, settle };
@@ -239,7 +239,7 @@ function recordingSettle() {
 test("#2081 ACCEPTANCE: a row closed BY HAND is settled from the board alone -- no PR anywhere in the data", () => {
   const move = recordingSettle();
   const said: string[] = [];
-  const outcome = settleBoardRows(HAND_CLOSED_BOARD, { settle: move.settle, log: (l) => said.push(l) });
+  const outcome = settleBoardRows(HAND_CLOSED_BOARD, { settle: move.settle, log: (line) => said.push(line) });
   assert.deepEqual(outcome.attempted, [2061, 1976, 1978],
     "every CLOSED row whose Status is not Done, and only those -- #2061 and #1976 have no closing PR at "
     + "all, which is exactly why both merged-PR-keyed paths leave them drifted forever");
@@ -287,8 +287,8 @@ test("#2081 the two lists stay apart (#1228), and both are settled", () => {
 test("#2081 a row that is not an item on the Project is REPORTED and skipped, never refused", () => {
   const said: string[] = [];
   const outcome = settleBoardRows([item(393, "CLOSED", "In progress")], {
-    log: (l) => said.push(l),
-    settle: (n) => settleClosedStatus(n, { log: (l) => said.push(l), prefix: "SETTLE-BOARD",
+    log: (line) => said.push(line),
+    settle: (n) => settleClosedStatus(n, { log: (line) => said.push(line), prefix: "SETTLE-BOARD",
       moveStatus: () => ({ moved: false, notOnBoard: true, reason: "issue #393 is not an item in project 1" }) }),
   });
   assert.deepEqual(outcome.unsettled, [],
@@ -328,8 +328,8 @@ test("#2081 the BOARD READ's own refusal is classified too: CI is stopped before
 
 test("#2081 the log prefix says which path did the work, and the two older paths are unchanged", () => {
   const said: string[] = [];
-  settleClosedStatus(1, { moveStatus: () => ({ moved: true }), log: (l) => said.push(l), prefix: "SETTLE-BOARD" });
-  settleClosedStatus(2, { moveStatus: () => ({ moved: true }), log: (l) => said.push(l) });
+  settleClosedStatus(1, { moveStatus: () => ({ moved: true }), log: (line) => said.push(line), prefix: "SETTLE-BOARD" });
+  settleClosedStatus(2, { moveStatus: () => ({ moved: true }), log: (line) => said.push(line) });
   assert.deepEqual(said, ["SETTLE-BOARD: #1 Status -> Done.", "CLOSE-ROWS: #2 Status -> Done."],
     "close-rows-sweep.ts's own rule -- which path did the work is a fact about the pipeline's health -- and "
     + "the default is the literal both close paths have always logged");
@@ -415,8 +415,8 @@ test("#2719 THE ACCEPTANCE CASE: a population larger than any single page is rea
   // Three pages, 40 rows each -- bigger than the old FLOOR_LIMIT would have needed to fail at, and nothing
   // here is a page the connection itself would ever cap: `repository.issues` pages until `hasNextPage` is
   // false, however large the real population grows.
-  const pageOf = (from: number, hasNextPage: boolean, endCursor: string | null) => ({ numbers: Array.from({ length: 40 }, (_, i) => from + i), hasNextPage, endCursor });
-  const world = hostWithPages([pageOf(1000, true, "c1"), pageOf(1040, true, "c2"), pageOf(1080, false, null)]);
+  const pageOf = (from: number, endCursor: string | null) => ({ numbers: Array.from({ length: 40 }, (_, i) => from + i), hasNextPage: endCursor !== null, endCursor });
+  const world = hostWithPages([pageOf(1000, "c1"), pageOf(1040, "c2"), pageOf(1080, null)]);
   const numbers = closedRowsOnProject();
   assert.equal(numbers.length, 120, "all three pages' rows came back -- none dropped at any page boundary");
   assert.deepEqual([numbers[0], numbers[119]], [1000, 1119],
@@ -455,10 +455,11 @@ test("#2719 a page the code host could not read fails the walk, never a short po
 test("#2719 with no pages seeded, the walk reads the closed rows of the board the world holds", async () => {
   const { closedRowsOnProject } = await import("../settle-closed-rows.ts");
   const world = hostWithPages(null);
-  const row = (number: number, state: "OPEN" | "CLOSED", onBoard: boolean) => ({ number, title: `Row ${number}`, body: "", state, labels: [], createdAt: "2026-10-01T00:00:00Z", closedAt: null, comments: [], blockedBy: [], onBoard, boardStatus: null });
-  world.rows.set(1, row(1, "CLOSED", true));
-  world.rows.set(2, row(2, "CLOSED", false));
-  world.rows.set(3, row(3, "OPEN", true));
+  const rowOnBoard = (number: number, state: "OPEN" | "CLOSED") => ({ number, title: `Row ${number}`, body: "", state, labels: [], createdAt: "2026-10-01T00:00:00Z", closedAt: null, comments: [], blockedBy: [], onBoard: true, boardStatus: null });
+  const rowOffBoard = (number: number, state: "OPEN" | "CLOSED") => ({ ...rowOnBoard(number, state), onBoard: false });
+  world.rows.set(1, rowOnBoard(1, "CLOSED"));
+  world.rows.set(2, rowOffBoard(2, "CLOSED"));
+  world.rows.set(3, rowOnBoard(3, "OPEN"));
   assert.deepEqual(closedRowsOnProject(), [1], "a closed row on the board, and not an open one or one off the board");
 });
 

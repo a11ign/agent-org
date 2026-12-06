@@ -79,10 +79,10 @@ test("rowReviewSkillFlagOn: a caller's reading wins; otherwise the canary state'
 
 test("`decide` carries the reading into the order: the flag on in `decide` is the skill named in the reviewer's order", () => {
   // THE MUTANT: dropping `rowReviewSkill:` from `decide`'s `perPullRequestOrders` call keeps every direct call above green and the production order unchanged.
-  const reviewerPrompt = (rowReviewSkill: boolean) => {
+  const reviewerPrompt = ({ rowReviewSkill }: { rowReviewSkill: boolean }) => {
     const orders = decide({ prs: [awaiting(1268)], readyRows: [], nowMs: NOW, recheck: false, rowReviewSkill, identities: DECLARED } as never) as { cause: string; prompt: string; }[];
     return promptOf(orders);
   };
-  assert.match(reviewerPrompt(true), /`row-review` skill/);
-  assert.doesNotMatch(reviewerPrompt(false), /row-review/);
+  assert.match(reviewerPrompt({ rowReviewSkill: true }), /`row-review` skill/);
+  assert.doesNotMatch(reviewerPrompt({ rowReviewSkill: false }), /row-review/);
 });

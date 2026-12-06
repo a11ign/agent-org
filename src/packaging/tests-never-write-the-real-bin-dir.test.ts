@@ -52,11 +52,11 @@ export function unfixturedWriters(source: string): string[] {
 /** The text of the call whose opening parenthesis is at `open`, or `null` when it is not closed. Strings are read past, roughly, which is enough for call arguments. */
 function argumentsOf(code: string, open: number): string | null {
   let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    if (code[i] === "(") depth++;
-    if (code[i] === ")") {
+  for (let index = open; index < code.length; index++) {
+    if (code[index] === "(") depth++;
+    if (code[index] === ")") {
       depth--;
-      if (depth === 0) return code.slice(open + 1, i);
+      if (depth === 0) return code.slice(open + 1, index);
     }
   }
   return null;

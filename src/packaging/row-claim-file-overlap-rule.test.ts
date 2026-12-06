@@ -479,7 +479,8 @@ test("#2101 THE LOOKUP READS `body` ON THE READ IT ALREADY MAKES, never a second
 // held AND every row it closes is `blockedBy` the asking row. Each clause below breaks one half.
 
 const ASKING = 2399;
-const HELD_CLOSING = (closes: number[], held = true) => ({ ...prClosing(2376, [REGION_FILE], closes), held });
+const HELD_CLOSING = (closes: number[]) => ({ ...prClosing(2376, [REGION_FILE], closes), held: true });
+const UNHELD_CLOSING = (closes: number[]) => ({ ...prClosing(2376, [REGION_FILE], closes), held: false });
 /** `blockersOf` over a fixed table; a row not in it is a FAILED lookup (`null`), as `lookupBlockersOf` reports. */
 const edges = (table: Record<number, number[]>) => (row: number) => table[row] ?? null;
 
@@ -502,7 +503,7 @@ test("#2493 NEGATIVE: an edge to a DIFFERENT row is not an edge to the asking ro
 });
 
 test("#2493 NEGATIVE: an edge but NO `hold:` label still refuses -- an unheld PR may merge first", () => {
-  const { reason } = fileOverlapReason([REGION_FILE], [HELD_CLOSING([2359], false)],
+  const { reason } = fileOverlapReason([REGION_FILE], [UNHELD_CLOSING([2359])],
     { rowNumber: ASKING, blockersOf: edges({ 2359: [ASKING] }) });
   assert.match(reason as string, /overlaps #2376/);
   const noField = fileOverlapReason([REGION_FILE], [prClosing(2376, [REGION_FILE], [2359])],

@@ -111,7 +111,7 @@ test("#3482 (2): the duplicate is reported again if it goes and comes back, and 
     registry = got.got.registry;
     lines.push(...got.absences);
   }
-  assert.deepEqual(lines.map((l) => l.event), ["duplicate-agentless", "duplicate-agentless"]);
+  assert.deepEqual(lines.map((entry) => entry.event), ["duplicate-agentless", "duplicate-agentless"]);
   assert.deepEqual(registry, { [LABEL]: { spawnedAt: T0, duplicateNoted: 1 } });
 });
 
@@ -119,5 +119,5 @@ test("#3482 (2) negative: two workspaces that BOTH hold an agent are not an AGEN
   const both = pass([idle("w1"), idle("w2")], { prState: "open" });
   assert.deepEqual(both.absences, []);
   const alone = pass([bare("w1")], { prState: "open" });
-  assert.deepEqual(alone.absences.map((l) => l.event), ["agentless-unconfirmed"], "unchanged (a listing with no standing pane is PARTIAL): the #2534 line, not a duplicate report");
+  assert.deepEqual(alone.absences.map((absence) => absence.event), ["agentless-unconfirmed"], "unchanged (a listing with no standing pane is PARTIAL): the #2534 line, not a duplicate report");
 });

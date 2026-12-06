@@ -68,9 +68,9 @@ test("#989: a row in build refuses, BY NUMBER, and names both ways out", () => {
  * as long as no row is in build. N = 0, 1 and 3, so the rule is not accidentally a one-PR rule wearing a
  * longer sentence.
  */
-for (const n of [0, 1, 3]) {
-  test(`#989: ${n} open PR(s) and no row in build -- the claim proceeds`, () => {
-    const rows = Array.from({ length: n }, (_, i) => (
+for (const openPullRequests of [0, 1, 3]) {
+  test(`#989: ${openPullRequests} open PR(s) and no row in build -- the claim proceeds`, () => {
+    const rows = Array.from({ length: openPullRequests }, (_, i) => (
       { number: 900 + i, declaresPaths: true, subIssues: 0, closingPr: { state: "OPEN" as const } }));
     assert.equal(inBuildReason(rows), null,
       "an open PR means the commit is PROPOSED; waiting on a reviewer is not a build");
@@ -681,7 +681,7 @@ function disputedWorld(labels: string[] = []) {
 test("#2126 (4): the escape ESCALATES -- it labels the row `answer:ceo` and writes the dispute on it", () => {
   const world = disputedWorld();
   const lines: string[] = [];
-  assert.equal(escalateDisputeToCeo(disputedRow, depsOf(world, (l) => lines.push(l))), true);
+  assert.equal(escalateDisputeToCeo(disputedRow, depsOf(world, (line) => lines.push(line))), true);
 
   assert.ok(world.rows.get(2099)!.labels.includes("answer:ceo"),
     "on the row whose pull request is disputed, with the org's own `answer:<session>` spelling -- removing "
@@ -693,7 +693,7 @@ test("#2126 (4): the escape ESCALATES -- it labels the row `answer:ceo` and writ
   assert.match(comment, /e1b8b7bc/, "and the head both verdicts were posted at");
   assert.match(comment, /reviewer-2/);
   assert.match(comment, /reviewer\b/);
-  assert.ok(lines.some((l) => l.includes("answer:ceo")),
+  assert.ok(lines.some((line) => line.includes("answer:ceo")),
     "and the claiming session is told on stderr, so the escape is never silent");
 });
 
@@ -718,7 +718,7 @@ test("#2126 (4): a failed escalation write never fails the claim, and says what 
   const world = disputedWorld();
   world.failures.set("addLabelToRowIn", new Error("gh: 403 rate limited"));
   const lines: string[] = [];
-  assert.equal(escalateDisputeToCeo(disputedRow, depsOf(world, (l) => lines.push(l))), false,
+  assert.equal(escalateDisputeToCeo(disputedRow, depsOf(world, (line) => lines.push(line))), false,
     "the claim proceeds: a write this rule could not make must not become a refusal it never decided");
   assert.equal(lines.length, 1);
   assert.match(lines[0], /403 rate limited/, "the cause is recorded rather than swallowed");

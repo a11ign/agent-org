@@ -121,8 +121,8 @@ function host(wrapper: string) {
       A11Y_GH_LEDGER_NOW: LEDGER_NOW, A11Y_GH_READ_CACHE: "off", A11Y_APP_TOKEN_DIR: join(root, "tokens"), A11Y_APP_NODE: "sh",
       A11Y_APP_TOKEN_SCRIPT: minter, MINT_TOKEN: "ghs_reviewer_minted", GH_CONFIG_DIR: reviewerDir, HERDR_WORKSPACE_ID: "w9", ...extra,
     };
-    const r = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    const ran = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
+    return { status: ran.status, stdout: ran.stdout, stderr: ran.stderr };
   };
   const mints = () => (existsSync(count) ? readFileSync(count, "utf8").split("\n").filter(Boolean).length : 0);
   const ledgerPath = join(reviewerDir, "gh-calls.tsv");
@@ -133,49 +133,49 @@ function host(wrapper: string) {
 const asReviewer = { AGENT_ORG_GH_ROLE: REVIEWER_ROLE };
 
 test("#955 POSITIVE CONTROL: a host that declares `reviewer` as `github-apps` sends a call carrying the role out on the reviewer App's minted token", () => {
-  const h = host(DECLARED());
-  const call = h.run(asReviewer, "pr", "view", "955");
+  const declaredHost = host(DECLARED());
+  const call = declaredHost.run(asReviewer, "pr", "view", "955");
   assert.equal(call.stdout, "token=ghs_reviewer_minted args=pr view 955\n", "the stub's OWN marker is seen: the call reached gh-real as the App's");
   assert.equal(call.status, 0);
-  assert.equal(h.mints(), 1, "one mint, for the role");
-  assert.equal(h.handed(), `424242|${REVIEWER_APP.keyPath}|9001|reviewer`, "the minter is handed the reviewer's declared app, id, key and installation, and the role");
-  assert.deepEqual(h.lines().map((l) => parseLine(l)?.account), ["app:reviewer"], "the ledger names the App, so its pool is not charged to a11ign-bot");
-  const second = h.run(asReviewer, "pr", "list");
+  assert.equal(declaredHost.mints(), 1, "one mint, for the role");
+  assert.equal(declaredHost.handed(), `424242|${REVIEWER_APP.keyPath}|9001|reviewer`, "the minter is handed the reviewer's declared app, id, key and installation, and the role");
+  assert.deepEqual(declaredHost.lines().map((line) => parseLine(line)?.account), ["app:reviewer"], "the ledger names the App, so its pool is not charged to a11ign-bot");
+  const second = declaredHost.run(asReviewer, "pr", "list");
   assert.equal(second.stdout, "token=ghs_reviewer_minted args=pr list\n", "the next call is served from the cache file");
-  assert.equal(h.mints(), 1, "and starts no second process");
-  assert.ok(existsSync(join(h.root, "tokens", "reviewer.token")), "the token is cached under the role's own name");
+  assert.equal(declaredHost.mints(), 1, "and starts no second process");
+  assert.ok(existsSync(join(declaredHost.root, "tokens", "reviewer.token")), "the token is cached under the role's own name");
 });
 
 test("#955 NEGATIVE CONTROL: a host that declares nothing sends the same call out as the config's account, with no minter started, byte for byte", () => {
-  const h = host(UNDECLARED());
-  const withRole = h.run(asReviewer, "pr", "view", "955");
+  const undeclaredHost = host(UNDECLARED());
+  const withRole = undeclaredHost.run(asReviewer, "pr", "view", "955");
   assert.equal(withRole.stdout, "token=none args=pr view 955\n", "the stub ran and saw NO token: the call is the reviewer config's own");
-  assert.equal(h.mints(), 0, "no minter was started");
-  assert.equal(existsSync(join(h.root, "tokens")), false, "and no token directory was made");
-  assert.deepEqual(h.lines().map((l) => parseLine(l)?.account), [BOT], "the ledger names the account the call went out as, as it always did");
+  assert.equal(undeclaredHost.mints(), 0, "no minter was started");
+  assert.equal(existsSync(join(undeclaredHost.root, "tokens")), false, "and no token directory was made");
+  assert.deepEqual(undeclaredHost.lines().map((line) => parseLine(line)?.account), [BOT], "the ledger names the account the call went out as, as it always did");
   const without = host(UNDECLARED());
   const bare = without.run({}, "pr", "view", "955");
   assert.deepEqual([withRole.status, withRole.stdout, withRole.stderr], [bare.status, bare.stdout, bare.stderr], "the variable changes nothing the caller can see");
-  assert.deepEqual(h.lines(), without.lines(), "nor the ledger line, byte for byte");
-  assert.ok(h.lines().length === 1, "POSITIVE CONTROL: there is a line to compare, so the equality above is not two empty lists");
+  assert.deepEqual(undeclaredHost.lines(), without.lines(), "nor the ledger line, byte for byte");
+  assert.ok(undeclaredHost.lines().length === 1, "POSITIVE CONTROL: there is a line to compare, so the equality above is not two empty lists");
 });
 
 test("#955: an App declared for ANOTHER role never reaches the reviewer: no token, no minter (the #817 failure, which `reviewer` must not reopen)", () => {
-  const h = host(WORKERS_ONLY());
-  const call = h.run(asReviewer, "pr", "view", "955");
+  const workersOnlyHost = host(WORKERS_ONLY());
+  const call = workersOnlyHost.run(asReviewer, "pr", "view", "955");
   assert.equal(call.stdout, "token=none args=pr view 955\n", "the reviewer was handed no workers token: it would author the PR it reviews");
-  assert.equal(h.mints(), 0);
-  assert.deepEqual(h.lines().map((l) => parseLine(l)?.account), [BOT]);
-  const worker = h.run({ GH_CONFIG_DIR: join(h.root, "workers", "gh"), MINT_TOKEN: "ghs_workers_minted" }, "pr", "view", "955");
+  assert.equal(workersOnlyHost.mints(), 0);
+  assert.deepEqual(workersOnlyHost.lines().map((line) => parseLine(line)?.account), [BOT]);
+  const worker = workersOnlyHost.run({ GH_CONFIG_DIR: join(workersOnlyHost.root, "workers", "gh"), MINT_TOKEN: "ghs_workers_minted" }, "pr", "view", "955");
   assert.match(worker.stdout, /^token=ghs_workers_minted /, "POSITIVE CONTROL: the workers' App is live in this host, so the reviewer's `none` is the rule and not a dead App");
 });
 
 test("#955: the reviewer config alone names no role: a declared reviewer App is reached by `AGENT_ORG_GH_ROLE`, never by the directory (#817)", () => {
-  const h = host(DECLARED());
-  const bare = h.run({}, "pr", "view", "955");
+  const declaredHost = host(DECLARED());
+  const bare = declaredHost.run({}, "pr", "view", "955");
   assert.equal(bare.stdout, "token=none args=pr view 955\n", "an instance started without the role is the account, not an App");
-  assert.equal(h.mints(), 0);
-  const named = h.run(asReviewer, "pr", "view", "955");
+  assert.equal(declaredHost.mints(), 0);
+  const named = declaredHost.run(asReviewer, "pr", "view", "955");
   assert.match(named.stdout, /^token=ghs_reviewer_minted /, "POSITIVE CONTROL: the same host, the role named");
 });
 
@@ -185,36 +185,36 @@ const SWITCH_ON = { AGENT_ORG_REVIEWER_REFUSAL: "1" };
 const MINT_401 = "app token: token: POST answered 401";
 
 test("#955 (ruled by #1347, switch on by #1399): a mint that fails REFUSES the reviewer's call: nothing goes out as `a11ign-bot`, the reason is on stderr, and ONE incident is recorded", () => {
-  const h = host(DECLARED());
-  const call = h.run({ ...asReviewer, ...SWITCH_ON, MINT_FAIL: MINT_401 }, "pr", "view", "955");
+  const declaredHost = host(DECLARED());
+  const call = declaredHost.run({ ...asReviewer, ...SWITCH_ON, MINT_FAIL: MINT_401 }, "pr", "view", "955");
   assert.deepEqual([call.status, call.stdout], [1, ""], "REFUSED: non-zero, and the stub that would have sent the review never ran");
   assert.match(call.stderr, /^gh: refused: the reviewer call is NOT sent as the account\. app-token reviewer failed for App .+: app token: token: POST answered 401 \(exit 1\)\n$/,
     "the caller reads the role, the App and the mint failure on stderr");
-  const parsed = h.lines().map((l) => parseLine(l));
+  const parsed = declaredHost.lines().map((line) => parseLine(line));
   assert.deepEqual(parsed.map((p) => p?.resource), ["incident"], "the incident is the only line: no call was sent");
-  assert.match(h.lines()[0], /app-token reviewer failed, refused, not sent as the account: app token: token: POST answered 401 \(exit 1\)/);
-  h.run({ ...asReviewer, ...SWITCH_ON, MINT_FAIL: "again" }, "pr", "view", "955");
-  assert.equal(h.mints(), 1, "the failed role is not asked again inside the window, and is still refused there");
+  assert.match(declaredHost.lines()[0], /app-token reviewer failed, refused, not sent as the account: app token: token: POST answered 401 \(exit 1\)/);
+  declaredHost.run({ ...asReviewer, ...SWITCH_ON, MINT_FAIL: "again" }, "pr", "view", "955");
+  assert.equal(declaredHost.mints(), 1, "the failed role is not asked again inside the window, and is still refused there");
 });
 
 // #1399 (the switch ships OFF): until the reviewer's token cache is writable (agent-org#1342), a refusal stops every review, so a failed mint FALLS BACK.
 test("#1399: with the switch OFF (the default) a mint that fails falls back: the reviewer's call goes out as the config's account, and the incident is still recorded", () => {
-  const h = host(DECLARED());
-  const call = h.run({ ...asReviewer, MINT_FAIL: MINT_401 }, "pr", "view", "955");
+  const declaredHost = host(DECLARED());
+  const call = declaredHost.run({ ...asReviewer, MINT_FAIL: MINT_401 }, "pr", "view", "955");
   assert.equal(call.status, 0, "NOT REFUSED: the call goes through, as it did before #1347");
   assert.equal(call.stdout, "token=none args=pr view 955\n", "the stub ran and saw NO token: the call is the reviewer config's own account");
   assert.equal(call.stderr, "", "and nothing is said on stderr");
-  assert.equal(h.mints(), 1, "the one mint was asked, and it failed");
-  assert.equal(parseLine(h.lines()[0])?.resource, "incident");
-  assert.equal(h.lines().length, 2, "the incident, then the call's own line");
-  assert.match(h.lines()[0], /app-token reviewer failed, fell back to the account: app token: token: POST answered 401 \(exit 1\)/, "POSITIVE CONTROL: the incident is written, and it names the fallback");
-  assert.equal(parseLine(h.lines()[1])?.account, BOT, "the call is recorded against the account it went out as");
+  assert.equal(declaredHost.mints(), 1, "the one mint was asked, and it failed");
+  assert.equal(parseLine(declaredHost.lines()[0])?.resource, "incident");
+  assert.equal(declaredHost.lines().length, 2, "the incident, then the call's own line");
+  assert.match(declaredHost.lines()[0], /app-token reviewer failed, fell back to the account: app token: token: POST answered 401 \(exit 1\)/, "POSITIVE CONTROL: the incident is written, and it names the fallback");
+  assert.equal(parseLine(declaredHost.lines()[1])?.account, BOT, "the call is recorded against the account it went out as");
 });
 
 test("#1399: only the value `1` turns the switch on: any other value, or an empty one, falls back as the default does", () => {
   for (const value of ["0", "true", "yes", ""]) {
-    const h = host(DECLARED());
-    const call = h.run({ ...asReviewer, AGENT_ORG_REVIEWER_REFUSAL: value, MINT_FAIL: MINT_401 }, "pr", "view", "955");
+    const declaredHost = host(DECLARED());
+    const call = declaredHost.run({ ...asReviewer, AGENT_ORG_REVIEWER_REFUSAL: value, MINT_FAIL: MINT_401 }, "pr", "view", "955");
     assert.deepEqual([call.status, call.stdout], [0, "token=none args=pr view 955\n"], `AGENT_ORG_REVIEWER_REFUSAL=${JSON.stringify(value)} is not the switch`);
   }
 });
