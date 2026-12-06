@@ -270,7 +270,7 @@ test("#1666: the reader counts an account's authoring call only for a role the h
 });
 
 test("#1666: a ledger nobody wrote is no calls, and a ledger that exists and cannot be read is UNREAD (null), never a zero", () => {
-  const sandbox = parse({ github: { identity: { workers: APP("workers") } } });
-  assert.deepEqual(authorFallbackTimes({ host: sandbox, reviewerDir: "/home/h/reviewer/gh", read: ledgerReader({}) }), [], "no ledger written: no calls");
-  assert.equal(authorFallbackTimes({ host: sandbox, reviewerDir: "/home/h/reviewer/gh", read: ledgerReader({}, { [WORKERS_LEDGER]: "EACCES" }) }), null, "an unreadable ledger makes the reading unread");
+  const declaredHost = parse({ github: { identity: { workers: APP("workers") } } });
+  assert.deepEqual(authorFallbackTimes({ host: declaredHost, reviewerDir: "/home/h/reviewer/gh", read: ledgerReader({}) }), [], "no ledger written: no calls");
+  assert.equal(authorFallbackTimes({ host: declaredHost, reviewerDir: "/home/h/reviewer/gh", read: ledgerReader({}, { [WORKERS_LEDGER]: "EACCES" }) }), null, "an unreadable ledger makes the reading unread");
 });
