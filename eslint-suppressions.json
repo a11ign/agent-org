@@ -26143,10 +26143,10 @@
       "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 28
+      "count": 25
     },
     "clean-code-book/max-block-statements": {
-      "count": 3
+      "count": 2
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -28642,7 +28642,7 @@
       "count": 1
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 10
+      "count": 8
     },
     "max-lines-per-function": {
       "count": 1
