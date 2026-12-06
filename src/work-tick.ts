@@ -130,7 +130,7 @@ export type Run = { recordPath: string, costPath: string, censusPath: string, ga
 export const TICK_RECORD_ROW_LABELS: readonly string[] = [`${LANE_PREFIX}ceo`, BACKLOG_LABEL, OUT_OF_RELEASE_LABEL];
 
 /** The one GitHub object the last completion lives in (a11ign/a11ign#3880): a variable of EACH declared tracker's repository (#4080; the standing comment is the first's alone), because it is ONE value overwritten in place, where a comment stream grows. */
-export const HEARTBEAT_VARIABLE = "GATE_LAST_TICK";
+export const HEARTBEAT_ACTIONS_NAME = "GATE_LAST_TICK";
 /**
  * ITS SIBLING FOR A READER WITH NO TOKEN (a11ign/a11ign#3896): the control plane's token has no scopes, and GitHub answers it `403` for an Actions variable
  * while it reads every public object of the repository. So the tick also EDITS one standing comment of the tracker repository, whose `updated_at` is the last
@@ -155,6 +155,17 @@ export const HEARTBEAT_MAX_AGE_SECONDS = 120;
 /** The scopes the tick hands the gate (`tick-scopes.ts`), named in `A11Y_TICK_SCOPES_FILE` only for a webhook tick that hand over one. */
 export const TICK_SCOPES_ENTRY = "tick-scopes.json";
 export const TICK_SCOPES_ENV = "A11Y_TICK_SCOPES_FILE";
+/** Where the tick hands variables down: the gate, wake and every child it starts inherit what is set here. */
+export type HandedEnv = { set(name: string, value: string): void; unset(name: string): void; };
+/** This process's own environment, which every child the tick starts inherits. */
+const PROCESS_ENV: HandedEnv = {
+  set: (name, value) => {
+    process.env[name] = value;
+  },
+  unset: (name) => {
+    delete process.env[name];
+  },
+};
 /** The due-index the gate writes (`due-index.ts`), and beside it the time the last webhook tick looked at it, in ms. */
 export const DUE_INDEX_ENTRY = "due-index.json";
 export const DUE_TICK_ENTRY = "due-index.last-tick";
@@ -234,12 +245,12 @@ function main() {
  * environment so the gate, wake and every child inherit it; a refresh that could not run unsets it, and every read then goes to GitHub as it did before this existed. Returns the one line the tick logs.
  * IN `webhook` MODE (agent-org#981) the event queue answers instead and a quiet tick makes no call; `source: "poll"` in `host.json` is the one-line revert, and a host that declares
  * none, or whose declaration cannot be read, polls.
- * @param {{ declaration?: () => import("./project-config.ts").ProjectDeclaration, configDir?: string | undefined, refresh?: typeof refreshTickSnapshot, env?: NodeJS.ProcessEnv, host?: () => HostConfig | undefined, nowMs?: number }} [deps]
+ * @param {{ declaration?: () => import("./project-config.ts").ProjectDeclaration, configDir?: string | undefined, refresh?: typeof refreshTickSnapshot, env?: HandedEnv, host?: () => HostConfig | undefined, nowMs?: number }} [deps]
  * @returns {string}
  */
-export function refreshSnapshotOrSay({ declaration = homeProjectDeclaration, configDir = process.env.GH_CONFIG_DIR, refresh = refreshTickSnapshot, env = process.env, host = pollingHostOrUndefined, nowMs = Date.now() }: { declaration?: () => import("./project-config.ts").ProjectDeclaration; configDir?: string | undefined; refresh?: typeof refreshTickSnapshot; env?: NodeJS.ProcessEnv; host?: () => HostConfig | undefined; nowMs?: number; } = {}): string {
-  delete env.A11Y_TICK_SNAPSHOT;
-  delete env[TICK_SCOPES_ENV];
+export function refreshSnapshotOrSay({ declaration = homeProjectDeclaration, configDir = process.env.GH_CONFIG_DIR, refresh = refreshTickSnapshot, env = PROCESS_ENV, host = pollingHostOrUndefined, nowMs = Date.now() }: { declaration?: () => import("./project-config.ts").ProjectDeclaration; configDir?: string | undefined; refresh?: typeof refreshTickSnapshot; env?: HandedEnv; host?: () => HostConfig | undefined; nowMs?: number; } = {}): string {
+  env.unset("A11Y_TICK_SNAPSHOT");
+  env.unset(TICK_SCOPES_ENV);
   if (configDir === undefined || configDir === "") return "SNAPSHOT OFF: GH_CONFIG_DIR is unset, so there is no account store to hold one; every read goes to GitHub this tick.";
   try {
     const project = declaration();
@@ -247,7 +258,7 @@ export function refreshSnapshotOrSay({ declaration = homeProjectDeclaration, con
     const declaredHost = host();
     const tick = declaredHost === undefined ? null : eventsForTick({ host: declaredHost, repos, nowMs });
     const lines = tick === null ? refresh({ repos, homeRepo: project.repo, configDir }) : refresh({ repos, homeRepo: project.repo, configDir, nowMs, events: tick.events });
-    env.A11Y_TICK_SNAPSHOT = "1";
+    env.set("A11Y_TICK_SNAPSHOT", "1");
     const notHanded = tick === null || declaredHost === undefined ? null : handOverScopes({ host: declaredHost, scopes: tick.scopes, env });
     const notAcked = tick?.ack() ?? null;
     const notRecorded = tick === null || declaredHost === undefined ? null : recordTickTime({ host: declaredHost, nowMs });
@@ -277,7 +288,7 @@ function whatGhSaid(err: unknown): string {
  * Writes the scopes and names the file in `env` for the gate. `null` scopes (not known) hand nothing over, so the gate reads whole. A failed write also leaves
  * the variable unset and says so, because the file it would leave is the previous tick's scopes. Returns a say fragment only on failure.
  */
-function handOverScopes({ host, scopes, env }: { host: HostConfig; scopes: Scope[] | null; env: NodeJS.ProcessEnv; }): string | null {
+function handOverScopes({ host, scopes, env }: { host: HostConfig; scopes: Scope[] | null; env: HandedEnv; }): string | null {
   if (scopes === null) return null;
   const path = stateEntryPath(TICK_SCOPES_ENTRY, { host, home: host.home });
   try {
@@ -285,7 +296,7 @@ function handOverScopes({ host, scopes, env }: { host: HostConfig; scopes: Scope
   } catch (err) {
     return `SCOPES NOT HANDED (${whatGhSaid(err)}): the gate reads whole`;
   }
-  env[TICK_SCOPES_ENV] = path;
+  env.set(TICK_SCOPES_ENV, path);
   return null;
 }
 
@@ -487,7 +498,7 @@ export function writeHeartbeat(at: number, readTrackers: () => readonly { repo: 
   try {
     trackers = readTrackers();
   } catch (err) {
-    process.stderr.write(`HEARTBEAT NOT WRITTEN to the tracker variable ${HEARTBEAT_VARIABLE}: ${whatGhSaid(err)}. A reader off this host will see the previous value.\n`);
+    process.stderr.write(`HEARTBEAT NOT WRITTEN to the tracker variable ${HEARTBEAT_ACTIONS_NAME}: ${whatGhSaid(err)}. A reader off this host will see the previous value.\n`);
     return;
   }
   // #4080: EVERY declared tracker's repository holds the variable, a refusal on one naming that repository and stopping no other write. The standing comment is
@@ -529,9 +540,9 @@ function ghRun(): RowsRun {
 /** @param {{ at: number, repo: string }} write @returns {void} */
 function writeHeartbeatVariable({ at, repo }: { at: number; repo: string; }): void {
   try {
-    rows().writeHeartbeatVariable({ repo, variable: HEARTBEAT_VARIABLE, value: String(at), run: ghRun() });
+    rows().writeHeartbeatVariable({ repo, variable: HEARTBEAT_ACTIONS_NAME, value: String(at), run: ghRun() });
   } catch (err) {
-    process.stderr.write(`HEARTBEAT NOT WRITTEN to ${repo} variable ${HEARTBEAT_VARIABLE}: ${whatGhSaid(err)}. A reader off this host will see the previous value.\n`);
+    process.stderr.write(`HEARTBEAT NOT WRITTEN to ${repo} variable ${HEARTBEAT_ACTIONS_NAME}: ${whatGhSaid(err)}. A reader off this host will see the previous value.\n`);
   }
 }
 

@@ -196,7 +196,7 @@ export function realRepairSeams({ env, home, platform, arch }: Readonly<{ env: E
     cloneRepository: (fullName, clones) => {
       if (underTests(env)) return Promise.reject(new Error(UNDER_TESTS));
       const name = fullName.slice(fullName.indexOf("/") + 1);
-      return ensureCloned({ name, fullName }, { clones: { ...clones }, hostFile: hostFilePath(env, home, readOrNull), codeHost: loadedCodeHost(env), git: defaultGit });
+      return ensureCloned({ name, fullName }, { clones, recordClone: () => {}, hostFile: hostFilePath(env, home, readOrNull), codeHost: loadedCodeHost(env), git: defaultGit });
     },
     reinstallHerdrPlugin: async (repo) => {
       if (underTests(env)) throw new Error(UNDER_TESTS);

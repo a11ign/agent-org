@@ -19,6 +19,7 @@ import { parsePull } from "./board-view/pull-url.ts";
 import { CONCLUDED, openPulls } from "./board-view/view-types-and-filters.ts";
 import { unwatchedPullsOf } from "./kept-pulls.ts";
 import { log, messageOf, update } from "./pool-state.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 import type { PoolContext } from "./pool-context.ts";
 import { readFeedbackOf } from "./read-feedback.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
@@ -82,17 +83,14 @@ function takesRound(entry: Entry): boolean {
  * and the ones of a run that ended asking a person. Sweeps never overlap. Resolves to whether a conflict round was queued, which the caller answers by letting the pool start it. Never rejects.
  */
 export async function watchKeptPulls(ctx: PoolContext): Promise<boolean> {
-  if (ctx.keptSweep.busy) return false;
-  ctx.keptSweep.busy = true;
-  let queued = false;
-  try {
-    for (const { ticket } of [...ctx.store.get().entries]) queued = (await sweepTicket(ctx, ticket.key)) || queued;
-  } catch (err) {
-    log(`the pull requests kept for the queue's tickets could not all be looked at: ${messageOf(err).split("\n")[0]}`);
-  } finally {
-    ctx.keptSweep.busy = false;
-  }
-  return queued;
+  return ctx.keptSweep.runAlone(false, async () => {
+    let queued = false;
+    const swept = await attemptAsync(async () => {
+      for (const { ticket } of [...ctx.store.get().entries]) queued = (await sweepTicket(ctx, ticket.key)) || queued;
+    });
+    if (!swept.ok) log(`the pull requests kept for the queue's tickets could not all be looked at: ${messageOf(swept.error).split("\n")[0]}`);
+    return queued;
+  });
 }
 
 /**
@@ -104,8 +102,7 @@ async function sweepTicket(ctx: PoolContext, key: string): Promise<boolean> {
   if (entry === undefined || SETTLED.has(entry.trackerState ?? "")) return false;
   const pulls = unwatchedPullsOf(ctx.store.get(), entry, ctx.settledPulls);
   if (pulls.length === 0 || !looksAtKept(entry)) return false;
-  ctx.ownLogin.value ??= await ctx.codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(ctx.codeHost);
   if (self === null) {
     log("the GitHub account the workers use could not be read, so no kept pull request's feedback was read");
     return false;

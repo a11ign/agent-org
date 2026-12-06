@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { existsSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import type { SshConnection } from "./connections.ts";
-import { createRemotes, localTerminal, parseRemoteInfo, processRunner, redact, terminalPort, tunnelArgv, Unreachable, type Exit, type Runner } from "./remote.ts";
+import { createRemotes, localTerminal, parseRemoteInfo, processRunner, redact, terminalPort, tunnelArgv, type Exit, type Runner } from "./remote.ts";
 
 const KEY = "b".repeat(48);
 const PERSONAL: SshConnection = { name: "personal", kind: "ssh", ssh: "agents", agentOrg: "agent-org" };
@@ -53,7 +53,7 @@ function fakeRunner({ info = { code: 0, stdout: INFO, stderr: "" } as Exit & { s
   const runner: Runner = {
     run: async (argv) => { runs.push(argv); return info; },
     start(argv) {
-      let drop!: (exit: Exit) => void;
+      let drop: (exit: Exit) => void = () => {};
       const exited = new Promise<Exit>((done) => { drop = done; });
       const tunnel: Tunnel = { argv, stopped: false, drop };
       tunnels.push(tunnel);

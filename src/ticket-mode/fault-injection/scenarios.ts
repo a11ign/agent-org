@@ -79,11 +79,11 @@ export const SCENARIOS: readonly Scenario[] = [
     name: "linear-5xx",
     faults: `Linear answers 503 to every call for the first ${LINEAR_DOWN_MS / 60_000} minutes, while both runs start`,
     inject: async (fixture, crew) => {
-      fixture.linearDown.on = true;
+      fixture.linearGoesDown();
       await fixture.pass();
       crew.step();
       await passFor(fixture, LINEAR_DOWN_MS, crew);
-      fixture.linearDown.on = false;
+      fixture.linearComesBack();
     },
   },
   {

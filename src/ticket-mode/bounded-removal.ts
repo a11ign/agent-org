@@ -7,7 +7,23 @@ import { opendirSync, rmdirSync, unlinkSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 
 /** Entries left to remove in this pass: spent one per `unlink` or `rmdir`. */
-export type Budget = { left: number };
+export class Budget {
+  #left: number;
+
+  constructor(left: number) {
+    this.#left = left;
+  }
+
+  /** How many entries this pass may still remove. */
+  get left(): number {
+    return this.#left;
+  }
+
+  /** Count one `unlink` or `rmdir` against the pass. */
+  spend(): void {
+    this.#left -= 1;
+  }
+}
 
 /** Answers the path when removing it is allowed, and throws when it is not: every removal passes through one (`requirePrivate` for a run's directory, a root's own check for another). */
 export type Guard = (path: string) => string;
@@ -19,18 +35,18 @@ export function removeWithin(dir: string, guard: Guard, budget: Budget): boolean
     const batch = takeEntries(guard(dir), budget.left);
     if (batch.length === 0) break;
     for (const entry of batch) {
+      if (budget.left === 0) return false;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) {
-        if (!removeWithin(path, guard, budget)) return false;
+        removeWithin(path, guard, budget);
       } else {
-        if (budget.left === 0) return false;
         unlinkSync(guard(path));
-        budget.left -= 1;
+        budget.spend();
       }
     }
   }
   rmdirSync(guard(dir));
-  budget.left -= 1;
+  budget.spend();
   return true;
 }
 

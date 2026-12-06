@@ -20,6 +20,7 @@ import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { EVENT_QUEUE_ENTRY, parseHostConfig } from "./host-config.ts";
 import type { QueueLine } from "./event-receiver.ts";
 import { tmpDir, tmpDirForFile } from "./lib/tmp-fixture.ts";
+import { HandedVars } from "./handed-env.test.support.ts";
 
 // THE PROJECT THIS FILE RUNS AGAINST IS A RECORDED ONE (see `packaging/tick-snapshot.test.ts`): `work-tick.ts` resolves the checkout it serves when it is imported.
 const SCRATCH = tmpDirForFile("tick-snapshot-events-");
@@ -183,14 +184,14 @@ test("a stale heartbeat runs the probes and says EVENTS UNHEALTHY; the same queu
   const fixture = webhookHost();
   const cfg = polled();
   append(fixture.queue, entry());
-  const env: NodeJS.ProcessEnv = {};
+  const env = new HandedVars();
   beat(fixture.alive, T0 - 400 * SEC);
   const dead = recordingGh("t1");
   const deadSaid = refreshSnapshotOrSay({ declaration: () => project, configDir: cfg, env, host: () => fixture.host, nowMs: T0 + 30 * SEC,
     refresh: (input) => refreshTickSnapshot(input) });
   assert.equal(dead.calls.length, 4, "the probes ran: a dead receiver costs the old polling");
   assert.match(deadSaid, /^SNAPSHOT 2 repositories, 0 changed; EVENTS UNHEALTHY \(heartbeat 430s\), probes run$/);
-  assert.equal(env.A11Y_TICK_SNAPSHOT, "1", "the probes ran, so there is a snapshot to believe");
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), "1", "the probes ran, so there is a snapshot to believe");
 
   beat(fixture.alive, T0 + 25 * SEC);
   append(fixture.queue, entry({ deliveryId: "d-2", repo: HOME_REPO, receivedAt: new Date(T0 + 20 * SEC).toISOString() }));
@@ -204,7 +205,7 @@ test("a stale heartbeat runs the probes and says EVENTS UNHEALTHY; the same queu
 test("the log line carries the event count and the oldest event's wait, or `no events`", () => {
   const fixture = webhookHost();
   const cfg = polled();
-  const env: NodeJS.ProcessEnv = {};
+  const env = new HandedVars();
   beat(fixture.alive, T0 + 10 * SEC);
   const say = () => refreshSnapshotOrSay({ declaration: () => project, configDir: cfg, env, host: () => fixture.host, nowMs: T0 + 30 * SEC,
     refresh: (input) => (recordingGh(), refreshTickSnapshot(input)) });
@@ -220,7 +221,7 @@ test("the cursor is acked after the generations are written, and not when the wr
   const fixture = webhookHost();
   beat(fixture.alive, T0 + 10 * SEC);
   append(fixture.queue, entry({ deliveryId: "d-1" }), entry({ deliveryId: "d-2" }));
-  const env: NodeJS.ProcessEnv = {};
+  const env = new HandedVars();
   const seenDuringRefresh: Array<string | null> = [];
 
   // The write throws: a configDir that is a FILE, so `mkdirSync(read-cache/gen)` fails inside the real refresh.
@@ -229,7 +230,7 @@ test("the cursor is acked after the generations are written, and not when the wr
   const failed = refreshSnapshotOrSay({ declaration: () => project, configDir: broken, env, host: () => fixture.host, nowMs: T0 + 30 * SEC });
   assert.match(failed, /^SNAPSHOT NOT REFRESHED/);
   assert.equal(existsSync(fixture.cursor), false, "the write threw, so the cursor did not move: the events are read again");
-  assert.equal(env.A11Y_TICK_SNAPSHOT, undefined);
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), undefined);
 
   // The write holds: the cursor is where it was while `refresh` ran, and past the events after it returned.
   const cfg = polled();
@@ -250,10 +251,10 @@ test("an ack that fails leaves the snapshot standing and says the events are rea
   beat(fixture.alive, T0 + 10 * SEC);
   append(fixture.queue, entry());
   mkdirSync(`${fixture.cursor}.tmp`); // ackThrough writes `<cursor>.tmp` and a directory is there instead
-  const env: NodeJS.ProcessEnv = {};
+  const env = new HandedVars();
   const said = refreshSnapshotOrSay({ declaration: () => project, configDir: polled(), env, host: () => fixture.host, nowMs: T0 + 30 * SEC,
     refresh: (input) => (recordingGh(), refreshTickSnapshot(input)) });
-  assert.equal(env.A11Y_TICK_SNAPSHOT, "1", "the generations were written, so the snapshot is good");
+  assert.equal(env.get("A11Y_TICK_SNAPSHOT"), "1", "the generations were written, so the snapshot is good");
   assert.match(said, /EVENTS 1 event, oldest event waited 30s; EVENTS cursor not moved \(.+\): the events are read again next tick$/);
 });
 
@@ -287,7 +288,7 @@ test("a poll host, no block, or an unreadable declaration passes no `events`, re
   beat(poll.alive, T0);
   assert.equal(eventsForTick({ host: poll.host, repos: REPOS, nowMs: T0 }), null);
   const inputs: unknown[] = [];
-  const env: NodeJS.ProcessEnv = {};
+  const env = new HandedVars();
   const lines = () => [`${HOME_REPO}: unchanged (304, 304) generation 1`, `${OTHER}: CHANGED (200 new tag, 304) generation 2`];
   const expected = "SNAPSHOT 2 repositories, 1 changed (a11ign/agent-org)";
   for (const host of [() => poll.host, () => parseHostConfig(JSON.stringify(HOST_BASE), "host.json"), () => undefined]) {

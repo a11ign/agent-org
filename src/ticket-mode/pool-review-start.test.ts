@@ -31,7 +31,7 @@ const settled = async (): Promise<void> => { for (let turn = 0; turn < 50; turn 
 /** The full sweep `later` ms after the host stopped refusing to start a reviewer: the lines it logged. */
 async function sweptAfterRefusal(run: Awaited<ReturnType<typeof refusedAtFirstLook>>, later: number): Promise<string[]> {
   run.reviewer.refuseWith(null);
-  run.clock.ms += later;
+  run.advance(later);
   return captured(async () => { await run.pool.reviewNewHeads(); });
 }
 
@@ -76,7 +76,8 @@ async function endedRun({ settled: green = true, feedback = {}, withRun = true }
   const pool = fixture.restart({ codeHost: host, reviewer });
   const pull = host.pullAt(url)!;
   const entry = () => fixture.store.get().entries[0];
-  return { clock, fixture, host, reviewer, pool, pull, url, entry };
+  const advance = (ms: number): void => { clock.ms += ms; };
+  return { clock, advance, fixture, host, reviewer, pool, pull, url, entry };
 }
 
 /** The feedback of a pull request whose required check `suite (1)` is red at `HEAD`. */

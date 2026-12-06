@@ -224,6 +224,7 @@ export function reportUnpark(result: UnparkResult, log: (line: string) => void) 
  * UN-PARK EVERY PARKED ROW WHOSE EVERY CONDITION IS TRUE. A failure on one row is an error NAMING that row and the pass goes on: a refused read is never a skipped row nobody hears about,
  * and never stops the others.
  * A row `defer` holds is not asked at all until its time, and a refusal for budget (`BUDGET_REFUSAL`) holds the row for `BUDGET_DEFER_MS` instead of being an error; with no `defer` a refusal is an error as it was.
+ * Each row un-parked has its `labels` in `rows` set to the labels it now carries, so a later reader of the same list (the board audit) does not count it again.
  * @param {{ rows: any[], facts: import("./wait-condition.ts").WaitFacts, now: number }} input @param {UnparkIo} io @param {Deferral} [defer] @returns {UnparkResult}
  */
 export function unparkSatisfied({ rows, facts, now }: { rows: any[]; facts: import("./wait-condition.ts").WaitFacts; now: number; }, io: UnparkIo, defer?: Deferral): UnparkResult {
@@ -236,7 +237,10 @@ export function unparkSatisfied({ rows, facts, now }: { rows: any[]; facts: impo
     if ((defer?.until(number) ?? 0) > now) continue;
     try {
       const done = transition(row, satisfaction.conditions, io, now);
-      if (done) result.unparked.push(done);
+      if (done) {
+        row.labels = labelsShapedAs(row.labels, done.labels);
+        result.unparked.push(done.unparked);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
       if (defer !== undefined && BUDGET_REFUSAL.test(message)) {
@@ -298,9 +302,10 @@ function notOurs(labels: string[]): string | null {
 
 /**
  * ONE TRANSITION: re-read, decide, write `backlog`, promote or route, comment.
- * @param {any} row @param {Condition[]} conditions @param {UnparkIo} io @param {number} now @returns {Unparked | null} `null` when the row changed under us and is left alone
+ * @param {any} row @param {Condition[]} conditions @param {UnparkIo} io @param {number} now
+ * @returns {{ unparked: Unparked, labels: string[] } | null} what was done and the labels the row now carries; `null` when the row changed under us and is left alone
  */
-function transition(row: any, conditions: Condition[], io: UnparkIo, now: number): Unparked | null {
+function transition(row: any, conditions: Condition[], io: UnparkIo, now: number): { unparked: Unparked; labels: string[]; } | null {
   const number = Number(row.number);
   const fresh = io.readLabels(number);
   if (fresh.state !== "OPEN" || notOurs(fresh.labels) !== null) return null;
@@ -319,13 +324,12 @@ function transition(row: any, conditions: Condition[], io: UnparkIo, now: number
   }
   const to = why === null ? READY_LABEL : BACKLOG_LABEL;
   io.comment(number, commentFor({ to, conditions, why, now }));
-  reflect(row, after);
-  return { number, to, why };
+  return { unparked: { number, to, why }, labels: after };
 }
 
-/** @param {any} row @param {string[]} labels the row's tick object now says what the world does, so a later reader of the same list (the board audit) does not count it again */
-function reflect(row: any, labels: string[]) {
-  row.labels = labels.map((name) => (typeof row.labels?.[0] === "string" ? name : { name }));
+/** `labels` in the shape the tick read a row's labels in, `read`: names, or `{ name }` objects. PURE. @param {any} read @param {string[]} labels */
+function labelsShapedAs(read: any, labels: string[]): string[] | { name: string; }[] {
+  return labels.map((name) => (typeof read?.[0] === "string" ? name : { name })) as string[] | { name: string; }[];
 }
 
 /** @param {{ to: string, conditions: Condition[], why: string | null, now: number }} input @returns {string} the one comment a transition writes */

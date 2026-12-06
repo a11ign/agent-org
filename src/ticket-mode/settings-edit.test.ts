@@ -219,7 +219,7 @@ test("a save keeps prose keys, their order and the CRLF line ends of a file that
 });
 
 test("a restore names a key that holds a dot, such as a repository called .github, with the value it had and the value it returns to", async () => {
-  const { hostPath, options } = setup((folder) => hostWith(folder).replace("\"nbl-ui-netbox\": \"/r/netbox\"", "\"nbl-ui-netbox\": \"/r/netbox\", \".github\": \"/r/github\""));
+  const { options } = setup((folder) => hostWith(folder).replace("\"nbl-ui-netbox\": \"/r/netbox\"", "\"nbl-ui-netbox\": \"/r/netbox\", \".github\": \"/r/github\""));
   const change = [{ key: "clones..github", value: "/r/other" }];
   const preview = await previewEdit(options, "host.json", change);
   await saveEdit(options, "host.json", change, { base: preview.base, confirmed: ["clones..github"] });

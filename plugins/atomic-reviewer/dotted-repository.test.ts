@@ -13,6 +13,7 @@ import { reviewingHelpers } from "../../src/plugins/reviewing-helpers.ts";
 import { REPO } from "../../src/project-identity.ts";
 import { loadReviewerGate } from "../../src/ticket-mode/reviewer-port.ts";
 import { atomicReviewerPort } from "./port.ts";
+import { answeredReviewDiff } from "./review-diff.test.support.ts";
 
 const OWNER = REPO.split("/")[0];
 const PAGES = "a11ign.github.io";
@@ -27,14 +28,16 @@ function portOver(clones: Record<string, string>, { listed = [], heads = [] }: {
   const spawned: Record<string, string>[] = [];
   const codeHost = hostWithPulls(Object.keys(clones));
   const helpers = reviewingHelpers({ session: "tickets", run: herd.run, runAsync: async (args) => herd.run(args), codeHost: () => codeHost, clones, instance: "work", heads: new Map(heads.map((label) => [label, "h1"])) });
+  const diff = answeredReviewDiff();
   const port = atomicReviewerPort(helpers, {
+    reviewDiff: diff.reviewDiff,
     mint: async () => null,
     exists: () => false,
     checkout: async (args) => { checkouts.push(args); return { path: "/work/pr-3", head: "h1" }; },
     removeCheckout: async (args) => { removed.push(args); return null; },
     spawn: async (order, _agents, options) => { spawned.push(options.env as Record<string, string>); return { label: order.session, workspace: "w1", profile: { kind: "codex", model: "m", effort: "e" } }; },
   });
-  return { port, herd, checkouts, removed, spawned };
+  return { port, herd, checkouts, removed, spawned, diffs: diff.asked };
 }
 
 /** A herdr that opens workspaces and starts agents, and lists each label of `listed` as an idle workspace. */
@@ -66,6 +69,7 @@ test("A11-259: a pull request of a11ign.github.io is reviewed: its seat is revie
   const made = portOver({ [PAGES]: `/repos/${PAGES}` });
   assert.deepEqual(await made.port.start({ pr: PAGES_URL, head: "h1" }), { label: PAGES_LABEL });
   assert.deepEqual(made.checkouts, [{ pr: 3, session: PAGES_LABEL, trust: INSIDE, repoRoot: `/repos/${PAGES}` }], "the checkout is made in the clone, by its real path");
+  assert.deepEqual(made.diffs.map(({ repoRoot }) => repoRoot), [`/repos/${PAGES}`], "and the pull request's own diff is worked out in that clone too (A11-375)");
   assert.equal(made.spawned[0].GH_REPO, `${OWNER}/${PAGES}`, "the reviewer's door posts to the repository by its real name");
 });
 

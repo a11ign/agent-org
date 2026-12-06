@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homeProjectDeclaration } from "../project-config.ts";
-import { EXIT, HEARTBEAT_COMMENT_ID, HEARTBEAT_COMMENT_MARKER, HEARTBEAT_VARIABLE, heartbeatCommentBody, writeHeartbeat } from "../work-tick.ts";
+import { EXIT, HEARTBEAT_COMMENT_ID, HEARTBEAT_COMMENT_MARKER, HEARTBEAT_ACTIONS_NAME, heartbeatCommentBody, writeHeartbeat } from "../work-tick.ts";
 import { completionPath, readCompletion } from "../lib/tick-completion.ts";
 import { forgetActivation, substituteCodeHost } from "../plugins/active.ts";
 import { createFakeCodeHost } from "../plugins/fakes/code-host.ts";
@@ -82,7 +82,7 @@ function ghStub(log: string, completion: string, fails: Fails) {
 }
 
 const commentPath = `repos/${TRACKER}/issues/comments/${HEARTBEAT_COMMENT_ID}`;
-const variablePath = (repo: string) => `repos/${repo}/actions/variables/${HEARTBEAT_VARIABLE}`;
+const variablePath = (repo: string) => `repos/${repo}/actions/variables/${HEARTBEAT_ACTIONS_NAME}`;
 
 test("#3880/#3896/#4080: a tick that reaches its end makes EXACTLY the declared writes, of the completion's own `at` -- each tracker's variable, the standing comment after the first's -- each AFTER the completion file exists", () => {
   const { ran, calls, record } = runTick({ gate: "process.exit(0);" });
@@ -124,7 +124,7 @@ test("#3880: a write that FAILS leaves the exit code unchanged and says one line
   const lines = ran.stderr.split("\n").filter((line) => line.includes("HEARTBEAT NOT WRITTEN"));
   assert.equal(lines.length, TRACKERS.length, ran.stderr);
   TRACKERS.forEach((repo, index) => {
-    assert.ok(lines[index].includes(HEARTBEAT_VARIABLE) && lines[index].includes(repo), lines[index]);
+    assert.ok(lines[index].includes(HEARTBEAT_ACTIONS_NAME) && lines[index].includes(repo), lines[index]);
     assert.ok(lines[index].includes("HTTP 403"), "it carries gh's own reason");
   });
 });
@@ -184,10 +184,10 @@ test("#3880: the unit-level `writeHeartbeat` never throws, whatever the code hos
     process.stderr.write = realWrite;
   }
   assert.equal(written.length, WRITES, "one line per object, the comment is attempted though the variable failed, and a refusal on one tracker stops no other write");
-  assert.match(written[0], new RegExp(`HEARTBEAT NOT WRITTEN to ${TRACKER} variable ${HEARTBEAT_VARIABLE}: gh: nope`));
+  assert.match(written[0], new RegExp(`HEARTBEAT NOT WRITTEN to ${TRACKER} variable ${HEARTBEAT_ACTIONS_NAME}: gh: nope`));
   assert.match(written[1], new RegExp(`HEARTBEAT COMMENT NOT WRITTEN to ${TRACKER} comment ${HEARTBEAT_COMMENT_ID}: gh: nope`));
   TRACKERS.slice(1).forEach((repo, index) => {
-    assert.match(written[2 + index], new RegExp(`HEARTBEAT NOT WRITTEN to ${repo} variable ${HEARTBEAT_VARIABLE}: gh: nope`));
+    assert.match(written[2 + index], new RegExp(`HEARTBEAT NOT WRITTEN to ${repo} variable ${HEARTBEAT_ACTIONS_NAME}: gh: nope`));
   });
 });
 

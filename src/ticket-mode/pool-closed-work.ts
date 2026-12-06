@@ -14,6 +14,7 @@ import type { ClosedWork } from "../plugins/contracts/code-host.ts";
 import { SETTLED, type Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { PoolContext } from "./pool-context.ts";
 import type { PullState } from "./source.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** The most closed pull requests one refresh reads and posts: each is a read of the code host and a comment, so a long backlog is worked through over several refreshes. */
 const MAX_PER_REFRESH = 10;
@@ -43,17 +44,15 @@ const sweeping = new WeakSet<PoolContext>();
 export async function recordClosedWork(ctx: PoolContext): Promise<void> {
   if (ctx.codeHost.readClosedWork === undefined || sweeping.has(ctx)) return;
   sweeping.add(ctx);
-  try {
+  const swept = await attemptAsync(async () => {
     const held = heldPulls(ctx);
     const unposted = held.filter(({ record: kept }) => kept !== null).slice(0, MAX_PER_REFRESH);
     for (const pull of unposted) await post(ctx, pull, pull.record!);
     const closed = await closedAmong(ctx, held.filter(({ record: kept }) => kept === null));
     for (const pull of closed.slice(0, MAX_PER_REFRESH)) await keepClosedWork(ctx, pull);
-  } catch (err) {
-    log(`closed pull requests could not be listed, and are asked about again at the next refresh: ${messageOf(err)}`);
-  } finally {
-    sweeping.delete(ctx);
-  }
+  });
+  if (!swept.ok) log(`closed pull requests could not be listed, and are asked about again at the next refresh: ${messageOf(swept.error)}`);
+  sweeping.delete(ctx);
 }
 
 /**

@@ -64,7 +64,7 @@ async function waitingRun(waitingOn: unknown, { fleet = () => job("running"), fl
   const fleetAsked: string[] = [];
   const made = poolFixture({ now: () => clock, source: trackerWith(types) });
   const refuse = { left: 0, tried: 0 };
-  const herdr = (args: string[], timeoutMs?: number): string => {
+  const herdr = (args: string[]): string => {
     // Only the board's wake prompts are counted and refused: A11-85's "background work is gone" prompt is another thing.
     if (args.includes("prompt") && args.includes(PANE) && !String(args.at(-1)).startsWith("your background work is gone")) {
       refuse.tried += 1;

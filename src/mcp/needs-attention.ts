@@ -29,7 +29,7 @@ const MINUTE_MS = 60_000;
 
 /** The kinds of item, most urgent first: the order the list is in. */
 export const ATTENTION_KINDS = [
-  "session-ask", "trust-defect", "needs-you", "tracker-full", "crashed", "not-merging", "workflow-not-starting", "not-starting", "queue-stalled", "pull-conflict", "pull-red",
+  "session-ask", "trust-defect", "needs-you", "tracker-full", "crashed", "not-merging", "workflow-not-starting", "not-starting", "queue-stalled", "ticketless-pull", "pull-conflict", "pull-red",
 ] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 
@@ -87,8 +87,14 @@ export function attentionItems({ asks, queue, health, signals = null }: Attentio
   const { entries } = queue;
   const items = [...askItems(asks), ...trustDefectItems(entries, now), ...needsYouItems(entries, now), ...boardSignalItems(signals), ...crashedItems(entries, now), ...notMergingItems(entries, now), ...notStartingItems(queue, health),
     ...(queue.paused === true ? [] : queueStalledItems(entries, now, STUCK_MINUTES * MINUTE_MS)), ...conflictItems(entries), ...redItems(entries)];
-  const rank = (item: AttentionItem): number => ATTENTION_KINDS.indexOf(item.kind);
+  const rank = (item: AttentionItem): number => rankOf(item.kind);
   return items.sort((a, b) => rank(a) - rank(b) || (a.since ?? now) - (b.since ?? now));
+}
+
+/** Where items of `kind` stand in the list: its place in {@link ATTENTION_KINDS}, or last for a kind a newer board serves that this version does not know (A11-542), never first. PURE. */
+function rankOf(kind: string): number {
+  const rank = ATTENTION_KINDS.indexOf(kind as AttentionKind);
+  return rank === -1 ? ATTENTION_KINDS.length : rank;
 }
 
 /** Each finished run with an open pull request whose required checks failed at its head. PURE. */

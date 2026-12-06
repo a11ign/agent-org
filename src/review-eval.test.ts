@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { tmpDir } from "./lib/tmp-fixture.ts";
 import { testEach } from "./lib/test-each.ts";
 import {
-  SETS, REVIEWER_EFFORT, REVIEWER_MODEL, SKILL_SOURCE, closedRowOf, evaluateOne, idOf, installSkill, main, parseRequire, reviewPrompt, score, verdictOf,
+  SETS, REVIEWER_EFFORT, REVIEWER_MODEL, SKILL_SOURCE, closedRowOf, evaluateOne, idOf, installSkill, main, parseRequire, score, verdictOf,
   type EvalDeps, type EvalPr, type Label, type Result,
 } from "./review-eval.ts";
 
@@ -173,7 +173,7 @@ test("installSkill puts the shipped skill where Codex reads a project's skills, 
 // --- the command
 
 /** A reviewer that answers every pull request with its blind label, except those named `wrong` (by number), which get the opposite. The pull request is found from the title in the prompt's file. */
-function answering(wrong: number[], inFlight?: { now: number; max: number; }) {
+function answering(wrong: number[]) {
   return (opts: { cwd: string; prompt: string; }) => {
     const file = (opts.prompt.split("\n").find((l) => l.includes("pull-request.md")) as string).replace(/^.*: /, "");
     const title = readFileSync(file, "utf8").split("\n")[0];
@@ -185,15 +185,36 @@ function answering(wrong: number[], inFlight?: { now: number; max: number; }) {
   };
 }
 
-async function run(argv: string[], reviewer: (opts: { cwd: string; prompt: string; model: string; effort: string; }) => string, inFlight?: { now: number; max: number; }) {
+/** How many reviews run at once: `max()` is the most that ran together. */
+class InFlight {
+  private now = 0;
+  private most = 0;
+
+  /** A review started. */
+  enter(): void {
+    this.now += 1;
+    this.most = Math.max(this.most, this.now);
+  }
+
+  /** A review ended. */
+  leave(): void {
+    this.now -= 1;
+  }
+
+  /** The most reviews that ran at the same time. */
+  max(): number {
+    return this.most;
+  }
+}
+
+async function run(argv: string[], reviewer: (opts: { cwd: string; prompt: string; model: string; effort: string; }) => string, inFlight?: InFlight) {
   let out = "";
   let err = "";
   const deps = world(reviewer, inFlight === undefined ? {} : {
     review: async (opts) => {
-      inFlight.now += 1;
-      inFlight.max = Math.max(inFlight.max, inFlight.now);
+      inFlight.enter();
       await new Promise((resolve) => setTimeout(resolve, 5));
-      inFlight.now -= 1;
+      inFlight.leave();
       return reviewer(opts);
     },
   });
@@ -253,7 +274,7 @@ test("main: refusals exit 2 with nothing run: an unknown set, a bad requirement,
 });
 
 test("main: `--jobs` bounds how many reviewers run at once", async () => {
-  const inFlight = { now: 0, max: 0 };
+  const inFlight = new InFlight();
   await run(["--set", "blind-2026-10-12", "--jobs", "3"], answering([]), inFlight);
-  assert.equal(inFlight.max, 3);
+  assert.equal(inFlight.max(), 3);
 });

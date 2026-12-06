@@ -8,6 +8,7 @@ import { openPulls } from "../board-view/view-types-and-filters.ts";
 import { find, replace, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
 import { logEvent, logHas } from "./run-log.ts";
 import { finish, recordPullStates } from "./queue-transitions.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** Whether a run is a queued review round: it answers the pull requests it names and has not started. A talk session is a person's, and keeps the pull requests it borrowed. PURE. */
 const isQueuedRound = (entry: Entry): boolean => entry.phase === "queued" && entry.review !== undefined && entry.talk !== true && entry.plan === undefined;
@@ -45,7 +46,7 @@ export function settleRoundPulls(queue: Queue, key: string, states: Readonly<Rec
 function drop(queue: Queue, entry: Entry, states: Readonly<Record<string, PullState>>, now: number): Queue {
   const review = entry.review ?? [];
   // What holds a queued round back, and since when, is not the finished run's.
-  const { waitSince: _waiting, sessionWait: _session, stoppedForBlocker: _behind, ciHold: _held, pathsFailure: _plan, pathsRetryAt: _again, ...round } = entry;
+  const round = withoutKeys(entry, "waitSince", "sessionWait", "stoppedForBlocker", "ciHold", "pathsFailure", "pathsRetryAt");
   const ended = finish(replace(queue, entry.ticket.key, () => round), entry.ticket.key, { kind: "reviewed", prs: review }, now);
   const read = review.flatMap(({ url }) => (states[url] === undefined ? [] : [[url, states[url]] as const]));
   return recordPullStates(ended, new Map([[entry.ticket.key, Object.fromEntries(read)]]), now);

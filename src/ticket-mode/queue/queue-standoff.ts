@@ -10,6 +10,7 @@ import { find, replace, reviewRound, type Entry, type Queue } from "./queue-entr
 import type { PlannerDecision, Standoff } from "./standoff-types.ts";
 import { countStandoffSettled } from "./interventions.ts";
 import { logEvent, REREVIEW_REASONS_MAX, shortReason } from "./run-log.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** What a re-review that the verdict door refused came to: the pull request and head, the reviewer's block the worker answered (null when its text was not read), the verdict the re-reviewer wrote, its file as it wrote it, and the worker's replies on the pull request (null when none was read). */
 export type RereviewResult = Readonly<{ url: string; head: string; review: string | null; verdict: "convinced" | "not-convinced"; reasons: string; reply: string | null; decisions: string | null }>;
@@ -80,7 +81,7 @@ export function settleStandoff(queue: Queue, key: string, now?: number): Queue {
   if (entry === undefined || standoff === undefined || read === undefined) return queue;
   const how = read.head !== standoff.head ? "a new head" : read.review === "approved" ? "an approval" : null;
   if (how === null) return queue;
-  const { standoff: _settled, ...rest } = entry;
+  const rest = withoutKeys(entry, "standoff");
   const dropped = replace(queue, key, () => rest);
   const logged = logEvent(dropped, key, now, { kind: "standoff", url: standoff.url, head: standoff.head, step: "settled", detail: `by ${how}` });
   // Counted on the day it settled, beside the day's interventions (A11-257's health number): the chairman sees the route work.

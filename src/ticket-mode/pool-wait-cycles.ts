@@ -15,6 +15,7 @@ import { find } from "./queue/queue-entries-and-outcomes.ts";
 import { POLL_EVERY_MS } from "./wait-on/wait-watch.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { askPlanner, canAskPlanner } from "./pool-cycle.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** The record's file in the state folder. */
 const LEDGER_FILE = "wait-cycles.json";
@@ -32,14 +33,14 @@ type Refused = Readonly<{ notice: Notice; retryAt: number }>;
  * What the board remembers of the cycles it told: the record on disk, the notices still to post, and the cycles it found while a release was unfinished (`awaiting`). A cycle can clear before its release is done: the
  * ticket a run waits on starts on the files the run still holds, and the cycle is gone, though the run is not.
  */
-type Ledger = { told: Record<string, Told>; pending: Map<string, Refused>; awaiting: Map<string, WaitCycle>; refusedLogged: Set<string> };
+type Ledger = { told: Map<string, Told>; pending: Map<string, Refused>; awaiting: Map<string, WaitCycle>; refusedLogged: Set<string> };
 
 const ledgers = new WeakMap<PoolContext, Ledger>();
 
 const ledgerPath = (ctx: PoolContext): string => join(ctx.settings.stateDir, "tickets", LEDGER_FILE);
 
 const ledgerOf = (ctx: PoolContext): Ledger => {
-  const held = ledgers.get(ctx) ?? { told: readTold(ctx), pending: new Map(), awaiting: new Map(), refusedLogged: new Set() };
+  const held = ledgers.get(ctx) ?? { told: new Map(Object.entries(readTold(ctx))), pending: new Map(), awaiting: new Map(), refusedLogged: new Set() };
   ledgers.set(ctx, held);
   return held;
 };
@@ -60,7 +61,7 @@ function readTold(ctx: PoolContext): Record<string, Told> {
 /** Whether the pass has anything to do about wait cycles: one is found, one was told and may have cleared, or a notice is waiting to be posted. */
 export function waitCyclesDue(ctx: PoolContext, found: readonly WaitCycle[]): boolean {
   const ledger = ledgerOf(ctx);
-  return found.length > 0 || Object.keys(ledger.told).length > 0 || ledger.pending.size > 0 || ledger.awaiting.size > 0;
+  return found.length > 0 || ledger.told.size > 0 || ledger.pending.size > 0 || ledger.awaiting.size > 0;
 }
 
 /** What the board did about a cycle by lifting the holds above: each holder that waits on the ticket it holds files against, and the ticket that starts on them. */
@@ -96,7 +97,7 @@ export async function tellWaitCycles(ctx: PoolContext, before: readonly WaitCycl
     }
     ledger.awaiting.delete(cycle.id);
     const clearedByItself = !found.has(cycle.id) && !cycle.keys.some((key) => released.has(key));
-    if (clearedByItself || ledger.told[cycle.id] !== undefined || ledger.pending.has(cycle.id)) continue;
+    if (clearedByItself || ledger.told.has(cycle.id) || ledger.pending.has(cycle.id)) continue;
     const outcome = { released, remains: after.some(({ id }) => id === cycle.id) };
     const lifted = liftedHolds(ctx, cycle);
     const left = leftOf(ctx, cycle, outcome, lifted);
@@ -109,21 +110,20 @@ export async function tellWaitCycles(ctx: PoolContext, before: readonly WaitCycl
 
 /** Drop from the record the cycles that neither pass found: when one forms again it is told again. */
 function forgetCleared(ctx: PoolContext, ledger: Ledger, alive: ReadonlySet<string>): void {
-  const kept = Object.fromEntries(Object.entries(ledger.told).filter(([id]) => alive.has(id)));
-  if (Object.keys(kept).length === Object.keys(ledger.told).length) return;
-  ledger.told = kept;
-  writeTold(ctx, kept);
+  const cleared = [...ledger.told.keys()].filter((id) => !alive.has(id));
+  if (cleared.length === 0) return;
+  for (const id of cleared) ledger.told.delete(id);
+  writeTold(ctx, ledger.told);
 }
 
 /** Write the record whole, saying so when it cannot be written: the cycles it holds are then told again after a restart. */
-function writeTold(ctx: PoolContext, told: Readonly<Record<string, Told>>): void {
+function writeTold(ctx: PoolContext, told: ReadonlyMap<string, Told>): void {
   const path = ledgerPath(ctx);
-  try {
+  const written = attempt(() => {
     mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${JSON.stringify({ told })}\n`);
-  } catch (err) {
-    log(`${path} could not be written (${messageOf(err)}), so a restart tells these wait cycles again`);
-  }
+    writeFileSync(path, `${JSON.stringify({ told: Object.fromEntries(told) })}\n`);
+  });
+  if (!written.ok) log(`${path} could not be written (${messageOf(written.error)}), so a restart tells these wait cycles again`);
 }
 
 /** Post a notice on its ticket and record it told, or say once that the tracker refused it and keep it for the next tick. A tracker with no `comment` gets the log line only, and the cycle is marked told. */
@@ -140,7 +140,7 @@ async function post(ctx: PoolContext, ledger: Ledger, notice: Notice): Promise<v
   log(`${notice.on}: ${notice.body}${source.comment === undefined ? " (this tracker cannot post comments, so the board's log is all that says it)" : ""}`);
   ledger.pending.delete(notice.id);
   ledger.refusedLogged.delete(notice.id);
-  ledger.told[notice.id] = { at: now(), on: notice.on };
+  ledger.told.set(notice.id, { at: now(), on: notice.on });
   writeTold(ctx, ledger.told);
 }
 

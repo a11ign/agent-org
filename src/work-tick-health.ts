@@ -334,11 +334,11 @@ export function tickRecordRowBody(): string {
  * THE STANDING ROW, NAMED OR CREATED ONCE (done-when 2). The declaration's row wins; else the one this tool created before; else `create` runs ONCE and the new number is
  * written to the state file BEFORE anything else is done with it, so a later failure cannot make the next tick create a second row. Never a title search. A create that
  * fails is a refusal like any refused write (unwritten, retried by the next tick, never a wake).
- * @param {{ declarationText: string, state: TickRecordState, statePath: string, create: (repo: string) => number, now?: number }} input
+ * @param {{ declarationText: string, state: TickRecordState, statePath: string, create: (repo: string) => number }} input
  * @returns {{ repo: string, issue: number } | { refusal: string }}
  */
-export function standingRowFor({ declarationText, state, statePath, create, now = Date.now() }:
-  { declarationText: string; state: TickRecordState; statePath: string; create: (repo: string) => number; now?: number }): { repo: string; issue: number } | { refusal: string } {
+export function standingRowFor({ declarationText, state, statePath, create }:
+  { declarationText: string; state: TickRecordState; statePath: string; create: (repo: string) => number }): { repo: string; issue: number } | { refusal: string } {
   const target = tickRecordTargetFrom(declarationText, state.row);
   if ("refusal" in target) return target;
   if (target.issue !== null) return { repo: target.repo, issue: target.issue };

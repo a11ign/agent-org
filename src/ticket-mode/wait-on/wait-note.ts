@@ -6,6 +6,7 @@ import { type Judged } from "./wait-verdict.ts";
 import { pendingText } from "./wait-text.ts";
 import { type Wait, type Woke, subjectOf, waitKey } from "./wait-types.ts";
 import { BACKGROUND_WAIT_MS, deadlineOf } from "../board-view/wait-deadline.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 export { BACKGROUND_WAIT_MS, deadlineOf };
 
@@ -88,7 +89,7 @@ function firstWake(note: WorkingNote, now: number, judged: Judged | null): Pick<
 
 /** A repeat note before its first reading is waiting; once read, it is stalled for re-declaring what had ended, or, if that is not over, the ordinary wait it is. PURE. */
 function repeatMark(note: WorkingNote, now: number, stallMs: number, judged: Judged | null): WorkingNote {
-  const { repeat: _repeat, woke: _told, ...fresh } = note;
+  const fresh = withoutKeys(note, "repeat", "woke");
   if (judged === null) return { ...note, waiting: true, waitText: pendingText(note.waits ?? []) };
   if (judged.verdict.outcome === "pending") return declaredMark(fresh, now, stallMs, judged);
   return { ...note, stalled: true, stallReason: `re-declared a wait that had already ended: ${(note.ended ?? []).map(subjectOf).join("; ")}` };
@@ -108,6 +109,6 @@ export function repeatOf(earlier: WorkingNote | undefined, waits: readonly Wait[
 /** The note after herdr refused the wake prompt: the wake is not recorded as sent, the try is counted and the refusal kept, so the next pass sends it again until {@link MAX_WAKE_TRIES}. PURE. */
 export function wakeRefused(note: WorkingNote, refusal: string, woke: Woke): WorkingNote {
   if (note.woke?.at !== woke.at) return note;
-  const { woke: _unsent, ...rest } = note;
+  const rest = withoutKeys(note, "woke");
   return { ...rest, wakeTries: (note.wakeTries ?? 0) + 1, wakeRefusal: refusal };
 }

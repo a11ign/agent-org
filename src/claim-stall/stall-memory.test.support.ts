@@ -3,7 +3,12 @@
  * to `claimStallTick`. It keeps what was written last and reads it back as a copy, as the state file does.
  */
 export class StallMemory {
-  private state: object = {};
+  private state: object;
+
+  /** A memory holding `start` as if the tick had written it, `{}` by default. `start` itself is not changed. */
+  constructor(start: object = {}) {
+    this.state = { ...start };
+  }
 
   /** A deep copy of what was written last, or `{}` before the first write. */
   read(): Record<string, unknown> {

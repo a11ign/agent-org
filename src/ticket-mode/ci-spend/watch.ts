@@ -4,6 +4,7 @@
 // (`readBranchCi`, contract 1.22). A run reads as soon as its worker pushes, before a pull request exists: that is the point, since the pushes that cost the most are a live worker's. What is read is merged into `Queue.ciSpend` and a completed run is
 // never asked for again. The ticket's weighted total then decides a step (`budget.ts`): past the budget the worker is told once in its pane; at twice it, and at each further whole budget, the run is held (`hold.ts`): a live run is stopped and queued
 // again, a finished one only has the reason on its next round. A code host without the read, or one that cannot be asked, changes nothing and is said once.
+import { attemptAsync, messageOf } from "../../lib/attempt.ts";
 import { sendToAgentAsync } from "../pool-resume.ts";
 import { closedOrGone } from "../pool-drain.ts";
 import { forgetRun, log, runPlace, update } from "../pool-state.ts";
@@ -61,11 +62,12 @@ export async function watchCiSpend(ctx: PoolContext): Promise<void> {
   if (readBranchCi === undefined) return sayOnce(ctx, "no-host", "the code host reads no branch's CI (contract 1.22), so what pushes cost is not counted and no budget is kept");
   sweeping.add(ctx);
   try {
-    const runs = store.get().entries.filter(readable);
-    for (const entry of firstReadsLimited(ctx, runs.filter((each) => dueToRead(ctx, each)))) await readTicket(ctx, entry, readBranchCi.bind(codeHost));
-    for (const entry of runs) await act(ctx, entry.ticket.key);
-  } catch (err) {
-    log(`the CI of the runs could not be counted: ${err instanceof Error ? err.message : String(err)}`);
+    const counted = await attemptAsync(async () => {
+      const runs = store.get().entries.filter(readable);
+      for (const entry of firstReadsLimited(ctx, runs.filter((each) => dueToRead(ctx, each)))) await readTicket(ctx, entry, readBranchCi.bind(codeHost));
+      for (const entry of runs) await act(ctx, entry.ticket.key);
+    });
+    if (!counted.ok) log(`the CI of the runs could not be counted: ${messageOf(counted.error)}`);
   } finally {
     sweeping.delete(ctx);
   }

@@ -134,8 +134,8 @@ function liveCloneKeyed(key: string, live: readonly HostRepository[], clones: Cl
 /** The https address `git clone` takes for the repository: the form of the existing clones' `origin`. */
 export const remoteOf = (repository: HostRepository): string => `https://github.com/${repository.fullName}.git`;
 
-/** What the board needs to clone a repository: the machine's clones as a mutable record the pool's settings share, the host file to record it in, `git`, and how long a clone may take. */
-export type CloneSeams = Readonly<{ clones: Record<string, string>; hostFile: string | undefined; codeHost: CodeHost; git: Git; timeoutMs?: number }>;
+/** What the board needs to clone a repository: the machine's `clones`, read only, `recordClone`, which keeps a new clone in the caller's own record of them (the pool's settings), the host file to record it in, `git`, and how long a clone may take. */
+export type CloneSeams = Readonly<{ clones: Clones; recordClone: (key: string, path: string) => void; hostFile: string | undefined; codeHost: CodeHost; git: Git; timeoutMs?: number }>;
 
 const MS_PER_SECOND = 1000;
 /** The permission bits of a file's mode, without its type. */
@@ -149,11 +149,11 @@ export const CLONE_TIMEOUT_MS = 600_000;
 const cloningNow = new Set<string>();
 
 /**
- * The key `repository` is held under, cloning it first when the host file holds no clone of it: into a staging folder beside the others, renamed to the repository's folder once git is done (a clone cut short by a restart leaves only
- * the staging folder, which is never taken for a clone), then recorded in the host file and in `clones`. THROWS with the reason when it cannot (a name no folder can be made from, a folder that is taken by something else, no folder to
+ * The key `repository` is held under, cloning it first when the host file holds no clone of it: into a staging folder beside the others in `clones`, renamed to the repository's folder once git is done (a clone cut short by a restart leaves only
+ * the staging folder, which is never taken for a clone), then recorded in the host file and through `recordClone`. THROWS with the reason when it cannot (a name no folder can be made from, a folder that is taken by something else, no folder to
  * clone into, a clone that git refuses or that takes too long, a host file that cannot be written). A clone made and then not recorded is found by its folder by the next call, which records it.
  */
-export async function ensureCloned(repository: HostRepository, { clones, hostFile, codeHost, git, timeoutMs = CLONE_TIMEOUT_MS }: CloneSeams): Promise<string> {
+export async function ensureCloned(repository: HostRepository, { clones, recordClone, hostFile, codeHost, git, timeoutMs = CLONE_TIMEOUT_MS }: CloneSeams): Promise<string> {
   const held = cloneKeyOf(repository, clones, codeHost);
   if (held !== null) return held;
   const folder = repository.name.replace(/^\.+/, "");
@@ -170,7 +170,7 @@ export async function ensureCloned(repository: HostRepository, { clones, hostFil
     await cloneIntoStaging(repository, { root, staging: join(root, `.${folder}.cloning`), path, git, timeoutMs });
   }
   addCloneToHostFile(hostFile, repository.name, path);
-  clones[repository.name] = path;
+  recordClone(repository.name, path);
   return repository.name;
 }
 

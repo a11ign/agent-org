@@ -163,9 +163,9 @@ test("A11-438: an overrule herdr will not take to the run is still recorded as t
 
 test("A11-438: a ticket or parent the tracker cannot give fresh, or has no longer, parks the question for a person without the model being asked, never answered from the run's older copy", async () => {
   const cases: readonly [string, (made: ReturnType<typeof answerFixture>) => void][] = [
-    ["the ticket's read fails", (made) => { made.control.refuseRead = "NBF-1"; }],
-    ["the parent's read fails", (made) => { made.control.refuseRead = "NBF-0"; }],
-    ["the parent is gone", (made) => { made.control.missing = "NBF-0"; }],
+    ["the ticket's read fails", (made) => made.control.refuseReadsOf("NBF-1")],
+    ["the parent's read fails", (made) => made.control.refuseReadsOf("NBF-0")],
+    ["the parent is gone", (made) => made.control.loseTicket("NBF-0")],
   ];
   for (const [why, beforeSettle] of cases) {
     const made = await asking(SURE, { beforeSettle });

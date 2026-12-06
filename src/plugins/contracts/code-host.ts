@@ -1,5 +1,5 @@
 // @ts-check
-// module: the code host contract, version 4.6 -- what ticket mode asks of the place pull requests live (A11-158)
+// module: the code host contract, version 4.7 -- what ticket mode asks of the place pull requests live (A11-158)
 //
 // A TYPE FILE: it imports nothing at run time. It is SYNCHRONOUS, because the readers of it are, EXCEPT THE READS THE INSTANCE'S LOOP MAKES ON A SWEEP (contract 2.0), THE REVIEW CLAIM'S TWO CALLS (3.0) AND THE OPERATIONS IT MAKES ON AN EVENT (4.0), which answer a promise: the ticket port's gate (`ticket-port/port.ts`) and ticket
 // mode's injected `gh: (args) => string` (`pool-context.ts`). It is written from the GitHub operations ticket mode makes today, and carries `CodeHostPort`'s four
@@ -7,6 +7,7 @@
 // imports nothing else of core: `ReviewState` is declared here, and `ticket-mode/reviewer-port.ts` re-exports it.
 // An operation joins this contract only when a sibling ticket moves a call that needs it (A11-160 moves the gate's).
 // ROW MODE'S GITHUB OPERATIONS are an optional `rows` group of this contract, not a second plugin (`docs/adr/0002-row-mode-github-is-an-optional-part-of-the-code-host-contract.md`); the group is declared in `code-host-rows.ts`.
+// 4.7 (A11-534): `recentWorkflowRuns`, OPTIONAL: the newest workflow runs of a repository, each with its workflow's path and name, its event and its conclusion (`WorkflowRunBrief`), which the board reads to report a workflow whose trigger never starts: its newest runs on one event all ended `startup_failure`, a run with no job that turns no check red (`ticket-mode/workflow-startups/`). A plugin of 4.6 is read as one that cannot be asked, and the board then reports none.
 // 4.6 (A11-506): `PullRecord.labels`, OPTIONAL: the names of the pull request's labels in what `readPullRecord` answers, which `agent-org mcp`'s `arm` reads to refuse a pull request with a `hold:` label; absent when the host listed them in part. A plugin of 4.5 reports none, and `arm` then refuses, saying a hold cannot be ruled out: an absent list is never "no hold".
 // 4.5 (A11-505): `readRepoPath`, OPTIONAL: one path of a repository read at a ref, or at the default branch when none is named (`code-host-repo-path.ts`): a file's text, a directory's listing, or a file named but not answered (binary, or over 10 MiB), which `agent-org mcp`'s `repo_file` answers a person with. `missing` is the host's 404; null is "could not ask". A plugin of 4.4 is read as one that cannot be asked, and `repo_file` then refuses by name.
 // 4.4 (A11-477): `readPullRecord` and `readOpenWork`, both OPTIONAL: one pull request read in full (its body, reviews, inline comments, checks, merge state, changed files and the open pull requests of its repository that change the same files, `code-host-pull-record.ts`), which `agent-org mcp`'s `pr` answers a person with; and what an OPEN pull request holds that its base does not, in the shape `readClosedWork` answers, which `close_pr` records in the ticket's Decisions BEFORE it closes the pull request, so its work is never lost with it. A plugin of 4.3 is read as one that cannot be asked, and `pr` and `close_pr` then refuse by name.
@@ -74,7 +75,7 @@ import type { RepoPathRead } from "./code-host-repo-path.ts";
 export type { ChangeFacts, ChangeRef, CodeHostEvent, CodeHostEventKind, CodeHostPort, CodeHostRows };
 
 /** The code host contract's version, `<major>.<minor>`: a minor only adds, and a major breaks (`src/plugins/version.ts`). */
-export const CODE_HOST_CONTRACT_VERSION = "4.6";
+export const CODE_HOST_CONTRACT_VERSION = "4.7";
 
 /** The account the host's dependency bot opens its pull requests as (contract 1.19): the only author {@link CodeHost.openDependencyPulls} returns. */
 export const DEPENDENCY_PULL_AUTHOR = "dependabot[bot]";
@@ -280,6 +281,12 @@ export type BranchCiRun = Readonly<{
   jobs: readonly Readonly<{ labels: readonly string[]; startedAt: string | null; completedAt: string | null }>[];
 }>;
 
+/**
+ * One workflow run of a repository as the board reads it for a trigger that never starts (contract 4.7): `workflow` is its workflow's path (`.github/workflows/ci.yml`) and `name` its name, `runId` and `url` the run and its page, `event`
+ * what started it (`pull_request_target`), `conclusion` how it ended (`startup_failure`), or null while it has not, and `createdAt` when the host created it (ms).
+ */
+export type WorkflowRunBrief = Readonly<{ workflow: string; name: string; runId: number; url: string; event: string; conclusion: string | null; createdAt: number }>;
+
 /** A pull request that names a ticket's key (contract 1.18): where it is, its repository (`owner/name`), its state as the host says it, and its body, which is where a `Closes`, `Refs` or `Partial:` line says what it does for the ticket. */
 export type NamingPull = Readonly<{ url: string; repo: string; state: "open" | "merged" | "closed"; body: string }>;
 
@@ -429,6 +436,11 @@ export interface CodeHost extends CodeHostPort {
    * null. Null is never "no runs". A run whose id is in `settled` (the caller holds its jobs and it has completed) is answered with no jobs, so the host reads each completed run's jobs once. A host without it is read as one that cannot be asked.
    */
   readBranchCi?(repository: string, branch: string, settled: ReadonlySet<number>): Promise<readonly BranchCiRun[] | null>;
+  /**
+   * The newest `limit` workflow runs of `repository` (`owner/name`), of every workflow and branch, newest first (contract 4.7), or null for "could not ask": a repository the host cannot read and an answer it cannot read are both null, never
+   * "no runs". The board reads them to report a workflow whose trigger never starts. A host without it is read as one that cannot be asked, and the board then reports none.
+   */
+  recentWorkflowRuns?(repository: string, limit: number): Promise<readonly WorkflowRunBrief[] | null>;
   /**
    * Every pull request of `repositories` (`owner/name`) whose title or body names `key`, in any state, or null for "could not ask": a repository the host cannot read, an answer it cannot read, and a list cut short at the host's limit are all null.
    * Null is never "none names it". The host answers what it finds and judges nothing: a pull request that only mentions the key in passing is listed too, and the caller decides which of them are the ticket's. A host without it is read as one that

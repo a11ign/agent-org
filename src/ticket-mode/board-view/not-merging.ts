@@ -13,6 +13,7 @@ import { pullLabel } from "./pull-label.ts";
 import { notMergingPulls, speaksOfMerge } from "./pull-readiness.ts";
 import { isParked } from "./pull-status-and-notes.ts";
 import { openPulls, type PullHead, type ViewEntry } from "./view-types-and-filters.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** How long a pull request may be approved and green, mergeable and out of the merge queue before the card says it is not merging. */
 export const NOT_MERGING_MINUTES = 15;
@@ -74,7 +75,7 @@ const sinceOf = (head: PullHead, read: PullFeedback, earlier: PullHead | undefin
 export async function markedHeads(heads: Readonly<Record<string, PullHead>>, reads: Readonly<Record<string, PullFeedback>>, before: Readonly<Record<string, PullHead>> | undefined, now: number, flowOf: FlowOf): Promise<Readonly<Record<string, PullHead>>> {
   const marked: Record<string, PullHead> = {};
   for (const [url, head] of Object.entries(heads)) {
-    const { unmergedSince: _since, notMerging: _why, firstFlow: _first, armedBlockedSince: _blocked, unarmedSince: _unarmed, ...unmarked } = head;
+    const unmarked = withoutKeys(head, "unmergedSince", "notMerging", "firstFlow", "armedBlockedSince", "unarmedSince");
     const read = reads[url];
     marked[url] = read === undefined ? unmarked : { ...unmarked, ...(await marksOf(url, head, read, before?.[url], now, flowOf)) };
   }

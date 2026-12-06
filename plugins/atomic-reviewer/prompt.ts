@@ -18,6 +18,7 @@
 //
 // THE SAME GOES FOR THE DECISION RULE (A11-213): the first review, the reprompt and the re-review all carry the ticket's decisions and the rule that they come before a general direction. A reviewer that held
 // "permissions only shrink" against the chairman's written decision to widen one blocked a pull request the ticket asked for, and a re-review that did not see the decision could not correct it.
+import type { ReviewDiff } from "../../src/plugins/manifest.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerReply, ReviewStep } from "../../src/plugins/contracts/reviewer.ts";
 import { CI_COST_RULE } from "./ci-rule.ts";
 
@@ -63,6 +64,30 @@ export const PLAN_DECISION_RULE = "Your order of authority, highest first: 1. th
   + "A finding that contradicts a higher source is not raised: at most it is a note. Where the plan and the ticket's Decisions differ, the ticket's Decisions win, and a plan line a ticket Decision contradicts is not a finding. "
   + "The plan's decisions bind you as the ticket's do, in a first review, a reprompt and a re-review: you do not request changes on a point a decision settled. Where you disagree with one, write a \"Note (not a finding)\" in your review body that quotes the decision and says why, and approve on that point. "
   + "A decision does not bind when it falls on an item of the escalation list below, or contradicts a recorded decision of the chairman: that is a finding, and it quotes the item.";
+
+/** The most changed paths the prompt lists (A11-375): above it, the prompt gives their count and the command that lists exactly them. */
+export const REVIEW_DIFF_LIST_LIMIT = 300;
+
+/** The words of `diff`, the pull request's own diff, or nothing when no diff was given. */
+const diffWordsOf = (diff: ReviewDiff | undefined): string[] => (diff === undefined ? [] : [reviewDiffWords(diff)]);
+
+/**
+ * THE PULL REQUEST'S OWN DIFF, as the first review, the reprompt and the re-review all state it (A11-375): the command that shows it (`head` against `mergeBase`), the `base` it was worked out against as the code host
+ * has it now (`baseTip`), its changed `files` (or, above {@link REVIEW_DIFF_LIST_LIMIT}, their count and the command that lists them), and the rule that a Region finding names only those. The reviewer worked the files
+ * out itself with `git diff origin/main...HEAD`, and its sandbox cannot fetch, so against a stale `origin/main` it blocked agent-org#1970 and a11ign#5755 on files `main` had brought in. PURE.
+ */
+export function reviewDiffWords({ base, baseTip, mergeBase, head, files }: ReviewDiff): string {
+  const listed = files.length <= REVIEW_DIFF_LIST_LIMIT
+    ? `It changes exactly ${files.length === 1 ? "this file" : `these ${files.length} files`}:\n\n${files.map((path) => `- ${path}`).join("\n")}`
+    : `It changes exactly ${files.length} files, too many to list here: \`git diff --name-only --no-renames ${mergeBase} ${head}\` lists them.`;
+  return `This pull request's own diff is \`git diff ${mergeBase} ${head}\`: the merge base of \`${head.slice(0, 8)}\` with \`${base}\` as the code host has it now (\`${baseTip.slice(0, 8)}\`), fetched for you. `
+    + `${listed}\n\n${reviewDiffRule(base)}`;
+}
+
+/** What the reviewer is told about the changed files it is given (A11-375), with `base`, the branch the pull request merges into. */
+export const reviewDiffRule = (base: string): string => "Judge the Region check, `Outside-Region:` lines and any \"touches no other path\" claim against this list only. "
+  + "A path that is not on it is not this pull request's: never name it in a Region or Outside-Region finding. "
+  + `Do not use this checkout's \`origin/${base}\`, a two-dot diff or the working tree to find the changed files.`;
 
 /** The most of one reply, or of the Done-when, the prompt quotes: a longer text is cut and says so, and the reviewer reads the rest on the pull request. */
 const REPLY_LIMIT = 4000;
@@ -166,10 +191,10 @@ export function reviewWords(gateWords: string, brief: ReviewBrief | undefined, u
 
 /**
  * The prompt of a re-review of a head that has this reviewer's `not convinced` review and no new commit (A11-156, A11-235), in this order: what this is and what changed since the review (the description, the ticket's Decisions, a reply, or any of them) with the
- * instruction to review the whole diff again, the description's changed lines, the lines of the ticket's Decisions that changed (A11-250), the replies since the review, the claims of a person's decision the ticket does not record, the ticket's decisions and the rule that they come first (A11-213), the plan's decisions and the order of authority (A11-257), the ticket's Done-when (or the plan step), the word that names the ticket (A11-274), the CI cost rule (A11-261), the rule for a Before-merge line no branch can meet (A11-275),
+ * instruction to review the whole diff again, `diff`, the pull request's own diff (A11-375), the description's changed lines, the lines of the ticket's Decisions that changed (A11-250), the replies since the review, the claims of a person's decision the ticket does not record, the ticket's decisions and the rule that they come first (A11-213), the plan's decisions and the order of authority (A11-257), the ticket's Done-when (or the plan step), the word that names the ticket (A11-274), the CI cost rule (A11-261), the rule for a Before-merge line no branch can meet (A11-275),
  * the post-merge rule, and how the verdict posts. The verdict door refuses a second review at an equal patch except an approval that names the standing block on a line after the verdict line (agent-org#514), so a `not convinced` verdict is the expected end and not a failure; the door keeps the refused verdict file, and the board records it (A11-290).
  */
-export function rereviewWords({ number, head, pr, roleFile, replies, body, decided, planChanged, unsupported, doneWhen, decisions, planDecisions, escalation, step, closing, unrequiredRed }: { number: number; head: string; pr: string; roleFile: string; replies: readonly ReviewerReply[]; body?: readonly ReviewBodyLine[]; decided?: readonly ReviewBodyLine[]; planChanged?: readonly ReviewBodyLine[]; unsupported?: readonly string[]; doneWhen: string | null; decisions?: string; planDecisions?: string; escalation?: string; step?: ReviewStep; closing?: ReviewClosing; unrequiredRed?: readonly string[] }): string {
+export function rereviewWords({ number, head, pr, roleFile, replies, body, decided, planChanged, unsupported, doneWhen, decisions, planDecisions, escalation, step, closing, unrequiredRed, diff }: { number: number; head: string; pr: string; roleFile: string; replies: readonly ReviewerReply[]; body?: readonly ReviewBodyLine[]; decided?: readonly ReviewBodyLine[]; planChanged?: readonly ReviewBodyLine[]; unsupported?: readonly string[]; doneWhen: string | null; decisions?: string; planDecisions?: string; escalation?: string; step?: ReviewStep; closing?: ReviewClosing; unrequiredRed?: readonly string[]; diff?: ReviewDiff }): string {
   const head8 = head.slice(0, 8);
   // The verdict door finds the standing review by this spelling, with the backtick before the commit (`names_review` in pr-review-verdict.sh): without it the approval is refused.
   const standing = `Review of #${number} at \`${head8}\``;
@@ -181,6 +206,7 @@ export function rereviewWords({ number, head, pr, roleFile, replies, body, decid
   return [
     `This is a re-review of #${number} (${pr}) at \`${head8}\`. The head has no new commit since your \`not convinced\` review, "${standing}"; since that review ${answers.join(" and ")}, and the head is yours to read once more with the answer. `
     + "Review the whole diff again, not only the answer: check that the answer settles your finding, and that the rest of the diff still meets the contract below.",
+    ...diffWordsOf(diff),
     ...(edited ? [`The description's lines that changed since your last review ("-" is a line it no longer has, "+" a line it now has):\n\n${bodyLines(body)}`] : []),
     ...(decisionsChanged ? [`The ticket's Decisions changed since your review ("-" is a line it no longer has, "+" a line it now has):\n\n${bodyLines(decided)}`] : []),
     ...(planAmended ? [`The plan's decisions changed since your review, by the planner's amendment ("-" is a line it no longer has, "+" a line it now has). You are bound by the amended decision, as by any decision of the plan:\n\n${bodyLines(planChanged)}`] : []),

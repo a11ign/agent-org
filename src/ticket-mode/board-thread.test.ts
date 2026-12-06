@@ -145,8 +145,9 @@ test(`the request thread is started again ${RESTARTS} times within ${RESTART_WIN
 
 /** A stand-in request thread: what it was told, and a way to say something to the board thread or to end. */
 class StandIn extends EventEmitter {
-  told: ToRequests[] = [];
-  postMessage(message: ToRequests): void { this.told.push(message); }
+  readonly #told: ToRequests[] = [];
+  postMessage(message: ToRequests): void { this.#told.push(message); }
+  told(): readonly ToRequests[] { return this.#told; }
   say(message: ToBoard): void { this.emit("message", message); }
 }
 
@@ -187,19 +188,19 @@ test("the request thread starts with the board's snapshot, and is posted another
   assert.deepEqual(started[0].snapshot.loop, HEALTH.loop.board);
   await board.api("POST", "/api/paused", { paused: true });
   thread.queueChanged();
-  const last = threads[0].told.at(-1);
+  const last = threads[0].told().at(-1);
   assert.equal(last?.kind === "snapshot" && last.snapshot.queue.paused, true, "the paused queue is posted");
-  const before = threads[0].told.length;
+  const before = threads[0].told().length;
   ticks[0]();
   await settle();
-  assert.equal(threads[0].told.length, before + 1, "a snapshot every second, changed or not");
+  assert.equal(threads[0].told().length, before + 1, "a snapshot every second, changed or not");
 });
 
 test("the exposure is asked for the terminal address once at start and again only when a read used it, never on the snapshot's second", async () => {
   const { threads, ticks, exposure } = startedThread();
   await settle();
   assert.equal(exposure.asked, 1, "once at start");
-  const told = threads[0].told.at(-1);
+  const told = threads[0].told().at(-1);
   assert.equal(told?.kind === "snapshot" && told.snapshot.terminal, "https://agents.example/w/{name}", "posted once worked out");
   for (let second = 0; second < 5; second += 1) ticks[0]();
   await settle();
@@ -214,7 +215,7 @@ test("a forwarded call is answered by the board thread's routes, and the first l
   threads[0].say({ kind: "listening", port: 4747 });
   threads[0].say({ kind: "call", id: 1, method: "POST", path: "/api/max", body: { max: 3 }, query: "", known: { tickets: [], claims: [] } });
   await settle();
-  const answer = threads[0].told.find((message) => message.kind === "answer");
+  const answer = threads[0].told().find((message) => message.kind === "answer");
   assert.equal(answer?.kind === "answer" && answer.status, 200);
   assert.equal(board.store.get().max, 3);
   threads[0].emit("exit", 1);
@@ -244,7 +245,7 @@ test("A11-282: stop tells the request thread to stop and answers once it has exi
   const { thread, threads, said } = startedThread();
   let stopped = false;
   const stopping = thread.stop().then(() => { stopped = true; });
-  assert.deepEqual(threads[0].told.at(-1), { kind: "stop" });
+  assert.deepEqual(threads[0].told().at(-1), { kind: "stop" });
   await settle();
   assert.equal(stopped, false, "it waits for the thread to end");
   threads[0].emit("exit", 0);

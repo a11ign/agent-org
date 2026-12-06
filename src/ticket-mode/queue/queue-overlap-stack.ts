@@ -8,6 +8,7 @@ import { ENDED_TICKETS } from "../board-view/overlap-hold.ts";
 import type { OverlapStackRecord } from "../board-view/overlap-stack.ts";
 import { pullsOf } from "../board-view/view-types-and-filters.ts";
 import { replace, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** The same lists, by their words: a list is no change when it names the same paths in the same order. */
 export const sameList = (a: readonly string[] | undefined, b: readonly string[]): boolean => a !== undefined && a.length === b.length && a.every((path, at) => path === b[at]);
@@ -33,7 +34,7 @@ export function recordCommittedFiles(queue: Queue, read: ReadonlyMap<string, rea
   return { ...queue, entries: queue.entries.map((entry) => {
     const found = read.get(entry.ticket.key);
     if (found === undefined || isRecorded(entry.committedFiles, found)) return entry;
-    const { committedFiles: _old, ...rest } = entry;
+    const rest = withoutKeys(entry, "committedFiles");
     return found === null ? rest : { ...rest, committedFiles: found };
   }) };
 }

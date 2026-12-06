@@ -8,6 +8,7 @@ import type { PlanStamp } from "../plan-stamp.ts";
 import type { TicketRead } from "../ticket-read.ts";
 import { find, replace, type Queue, type RunChoice } from "./queue-entries-and-outcomes.ts";
 import { logEvent } from "./run-log.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** A change to a ticket's description the board noticed (A11-167): when, the description before and the description after. */
 export type TicketChange = Readonly<{ at: number; from: string; to: string }>;
@@ -29,7 +30,7 @@ export function recordPlannedAgainst(queue: Queue, stamps: ReadonlyMap<string, P
   return { ...queue, entries: queue.entries.map((entry) => {
     const found = stamps.get(entry.ticket.key);
     if (entry.phase !== "queued" || found === undefined) return entry;
-    const { plannedAgainst: _read, ...rest } = entry;
+    const rest = withoutKeys(entry, "plannedAgainst");
     return found === null ? rest : { ...rest, plannedAgainst: found };
   }) };
 }
@@ -48,7 +49,7 @@ export function recordBriefed(queue: Queue, keys: readonly string[], read: Ticke
 export function markTicketChanged(queue: Queue, key: string, change: TicketChange | undefined): Queue {
   return replace(queue, key, (entry) => {
     if (entry.phase !== "queued") return entry;
-    const { ticketChange: _before, ...rest } = entry;
+    const rest = withoutKeys(entry, "ticketChange");
     return change === undefined ? rest : { ...rest, ticketChange: change };
   });
 }

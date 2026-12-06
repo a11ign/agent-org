@@ -21,6 +21,7 @@ import { parseTicketSettings } from "./settings.ts";
 import type { TicketSource } from "./source.ts";
 import { ticketDir } from "./ticket-paths.ts";
 import { descriptionHash } from "./ticket-read.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const KEY = "NBF-1";
 const RELEASE_LINE = "A real macOS `agent-org update` installing the UI build is quoted.";
@@ -80,7 +81,7 @@ function trackerOf({ attempt = () => {}, writable = true }: Tracking) {
   const attached: string[][] = [];
   /** Set to refuse every read from then on, as a tracker that signed the board out would. */
   const reads = { refused: false };
-  const { updateTicketText: _cannot, ...readOnly } = tracker;
+  const readOnly = withoutKeys(tracker, "updateTicketText");
   const source: TicketSource = { ...(writable ? tracker : readOnly),
     attachPlan: async (key, files, state) => { attached.push([...files]); attempt(attached.length, key); return tracker.attachPlan!(key, files, state); },
     read: async (key) => { if (reads.refused) throw Object.assign(new Error("Linear answered 401: not signed in"), { status: 401 }); return tracker.read(key); },

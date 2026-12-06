@@ -6,6 +6,7 @@ import { reviewAtHead } from "./pool-settle.ts";
 import type { ViewEntry } from "./board-view/view-types-and-filters.ts";
 import type { PullState } from "./source.ts";
 import type { PullFeedback } from "../plugins/contracts/code-host.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const SEQUENCES = 400;
 const EVENTS_PER_SEQUENCE = 40;
@@ -34,20 +35,21 @@ function start(count: number, opened: boolean, states: Record<string, PullState>
 
 const pullsOfWorld = (world: World): string[] => [...(world.entry.review ?? []), ...(world.entry.opened ?? [])].map(({ url }) => url);
 
-function runSequence(seed: number, from: World): World["ends"] {
+/** Runs one random sequence from the seed `seed` and the start state `from`, asserting each settle against the model, and returns the ends it came to. */
+function assertSequenceSettles(seed: number, from: World): World["ends"] {
   const random = generator(seed);
   const world: World = { ...from, states: { ...from.states }, ends: new Set() };
   const pulls = pullsOfWorld(world);
   for (let n = 0; n < EVENTS_PER_SEQUENCE; n += 1) {
     const event = EVENTS[Math.floor(random() * EVENTS.length)];
-    happen(world, event, pulls[Math.floor(random() * pulls.length)]);
-    settleOnce(world, `seed ${seed}, event ${n} (${event})`);
+    world.states = happened(world.states, event, pulls[Math.floor(random() * pulls.length)]);
+    assertSettlesOnce(world, `seed ${seed}, event ${n} (${event})`);
   }
   return world.ends;
 }
 
 /** One read of the tracker, settled by the machine: checked against the model, a wait or an ask shows its reason, and a wait names each pull request it waits on. */
-function settleOnce(world: World, where: string): void {
+function assertSettlesOnce(world: World, where: string): void {
   const step = settleStep(world.entry, { ...world.states });
   assert.equal(step.do, expected(world), `${where}: settled ${step.do} on ${JSON.stringify(world.states)}`);
   if (step.do !== "complete") assert.ok(step.reason !== "", `${where}: the run ${step.do}s with no reason shown`);
@@ -64,13 +66,14 @@ function expected(world: World): SettleStep["do"] {
   return states.includes("merged") ? "complete" : "ask";
 }
 
-/** One event, on one of the run's pull requests chosen at random. A merged or closed pull request stays so: GitHub reopens none the board answers. */
-function happen(world: World, event: Event, url: string): void {
-  const state = world.states[url];
-  if (state === "merged" || state === "closed") return;
-  if (event === "unread") delete world.states[url];
-  else if (event === "read") world.states[url] = "open";
-  else if (event === "merged" || event === "closed") world.states[url] = event;
+/** The states after one `event` on the pull request `url`, one of the run's chosen at random; `states` is not changed. A merged or closed pull request stays so: GitHub reopens none the board answers. */
+function happened(states: Record<string, PullState>, event: Event, url: string): Record<string, PullState> {
+  const state = states[url];
+  if (state === "merged" || state === "closed") return states;
+  if (event === "unread") return withoutKeys(states, url);
+  if (event === "read") return { ...states, [url]: "open" };
+  if (event === "merged" || event === "closed") return { ...states, [url]: event };
+  return states;
 }
 
 /** A seeded generator (mulberry32): a failing sequence is found again from its seed. */
@@ -95,7 +98,7 @@ const START_STATES: Readonly<Record<string, () => World>> = {
 };
 
 test("A11-437: in any random sequence of red, cancelled, rerun, ejected, push, approval, merge and close events, the run settles as its pull requests say, and every wait names what it waits on", () => {
-  for (const make of Object.values(START_STATES)) for (let seed = 1; seed <= SEEDS_PER_START; seed += 1) runSequence(seed, make());
+  for (const make of Object.values(START_STATES)) for (let seed = 1; seed <= SEEDS_PER_START; seed += 1) assertSequenceSettles(seed, make());
 });
 
 /** The ends a start state can reach: a run one of whose pull requests merged already can only complete; every other can complete, or have every pull request closed and ask a person. */
@@ -105,7 +108,7 @@ test("A11-437: from every start state of the settle, merged, closed and needs-a-
   for (const [name, make] of Object.entries(START_STATES)) {
     const want = reachable(make());
     const reached = new Set<string>();
-    for (let seed = 1; seed <= SEQUENCES && reached.size < want.length; seed += 1) for (const end of runSequence(seed, make())) reached.add(end);
+    for (let seed = 1; seed <= SEQUENCES && reached.size < want.length; seed += 1) for (const end of assertSequenceSettles(seed, make())) reached.add(end);
     assert.deepEqual([...reached].sort(), [...want], `from ${name}`);
   }
 });

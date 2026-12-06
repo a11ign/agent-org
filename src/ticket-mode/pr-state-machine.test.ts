@@ -18,25 +18,11 @@ type Event = (typeof EVENTS)[number];
 /** The required check at the head as the code host shows it. */
 type Check = "green" | "running" | "code" | "infrastructure" | "cancelled";
 
-/** The pull request as the code host shows it, what the board holds of it, and what the machine did. */
-type World = {
-  head: string; pushes: number; state: "open" | "merged" | "closed"; check: Check; failedAt: number | null; approved: boolean; reply: boolean; refuseNext: boolean; busy: boolean; now: number;
-  record: CheckHead | undefined; repliesRead: Set<string>; tries: Map<string, CancelledTries>; reruns: Map<string, number>; cancelledReruns: Map<string, number>;
-  lastWait: string | null; ends: Set<"merged" | "closed" | "needs-a-person">;
-};
-
 const headOf = (pushes: number): string => `h${pushes}`.padEnd(40, "0");
-
-const red = (world: World, kind: "code" | "infrastructure"): void => { world.check = kind; world.failedAt = world.now; };
 
 /** The red check's log as the board reads it: the infrastructure's when `infrastructure` says why, else the code's. */
 const checkRead = (infrastructure?: string): ReadCheck =>
   ({ name: CHECK, lines: ["FAIL  src/a.test.ts > a test"], refusals: [], infrastructure: infrastructure ?? null, readable: true, detailsUrl: JOB });
-
-/** The red check as the board reads it in `world`. */
-const readCheck = (world: World): ReadCheck => checkRead(world.check === "infrastructure" ? "a runner was lost or a rate limit was hit" : undefined);
-
-const isRed = (world: World): boolean => world.check === "code" || world.check === "infrastructure";
 
 /** The record a step leaves for the head, or null when it leaves the one there. */
 const recordOf = (step: CheckStep): CheckHead | null => ("record" in step ? step.record : null);
@@ -44,141 +30,202 @@ const recordOf = (step: CheckStep): CheckHead | null => ("record" in step ? step
 /** Whether a record says why its head waits: a round is the reason itself, and any other record has its card note. */
 const recordSaysWhy = (record: CheckHead): boolean => record.step === "round" || (record.note ?? "") !== "";
 
-/** Whether the pull request waits on something at its head: a red check, or a cancelled one that blocks it once approved. */
-const waits = (world: World): boolean => world.state === "open" && (isRed(world) || (world.check === "cancelled" && world.approved));
-
-/** Runs one random sequence from `record`, checking the bounds and the reasons after every watch, and returns the ends it came to. */
-function runSequence(seed: number, record?: CheckHead): Set<string> {
-  const random = generator(seed);
-  const world = start(record);
-  for (let index = 0; index < EVENTS_PER_SEQUENCE; index += 1) {
-    const event = EVENTS[Math.floor(random() * EVENTS.length)];
-    happen(world, event, random);
-    world.lastWait = null;
-    watchChecks(world);
-    watchCancelled(world);
-    const where = `seed ${seed}, event ${index} (${event})`;
-    assert.ok((world.reruns.get(world.head) ?? 0) <= RED_RERUNS_PER_HEAD, `${where}: the red check was rerun more than ${RED_RERUNS_PER_HEAD} times at one head`);
-    assert.ok((world.cancelledReruns.get(world.head) ?? 0) <= MAX_CANCELLED_RERUNS, `${where}: the cancelled runs were rerun more than ${MAX_CANCELLED_RERUNS} times at one head`);
-    if (waits(world)) assert.ok((shownReason(world) ?? "") !== "", `${where}: the pull request waits at ${world.head.slice(0, 8)} with no reason shown (record ${JSON.stringify(world.record)})`);
-  }
-  return world.ends;
-}
-
-/** Why the pull request waits after a watch, or null when it waits silently: its record at the head says why (a round is the reason itself), or the watch's step gave one. */
-function shownReason(world: World): string | null {
-  const { record } = world;
-  if (record?.head === world.head && recordSaysWhy(record)) return record.note ?? "a worker's round answers the red checks";
-  if (world.tries.get(world.head)?.stopped === true) return "the board has stopped rerunning the cancelled runs";
-  return world.lastWait;
-}
-
-/** One watch of the cancelled runs that block the head, as `rerunCancelledGate` makes it. */
-function watchCancelled(world: World): void {
-  if (world.state !== "open" || !world.approved || world.check !== "cancelled") return;
-  const tries = world.tries.get(world.head) ?? { taken: 0, refused: 0, stopped: false };
-  const first = cancelledStep(tries, "unread");
-  const step = first.do === "ask-busy" ? cancelledStep(tries, world.busy) : first;
-  if (step.do === "leave" || step.do === "wait") world.lastWait = step.reason;
-  if (step.do === "stop") {
-    world.tries.set(world.head, { ...tries, stopped: true });
-    world.ends.add("needs-a-person");
-  }
-  if (step.do !== "rerun") return;
-  if (world.refuseNext) {
-    // The refusal is logged with its reason, which the run's timeline shows (`cancelledRerunWords`), and asked again next watch.
-    world.refuseNext = false;
-    world.lastWait = "could not rerun it (HTTP 403)";
-    world.tries.set(world.head, { ...tries, refused: tries.refused + 1 });
-    return;
-  }
-  world.tries.set(world.head, { ...tries, taken: tries.taken + 1 });
-  countRerun(world.cancelledReruns, world.head);
-  world.check = "running";
-}
-
-/** Counts one rerun of the check at the head, as the code host takes it. */
+/** Counts one rerun of the check at `head` in `counts`, as the code host takes it. */
 function countRerun(counts: Map<string, number>, head: string): void {
   counts.set(head, (counts.get(head) ?? 0) + 1);
 }
 
-/** One watch of the pull request's red checks, as `answerChecks` makes it: the record it keeps or makes, and the end it comes to. */
-function watchChecks(world: World): void {
-  const read = {
-    state: world.state, head: world.head, failing: isRed(world) ? [CHECK] : [], failures: isRed(world) ? [{ name: CHECK, detailsUrl: JOB }] : [], failedAt: world.failedAt,
-    pendingRequired: world.check === "running" ? [CHECK] : [],
-  };
-  const first = checkStep(world.record, { on: "watch", read, now: world.now });
-  if (first.do === "end") {
-    world.ends.add(first.as);
-    world.record = undefined;
-    return;
+/** The pull request as the code host shows it, what the board holds of it, and what the machine did: events move it, and each watch runs the machine over it. */
+class CheckWorld {
+  #head: string;
+  #pushes = 0;
+  #state: "open" | "merged" | "closed" = "open";
+  #check: Check = "green";
+  #failedAt: number | null = null;
+  #approved = false;
+  #reply = false;
+  #refuseNext = false;
+  #busy = false;
+  #now = Date.parse("2026-11-14T00:00:00Z");
+  #record: CheckHead | undefined;
+  #lastWait: string | null = null;
+  readonly #repliesRead = new Set<string>();
+  readonly #tries = new Map<string, CancelledTries>();
+  readonly #reruns = new Map<string, number>();
+  readonly #cancelledReruns = new Map<string, number>();
+  /** The ends the machine came to. */
+  readonly ends = new Set<"merged" | "closed" | "needs-a-person">();
+
+  /** A pull request whose checks are green at its first head, with the board holding `record` for it. */
+  constructor(record?: CheckHead) {
+    this.#head = record?.head ?? headOf(0);
+    this.#record = record;
   }
-  const step = perform(world, readFor(world, first));
-  if (step.do === "wait") world.lastWait = step.reason;
-  if (step.do === "name") world.ends.add("needs-a-person");
-  const answer = recordOf(step);
-  world.record = answer ?? (world.record?.head === world.head ? world.record : undefined);
-}
 
-/** Makes the rerun a step names, or feeds the host's refusal back, as `pool-checks.ts` does. */
-function perform(world: World, step: CheckStep): CheckStep {
-  if (step.do !== "rerun") return step;
-  if (world.refuseNext) {
-    world.refuseNext = false;
-    return checkStep(world.record, { on: "refused", head: world.head, rerun: step, why: "HTTP 403" });
+  /** One `event`, as the code host and the people around the pull request make it happen; `random` picks how a rerun ends. */
+  happen(event: Event, random: () => number): void {
+    if (this.#state !== "open") return;
+    if (event === "red" || event === "ejected") this.#red("code");
+    else if (event === "red-infra") this.#red("infrastructure");
+    else if (event === "cancelled") this.#check = "cancelled";
+    else if (event === "rerun-done") this.#rerunDone(random);
+    else if (event === "push") this.#push();
+    else if (event === "approval") this.#approved = true;
+    else if (event === "reply") this.#reply = true;
+    else if (event === "refuse") this.#refuseNext = true;
+    else if (event === "later") this.#now += 20 * MINUTE;
+    else if (event === "busy") this.#busy = !this.#busy;
+    else this.#state = event;
   }
-  countRerun(world.reruns, world.head);
-  world.check = "running";
-  return takenRerun(step, world.now);
-}
 
-/** The step a watch comes to once the logs or the replies it asks for are read, as `pool-checks.ts` reads them. */
-function readFor(world: World, step: CheckStep): CheckStep {
-  if (step.do === "read-logs") {
-    const check = readCheck(world);
-    const reds = check.infrastructure === null ? { own: [check], infrastructure: [], outside: 0 } : { own: [], infrastructure: [check], outside: 0 };
-    return checkStep(world.record, { on: "logs", head: world.head, reds, now: world.now });
+  /** The check at the head turns red, for `kind`, now. */
+  #red(kind: "code" | "infrastructure"): void {
+    this.#check = kind;
+    this.#failedAt = this.#now;
   }
-  return step.do === "read-replies" ? readReplies(world) : step;
+
+  /** What the code host does when the rerun it took finishes: green, red again for either reason, or cancelled again, as `random` picks. */
+  #rerunDone(random: () => number): void {
+    if (this.#check !== "running") return;
+    const outcome: Check = (["green", "code", "infrastructure", "cancelled"] as const)[Math.floor(random() * 4)];
+    if (outcome === "code" || outcome === "infrastructure") this.#red(outcome);
+    else this.#check = outcome;
+  }
+
+  /** A push: a new head whose checks run, unapproved and with no reply. */
+  #push(): void {
+    this.#pushes += 1;
+    this.#head = headOf(this.#pushes);
+    this.#check = "running";
+    this.#failedAt = null;
+    this.#approved = false;
+    this.#reply = false;
+  }
+
+  /** One watch of the board: the red checks, then the cancelled runs, each as the pool answers them. */
+  watch(): void {
+    this.#lastWait = null;
+    this.#watchChecks();
+    this.#watchCancelled();
+  }
+
+  /** One watch of the pull request's red checks, as `answerChecks` makes it: the record it keeps or makes, and the end it comes to. */
+  #watchChecks(): void {
+    const failing = this.#isRed();
+    const read = {
+      state: this.#state, head: this.#head, failing: failing ? [CHECK] : [], failures: failing ? [{ name: CHECK, detailsUrl: JOB }] : [], failedAt: this.#failedAt,
+      pendingRequired: this.#check === "running" ? [CHECK] : [],
+    };
+    const first = checkStep(this.#record, { on: "watch", read, now: this.#now });
+    if (first.do === "end") {
+      this.ends.add(first.as);
+      this.#record = undefined;
+      return;
+    }
+    const step = this.#perform(this.#readFor(first));
+    if (step.do === "wait") this.#lastWait = step.reason;
+    if (step.do === "name") this.ends.add("needs-a-person");
+    this.#record = recordOf(step) ?? (this.#record?.head === this.#head ? this.#record : undefined);
+  }
+
+  /** The step a watch comes to once the logs or the replies `step` asks for are read, as `pool-checks.ts` reads them. */
+  #readFor(step: CheckStep): CheckStep {
+    if (step.do === "read-logs") {
+      const check = this.#readCheck();
+      const reds = check.infrastructure === null ? { own: [check], infrastructure: [], outside: 0 } : { own: [], infrastructure: [check], outside: 0 };
+      return checkStep(this.#record, { on: "logs", head: this.#head, reds, now: this.#now });
+    }
+    return step.do === "read-replies" ? this.#readReplies() : step;
+  }
+
+  /** The red check as the board reads it. */
+  #readCheck(): ReadCheck {
+    return checkRead(this.#check === "infrastructure" ? "a runner was lost or a rate limit was hit" : undefined);
+  }
+
+  /** A round's replies, read once for a head: a rerun when the worker's reply says the failure is not its change's. */
+  #readReplies(): CheckStep {
+    if (this.#repliesRead.has(this.#head)) return { do: "nothing" };
+    this.#repliesRead.add(this.#head);
+    return this.#reply ? checkStep(this.#record, { on: "unrelated-reply", head: this.#head, checks: [this.#readCheck()], now: this.#now }) : { do: "nothing" };
+  }
+
+  /** Makes the rerun `step` names, or feeds the host's refusal back, as `pool-checks.ts` does. */
+  #perform(step: CheckStep): CheckStep {
+    if (step.do !== "rerun") return step;
+    if (this.#refuses()) return checkStep(this.#record, { on: "refused", head: this.#head, rerun: step, why: "HTTP 403" });
+    countRerun(this.#reruns, this.#head);
+    this.#check = "running";
+    return takenRerun(step, this.#now);
+  }
+
+  /** Whether the code host refuses the next rerun, once. */
+  #refuses(): boolean {
+    const refused = this.#refuseNext;
+    this.#refuseNext = false;
+    return refused;
+  }
+
+  /** One watch of the cancelled runs that block the head, as `rerunCancelledGate` makes it. */
+  #watchCancelled(): void {
+    if (this.#state !== "open" || !this.#approved || this.#check !== "cancelled") return;
+    const tries = this.#tries.get(this.#head) ?? { taken: 0, refused: 0, stopped: false };
+    const first = cancelledStep(tries, "unread");
+    const step = first.do === "ask-busy" ? cancelledStep(tries, this.#busy) : first;
+    if (step.do === "leave" || step.do === "wait") this.#lastWait = step.reason;
+    if (step.do === "stop") {
+      this.#tries.set(this.#head, { ...tries, stopped: true });
+      this.ends.add("needs-a-person");
+    }
+    if (step.do !== "rerun") return;
+    if (this.#refuses()) {
+      // The refusal is logged with its reason, which the run's timeline shows (`cancelledRerunWords`), and asked again next watch.
+      this.#lastWait = "could not rerun it (HTTP 403)";
+      this.#tries.set(this.#head, { ...tries, refused: tries.refused + 1 });
+      return;
+    }
+    this.#tries.set(this.#head, { ...tries, taken: tries.taken + 1 });
+    countRerun(this.#cancelledReruns, this.#head);
+    this.#check = "running";
+  }
+
+  /** Asserts the bounds and the reason after a watch: reruns of the red check and of the cancelled runs stay within their bounds at the head, and a wait shows why. `where` names the seed and event. */
+  assertWithinBounds(where: string): void {
+    assert.ok((this.#reruns.get(this.#head) ?? 0) <= RED_RERUNS_PER_HEAD, `${where}: the red check was rerun more than ${RED_RERUNS_PER_HEAD} times at one head`);
+    assert.ok((this.#cancelledReruns.get(this.#head) ?? 0) <= MAX_CANCELLED_RERUNS, `${where}: the cancelled runs were rerun more than ${MAX_CANCELLED_RERUNS} times at one head`);
+    if (this.#waits()) assert.ok((this.#shownReason() ?? "") !== "", `${where}: the pull request waits at ${this.#head.slice(0, 8)} with no reason shown (record ${JSON.stringify(this.#record)})`);
+  }
+
+  /** Whether the pull request waits on something at its head: a red check, or a cancelled one that blocks it once approved. */
+  #waits(): boolean {
+    return this.#state === "open" && (this.#isRed() || (this.#check === "cancelled" && this.#approved));
+  }
+
+  /** Whether the check at the head failed, for the code or the infrastructure. */
+  #isRed(): boolean {
+    return this.#check === "code" || this.#check === "infrastructure";
+  }
+
+  /** Why the pull request waits after a watch, or null when it waits silently: its record at the head says why (a round is the reason itself), or the watch's step gave one. */
+  #shownReason(): string | null {
+    const record = this.#record;
+    if (record?.head === this.#head && recordSaysWhy(record)) return record.note ?? "a worker's round answers the red checks";
+    if (this.#tries.get(this.#head)?.stopped === true) return "the board has stopped rerunning the cancelled runs";
+    return this.#lastWait;
+  }
 }
 
-/** A round's replies, read once for a head: a rerun when the worker's reply says the failure is not its change's. */
-function readReplies(world: World): CheckStep {
-  if (world.repliesRead.has(world.head)) return { do: "nothing" };
-  world.repliesRead.add(world.head);
-  return world.reply ? checkStep(world.record, { on: "unrelated-reply", head: world.head, checks: [readCheck(world)], now: world.now }) : { do: "nothing" };
-}
-
-/** One event, as the code host and the people around the pull request make it happen. */
-function happen(world: World, event: Event, random: () => number): void {
-  if (world.state !== "open") return;
-  if (event === "red" || event === "ejected") red(world, "code");
-  else if (event === "red-infra") red(world, "infrastructure");
-  else if (event === "cancelled") world.check = "cancelled";
-  else if (event === "rerun-done") rerunDone(world, random);
-  else if (event === "push") Object.assign(world, { pushes: world.pushes + 1, head: headOf(world.pushes + 1), check: "running", failedAt: null, approved: false, reply: false });
-  else if (event === "approval") world.approved = true;
-  else if (event === "reply") world.reply = true;
-  else if (event === "refuse") world.refuseNext = true;
-  else if (event === "later") world.now += 20 * MINUTE;
-  else if (event === "busy") world.busy = !world.busy;
-  else world.state = event;
-}
-
-/** What the code host does when the rerun it took finishes: green, red again for either reason, or cancelled again. */
-function rerunDone(world: World, random: () => number): void {
-  if (world.check !== "running") return;
-  const outcome: Check = (["green", "code", "infrastructure", "cancelled"] as const)[Math.floor(random() * 4)];
-  if (outcome === "code" || outcome === "infrastructure") red(world, outcome);
-  else world.check = outcome;
-}
-
-function start(record?: CheckHead): World {
-  return {
-    head: record?.head ?? headOf(0), pushes: 0, state: "open", check: "green", failedAt: null, approved: false, reply: false, refuseNext: false, busy: false, now: Date.parse("2026-11-14T00:00:00Z"),
-    record, repliesRead: new Set(), tries: new Map(), reruns: new Map(), cancelledReruns: new Map(), lastWait: null, ends: new Set(),
-  };
+/** Runs one random sequence from the seed `seed` and the board's `record`, asserting the bounds and the reasons after every watch, and returns the ends it came to. */
+function assertSequenceWithinBounds(seed: number, record?: CheckHead): Set<string> {
+  const random = generator(seed);
+  const world = new CheckWorld(record);
+  for (let index = 0; index < EVENTS_PER_SEQUENCE; index += 1) {
+    const event = EVENTS[Math.floor(random() * EVENTS.length)];
+    world.happen(event, random);
+    world.watch();
+    world.assertWithinBounds(`seed ${seed}, event ${index} (${event})`);
+  }
+  return world.ends;
 }
 
 /** A seeded generator (mulberry32): a failing sequence is found again from its seed. */
@@ -193,7 +240,7 @@ function generator(seed: number): () => number {
 }
 
 test("A11-437: in any random sequence of red, cancelled, rerun, ejected, push and approval events, a check is rerun within the bound at one head, and every wait shows a reason", () => {
-  for (let seed = 1; seed <= SEQUENCES; seed += 1) runSequence(seed);
+  for (let seed = 1; seed <= SEQUENCES; seed += 1) assertSequenceWithinBounds(seed);
 });
 
 /** The start states of a pull request's checks the property enumerates: no record, and one of each step the machine records. */
@@ -210,7 +257,7 @@ const START_STATES: Readonly<Record<string, CheckHead | undefined>> = {
 test("A11-437: from every start state, merged, closed and needs-a-person are each reachable", () => {
   for (const [name, record] of Object.entries(START_STATES)) {
     const reached = new Set<string>(record?.step === "named" ? ["needs-a-person"] : []);
-    for (let seed = 1; seed <= SEQUENCES && reached.size < 3; seed += 1) for (const end of runSequence(seed, record)) reached.add(end);
+    for (let seed = 1; seed <= SEQUENCES && reached.size < 3; seed += 1) for (const end of assertSequenceWithinBounds(seed, record)) reached.add(end);
     assert.deepEqual([...reached].sort(), ["closed", "merged", "needs-a-person"], `from ${name}`);
   }
 });
@@ -218,7 +265,7 @@ test("A11-437: from every start state, merged, closed and needs-a-person are eac
 test("A11-437: the transition functions read no file, network or clock: the module imports only types, words and pure helpers", () => {
   const source = readFileSync(new URL("./pr-state-machine.ts", import.meta.url), "utf8");
   const imports = [...source.matchAll(/^import .* from "([^"]+)";$/gmu)].map(([, from]) => from);
-  assert.deepEqual(imports, ["../plugins/contracts/code-host.ts", "./board-view/view-types-and-filters.ts", "./board-view/check-rerun-record.ts", "./board-view/queue-head.ts", "./board-view/cancelled-rerun-words.ts", "./failure-words.ts", "./board-view/pull-settled.ts", "./source.ts"]);
+  assert.deepEqual(imports, ["../plugins/contracts/code-host.ts", "./board-view/view-types-and-filters.ts", "./board-view/check-rerun-record.ts", "./board-view/queue-head.ts", "./board-view/cancelled-rerun-words.ts", "./failure-words.ts", "./board-view/pull-settled.ts", "./source.ts", "../lib/without-keys.ts"]);
   assert.doesNotMatch(source, /Date\.now|new Date\(|performance\.now|process\.|fetch\(|node:/u, "no clock, environment, network or node module");
   const realNow = Date.now;
   Date.now = () => { throw new Error("the transition read the clock"); };

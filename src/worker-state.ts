@@ -23,6 +23,7 @@ import { herdrAgentName, herdrRun } from "./herdr-agents.ts";
 import type { BlockerWriter } from "./ticket-port/port.ts";
 import { TRACKER, githubTicketAdapter } from "./ticket-port/github-adapter.ts";
 import { rows } from "./plugins/rows.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 /** The four states, and nothing else: a fifth is a change to this table AND to the gate's excuse rules, so it is one table. */
 export const DECLARED_STATES = Object.freeze(["waiting-ci", "waiting-review", "done", "blocked"] as const);
@@ -426,7 +427,7 @@ export function applyBlocked(declaration: Declaration, { gh, tracker, answerPref
       writer.addBlocker({ tracker: TRACKER, scope: tracker, id: Number(row) }, { tracker: TRACKER, scope: onRepo, id: Number(waitsOn) });
     } catch (err: any) {
       const cause = String(err?.stderr ?? err?.message ?? err).split("\n")[0];
-      const { on: _on, onRepo: _onRepo, ...labelled } = declaration;
+      const labelled = withoutKeys(declaration, "on", "onRepo");
       const fallback = { ...labelled, to: DEFAULT_ANSWERER };
       const applied = applyLabel(fallback, { gh, tracker, answerPrefix, comments });
       return { lines: [`could not write the blockedBy edge on #${waitsOn} of ${onRepo} (${cause}), so #${row} is labelled instead`, ...applied.lines], declaration: fallback };
@@ -577,7 +578,7 @@ export function resolveBlockedRow(declaration: Declaration, deps: { trackers: re
   const number = declaration.row as number;
   const held = resolveRowRef({ number, rowKey: declaration.rowKey }, { ...deps, role: "held" });
   if ("refused" in held) return held;
-  const { rowKey: _typed, onKey: _onTyped, ...rest } = declaration;
+  const rest = withoutKeys(declaration, "rowKey", "onKey");
   if (declaration.on === undefined) return { declaration: { ...rest, repo: held.repo }, comments: held.comments };
   const waitsOn = resolveRowRef({ number: declaration.on, rowKey: declaration.onKey }, { ...deps, role: "on" });
   if ("refused" in waitsOn) return waitsOn;

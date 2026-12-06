@@ -17,6 +17,7 @@ import { declinedPrompt, toldDeclined } from "./queue/queue-declined.ts";
 import { emptyQueue, loadQueue, nextStarts, saveQueue, dismissFinishedWriters, dismissWriter, LEGACY_CREATING_FAILURE, LEGACY_REVIEW_FAILURE, markWriterRunning, markWriterStarting, queueWriter, stopWriter, writerEnded, writerFailed, writerOf, writerResumed, writerToStart, writerWaiting } from "./queue.ts";
 import { moveOutcomeHeads, recordOutcomeBlocks, recordOutcomeHeads, recordPullHeads } from "./queue/queue-pull-heads.ts";
 import type { Blocker, Ticket } from "./source.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 const ticket = (key: string) => ({ key, title: key, description: "", url: "", branch: key.toLowerCase(), status: "Backlog", statusOrder: 0, team: "NBF", project: null, priority: 0 }) as Ticket;
 const choice = { model: "opus", effort: "high" };
@@ -1132,7 +1133,7 @@ test("a run an older board left for review is failed, and an older grill run wai
 
 test("A11-199: a writer run stored before placement existed is read with the placement its form implies, and one that names its placement keeps it", () => {
   const path = join(tmpDir("ticket-queue-placement-"), "queue.json");
-  const { placement: _placed, ...bare } = request;
+  const bare = withoutKeys(request, "placement");
   const stored = (id: string, form: object, placement?: string) => ({ ...bare, id, phase: "queued", queuedAt: 1, form, tickets: [], ...(placement === undefined ? {} : { placement }) });
   writeFileSync(path, JSON.stringify({ entries: [], max: 1, paused: true, writers: [stored("w1", {}), stored("w2", { priority: "high" }), stored("w3", { repo: "a" }, "auto"), stored("w4", {}, "manual")] }));
   const loaded = loadQueue(path, 1);
@@ -1349,7 +1350,7 @@ test("A11-167: a stale plan written again leaves the run what it had: the record
   queue = { ...queue, entries: queue.entries.map((e) => ({ ...e, movedFrom: move, steps, overlapOverride: overlap, plan: { model: "opus", effort: "max" } })) };
   const [planned] = planDone(queue, "A").entries;
   assert.deepEqual([planned.movedFrom, planned.steps, planned.overlapOverride, planned.plannedWith], [move, steps, overlap, { model: "opus", effort: "max" }]);
-  const { movedFrom: _m, steps: _s, overlapOverride: _o, plan: _p, ...bare } = queue.entries[0];
+  const bare = withoutKeys(queue.entries[0], "movedFrom", "steps", "overlapOverride", "plan");
   assert.equal("movedFrom" in planDone({ ...queue, entries: [bare] }, "A").entries[0], false, "a run with none has none");
 });
 

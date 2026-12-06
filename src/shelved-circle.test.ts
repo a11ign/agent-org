@@ -142,8 +142,7 @@ function gateTick(pr: Pr) {
 }
 
 test("the gate's tick against the 2026-10-09 shape (row #4372 shelved against lab#39, `Closes: none`) orders product-manager and ceo, and the unheld PR orders nobody", () => {
-  const { orders } = gateTick(lab39());
-  nonEmpty += orders.length > 0 ? 1 : 0;
+  const orders = counted(gateTick(lab39()).orders);
   assert.deepEqual(orders.map((o) => o.session).sort(), ["ceo", "product-manager"]);
   assert.match(orders[0].prompt, /row #4372 is shelved by B4 against #39 in a11ign\/lab/);
   assert.deepEqual(gateTick(lab39({ labels: [] })).orders, [], "CONTROL: the same PR unheld is a real collision");

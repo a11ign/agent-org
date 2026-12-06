@@ -133,7 +133,7 @@ test("A11-286: a pull request that is behind or conflicts again at a new head is
 
 test("A11-286: a running run's kept pull request waits and is never pushed to, and is answered once the run has ended", async () => {
   const running = (): Queue => markRunning(markStarting(nextStepQueue(), KEY, NOW - 3), KEY, "w1", "w1:p1");
-  const { fixture, sweep, entry, events, asked } = world({ queue: running() });
+  const { fixture, sweep, events, asked } = world({ queue: running() });
   await sweep();
   await sweep();
   assert.deepEqual([asked(), events()], [0, ["waiting"]], "no update asked of a branch whose worker holds a workspace, and the card says so once");

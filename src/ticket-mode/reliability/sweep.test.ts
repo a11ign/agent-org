@@ -26,12 +26,12 @@ const figures = (holds: number, linear = { calls: 100, failures: 0, failuresPer1
 async function breachAfterClose(w: ReturnType<typeof world>): Promise<void> {
   await w.sweep();
   await closeAndRead(w);
-  w.served.figures = figures(23);
-  w.clock.at += 60_000;
+  w.serve(figures(23));
+  w.advance(60_000);
   await w.sweep();
 }
 
-/** A sweep over a temporary state directory, the fake tracker and a queue holding `keys`' tickets; `served` is the figures `/api/health` serves now, and the clock moves with `clock.at`. */
+/** A sweep over a temporary state directory, the fake tracker and a queue holding `keys`' tickets; `serve` sets the figures `/api/health` serves, and `advance` moves the clock. */
 function world(keys: readonly string[] = ["A11-900"], over: Parameters<typeof fakeTicket>[1] = LABELLED) {
   const stateDir = tmpDir("reliability-sweep-");
   const tracker = createFakeTracker(keys.map((key) => fakeTicket(key, { status: "In Progress", statusType: "started", ...over })));
@@ -44,14 +44,22 @@ function world(keys: readonly string[] = ["A11-900"], over: Parameters<typeof fa
   const path = reliabilityWatchesPath(stateDir);
   /** The run of `key` ended, as the fix's run did before its ticket was closed. */
   const finishRun = (key: string) => store.set({ ...queue, entries: queue.entries.map((entry) => (entry.ticket.key === key ? { ...entry, phase: "finished" as const } : entry)) });
-  return { tracker, clock, served, ctx, path, finishRun, store, sweep: () => syncReliabilityWatches(ctx), queue: () => queue, watch: (key = keys[0]) => loadWatches(path).watches[key] };
+  const replaceStateTypes = (replacement: (original: NonNullable<typeof tracker.stateTypes>) => typeof tracker.stateTypes): void => {
+    (tracker as { stateTypes: unknown }).stateTypes = replacement(tracker.stateTypes!);
+  };
+  return {
+    tracker, ctx, path, finishRun, store, replaceStateTypes, sweep: () => syncReliabilityWatches(ctx), queue: () => queue, watch: (key = keys[0]) => loadWatches(path).watches[key],
+    now: () => clock.at,
+    advance: (ms: number): void => { clock.at += ms; },
+    serve: (next: HealthFigures | null): void => { served.figures = next; },
+  };
 }
 
 /** Finish `key`'s run, close it as a person would, and sweep a minute later: the first reading of its window. */
 async function closeAndRead(w: ReturnType<typeof world>, key = "A11-900"): Promise<void> {
   w.finishRun(key);
   w.tracker.completeAs(key, "person");
-  w.clock.at += 60_000;
+  w.advance(60_000);
   await w.sweep();
 }
 
@@ -61,8 +69,8 @@ test("a ticket whose figure breaches after release is reopened once, with the re
   assert.equal(w.watch().state, "open", "enrolled from the queue, not closed yet");
   await closeAndRead(w);
   assert.deepEqual([w.watch().state, w.watch().began, w.watch().reads], ["watching", 1_060_000, 1], "the first reading of the window is under 10");
-  w.served.figures = figures(23);
-  w.clock.at += 60_000;
+  w.serve(figures(23));
+  w.advance(60_000);
   await w.sweep();
 
   assert.equal(w.tracker.ticketOf("A11-900")?.status, "In Progress", "moved out of Done, into the working state");
@@ -77,7 +85,7 @@ test("a ticket whose figure breaches after release is reopened once, with the re
   const entry = find(w.queue(), "A11-900");
   assert.deepEqual([entry?.phase, entry?.model, entry?.effort], ["queued", "opus", "max"], "queued on the saved default model and effort");
 
-  w.clock.at += 60_000;
+  w.advance(60_000);
   await w.sweep();
   await w.sweep();
   assert.deepEqual([w.tracker.comments.length, w.watch().reopens, w.queue().entries.filter(({ ticket }) => ticket.key === "A11-900").length], [1, 1, 1], "not reopened, commented or queued a second time");
@@ -108,16 +116,16 @@ test("a ticket the board reopened is watched again only from a release installed
   await w.sweep();
   assert.deepEqual([w.watch().reopens, w.watch().commented, w.watch().queued], [1, true, true], "reopened once, with its readings, and queued");
 
-  w.served.figures = figures(0);
-  merge(w.clock.at + 1);
-  w.clock.at += 60_000;
+  w.serve(figures(0));
+  merge(w.now() + 1);
+  w.advance(60_000);
   await closeAndRead(w);
   assert.deepEqual([w.watch().state, w.watch().began, w.watch().releaseAtFix], ["watching", undefined, "1.0.0"], "the release that ran when the second fix merged does not carry it");
 
   tool.release("1.0.1");
-  w.clock.at += 60_000;
+  w.advance(60_000);
   await w.sweep();
-  assert.equal(w.watch().began, w.clock.at, "the window begins once a later release is installed");
+  assert.equal(w.watch().began, w.now(), "the window begins once a later release is installed");
 });
 
 test("a backfilled ticket the board reopened is watched again only from a release installed after its second fix merged (A11-345)", async () => {
@@ -129,19 +137,19 @@ test("a backfilled ticket the board reopened is watched again only from a releas
   const closeFix = () => closeAndRead(w, "A11-345");
   const watch = () => w.watch("A11-345");
   await w.sweep();
-  w.served.figures = outage;
+  w.serve(outage);
   await closeFix();
   assert.deepEqual([watch().reopens, watch().queued], [1, true], "the first window began at its close, as the board's table of closed tickets does, and breached");
 
-  merge(w.clock.at + 1);
+  merge(w.now() + 1);
   await closeFix();
   assert.deepEqual([watch().state, watch().began, watch().releaseAtFix], ["watching", undefined, "1.0.0"], "closed again, but the release that ran when the second fix merged does not carry it, and its hour of failures is no reading of it");
 
   tool.release("1.0.1");
-  w.served.figures = figures(0);
-  w.clock.at += 60_000;
+  w.serve(figures(0));
+  w.advance(60_000);
   await w.sweep();
-  assert.equal(watch().began, w.clock.at, "the window begins once a later release is installed");
+  assert.equal(watch().began, w.now(), "the window begins once a later release is installed");
 });
 
 test("a reopened ticket closed with no fix merged on its run log is watched from the next release after the close, not left unwatched for ever (A11-345)", async () => {
@@ -150,26 +158,26 @@ test("a reopened ticket closed with no fix merged on its run log is watched from
   (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
   const watch = () => w.watch("A11-345");
   await w.sweep();
-  w.served.figures = figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 });
+  w.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
   await closeAndRead(w, "A11-345");
   assert.equal(watch().reopens, 1, "reopened by the board once, as the first window's breach");
 
-  w.clock.at += 2 * 60 * 60_000;
+  w.advance(2 * 60 * 60_000);
   await w.sweep();
   assert.equal(watch().releaseAtFix, undefined, "still at work: no release is noted while the ticket is open");
 
-  w.served.figures = figures(0);
+  w.serve(figures(0));
   await closeAndRead(w, "A11-345");
-  w.clock.at += HAND_FIX_AFTER_MS - 2 * 60_000;
+  w.advance(HAND_FIX_AFTER_MS - 2 * 60_000);
   await w.sweep();
   assert.deepEqual([watch().began, watch().releaseAtFix], [undefined, undefined], "a merge may yet be recorded: the close is not taken for a fix by hand before the board has had time to see one");
 
-  w.clock.at += 2 * 60_000;
+  w.advance(2 * 60_000);
   await w.sweep();
   tool.release("1.0.1");
-  w.clock.at += 60_000;
+  w.advance(60_000);
   await w.sweep();
-  assert.deepEqual([watch().state, watch().releaseAtFix, watch().began], ["watching", "1.0.0", w.clock.at], "the close is taken for the fix, and the window begins once a release after it is installed");
+  assert.deepEqual([watch().state, watch().releaseAtFix, watch().began], ["watching", "1.0.0", w.now()], "the close is taken for the fix, and the window begins once a release after it is installed");
 });
 
 async function takenForFix() {
@@ -180,7 +188,7 @@ async function takenForFix() {
 
 /** Move the clock on by `ms` and sweep. */
 async function sweepAfter(w: ReturnType<typeof world>, ms: number): Promise<void> {
-  w.clock.at += ms;
+  w.advance(ms);
   await w.sweep();
 }
 
@@ -190,9 +198,9 @@ async function closedAgainWithNoMerge() {
   const tool = toolFolder("1.0.0", "A11-345");
   (w.ctx as { hook: { bin: string } }).hook = { bin: join(tool.root, "src", "bin.ts") };
   await w.sweep();
-  w.served.figures = figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 });
+  w.serve(figures(0, { calls: 133, failures: 11, failuresPer100: 8.3 }));
   await closeAndRead(w, "A11-345");
-  w.served.figures = figures(0);
+  w.serve(figures(0));
   await closeAndRead(w, "A11-345");
   return { w, tool, watch: () => w.watch("A11-345") };
 }
@@ -211,12 +219,12 @@ test("a merge recorded after the close was taken for the fix is the fix: a relea
   const { w, tool, watch } = await takenForFix();
   assert.equal(watch().releaseAtFix, "1.0.0");
   tool.release("1.0.1");
-  mergeRecorder(w, "A11-345")(w.clock.at - 1);
+  mergeRecorder(w, "A11-345")(w.now() - 1);
   await sweepAfter(w, 60_000);
   assert.deepEqual([watch().releaseAtFix, watch().began], ["1.0.1", undefined], "the release that ran when the merge was seen does not carry it");
   tool.release("1.0.2");
   await sweepAfter(w, 60_000);
-  assert.equal(watch().began, w.clock.at);
+  assert.equal(watch().began, w.now());
 });
 
 test("a ticket put back to work after its close was taken for the fix forgets that release, and is not watched from the next close with no fix (A11-345)", async () => {
@@ -240,9 +248,9 @@ test("a tracker that cannot say whether the ticket is completed does not have it
 test("a figure that holds is never reopened, and the window closes held", async () => {
   const w = world();
   w.tracker.completeAs("A11-900", "person");
-  w.served.figures = figures(9);
+  w.serve(figures(9));
   await w.sweep();
-  w.clock.at += 7 * 86_400_000;
+  w.advance(7 * 86_400_000);
   await w.sweep();
   assert.deepEqual([w.watch().state, w.tracker.ticketOf("A11-900")?.status, w.tracker.comments.length], ["held", "Done", 0]);
 });
@@ -250,7 +258,7 @@ test("a figure that holds is never reopened, and the window closes held", async 
 test("the figure of the week before the fix is installed is no breach", async () => {
   const w = world();
   w.tracker.completeAs("A11-900", "person");
-  w.served.figures = figures(500);
+  w.serve(figures(500));
   const merged = { ...w.queue(), runLog: { "A11-900": [{ kind: "merged", url: "https://github.com/a11ign/agent-org/pull/1", at: 1 }] } } as unknown as Queue;
   (w.ctx as { store: { set: (q: Queue) => void } }).store.set(merged);
   await w.sweep();
@@ -262,7 +270,7 @@ test("a ticket the person reopened is not reopened by the board, and is watched 
   w.tracker.completeAs("A11-900", "person");
   await w.sweep();
   await w.tracker.restoreState!("A11-900", { from: "In Progress", to: "Done" });
-  w.served.figures = figures(50);
+  w.serve(figures(50));
   await w.sweep();
   assert.deepEqual([w.watch().state, w.watch().reopens, w.tracker.comments.length], ["open", 0, 0]);
   w.tracker.completeAs("A11-900", "person");
@@ -273,7 +281,7 @@ test("a ticket the person reopened is not reopened by the board, and is watched 
 test("a ticket labelled board-reliability with no Figure line is listed with why, and is never reopened", async () => {
   const w = world(["A11-901"], { description: "## Done-when\n\n* Merged.\n", labels: [{ name: "board-reliability", group: null }] });
   w.tracker.completeAs("A11-901", "person");
-  w.served.figures = figures(500);
+  w.serve(figures(500));
   await w.sweep();
   assert.deepEqual([w.watch("A11-901").spec, w.watch("A11-901").why, w.tracker.ticketOf("A11-901")?.status], [null, "its Done-when has no `Figure:` line", "Done"]);
 });
@@ -288,7 +296,7 @@ test("A11-282 and A11-345 get their figures backwards: each is reopened now when
   const w = world(["A11-282", "A11-345"], { description: "No figure here.", labels: [] });
   w.tracker.completeAs("A11-282", "person");
   w.tracker.completeAs("A11-345", "person");
-  w.served.figures = figures(755, { calls: 300, failures: 30, failuresPer100: 10 });
+  w.serve(figures(755, { calls: 300, failures: 30, failuresPer100: 10 }));
   await w.sweep();
   assert.deepEqual(["A11-282", "A11-345"].map((key) => [w.watch(key).state, w.tracker.ticketOf(key)?.status]), [["reopened", "In Progress"], ["reopened", "In Progress"]]);
   assert.deepEqual(w.tracker.comments.map(({ key }) => key).sort(), ["A11-282", "A11-345"]);
@@ -297,9 +305,9 @@ test("A11-282 and A11-345 get their figures backwards: each is reopened now when
 test("A11-345's failure rate over fewer than 20 calls reads nothing, so it is neither a breach nor a hold", async () => {
   const w = world(["A11-345"], { description: "", labels: [] });
   w.tracker.completeAs("A11-345", "person");
-  w.served.figures = figures(0, { calls: 3, failures: 3, failuresPer100: 100 });
+  w.serve(figures(0, { calls: 3, failures: 3, failuresPer100: 100 }));
   await w.sweep();
-  w.clock.at += 8 * 86_400_000;
+  w.advance(8 * 86_400_000);
   await w.sweep();
   assert.deepEqual([w.watch("A11-345").state, w.watch("A11-345").reads, w.tracker.ticketOf("A11-345")?.status], ["watching", 0, "Done"]);
 });
@@ -307,10 +315,10 @@ test("A11-345's failure rate over fewer than 20 calls reads nothing, so it is ne
 test("a board that serves no figures reads nothing; a tracker that refuses the reopen is tried again at the next refresh", async () => {
   const w = world();
   w.tracker.completeAs("A11-900", "person");
-  w.served.figures = null;
+  w.serve(null);
   await w.sweep();
   assert.deepEqual([w.watch().state, w.watch().reads], ["watching", 0]);
-  w.served.figures = figures(40);
+  w.serve(figures(40));
   const restore = w.tracker.restoreState!;
   (w.tracker as { restoreState: unknown }).restoreState = async () => { throw new Error("Linear is down"); };
   await w.sweep();
@@ -324,7 +332,7 @@ test("two refreshes that overlap reopen a breached ticket once", async () => {
   const w = world();
   w.finishRun("A11-900");
   w.tracker.completeAs("A11-900", "person");
-  w.served.figures = figures(40);
+  w.serve(figures(40));
   await Promise.all([w.sweep(), w.sweep()]);
   assert.deepEqual([w.watch().reopens, w.tracker.comments.length], [1, 1]);
 });
@@ -337,26 +345,21 @@ test("a pool given no source of the figures watches nothing and asks the tracker
   assert.deepEqual([w.watch(), w.tracker.calls], [undefined, []]);
 });
 
-/** The tracker's `stateTypes` replaced by `replacement`, which is handed the original. */
-function replaceStateTypes(tracker: ReturnType<typeof createFakeTracker>, replacement: (original: NonNullable<typeof tracker.stateTypes>) => typeof tracker.stateTypes): void {
-  (tracker as { stateTypes: unknown }).stateTypes = replacement(tracker.stateTypes!);
-}
-
 test("a held watch is not asked of the tracker, and is dropped 30 days after its last reading", async () => {
   const w = world();
-  w.served.figures = figures(1);
+  w.serve(figures(1));
   w.tracker.completeAs("A11-900", "person");
   await w.sweep();
-  w.clock.at += 7 * 86_400_000;
+  w.advance(7 * 86_400_000);
   await w.sweep();
   assert.equal(w.watch().state, "held");
   w.tracker.calls.length = 0;
   let asked: readonly string[] = [];
-  replaceStateTypes(w.tracker, (original) => async (keys) => { asked = keys; return original(keys); });
-  w.clock.at += 60_000;
+  w.replaceStateTypes((original) => async (keys) => { asked = keys; return original(keys); });
+  w.advance(60_000);
   await w.sweep();
   assert.deepEqual(asked, ["A11-282", "A11-345"], "only the backfilled tickets, which are not held");
-  w.clock.at += 30 * 86_400_000;
+  w.advance(30 * 86_400_000);
   await w.sweep();
   assert.equal(w.watch().state, "watching", "dropped, and enrolled afresh from the queue, where its ticket is still completed");
   assert.equal(w.watch().reads, 1);
@@ -366,11 +369,11 @@ test("a tracker call that never answers ends the sweep as a failure of its step,
   const w = world();
   w.tracker.completeAs("A11-900", "person");
   const original = w.tracker.stateTypes!;
-  replaceStateTypes(w.tracker, () => () => new Promise(() => undefined));
+  w.replaceStateTypes(() => () => new Promise(() => undefined));
   await w.sweep();
   assert.equal(w.watch().state, "open", "the states could not be read in time, so nothing moved");
-  replaceStateTypes(w.tracker, () => original);
-  w.clock.at += 60_000;
+  w.replaceStateTypes(() => original);
+  w.advance(60_000);
   await w.sweep();
   assert.equal(w.watch().state, "watching");
 });

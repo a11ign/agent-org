@@ -34,11 +34,13 @@ const ROW = "a11ign/a11ign#900";
 function file(argv: string[], board = fakeBoard()) {
   const stdout = process.stdout.write.bind(process.stdout);
   const stderr = process.stderr.write.bind(process.stderr);
-  process.stdout.write = ((chunk: string) => { board.log.stdout += chunk; return true; }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string) => { board.log.stderr += chunk; return true; }) as typeof process.stderr.write;
+  let out = "";
+  let err = "";
+  process.stdout.write = ((chunk: string) => { out += chunk; return true; }) as typeof process.stdout.write;
+  process.stderr.write = ((chunk: string) => { err += chunk; return true; }) as typeof process.stderr.write;
   try {
     const code = createIssue(["--title", "a row", "--body", BODY, "--session=worker-516", "--milestone", "CI reset", ...argv], board.deps as never);
-    return { code, ...board };
+    return { code, ...board, log: { spawned: board.spawned, stdout: out, stderr: err } };
   } finally {
     process.stdout.write = stdout;
     process.stderr.write = stderr;
@@ -59,19 +61,19 @@ function fakeBoard(options: { epicValue?: string | null; epicUnreadable?: boolea
   if (options.editFails) world.failures.set("setBoardItemOption", new Error("GraphQL: Resource not accessible by integration"));
   if (options.editIgnored) host.rows!.setBoardItemOption = (request) => { world.filing.optionsSet.push({ itemId: request.itemId, projectId: request.projectId, fieldId: request.fieldId, optionId: request.optionId }); };
   substituteCodeHost(host);
-  const log = { spawned: [] as string[][], stderr: "", stdout: "" };
+  const spawned: string[][] = [];
   const items = world.filing.roadmapItems;
   const deps = { run: (_cmd: string, args: string[]) => (readsRowsByLabel(args) !== null ? connectionOf([]) : ""), // #5039: the claimed rows' by-label read (the sweep window's, the blast radius's) -- none held
     moveStatus: () => ({ moved: true as const }), fetchBoardStatus: () => "Backlog", ensureLabels: () => undefined,
     fetchLabels: () => ({ number: 900, title: "t", state: "OPEN", labels: ["backlog", "lane:any", "out-of-release"] }),
     loadLanesConfig: () => ({ lanes: [] }), milestones: () => ["CI reset"], primaryMilestones: () => ["CI reset"], declaration: DECLARATION,
     spawnGh: (argv: string[]) => {
-      log.spawned.push(argv);
+      spawned.push(argv);
       world.rows.set(900, fakeRow(world, 900, { body: `${BODY}\nFiled-by: worker-516\n` }));
       world.filing.rowMilestones.set(ROW, "CI reset");
       return "https://github.com/a11ign/a11ign/issues/900";
     } };
-  return { log, items, deps, world };
+  return { spawned, items, deps, world };
 }
 
 test("#516 POSITIVE CONTROL: a parent whose epic has a Roadmap value and no --roadmap= is REFUSED, with the option list, before anything is filed", () => {

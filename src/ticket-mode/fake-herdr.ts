@@ -63,7 +63,8 @@ export function fakeHerdr(status: Map<string, string>) {
   };
   /** herdr's restore of every pane (a restart of its service, or of the host): each Claude is back, and none has the `--env` it was started with. */
   const restoreWithoutEnvironment = (): void => { for (const pane of envs.keys()) envs.set(pane, {}); };
-  return { run, calls, closing, screens, envs, sessionless, restoreWithoutEnvironment };
+  const loseSessions = (): void => { sessionless.on = true; };
+  return { run, calls, closing, screens, envs, sessionless, loseSessions, restoreWithoutEnvironment };
 }
 
 /** The agent target of an `agent <verb> <target>` call, or undefined for any other call. PURE. */

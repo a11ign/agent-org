@@ -10,6 +10,7 @@ import { log, messageOf, update } from "./pool-state.ts";
 import { queuedRounds, roundSettled, settleRoundPulls } from "./queue/queue-round-pulls.ts";
 import type { Entry } from "./queue/queue-entries-and-outcomes.ts";
 import type { PullState } from "./source.ts";
+import { attemptAsync } from "../lib/attempt.ts";
 
 /** The host's words for a pull request's state, as the board records it. */
 const STATES: Readonly<Record<string, PullState>> = { OPEN: "open", MERGED: "merged", CLOSED: "closed" };
@@ -39,12 +40,16 @@ export async function settleQueuedRounds(ctx: PoolContext): Promise<void> {
 async function readStates(ctx: PoolContext, entry: Entry): Promise<Record<string, PullState>> {
   const states: Record<string, PullState> = {};
   for (const { url } of openPulls(entry)) {
-    try {
-      const state = STATES[(await ctx.codeHost.readPullState(url)) ?? ""];
-      if (state !== undefined) states[url] = state;
-    } catch (err) {
-      log(`${entry.ticket.key}: the state of ${url} could not be read (${messageOf(err).split("\n")[0]}), so its queued round keeps it; the next watch asks again`);
-    }
+    const state = await readState(ctx, entry, url);
+    if (state !== undefined) states[url] = state;
   }
   return states;
+}
+
+/** The state of `url`, a pull request the round of `entry` names, as the code host of `ctx` says it, or undefined when it could not say. A read that fails is said, and the next watch asks again. */
+async function readState(ctx: PoolContext, entry: Entry, url: string): Promise<PullState | undefined> {
+  const read = await attemptAsync(() => ctx.codeHost.readPullState(url));
+  if (read.ok) return STATES[read.value ?? ""];
+  log(`${entry.ticket.key}: the state of ${url} could not be read (${messageOf(read.error).split("\n")[0]}), so its queued round keeps it; the next watch asks again`);
+  return undefined;
 }

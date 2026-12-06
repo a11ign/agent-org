@@ -3,6 +3,7 @@
 
 import { find, isLive, LIVE, writerLive, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
 import { logEvent, type RequeueWhy } from "./run-log.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /**
  * The copy of agent-org a run was prepared with (A11-169): the version folder its hooks and brief commands name (`toolRoot`, the real `<tool>/versions/<tag>` path) and that folder's
@@ -51,7 +52,7 @@ export function recordToolPin(queue: Queue, keys: readonly string[], pin: ToolPi
   const { toolVersion, toolRoot } = pin;
   return { ...queue, entries: queue.entries.map((entry) => {
     if (!keys.includes(entry.ticket.key) || entry.phase !== "starting") return entry;
-    const { toolVersion: _earlier, ...rest } = entry;
+    const rest = withoutKeys(entry, "toolVersion");
     return { ...rest, toolRoot, ...(toolVersion === undefined ? {} : { toolVersion }) };
   }) };
 }

@@ -810,7 +810,7 @@ function queueAfterOf(body: Json, saved: SavedChoice): QueueAfter | undefined {
 
 /** The POST routes that queue tickets, save the choice and settings, change the queue's pause and cap, and mint the terminal's pairing code. */
 async function postRoute(board: Board, method: string, path: string, body: Json): Promise<[number, unknown] | undefined> {
-  const { deps, settings, source, store, known, now, wake, queueTickets } = board;
+  const { deps, settings, source, store, now, wake, queueTickets } = board;
   if (method === "POST" && path === "/api/terminal-pair") {
     // Minted here, on the terminal's own machine, and handed to the page's service only for a paired browser that follows a worker link (A11-93).
     if (deps.mintTerminal !== undefined) return [200, await deps.mintTerminal()];

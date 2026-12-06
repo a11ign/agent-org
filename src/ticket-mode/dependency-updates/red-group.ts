@@ -15,7 +15,7 @@ export type GroupPull = Readonly<{ repository: string; pull: DependencyPull; gro
  * nothing: "red" is a failing check with nothing required pending, so a rerun in progress is not a second red.
  */
 export async function watchGroup(ctx: SweepContext, ask: (request: TicketRequest) => Promise<void>, { repository, pull, group, self }: GroupPull): Promise<void> {
-  const { deps, state, commit } = ctx;
+  const { deps, state } = ctx;
   // Read with no review comments: a dependency group is judged by its checks, and the read never reaches a card.
   const read = await deps.codeHost.readPullFeedback(pull.url, self);
   if (read === null) {
@@ -25,7 +25,7 @@ export async function watchGroup(ctx: SweepContext, ask: (request: TicketRequest
   const pending = (read.pendingRequired ?? []).length > 0;
   const recorded = `${repository}#${pull.number}`;
   if (read.failing.length === 0) {
-    if (!pending && state.reruns[recorded] !== undefined) { delete state.reruns[recorded]; commit(); }
+    if (!pending && state.reruns[recorded] !== undefined) ctx.forgetReruns([recorded]);
     return;
   }
   if (pending) return;
@@ -47,10 +47,9 @@ async function failingJobsOf({ deps }: SweepContext, failures: readonly Readonly
 }
 
 /** Rerun the failed checks of a head and record the head. A rerun the host refuses is no reason to wait for ever: the head is recorded as rerun, so the next sweep asks for the ticket, and the refusal is said. */
-async function rerunOnce({ deps, state, commit }: SweepContext, { recorded, head, url, failures }: Readonly<{ recorded: string; head: string; url: string; failures: readonly Readonly<{ detailsUrl: string | null }>[] }>): Promise<void> {
+async function rerunOnce({ deps, recordRerun }: SweepContext, { recorded, head, url, failures }: Readonly<{ recorded: string; head: string; url: string; failures: readonly Readonly<{ detailsUrl: string | null }>[] }>): Promise<void> {
   const jobs = failures.flatMap(({ detailsUrl }) => (detailsUrl === null ? [] : [detailsUrl]));
   const refused = jobs.length === 0 ? "no failed check names a job to rerun" : await deps.codeHost.rerunFailedChecks(jobs);
   if (refused !== null) deps.log(`dependency updates: the failed checks of ${url} could not be rerun (${refused}), so a second red is read as the first`);
-  state.reruns[recorded] = head;
-  commit();
+  recordRerun(recorded, head);
 }

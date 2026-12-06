@@ -11,6 +11,7 @@ import { escalationItem } from "../escalation.ts";
 import { isBoardMoved, isMovedLine } from "../after-merge-move.ts";
 import type { AfterMergeLine } from "../board-view/view-types-and-filters.ts";
 import { windowEnd, type ObserveSpec, type Watch } from "./observe.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** Who runs a check: the board, which watches for what the check names; an agent, in a verifier run after release; or a person, under Needs you, for an item of the escalation list. */
 export type Runner = "board" | "agent" | "person";
@@ -219,7 +220,7 @@ export function claimPost(file: ChecksFile, id: string): ChecksFile {
 
 /** The file with `id`'s `posted` mark set to `posted`, or removed when it is undefined. */
 function withPosted(file: ChecksFile, id: string, posted: boolean | undefined): ChecksFile {
-  const { posted: _before, ...check } = file.checks[id];
+  const check = withoutKeys(file.checks[id], "posted");
   return { checks: { ...file.checks, [id]: posted === undefined ? check : { ...check, posted } } };
 }
 

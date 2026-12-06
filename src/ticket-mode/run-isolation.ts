@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { readAgentsAsync } from "../herdr-agents.ts";
 import { requirePrivate } from "../private-tmp.ts";
 import { makeRunTmp, RUN_TMP_PREFIX, runTmpName } from "../session-tmp.ts";
-import { type Budget, removeWithin } from "./bounded-removal.ts";
+import { Budget, removeWithin } from "./bounded-removal.ts";
 import { sweepLegacyTmp } from "./legacy-tmp.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { isLive } from "./queue/queue-entries-and-outcomes.ts";
@@ -63,7 +63,7 @@ type Fate = "ended" | "listed" | "unknown";
  * is said, and tried at the next pass. Never throws.
  */
 export function sweepRunTmp(ctx: PoolContext): Promise<void> | void {
-  const budget: Budget = { left: MAX_REMOVALS_PER_PASS };
+  const budget = new Budget(MAX_REMOVALS_PER_PASS);
   // A pool with no private base has no run directory to list herdr for: its pass takes no turn of the event loop for this (A11-282).
   if (ctx.runTmpBase === undefined) return sweepLegacyTmp(ctx, budget);
   return sweepRunDirs(ctx, ctx.runTmpBase, budget).then(() => sweepLegacyTmp(ctx, budget));
@@ -134,7 +134,7 @@ function removeEnded(ctx: PoolContext, base: string, name: string, budget: Budge
   const info = lstatSync(dir);
   if (!info.isDirectory()) {
     unlinkSync(requirePrivate(dir, base));
-    budget.left -= 1;
+    budget.spend();
   } else if (ctx.now() - info.mtimeMs >= SWEEP_GRACE_MS) {
     removeWithin(dir, (path) => requirePrivate(path, base), budget);
   }

@@ -422,10 +422,12 @@ test("#2401 (7e): the checkout is REAL git, not only a fake -- fetched from `ref
     assert.deepEqual(two, { path: join(root, "reviewer-7"), head: second }, "the SAME path, at the new head");
     assert.equal(readFileSync(join(root, "reviewer-7", "a.txt"), "utf8"), "two\n");
 
+    git(primary, "update-ref", "refs/review/pr-7-base", second);
     assert.equal(removeReviewCheckout({ pr: 7, session: "reviewer-7", root, repoRoot: primary }), null);
     assert.equal(existsSync(join(root, "reviewer-7")), false, "the tree is gone");
     assert.equal(git(primary, "worktree", "list", "--porcelain").includes("reviewer-7"), false, "and so is its metadata");
     assert.equal(spawnSync("git", ["-C", primary, "rev-parse", "--verify", "-q", "refs/review/pr-7"], { env: sandboxGitEnv() }).status, 1, "and its ref");
+    assert.equal(spawnSync("git", ["-C", primary, "rev-parse", "--verify", "-q", "refs/review/pr-7-base"], { env: sandboxGitEnv() }).status, 1, "and its base's ref (A11-375)");
     const gone = prepareReviewCheckout({ pr: 404, session: "reviewer-404", root, repoRoot: primary });
     assert.match(String((gone as { refusal: string }).refusal), /no review checkout for PR #404/, "a pull request with no head is refused");
   } finally {

@@ -64,7 +64,6 @@ const MINUTE_LENGTH = 16;
 const ROW_ID = /^row-(?:(.+)-)?(\d+)$/;
 const ROUTE_LINE = /^route (\S+) window \S+(?: \(.*?\))? via (\S+)/;
 const isRoute = (value: string): value is Route => (ROUTES as readonly string[]).includes(value);
-const isLowerTier = (route: Route): route is LowerTier => route !== BASELINE;
 
 type Window = { now: number; windowMs: number };
 /** One routing the log holds: the row, when, and what its outcome line says (`via` as written, `route` as written). `tracker` is the key of another tracker's row, absent for the first tracker's. */

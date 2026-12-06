@@ -10,6 +10,7 @@ import { appendFileSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { stateEntryPath } from "./host-config.ts";
+import { attempt } from "./lib/attempt.ts";
 import { refuseUnknownFlags } from "./lib/cli-flags.ts";
 import { DEFAULT_GRACE_MINUTES, parseCheck, settleRulings, rulingOrder } from "./ruling-check.ts";
 
@@ -92,13 +93,12 @@ function append(stateDir: string, line: object) {
 
 /** @param {{ stateDir: string, ruling: import("./ruling-check.ts").Ruling, reading: import("./ruling-check.ts").Reading, now: number, comment: (issue: number, line: string) => void, log: (line: string) => void }} input */
 function postFirstLine({ stateDir, ruling, reading, now, comment, log }: { stateDir: string; ruling: import("./ruling-check.ts").Ruling; reading: import("./ruling-check.ts").Reading; now: number; comment: (issue: number, line: string) => void; log: (line: string) => void; }) {
-  try {
+  const posted = attempt(() => {
     comment(ruling.on, `Ruling ${ruling.id} has not taken effect: its check still fails at ${reading.failing.length} item(s) (${reading.failing.slice(0, 5).join(", ")}${reading.failing.length > 5 ? ", ..." : ""}). `
       + `\`${ruling.by}\` has been offered it; this is posted once.`);
     append(stateDir, { id: ruling.id, event: "offered", at: new Date(now).toISOString() });
-  } catch (cause) {
-    log(`rulings: could not post on #${ruling.on} (${(cause as Error).message.split("\n")[0]}); the next tick tries again`);
-  }
+  });
+  if (!posted.ok) log(`rulings: could not post on #${ruling.on} (${(posted.error as Error).message.split("\n")[0]}); the next tick tries again`);
 }
 
 /** @param {string[]} argv */

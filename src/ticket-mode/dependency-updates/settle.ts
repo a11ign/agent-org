@@ -69,7 +69,7 @@ function recordEnd(ctx: SweepContext, key: string, entry: Requested, run: Writer
 function refuse(ctx: SweepContext, refused: Readonly<{ key: string; ticket: string; refusal: string; reasked: boolean }>): void {
   const { key, ticket, refusal, reasked } = refused;
   const filed: Filed = { state: "filed", ticket, queue: false, queued: false, refusal, ...(reasked ? { reasked } : {}) };
-  ctx.state.tickets[key] = filed;
+  ctx.record(key, filed);
   if (reasked) sayOnce(ctx, `dependency updates: ${key}: the writer was asked again with the refusal and the board still cannot queue ${ticket}: ${refusal}`);
   else ctx.deps.log(`dependency updates: ${ticket} is not queued for ${key} (${refusal}), so the writer is asked again with the refusal`);
 }

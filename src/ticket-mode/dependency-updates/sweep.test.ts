@@ -227,6 +227,7 @@ function board(over: Overrides = {}) {
   });
   return {
     host, store, queued, logs, clock, statePath, sweep: make(), again: make,
+    advance(ms: number) { clock.at += ms; },
     /** What the tracker answers for the epic from now on. */
     setEpic(next: Ticket | null | "throws") { epic = next; },
     writers: () => store.get().writers ?? [],
@@ -354,7 +355,7 @@ async function refusedAgainAsksNoMore(b: ReturnType<typeof board>, run: number):
 
 /** An hour on, the sweep asks the writer again: run `runs` is the new one, and its request quotes `refusal`. */
 async function askedAnHourOnWith(b: ReturnType<typeof board>, runs: number, refusal: string): Promise<void> {
-  b.clock.at += RETRY_MS;
+  b.advance(RETRY_MS);
   await b.sweep();
   assert.equal(b.writers().length, runs, "asked again an hour on, as any run that made no ticket");
   assert.ok(b.writers()[runs - 1]!.request.includes(`> ${refusal}\n`), "with the same words");
@@ -431,11 +432,11 @@ test("A11-255, A11-462: a run that made no ticket is asked again after an hour, 
     assert.equal(b.state().tickets["o/r:@x/y@2"]!.state, "failed");
     await b.sweep();
     assert.equal(b.writers().length, attempt, "not asked again at once");
-    b.clock.at += RETRY_MS;
+    b.advance(RETRY_MS);
     await b.sweep();
     assert.equal(b.writers().length, attempt < MAX_ATTEMPTS ? attempt + 1 : attempt, attempt < MAX_ATTEMPTS ? "asked again an hour on" : "not asked again an hour after the third run");
   }
-  b.clock.at += SLOW_RETRY_MS;
+  b.advance(SLOW_RETRY_MS);
   await b.sweep();
   assert.equal(b.writers().length, MAX_ATTEMPTS + 1, "after the third run it is asked again a day on, with no person left to look");
 });

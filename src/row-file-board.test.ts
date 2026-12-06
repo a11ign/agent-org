@@ -24,6 +24,7 @@ import { REPO } from "./project-identity.ts";
 import { forgetActivation, substituteCodeHost } from "./plugins/active.ts";
 import { createFakeCodeHost } from "./plugins/fakes/code-host.ts";
 import { fakeRow as worldRow, type FakeRow } from "./plugins/fakes/code-host-rows.ts";
+import { withoutKeys } from "./lib/without-keys.ts";
 
 afterEach(() => forgetActivation());
 
@@ -86,7 +87,7 @@ function fakeRow(options: {
   const host = createFakeCodeHost();
   const world = host.rowsWorld;
   world.repo = REPO;
-  const held = worldRow(world, 3329, { labels: [...(options.labels ?? ["regression", "out-of-release"])], body: options.body ?? CLAIMABLE_BODY, onBoard: options.status != null, boardStatus: options.status ?? null });
+  const held = worldRow(world, 3329, { labels: [...(options.labels ?? ["regression", "out-of-release"])], body: options.body ?? CLAIMABLE_BODY, onBoard: (options.status ?? null) !== null, boardStatus: options.status ?? null });
   world.rows.set(3329, held);
   substituteCodeHost(host);
   const row = { get labels() { return held.labels; }, get status() { return held.boardStatus; }, writes: [] as string[] };
@@ -197,7 +198,7 @@ test("#3330: `--board=` takes no flag but --lane= and --session=, and a malforme
 
 test("#3330 BLOCKER: boardRow leaves a row that is on the board alone -- no item-add, so no duplicate Project 1 item -- with the default reader of the Status", () => {
   const { row, deps } = fakeRow({ status: "Ready" });
-  const { fetchBoardStatus: _injected, ...withDefaultReader } = deps;
+  const withDefaultReader = withoutKeys(deps, "fetchBoardStatus");
   const r = board(["--board=3329", "--lane=any"], withDefaultReader as never);
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(row.writes, []);

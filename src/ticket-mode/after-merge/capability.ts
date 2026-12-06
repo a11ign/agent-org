@@ -4,6 +4,7 @@
 // A MISSING CAPABILITY IS FILED ONCE. Checks that needed the chairman's Mac, a publishing machine or the board key each ended failed on 2026-10-27 and each filed a ticket: six tickets for three missing things. A check that cannot run
 // here stays open, parked on what it needs. The capability is the unit: the first parked check for it files the ticket, and every other check for the same capability, now or later, carries that request instead of filing its own.
 import type { CheckRecord, ChecksFile } from "./checks.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** A runner a check may be routed to, and the capabilities it has. */
 export type CheckRunner = Readonly<{ name: string; has: readonly string[] }>;
@@ -76,7 +77,7 @@ export function routeParked(file: ChecksFile, runners: readonly CheckRunner[] = 
     if (check.state !== "open" || needs === undefined) return [];
     const routedTo = runnerWith(needs.capability, runners);
     if (routedTo === (needs.routedTo ?? null)) return [];
-    const { routedTo: _before, ...rest } = needs;
+    const rest = withoutKeys(needs, "routedTo");
     return [{ ...check, needs: routedTo === null ? rest : { ...rest, routedTo } }];
   });
   return changed.length === 0 ? file : { checks: { ...file.checks, ...Object.fromEntries(changed.map((check) => [check.id, check])) } };
