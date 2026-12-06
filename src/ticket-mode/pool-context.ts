@@ -36,7 +36,9 @@ import type { ExposureState } from "./pool-exposure.ts";
 import type { ResumeNote } from "./queue/queue-entries-and-outcomes.ts";
 import type { BaseMerge } from "./pool-outcome.ts";
 import type { WriteRetry } from "./result-write-retry.ts";
-import { type FillState, newFillState } from "./health-figures.ts";
+import { FillLog } from "./fill-log.ts";
+import { FirstPass } from "./first-pass.ts";
+import { IdleReason } from "./idle-reason.ts";
 import type { HealthFigures } from "./health-figures.ts";
 import type { RunChoice } from "./queue/queue-entries-and-outcomes.ts";
 import type { QueueAfter } from "./queue/queue-after-writing.ts";
@@ -238,7 +240,7 @@ export type PoolContext = Readonly<{
   /** The tick's pass: whether one is under way, and whether another was asked for while it was. */
   tickState: { busy: boolean; again: boolean };
   /** What the pool remembers of its `fill()` passes, for `/api/health` and the watchdog (A11-363). */
-  fillState: FillState;
+  fillState: FillLog;
   /** The head the board last asked the arm bot to stack-merge each pull request at, and when, by its url (A11-238). Kept in memory: a restart may ask once more, which is harmless, since the arm bot answers a pull request already queued with a done. */
   stackMergeAsked: Map<string, StackMergeAsk>;
   /** The member that merged below each pull request the board brought up to date with the default branch because of it, by the pull request's url (A11-248). Kept in memory and read back off the pull request's note after a restart, which at worst restacks once more: GitHub answers a branch that has its base with up-to-date. */
@@ -256,7 +258,7 @@ export type PoolContext = Readonly<{
   /** The longest one read of the tracker, a remote or a plan, or the host's preflight, is waited for (A11-359, A11-364). */
   readMs: number;
   /** The reason `fill` last said it started nothing (A11-359), so the same one is said once and not on every pass. Kept in memory: a restart says it again. */
-  idleSaid: { reason: string | null };
+  idleSaid: IdleReason;
   /** Whether a sweep of the kept pull requests is under way, and the one last started (A11-286): sweeps never overlap. */
   keptSweep: SweepGate;
   /** The account the workers act as on GitHub, read once: feedback it wrote is the worker's own, never a reason for another round. */
@@ -274,7 +276,7 @@ export type PoolContext = Readonly<{
   /** The runs whose waited-on pull requests are being read now (A11-358): a read the host has not answered is not started again. */
   waitReading: Set<string>;
   /** Whether this instance's first watch pass has read the restart record (A11-279): that first pass is itself a restart, and only it. */
-  restart: { read: boolean };
+  restart: FirstPass;
   /** The panes that lack the run's environment and are to be started again, by herdr name (A11-279). Filled by the watch, emptied by `reseatRuns` in the same pass. */
   reseating: Map<string, Reseat>;
   /** The keys of the environment a restored pane lacked, by herdr name, for a run that was working when it was read: it is started again when its agent first sits at a prompt (A11-279). Kept in memory: an instance that starts reads every run afresh. */
@@ -381,7 +383,7 @@ export function newPoolContext(store: QueueStore, deps: PoolDeps): PoolContext {
   return {
     store, settings, source, codeHost, hook, deps, herdr, herdrAsync, herdrCall, herdrProbe, wait, now, calls: deps.calls ?? callOutcomes, gate, transcripts, codexSessions, git, feedbackIgnores, hostFile, stallMs, session, misses, answered, rebasing: new Set<string>(),
     startedHere, attaching, cloning: new Map<string, Promise<string>>(), cloneSweep: new SweepGate(), attachRetries, writeRetries, telling: new Set<string>(), answering: new Set<string>(), pendingMoves, removing, batches, reviewerOn, reviewerFile, reviewerMemory, reviewer, reviewerState, offPulls: new Set<string>(), publisher: deps.publisher, reviewerStarted, reviewerResumed,
-    reviewerReposts, reviewerRereviewed, closing, pullReads, refusedHeads, reviewerDialogRestarts: new Set<string>(), greenSeen, reviewerDropped, claudeSessions, finishing, tickState: { busy: false, again: false }, fillState: newFillState(), ownLogin: new OwnLogin(), flakes: flakeLog(settings.stateDir, now), repliesRead: new Set<string>(), baseMerges: new Map<string, BaseMerge>(), mergeFlows: new Map(), settledPulls: new Set<string>(), listingMs: deps.listingMs ?? 60_000, readMs: deps.readMs ?? READ_TIMEOUT_MS, idleSaid: { reason: null }, keptSweep: new SweepGate(), stackMergeAsked: new Map<string, StackMergeAsk>(), restacked: new Map<string, RestackDone>(), restackSaid: new Set<string>(), waitPolls: new Map(), pullReadAt: new Map<string, number>(), recordSaid: new Set<string>(), waitReading: new Set<string>(), restart: { read: false },
+    reviewerReposts, reviewerRereviewed, closing, pullReads, refusedHeads, reviewerDialogRestarts: new Set<string>(), greenSeen, reviewerDropped, claudeSessions, finishing, tickState: { busy: false, again: false }, fillState: new FillLog(), ownLogin: new OwnLogin(), flakes: flakeLog(settings.stateDir, now), repliesRead: new Set<string>(), baseMerges: new Map<string, BaseMerge>(), mergeFlows: new Map(), settledPulls: new Set<string>(), listingMs: deps.listingMs ?? 60_000, readMs: deps.readMs ?? READ_TIMEOUT_MS, idleSaid: new IdleReason(), keptSweep: new SweepGate(), stackMergeAsked: new Map<string, StackMergeAsk>(), restacked: new Map<string, RestackDone>(), restackSaid: new Set<string>(), waitPolls: new Map(), pullReadAt: new Map<string, number>(), recordSaid: new Set<string>(), waitReading: new Set<string>(), restart: new FirstPass(),
     reseating: new Map<string, Reseat>(), envLost: new Map<string, readonly string[]>(), paneEnv: deps.paneEnv ?? livePaneEnv(herdrCall, settings.herdrSession),
     exposure: { at: null, checks: [], said: new Map<string, string>() }, hostAlerts: newHostAlertState(), runTmpBase: deps.privateTmpBase === undefined ? undefined : resolve(deps.privateTmpBase), legacySweep: newLegacySweepState(),
     startReads: { pending: new Set<Promise<void>>(), reading: new Set<string>() }, workspaceCloses: new Set<Promise<void>>(), wake: { run: () => {} },

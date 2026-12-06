@@ -1,12 +1,13 @@
 // @ts-check
 /**
  * The board-signals sweep (A11-533): each tracker refresh asks every source of the board's signals to write its list. Each source is its own file and fills its own stub: the tracker's issue limit (A11-535) workflows
- * that never start (A11-534), open pull requests no ticket holds that a review or a red check has blocked (A11-542), and any run or pull request with no new event for longer than its stall timeout (A11-552). The sources run one after the other, so no two write `board-signals.json` at once. A source that fails is logged, and never stops the next.
+ * that never start (A11-534), open pull requests no ticket holds that a review or a red check has blocked (A11-542), any run or pull request with no new event for longer than its stall timeout (A11-552), and a target a project's reading misses two periods running (A11-548). The sources run one after the other, so no two write `board-signals.json` at once. A source that fails is logged, and never stops the next.
  */
 import type { PoolContext } from "../pool-context.ts";
 import { log, messageOf } from "../pool-state.ts";
 import { syncTrackerUpkeep } from "../tracker-upkeep/sweep.ts";
 import { syncApprovalCoverage } from "../pool-approval-coverage.ts";
+import { syncReadings } from "../readings/sweep.ts";
 import { syncStalls } from "../stalls/sweep.ts";
 import { syncTicketlessPulls } from "../ticketless-pulls/sweep.ts";
 import { syncWorkflowStartups } from "../workflow-startups/sweep.ts";
@@ -20,6 +21,7 @@ const SOURCES: readonly BoardSignalSourceRun[] = [
   { name: "workflow startups", sync: syncWorkflowStartups },
   { name: "ticketless pulls", sync: syncTicketlessPulls },
   { name: "approval coverage", sync: syncApprovalCoverage },
+  { name: "readings", sync: syncReadings },
   { name: "stalls", sync: syncStalls },
 ];
 

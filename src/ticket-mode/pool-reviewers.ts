@@ -32,7 +32,7 @@ import { diffLines } from "./board-view/ticket-change.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { AWAITING_PERSON_LINE, claimWarning, NOT_READ_LINE, type PullRead, pullReviewText, REVIEWER_OFF_LINE } from "./board-view/pull-review-state.ts";
 import { boardPullsOf } from "./kept-pulls.ts";
-import { openPulls, pullsOf } from "./board-view/view-types-and-filters.ts";
+import { pullsOf } from "./board-view/view-types-and-filters.ts";
 import { pullLabel } from "./board-view/pull-label.ts";
 import { herdrStartRefusalReason } from "../herdr-agents.ts";
 import { redactForLog } from "./pane-redact.ts";
@@ -47,9 +47,10 @@ import { escalationList } from "./escalation.ts";
 import { heldBy, recordRefusedRereview } from "./pool-standoff.ts";
 import { isRereviewComment, asksNothingOfReviewer } from "./standoff-words.ts";
 import { carryEqualPatchApproval } from "./pool-equal-patch.ts";
-import type { Reply, Review } from "../plugins/contracts/code-host.ts";
+import type { Reply } from "../plugins/contracts/code-host.ts";
 import type { ReviewBodyLine, ReviewBrief, ReviewClosing, ReviewerDialog, ReviewerRef, ReviewerReply } from "../plugins/contracts/reviewer.ts";
 import type { PullState } from "./source.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * The attempts the pool makes to post a reviewer's verdict that is not on its pull request, per head (A11-83): a re-post of the verdict file, or the
@@ -70,8 +71,8 @@ const rememberReviewers = (ctx: PoolContext): void => {
   // Taken in before the write, since `ticket:review` may have recorded a start since this pool last read the file: a write of the pool's copy alone would
   // drop it, and the pool would then start a second reviewer on that head.
   adoptRememberedReviewers(ctx);
-  try { writeReviewerMemory(reviewerFile, reviewerMemory); }
-  catch (err) { log(`${reviewerFile} cannot be written, so a restart may start a reviewer again: ${messageOf(err)}`); }
+  const written = attempt(() => writeReviewerMemory(reviewerFile, reviewerMemory));
+  if (!written.ok) log(`${reviewerFile} cannot be written, so a restart may start a reviewer again: ${messageOf(written.error)}`);
 };
 
 /**

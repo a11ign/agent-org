@@ -11,6 +11,7 @@ import { workStatus } from "../board-view/pull-status-and-notes.ts";
 import { find, replace, reviewRound, type Entry, type Queue } from "./queue-entries-and-outcomes.ts";
 import { logEvent, shortReason } from "./run-log.ts";
 import type { ConflictOn } from "./queue-conflict-rounds.ts";
+import { withoutKeys } from "../../lib/without-keys.ts";
 
 /** What the planner decided about a run at the round cap (A11-343): `round` records a Decision (`reason`, in words) and starts one more round with it; `waiting` marks the run as waiting on the ticket `ticket`. */
 export type CapDecision = Readonly<{ decision: "round"; reason: string } | { decision: "waiting"; ticket: string; reason: string }>;
@@ -64,7 +65,7 @@ export function capDecided(queue: Queue, key: string, decision: CapDecision, now
   const entry = find(queue, key);
   const cap = entry?.capRound;
   if (entry === undefined || cap === undefined || entry.phase !== "finished") return queue;
-  const { capRound: _decided, ...without } = entry;
+  const without = withoutKeys(entry, "capRound");
   if (decision.decision === "waiting") {
     const waiting = replace(queue, key, () => ({ ...without, waitingOnTicket: { key: decision.ticket, reason: decision.reason, since: now } }));
     return logEvent(waiting, key, now, { kind: "cap", step: "waiting", detail: `${decision.ticket}: ${shortReason(decision.reason) ?? "no reason given"}` });
@@ -82,7 +83,7 @@ export function ticketWaitEnded(queue: Queue, key: string, why: string, now: num
   const entry = find(queue, key);
   const wait = entry?.waitingOnTicket;
   if (entry === undefined || wait === undefined || !isWaiting(entry)) return queue;
-  const { waitingOnTicket: _ended, ...without } = entry;
+  const without = withoutKeys(entry, "waitingOnTicket");
   const feedback = `${wait.key} ${why}, and the board marked this run as waiting on it (${wait.reason.trim()}). Check the pull requests again: re-run what was red, and answer what is still open.`;
   const round: Entry = { ...reviewRound(without, openPulls(without), now), feedback, rounds: entry.rounds ?? 0 };
   const logged = logEvent(queuedLast(queue, round), key, now, { kind: "cap", step: "resumed", detail: `${wait.key} ${why}` });

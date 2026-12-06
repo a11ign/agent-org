@@ -5,7 +5,7 @@ import { readAgentsAsync } from "../herdr-agents.ts";
 import { herdrRefusal } from "./pool-herdr.ts";
 import { log, messageOf, missedAgain, publishPlace, runMembers, runPlace, sameRun, update, updateEach, writerPlace } from "./pool-state.ts";
 import { close, end, headCommitsOf, pullFilesOf, pullHeadsOf, recordWrittenStep, resettleRefusedPlans, settle } from "./pool-settle.ts";
-import { type RunPlace, worktreesIn } from "./pool-paths.ts";
+import { worktreesIn } from "./pool-paths.ts";
 import { checkRound, conflictRound, feedbackRound, markResumed, observe, observePublish, recordCheckHeads, recordPullFiles, recordRepos, recordStackBase, roundsLeft, unpark, watchWorking } from "./queue/queue-transitions.ts";
 import { conflictRoundLeft, type ConflictOn } from "./queue/queue-conflict-rounds.ts";
 import { answerStartDialog, fill } from "./pool-start.ts";
@@ -168,8 +168,7 @@ async function watchEach(ctx: PoolContext): Promise<void> {
   const finished = store.get().entries.filter((entry) => entry.phase === "finished" && openPulls(entry).length > 0);
   syncUnreadPulls(ctx);
   if (finished.length === 0) return;
-  ctx.ownLogin.value ??= await codeHost.readOwnLogin();
-  const self = ctx.ownLogin.value;
+  const self = ctx.ownLogin.value ?? await ctx.ownLogin.readOnce(codeHost);
   if (self === null) return log("the GitHub account the workers use could not be read, so no pull request's feedback was read");
   // Every finished run's pull requests are read before any is answered: a red check that another run's pull request fails too is not this run's (A11-179), and that is known only once they are all read.
   const reads = await readFeedback(ctx, finished, self);

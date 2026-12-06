@@ -22,6 +22,7 @@ import { startReadHold } from "./queue/start-reads.ts";
 import { isCyclePlanner } from "./queue/queue-cycle.ts";
 import { runOf, slotsHeld } from "./queue/queue-transitions.ts";
 import type { ToolPin } from "./queue/queue-pins.ts";
+import { withoutKeys } from "../lib/without-keys.ts";
 
 /** Record that the board completed the ticket of the finished run `key`, so it is not completed again. */
 export const recordClosedByBoard = (queue: Queue, key: string): Queue => replace(queue, key, (entry) => ({ ...entry, closedByBoard: true }));
@@ -149,7 +150,7 @@ type LegacyRun = Omit<WriterRun, "tickets" | "phase" | "placement"> & Readonly<{
  * resume. PURE.
  */
 export function writerAsRead(run: LegacyRun): WriterRun {
-  const { drafts = [], tickets: filed = [], rejected: _rejected, placement = placementOf(run.form), ...others } = run;
+  const { drafts = [], tickets: filed = [], placement = placementOf(run.form), ...others } = withoutKeys(run, "rejected");
   const rest = { ...others, placement };
   const tickets: WriterTicket[] = [...filed, ...drafts.flatMap(({ status, created }) => (status === "created" && created !== undefined
     ? [{ key: created.key, url: created.url, inPick: created.inPick !== false }] : []))];
@@ -201,8 +202,7 @@ export const allowanceHolds = (queue: Queue, now?: number): boolean => now !== u
 /** The queue with no hold on starts: a run held on the allowance answered again, so the allowance is back before its reset (credits, or an early reset). PURE. */
 export const releaseStarts = (queue: Queue): Queue => {
   if (queue.allowance === undefined) return queue;
-  const { allowance: _spent, ...rest } = queue;
-  return rest;
+  return withoutKeys(queue, "allowance");
 };
 
 /** The queue with the allowance seen spent until `spent.until`, unless it already holds starts as long or longer: one run's earlier reset never shortens another's. PURE. */
