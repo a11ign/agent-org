@@ -73,7 +73,7 @@ const lines = (path: string) => readFileSync(path, "utf8").split("\n").filter(Bo
 const T1 = Date.UTC(2026, 9, 1, 8, 0, 0);
 const MINUTE = 60_000;
 
-function withRig(body: (r: Rig) => void) {
+function withRig(body: (fixture: Rig) => void) {
   const fixture = rig();
   try { body(fixture); } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 }

@@ -146,7 +146,7 @@ const DECIDE = "(args) => args.rows.map((r) => ({ causeKey: `row:${r}`, cause: '
 
 type Rig = { root: string; live: string; copy: string; record: string; candidate: string; tool: string; stopped: string[] };
 
-function withRig(body: (r: Rig) => void) {
+function withRig(body: (fixture: Rig) => void) {
   const fixture = rig();
   try {
     body(fixture);
@@ -172,8 +172,8 @@ function rig(): Rig {
     tool: join(root, "runner"), stopped: [] };
 }
 
-const arm = (r: Rig, now = new Date(T0)) => armWindow({ liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate, toolRoot: r.tool, now,
-  headOf: (root: string) => (root === r.tool ? "tool-sha" : "cand-sha") });
+const arm = (fixture: Rig, now = new Date(T0)) => armWindow({ liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate, toolRoot: fixture.tool, now,
+  headOf: (root: string) => (root === fixture.tool ? "tool-sha" : "cand-sha") });
 
 const writeTick = (live: string, tickMs: number) => writeFileSync(join(live, "shadow-reads", `${tickMs}.json`),
   JSON.stringify({ tick: tickMs, args: { rows: ["a"] }, orders: [{ causeKey: "row:a", cause: "ready-row", session: "s", subject: "a", discriminator: "d", prompt: "p" }] }));
@@ -185,9 +185,9 @@ function writeRecord(record: string, count: number, bootId = "boot-a") {
   writeFileSync(record, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
 }
 
-const run = (r: Rig, now: Date, extra: { bootId?: string | null; disableTimer?: (unit: string) => void } = {}) => windowTick({
-  liveDir: r.live, copyDir: r.copy, recordPath: r.record, candidate: r.candidate, timerUnit: TIMER, now, bootId: "boot-a",
-  disableTimer: (unit: string) => void r.stopped.push(unit), ...extra });
+const run = (fixture: Rig, now: Date, extra: { bootId?: string | null; disableTimer?: (unit: string) => void } = {}) => windowTick({
+  liveDir: fixture.live, copyDir: fixture.copy, recordPath: fixture.record, candidate: fixture.candidate, timerUnit: TIMER, now, bootId: "boot-a",
+  disableTimer: (unit: string) => void fixture.stopped.push(unit), ...extra });
 
 test("--arm creates the marker whose content is T0, T-end (1,440 ticks later) and the hard stop (52 hours), naming the candidate and tool commits", () => {
   withRig((fixture) => {

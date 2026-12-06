@@ -95,7 +95,7 @@ test("#3558 (e): running it twice changes nothing, and a `node_modules` that is 
 // there for the second. A link the second head no longer declares is a dependency its code can import and its manifest does not name.
 
 /** `linked`, then `change` what the NEXT head would differ in, then link the SAME tree again, then `body`. */
-function repointed(change: (w: ReturnType<typeof world>) => void, body: (w: ReturnType<typeof world>) => void) {
+function repointed(change: (paths: ReturnType<typeof world>) => void, body: (paths: ReturnType<typeof world>) => void) {
   linked((paths) => {
     change(paths);
     assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
@@ -139,7 +139,7 @@ function writePackage(root: string, dir: string, name: string) {
 }
 
 /** Run `body` on a fresh world that has been linked once, and always remove it. */
-function linked(body: (w: ReturnType<typeof world>) => void) {
+function linked(body: (paths: ReturnType<typeof world>) => void) {
   const paths = world();
   try {
     assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null,
@@ -152,7 +152,7 @@ function linked(body: (w: ReturnType<typeof world>) => void) {
 const gone = (path: string) => lstatSync(path, { throwIfNoEntry: false }) === undefined;
 
 test("#3558 (f): a dependency the tick's package no longer holds is unlinked from the re-pointed tree, workspace or not", () => {
-  const cliModules = (w: ReturnType<typeof world>) => join(w.primary, "packages", "cli", "node_modules");
+  const cliModules = (paths: ReturnType<typeof world>) => join(paths.primary, "packages", "cli", "node_modules");
   repointed((paths) => {
     rmSync(join(cliModules(paths), "@a11ign", "evidence"));
     rmSync(join(cliModules(paths), "yaml"));
@@ -198,7 +198,7 @@ test("#3558 (h): a stale scope that is a LINK into the primary is unlinked, neve
 // scope that was not a workspace package, so a reviewer of a PR importing one died at ERR_MODULE_NOT_FOUND before its Acceptance ran (#3806, #3834).
 
 /** Run `body` on a fresh root-scope world that has been linked once, and always remove it. */
-function rootScopeLinked(body: (w: ReturnType<typeof rootScopeWorld>) => void) {
+function rootScopeLinked(body: (paths: ReturnType<typeof rootScopeWorld>) => void) {
   const paths = rootScopeWorld();
   try {
     assert.equal(linkReviewDependencies({ path: paths.tree, repoRoot: paths.primary, fs: realFs as never }) ?? null, null);
