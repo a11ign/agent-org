@@ -22,7 +22,7 @@ testEach("a since or a kind the route cannot read is a 400 and reads nothing", [
   { name: "no since", query: "", error: "since must be a time in milliseconds since the epoch" },
   { name: "a since that is not a number", query: "since=1h", error: "since must be a time in milliseconds since the epoch" },
   { name: "a since more than 7 days back", query: `since=${NOW - MAX_BACK_MS - 1}`, error: "since may be at most 7 days back: read a later window" },
-  { name: "a kind that is not one of the five", query: `since=${NOW}&kind=warn`, error: "kind must be one of fill, watchdog, reviewer, start, error, not \"warn\"" },
+  { name: "a kind that is not one of the six", query: `since=${NOW}&kind=warn`, error: "kind must be one of fill, watchdog, reviewer, start, error, operator, not \"warn\"" },
 ], async ({ query, error }) => {
   const { asks, get } = routeOver();
   assert.deepEqual(await get(query), [400, { error }]);
