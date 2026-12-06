@@ -40,8 +40,8 @@ const ROLLUPS = {
 type Cell = { pr: Record<string, unknown>; isDraft: boolean; mergeState: string | undefined;
   checks: (typeof CHECKS)[number]; review: string | undefined; held: boolean; armed: boolean; labelled: boolean };
 
-function pr(cell: Omit<Cell, "pr">, n: number): Record<string, unknown> {
-  const out: Record<string, unknown> = { number: n, isDraft: cell.isDraft, headRefOid: HEAD, headRefName: `agent/x-${n}`,
+function pr(cell: Omit<Cell, "pr">, prNumber: number): Record<string, unknown> {
+  const out: Record<string, unknown> = { number: prNumber, isDraft: cell.isDraft, headRefOid: HEAD, headRefName: `agent/x-${prNumber}`,
     statusCheckRollup: ROLLUPS[cell.checks], armed: cell.armed,
     labels: [...(cell.labelled ? OWNERS[0] : OWNERS[1]), ...(cell.held ? HOLDS[1] : HOLDS[0])].map((name) => ({ name })) };
   // ABSENT MEANS THE KEY IS NOT WRITTEN: `reviewStateOf` keys on `Object.hasOwn`, and `conflictStateOf` on the type.
@@ -56,9 +56,9 @@ function crossProduct(dimensions: unknown[][]): unknown[][] {
 }
 
 const CELLS: Cell[] = crossProduct([DRAFT, MERGE_STATES, CHECKS as unknown as unknown[], REVIEWS, HOLDS, ARMED, OWNERS])
-  .map(([isDraft, mergeState, checks, review, hold, armed, owner], i) => {
+  .map(([isDraft, mergeState, checks, review, hold, armed, owner], index) => {
     const cell = { isDraft, mergeState, checks, review, held: (hold as string[]).length > 0, armed, labelled: (owner as string[]).length > 0 } as Omit<Cell, "pr">;
-    return { ...cell, pr: pr(cell, i + 1) };
+    return { ...cell, pr: pr(cell, index + 1) };
   });
 
 const REASONS: string[] = Object.values(STALL_REASON);
@@ -80,34 +80,34 @@ test("#2968 the population is the whole cross product, and it is not empty", () 
 
 test("#2968 EVERY cell returns exactly one reason, and every stall has an order to its owner", () => {
   const seen = new Set<string>();
-  for (const { pr: p } of CELLS) {
-    const reason = stallReasonOf(p, REQUIRED);
-    assert.ok(REASONS.includes(reason), `#${p.number} returned ${JSON.stringify(reason)}, not one of the answers`);
+  for (const { pr: pullRequest } of CELLS) {
+    const reason = stallReasonOf(pullRequest, REQUIRED);
+    assert.ok(REASONS.includes(reason), `#${pullRequest.number} returned ${JSON.stringify(reason)}, not one of the answers`);
     seen.add(reason);
-    const order = stallOrderOf(p, REQUIRED);
+    const order = stallOrderOf(pullRequest, REQUIRED);
     if (NOT_STALLS.includes(reason)) {
-      assert.equal(order, null, `#${p.number} is ${reason}, which is not a stall`);
+      assert.equal(order, null, `#${pullRequest.number} is ${reason}, which is not a stall`);
       continue;
     }
-    assert.ok(order, `#${p.number} is ${reason} and nobody was told`);
-    assert.equal(order.session, ownerOfPr(p).session, `#${p.number} (${reason}) goes to its owner, never to a fallback`);
+    assert.ok(order, `#${pullRequest.number} is ${reason} and nobody was told`);
+    assert.equal(order.session, ownerOfPr(pullRequest).session, `#${pullRequest.number} (${reason}) goes to its owner, never to a fallback`);
     assert.ok(CAUSES.includes(order.cause), `${order.cause} is not a declared cause`);
-    assert.match(order.prompt, new RegExp(`#${p.number}\\b`), "an order a session is woken with names the pull request");
+    assert.match(order.prompt, new RegExp(`#${pullRequest.number}\\b`), "an order a session is woken with names the pull request");
   }
   assert.deepEqual([...seen].sort(), [...REASONS_OF_THE_CELLS].sort(),
     "THE POSITIVE CONTROL for the loop above: every reason a cell can reach occurs, so no answer is vacuously absent");
 });
 
 test("#2968 the reasons follow the domain, cell by cell (an oracle written from the row, not from the code)", () => {
-  for (const c of CELLS) {
-    const reason = stallReasonOf(c.pr, REQUIRED);
-    if (c.held) assert.equal(reason, STALL_REASON.HELD_ON_PURPOSE, "a hold label is somebody's decision");
-    else if (c.checks === "red") assert.equal(reason, STALL_REASON.RED, "a red PR is `pr-checks-failing`'s subject, conflicted or not (#2209)");
-    else if (c.mergeState === "DIRTY") assert.equal(reason, STALL_REASON.CONFLICTED, "a conflict is code work, whatever CI did");
-    else if (c.checks === "none" || c.checks === "pending") assert.equal(reason, STALL_REASON.PROGRESSING, "nothing has settled");
-    else if (c.isDraft) assert.equal(reason, STALL_REASON.AWAITING_AUTHOR_DRAFT);
-    else if (c.review === "REVIEW_REQUIRED" || c.review === "CHANGES_REQUESTED") assert.equal(reason, STALL_REASON.AWAITING_REVIEW);
-    else assert.equal(reason, c.armed ? STALL_REASON.PROGRESSING : STALL_REASON.UNARMED);
+  for (const cell of CELLS) {
+    const reason = stallReasonOf(cell.pr, REQUIRED);
+    if (cell.held) assert.equal(reason, STALL_REASON.HELD_ON_PURPOSE, "a hold label is somebody's decision");
+    else if (cell.checks === "red") assert.equal(reason, STALL_REASON.RED, "a red PR is `pr-checks-failing`'s subject, conflicted or not (#2209)");
+    else if (cell.mergeState === "DIRTY") assert.equal(reason, STALL_REASON.CONFLICTED, "a conflict is code work, whatever CI did");
+    else if (cell.checks === "none" || cell.checks === "pending") assert.equal(reason, STALL_REASON.PROGRESSING, "nothing has settled");
+    else if (cell.isDraft) assert.equal(reason, STALL_REASON.AWAITING_AUTHOR_DRAFT);
+    else if (cell.review === "REVIEW_REQUIRED" || cell.review === "CHANGES_REQUESTED") assert.equal(reason, STALL_REASON.AWAITING_REVIEW);
+    else assert.equal(reason, cell.armed ? STALL_REASON.PROGRESSING : STALL_REASON.UNARMED);
   }
 });
 

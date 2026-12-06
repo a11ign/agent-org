@@ -38,45 +38,45 @@ const SIGNED = "CAPTURE_PROTOCOL_VERSION: unchanged\nweights: unchanged\n";
 test("a change to an owned path WITH a full sign-off is GREEN — the half that gets forgotten", () => {
   // Without this the check is a blanket refusal wearing a predicate's clothes, and the first thing anyone
   // does with a blanket refusal is route around it.
-  const v = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body: SIGNED, facts: FACTS });
-  assert.equal(v.code, 0, `expected SIGNED, got: ${v.reasons.join(" | ")}`);
+  const verdict = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body: SIGNED, facts: FACTS });
+  assert.equal(verdict.code, 0, `expected SIGNED, got: ${verdict.reasons.join(" | ")}`);
 });
 
 test("a change to an owned path with NO sign-off is refused, and it names each missing fact", () => {
-  const v = signoffVerdict({
+  const verdict = signoffVerdict({
     changed: ["packages/nvda-worker/src/capture-core.ts"], body: "Fixes a typo.", facts: FACTS,
   });
-  assert.equal(v.code, 1);
-  assert.match(v.reasons[0], /CAPTURE_PROTOCOL_VERSION/);
-  assert.match(v.reasons[0], /weights/);
-  assert.match(v.reasons[0], /say one of: unchanged, bumped/,
+  assert.equal(verdict.code, 1);
+  assert.match(verdict.reasons[0], /CAPTURE_PROTOCOL_VERSION/);
+  assert.match(verdict.reasons[0], /weights/);
+  assert.match(verdict.reasons[0], /say one of: unchanged, bumped/,
     "naming the fact is not enough -- it must say which states satisfy it, or the author cannot comply");
 });
 
 test("NAMING A FACT WITHOUT A STATE IS REFUSED — this is the 'I checked' case", () => {
   // The sharpest test here. A body that lists every fact id reads as complete and asserts nothing.
-  const v = signoffVerdict({
+  const verdict = signoffVerdict({
     changed: ["packages/nvda-worker/src/capture-core.ts"],
     body: "I checked CAPTURE_PROTOCOL_VERSION and weights.",
     facts: FACTS,
   });
-  assert.equal(v.code, 1, "a body naming every fact with no state must not pass");
-  assert.match(v.reasons[0], /CAPTURE_PROTOCOL_VERSION/);
+  assert.equal(verdict.code, 1, "a body naming every fact with no state must not pass");
+  assert.match(verdict.reasons[0], /CAPTURE_PROTOCOL_VERSION/);
 });
 
 test("a change touching NO owned path is green without a sign-off", () => {
-  const v = signoffVerdict({ changed: ["docs/README.md", "packages/agent-org/src/row-claim.ts"], body: "", facts: FACTS });
-  assert.equal(v.code, 0, "the check must be silent on the ordinary case or it gets routed around");
+  const verdict = signoffVerdict({ changed: ["docs/README.md", "packages/agent-org/src/row-claim.ts"], body: "", facts: FACTS });
+  assert.equal(verdict.code, 0, "the check must be silent on the ordinary case or it gets routed around");
 });
 
 test("a partial sign-off is refused, and names only what is missing", () => {
-  const v = signoffVerdict({
+  const verdict = signoffVerdict({
     changed: ["packages/scorer/models/screenreader-scorer/weights.safetensors"],
     body: "CAPTURE_PROTOCOL_VERSION: unchanged\n", facts: FACTS,
   });
-  assert.equal(v.code, 1);
-  assert.match(v.reasons[0], /weights/);
-  assert.doesNotMatch(v.reasons[0], /say one of: unchanged, bumped/,
+  assert.equal(verdict.code, 1);
+  assert.match(verdict.reasons[0], /weights/);
+  assert.doesNotMatch(verdict.reasons[0], /say one of: unchanged, bumped/,
     "a fact that IS stated must not be listed as missing -- a refusal that names satisfied work is noise");
 });
 
@@ -88,8 +88,8 @@ test("ANY line naming a fact satisfies it, not just the FIRST — #603's own bug
     "CAPTURE_PROTOCOL_VERSION: unchanged",
     "weights: unchanged",
   ].join("\n");
-  const v = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body, facts: FACTS });
-  assert.equal(v.code, 0, `expected SIGNED (a later line states it), got: ${v.reasons.join(" | ")}`);
+  const verdict = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body, facts: FACTS });
+  assert.equal(verdict.code, 0, `expected SIGNED (a later line states it), got: ${verdict.reasons.join(" | ")}`);
 });
 
 test("CONTRADICTING states for the same fact across two lines is a real finding, refused with both quoted", () => {
@@ -98,11 +98,11 @@ test("CONTRADICTING states for the same fact across two lines is a real finding,
     "Actually, CAPTURE_PROTOCOL_VERSION: bumped -- correcting the line above.",
     "weights: unchanged",
   ].join("\n");
-  const v = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body, facts: FACTS });
-  assert.equal(v.code, 1, "document order must not silently pick one of two disagreeing lines");
-  assert.match(v.reasons.join("\n"), /CONTRADICTING/);
-  assert.match(v.reasons.join("\n"), /CAPTURE_PROTOCOL_VERSION: unchanged/);
-  assert.match(v.reasons.join("\n"), /CAPTURE_PROTOCOL_VERSION: bumped/);
+  const verdict = signoffVerdict({ changed: ["packages/nvda-worker/src/capture-core.ts"], body, facts: FACTS });
+  assert.equal(verdict.code, 1, "document order must not silently pick one of two disagreeing lines");
+  assert.match(verdict.reasons.join("\n"), /CONTRADICTING/);
+  assert.match(verdict.reasons.join("\n"), /CAPTURE_PROTOCOL_VERSION: unchanged/);
+  assert.match(verdict.reasons.join("\n"), /CAPTURE_PROTOCOL_VERSION: bumped/);
 });
 
 // --- verified against REAL PR bodies, not synthesised fixtures (#584, #613) ---
@@ -117,23 +117,23 @@ const REAL_BODY_CASES = [
 ];
 
 // A loop, not testEach: testEach takes no options, and these tests must keep their `skip` on a fixture project.
-for (const c of REAL_BODY_CASES) {
-  test(`real body: ${c.label} (${c.slug}) states all four owned-path-facts on packages/nvda-worker/`, { skip: SKIP_FIXTURE }, () => {
-    const body = readFileSync(join(HOME_CHECKOUT, c.body), "utf8");
+for (const bodyCase of REAL_BODY_CASES) {
+  test(`real body: ${bodyCase.label} (${bodyCase.slug}) states all four owned-path-facts on packages/nvda-worker/`, { skip: SKIP_FIXTURE }, () => {
+    const body = readFileSync(join(HOME_CHECKOUT, bodyCase.body), "utf8");
     const real = loadFacts();
     assert.ok(real);
-    const v = signoffVerdict({
-      changed: [c.changed], body, facts: real,
+    const verdict = signoffVerdict({
+      changed: [bodyCase.changed], body, facts: real,
     });
-    assert.equal(v.code, 0, `expected SIGNED against ${c.label}'s real body, got: ${v.reasons.join(" | ")}`);
+    assert.equal(verdict.code, 0, `expected SIGNED against ${bodyCase.label}'s real body, got: ${verdict.reasons.join(" | ")}`);
   });
 }
 
 test("a failed lookup is CANNOT_ASK, never a pass — `[]` and `null` differ", () => {
   for (const broken of [{ changed: null }, { body: null }, { facts: null }]) {
-    const v = signoffVerdict({ changed: [], body: "", facts: FACTS, ...broken });
-    assert.equal(v.code, 2, "a check that cannot ask must not report a pass");
-    assert.match(v.reasons[0], /CANNOT SAY/);
+    const verdict = signoffVerdict({ changed: [], body: "", facts: FACTS, ...broken });
+    assert.equal(verdict.code, 2, "a check that cannot ask must not report a pass");
+    assert.match(verdict.reasons[0], /CANNOT SAY/);
   }
 });
 

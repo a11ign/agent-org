@@ -44,10 +44,10 @@ test("every agent's composed message includes the memory section, when memory ex
   assert.ok(report.ok, "the drill refused against the real checkout");
   assert.ok((report.memoryEntryCount ?? 0) > 0,
     ".agent-org/roles/memory/MEMORY.md produced zero entries against the real checkout -- the migration itself may be missing");
-  for (const a of report.agents) {
-    if (!a.message) continue; // a genuine gap (missing message block) is its own assertion below
-    assert.match(a.message, /MEMORY\.md/,
-      `${a.agent}'s composed message does not mention the memory index -- "with memory included" is not being met`);
+  for (const agent of report.agents) {
+    if (!agent.message) continue; // a genuine gap (missing message block) is its own assertion below
+    assert.match(agent.message, /MEMORY\.md/,
+      `${agent.agent}'s composed message does not mention the memory index -- "with memory included" is not being met`);
   }
 });
 

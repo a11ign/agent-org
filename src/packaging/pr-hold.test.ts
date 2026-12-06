@@ -27,44 +27,44 @@ import { armVerdict, disarmVerdict, REARM_LABEL } from "../pr-hold-state.ts";
 import { holdOverFake, type HoldPull, type HoldRepoSpec } from "../plugins/fakes/pr-hold-cli.test.support.ts";
 
 test("an unheld PR is taken, and says it was unheld", () => {
-  const d = holdDecision({ holders: [], session: "worker-capture", steal: false });
-  assert.equal(d.act, true);
-  assert.equal(d.code, 0);
-  assert.match(d.message, /unheld/);
+  const decision = holdDecision({ holders: [], session: "worker-capture", steal: false });
+  assert.equal(decision.act, true);
+  assert.equal(decision.code, 0);
+  assert.match(decision.message, /unheld/);
 });
 
 test("a PR you already hold is a NO-OP, not a second take", () => {
   // Re-running `pr:hold` on your own PR is what a loop does on every pass. It must be free and silent
   // rather than an error, or the command gets dropped from the loop that most needs it.
-  const d = holdDecision({ holders: ["worker-capture"], session: "worker-capture", steal: false });
-  assert.equal(d.act, false);
-  assert.equal(d.code, 0, "already holding it is success, not refusal");
-  assert.match(d.message, /already hold it/);
+  const decision = holdDecision({ holders: ["worker-capture"], session: "worker-capture", steal: false });
+  assert.equal(decision.act, false);
+  assert.equal(decision.code, 0, "already holding it is success, not refusal");
+  assert.match(decision.message, /already hold it/);
 });
 
 test("a PR somebody else holds is REFUSED, and the holder is named", () => {
-  const d = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: false });
-  assert.equal(d.act, false);
-  assert.equal(d.code, 1);
-  assert.match(d.message, /dispatcher holds it/,
+  const decision = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: false });
+  assert.equal(decision.act, false);
+  assert.equal(decision.code, 1);
+  assert.match(decision.message, /dispatcher holds it/,
     "'refused' and 'refused, dispatcher holds it' are different instructions");
-  assert.match(d.message, /--steal/, "and it must name the way through, or it reads as a dead end");
+  assert.match(decision.message, /--steal/, "and it must name the way through, or it reads as a dead end");
 });
 
 test("--steal acts, and SAYS WHOSE hold it took — the whole point of not being silent", () => {
-  const d = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: true });
-  assert.equal(d.act, true);
-  assert.match(d.message, /STEALING from dispatcher/,
+  const decision = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: true });
+  assert.equal(decision.act, true);
+  assert.match(decision.message, /STEALING from dispatcher/,
     "a bypass that does not name who it displaced is a bypass nobody can audit");
 });
 
 test("a PR held by me AND somebody else is still a collision", () => {
   // The state after a botched hand-over. Reading it as 'I hold it' would be the reassuring answer and
   // the wrong one -- two holders is exactly the condition this row exists to make visible.
-  const d = holdDecision({ holders: ["worker-capture", "dispatcher"], session: "worker-capture", steal: false });
-  assert.equal(d.act, false);
-  assert.equal(d.code, 1);
-  assert.match(d.message, /dispatcher/);
+  const decision = holdDecision({ holders: ["worker-capture", "dispatcher"], session: "worker-capture", steal: false });
+  assert.equal(decision.act, false);
+  assert.equal(decision.code, 1);
+  assert.match(decision.message, /dispatcher/);
 });
 
 /**
@@ -85,15 +85,15 @@ test("a PR held by me AND somebody else is still a collision", () => {
  * because two writes can half-succeed and `gh pr edit` exiting 0 means the request was accepted.
  */
 test("a steal NAMES who it displaces, so the caller can actually remove them", () => {
-  const d = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: true });
-  assert.equal(d.act, true);
-  assert.deepEqual(d.displaces, ["dispatcher"],
+  const decision = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: true });
+  assert.equal(decision.act, true);
+  assert.deepEqual(decision.displaces, ["dispatcher"],
     "printing 'STEALING from X' while displacing nobody is how #268 left two holders on one PR");
 });
 
 test("a steal from SEVERAL holders displaces all of them", () => {
-  const d = holdDecision({ holders: ["dispatcher", "worker-judge"], session: "worker-capture", steal: true });
-  assert.deepEqual(d.displaces, ["dispatcher", "worker-judge"]);
+  const decision = holdDecision({ holders: ["dispatcher", "worker-judge"], session: "worker-capture", steal: true });
+  assert.deepEqual(decision.displaces, ["dispatcher", "worker-judge"]);
 });
 
 test("taking an UNHELD PR displaces nobody — no spurious removals", () => {
@@ -102,14 +102,14 @@ test("taking an UNHELD PR displaces nobody — no spurious removals", () => {
 
 test("a REFUSED take displaces nobody, however many hold it", () => {
   // The refusal path must not report work it is about to decline to do.
-  const d = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: false });
-  assert.equal(d.act, false);
-  assert.deepEqual(d.displaces, []);
+  const decision = holdDecision({ holders: ["dispatcher"], session: "worker-capture", steal: false });
+  assert.equal(decision.act, false);
+  assert.deepEqual(decision.displaces, []);
 });
 
 test("your own label is never in `displaces` — re-stealing must not remove yourself", () => {
-  const d = holdDecision({ holders: ["worker-capture", "dispatcher"], session: "worker-capture", steal: true });
-  assert.deepEqual(d.displaces, ["dispatcher"],
+  const decision = holdDecision({ holders: ["worker-capture", "dispatcher"], session: "worker-capture", steal: true });
+  assert.deepEqual(decision.displaces, ["dispatcher"],
     "removing your own label as part of taking the hold would end with the PR unheld");
 });
 
@@ -125,10 +125,10 @@ test("armVerdict reads the STATE, not the exit code — non-null autoMergeReques
 });
 
 test("MUTATION: a null autoMergeRequest after arming is NOT armed, however `gh pr merge` exited", () => {
-  const v = armVerdict({ autoMergeRequest: null });
-  assert.equal(v.armed, false);
-  assert.match(v.reason, /STILL UNARMED/);
-  assert.match(v.reason, /gh pr merge --auto --merge/, "the message must be followable");
+  const verdict = armVerdict({ autoMergeRequest: null });
+  assert.equal(verdict.armed, false);
+  assert.match(verdict.reason, /STILL UNARMED/);
+  assert.match(verdict.reason, /gh pr merge --auto --merge/, "the message must be followable");
 });
 
 test("MUTATION: an UNREADABLE PR is not armed either — unverified is not armed, the mirror of the disarm rule", () => {
@@ -163,9 +163,9 @@ test("armVerdict and disarmVerdict are OPPOSITE readings of the same field, not 
 
 test("MUTATION: a MERGED PR is not `disarmed` -- reporting it so makes takeHold announce a hold over a "
   + "PR that has already landed", () => {
-  const v = disarmVerdict({ autoMergeRequest: null, state: "MERGED" });
-  assert.equal(v.disarmed, false, "this is the reassuring direction, which is the one that matters");
-  assert.match(v.reason, /ALREADY MERGED/);
+  const verdict = disarmVerdict({ autoMergeRequest: null, state: "MERGED" });
+  assert.equal(verdict.disarmed, false, "this is the reassuring direction, which is the one that matters");
+  assert.match(verdict.reason, /ALREADY MERGED/);
 });
 
 test("REST's spelling too -- `merged: true` with state `closed`, since `closed` alone does not "
@@ -177,9 +177,9 @@ test("REST's spelling too -- `merged: true` with state `closed`, since `closed` 
 
 test("MUTATION: a MERGED PR is not `unarmed` either -- the mirror, and it would send an operator to "
   + "re-arm something that has already landed", () => {
-  const v = armVerdict({ autoMergeRequest: null, state: "MERGED" });
-  assert.equal(v.armed, true);
-  assert.match(v.reason, /MERGED/);
+  const verdict = armVerdict({ autoMergeRequest: null, state: "MERGED" });
+  assert.equal(verdict.armed, true);
+  assert.match(verdict.reason, /MERGED/);
 });
 
 test("CONTROL: the ordinary readings are untouched -- null is disarmed, non-null is armed", () => {
@@ -251,39 +251,39 @@ function holdOver(pull: HoldPull, repository: HoldRepoSpec, ...argv: string[]) {
 }
 
 test("#1481 ACCEPTANCE: a --steal removes the other hold, then the ADD fails -- exit 3 naming the removed label, never 1", () => {
-  const r = holdOver({ labels: ["hold:dispatcher", "lane:any"] }, { refuse: { [`${LABEL_WRITE} add hold:worker-judge`]: "simulated: API rate limit already exceeded" } },
+  const result = holdOver({ labels: ["hold:dispatcher", "lane:any"] }, { refuse: { [`${LABEL_WRITE} add hold:worker-judge`]: "simulated: API rate limit already exceeded" } },
     "--session=worker-judge", "--steal");
-  assert.equal(r.status, DISPLACED_NOT_HELD_EXIT, `a failure after a landed removal must be DISPLACED_NOT_HELD; got ${r.status}: ${r.stderr}`);
-  assert.match(r.stdout, /#9001: STEALING from dispatcher/);
-  assert.match(r.stderr, /^#9001: DISPLACED BUT NOT HELD \(exit 3\) -- removed hold:dispatcher; /m);
-  assert.match(r.stderr, /hold:worker-judge was NOT added: [\s\S]*simulated: API rate limit already exceeded/);
-  assert.deepEqual(r.labels, ["lane:any"], "the removal LANDED and the add did not -- read from the world's state");
-  assert.deepEqual(labelWrites(r.asked), ["remove hold:dispatcher", "add hold:worker-judge"], "the removal precedes the failing add, and nothing else is written");
+  assert.equal(result.status, DISPLACED_NOT_HELD_EXIT, `a failure after a landed removal must be DISPLACED_NOT_HELD; got ${result.status}: ${result.stderr}`);
+  assert.match(result.stdout, /#9001: STEALING from dispatcher/);
+  assert.match(result.stderr, /^#9001: DISPLACED BUT NOT HELD \(exit 3\) -- removed hold:dispatcher; /m);
+  assert.match(result.stderr, /hold:worker-judge was NOT added: [\s\S]*simulated: API rate limit already exceeded/);
+  assert.deepEqual(result.labels, ["lane:any"], "the removal LANDED and the add did not -- read from the world's state");
+  assert.deepEqual(labelWrites(result.asked), ["remove hold:dispatcher", "add hold:worker-judge"], "the removal precedes the failing add, and nothing else is written");
 });
 
 test("#1481: a steal from TWO holders whose second removal fails -- exit 3 naming only the removal that landed", () => {
-  const r = holdOver({ labels: ["hold:dispatcher", "hold:worker-capture"] }, { refuse: { [`${LABEL_WRITE} remove hold:worker-capture`]: "simulated: removing hold:worker-capture failed" } },
+  const result = holdOver({ labels: ["hold:dispatcher", "hold:worker-capture"] }, { refuse: { [`${LABEL_WRITE} remove hold:worker-capture`]: "simulated: removing hold:worker-capture failed" } },
     "--session=worker-judge", "--steal");
-  assert.equal(r.status, DISPLACED_NOT_HELD_EXIT, r.stderr);
-  assert.match(r.stderr, /-- removed hold:dispatcher; the next label write failed, so hold:worker-judge was NOT added/);
-  assert.doesNotMatch(r.stderr, /removed hold:dispatcher, hold:worker-capture/);
-  assert.deepEqual(r.labels, ["hold:worker-capture"]);
+  assert.equal(result.status, DISPLACED_NOT_HELD_EXIT, result.stderr);
+  assert.match(result.stderr, /-- removed hold:dispatcher; the next label write failed, so hold:worker-judge was NOT added/);
+  assert.doesNotMatch(result.stderr, /removed hold:dispatcher, hold:worker-capture/);
+  assert.deepEqual(result.labels, ["hold:worker-capture"]);
 });
 
 test("#1481 CONTROL: the FIRST removal fails -- nothing landed, so it exits 1 as before, with no DISPLACED report", () => {
-  const r = holdOver({ labels: ["hold:dispatcher"] }, { refuse: { [`${LABEL_WRITE} remove hold:dispatcher`]: "simulated: removing hold:dispatcher failed" } },
+  const result = holdOver({ labels: ["hold:dispatcher"] }, { refuse: { [`${LABEL_WRITE} remove hold:dispatcher`]: "simulated: removing hold:dispatcher failed" } },
     "--session=worker-judge", "--steal");
-  assert.equal(r.status, 1);
-  assert.doesNotMatch(r.stderr, /DISPLACED BUT NOT HELD/);
-  assert.deepEqual(r.labels, ["hold:dispatcher"], "nothing was written");
-  assert.deepEqual(labelWrites(r.asked), ["remove hold:dispatcher"], "the add is never reached");
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /DISPLACED BUT NOT HELD/);
+  assert.deepEqual(result.labels, ["hold:dispatcher"], "nothing was written");
+  assert.deepEqual(labelWrites(result.asked), ["remove hold:dispatcher"], "the add is never reached");
 });
 
 test("#1481 CONTROL: every write succeeds -- exit 0, and the PR is held by this session alone", () => {
-  const r = holdOver({ labels: ["hold:dispatcher"] }, {}, "--session=worker-judge", "--steal");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.labels, ["hold:worker-judge"]);
-  assert.match(r.stdout, /#9001 is now held by worker-judge, and dispatcher no longer holds it/);
+  const result = holdOver({ labels: ["hold:dispatcher"] }, {}, "--session=worker-judge", "--steal");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.labels, ["hold:worker-judge"]);
+  assert.match(result.stdout, /#9001 is now held by worker-judge, and dispatcher no longer holds it/);
 });
 
 test("#2996: a take records WHY as a marker comment, `--until` as a readable `Waiting-for:` line and no `--until` as an honest 'no condition' note", () => {
@@ -307,26 +307,26 @@ test("#1481: the header documents exit 3, DISPLACED_NOT_HELD", () => {
 // label by hand. The world's `repoLabels` is what makes "not found" happen: an add of a label it lacks is refused unless the caller asked for the label to be made. ---
 
 test("#3862 ACCEPTANCE: the first hold by a session ASKS for its label to be made, with the description the hand-made ones carry, and holds the PR", () => {
-  const r = holdOver({}, { repoLabels: ["lane:any"] }, "--session=worker-new");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.labels, ["hold:worker-new"], "read from the world's state: the label LANDED on the PR");
-  assert.deepEqual(r.repoLabels, ["lane:any", "hold:worker-new"], "and the repository holds it now: the add was made with a description to make it with");
-  assert.ok(r.asked.includes(`editHeldPullLabel add hold:worker-new (made with "This PR is HELD by worker-new and must not merge.") ${FIRST}#${PR}`), JSON.stringify(r.asked));
+  const result = holdOver({}, { repoLabels: ["lane:any"] }, "--session=worker-new");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.labels, ["hold:worker-new"], "read from the world's state: the label LANDED on the PR");
+  assert.deepEqual(result.repoLabels, ["lane:any", "hold:worker-new"], "and the repository holds it now: the add was made with a description to make it with");
+  assert.ok(result.asked.includes(`editHeldPullLabel add hold:worker-new (made with "This PR is HELD by worker-new and must not merge.") ${FIRST}#${PR}`), JSON.stringify(result.asked));
 });
 
 test("#3862 CONTROL: a label that already exists is held with, and the repository's labels are as they were", () => {
-  const r = holdOver({}, { repoLabels: ["hold:worker-old"] }, "--session=worker-old");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.repoLabels, ["hold:worker-old"]);
-  assert.deepEqual(r.labels, ["hold:worker-old"]);
+  const result = holdOver({}, { repoLabels: ["hold:worker-old"] }, "--session=worker-old");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.repoLabels, ["hold:worker-old"]);
+  assert.deepEqual(result.labels, ["hold:worker-old"]);
 });
 
 test("#3862: a refusal of the add is raised, exit 1 `REFUSED-nothing-done`, and nothing is made or held", () => {
-  const r = holdOver({}, { repoLabels: [], refuse: { [`${LABEL_WRITE} add hold:worker-new`]: "simulated: API rate limit already exceeded" } }, "--session=worker-new");
-  assert.equal(r.status, 1, "REFUSED-nothing-done, as before");
-  assert.match(r.stderr, /simulated: API rate limit already exceeded/);
-  assert.deepEqual(r.repoLabels, [], "a rate limit is not a missing label");
-  assert.deepEqual(r.labels, []);
+  const result = holdOver({}, { repoLabels: [], refuse: { [`${LABEL_WRITE} add hold:worker-new`]: "simulated: API rate limit already exceeded" } }, "--session=worker-new");
+  assert.equal(result.status, 1, "REFUSED-nothing-done, as before");
+  assert.match(result.stderr, /simulated: API rate limit already exceeded/);
+  assert.deepEqual(result.repoLabels, [], "a rate limit is not a missing label");
+  assert.deepEqual(result.labels, []);
 });
 
 // --- the command END TO END through the real plugin, over a `gh` first on PATH that keeps the PR's labels in a state file (a process stub is the only way to test a CLI against the program it starts) ---
@@ -386,14 +386,14 @@ function withStubbedHold(state: HoldStubState, ...argv: string[]) {
     writeFileSync(join(dir, "state.json"), JSON.stringify(state));
     writeFileSync(join(dir, "gh"), STUB_GH);
     chmodSync(join(dir, "gh"), EXECUTABLE);
-    const r = spawnSync(process.execPath, [PR_HOLD_CLI, PR, ...argv],
+    const spawned = spawnSync(process.execPath, [PR_HOLD_CLI, PR, ...argv],
       { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH ?? ""}`, HOME: process.env.HOME ?? "",
         // Without the host's declaration the CLI refuses before it ever calls `gh`, so the stub's argv.log is never written: a tool checkout has no project beside it.
         ...(process.env.AGENT_ORG_HOST && { AGENT_ORG_HOST: process.env.AGENT_ORG_HOST }) } });
     const after = JSON.parse(readFileSync(join(dir, "state.json"), "utf8")) as
       { labels: string[]; comments?: string[]; repoLabels?: string[]; descriptions?: Record<string, string> };
     const calls = readFileSync(join(dir, "argv.log"), "utf8").split("\n").filter(Boolean);
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr, labels: after.labels, comments: after.comments ?? [], calls,
+    return { status: spawned.status, stdout: spawned.stdout, stderr: spawned.stderr, labels: after.labels, comments: after.comments ?? [], calls,
       repoLabels: after.repoLabels ?? [], descriptions: after.descriptions ?? {} };
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -401,23 +401,23 @@ function withStubbedHold(state: HoldStubState, ...argv: string[]) {
 }
 
 test("END TO END (#1481): over `gh`, a --steal removes the other hold, then the ADD fails -- exit 3, the removal landed, and the argument lists were the plugin's", () => {
-  const r = withStubbedHold({ labels: ["hold:dispatcher", "lane:any"], failAdd: true }, "--session=worker-judge", "--steal");
-  assert.equal(r.status, DISPLACED_NOT_HELD_EXIT, `a failure after a landed removal must be DISPLACED_NOT_HELD; got ${r.status}: ${r.stderr}`);
-  assert.match(r.stderr, /^#9001: DISPLACED BUT NOT HELD \(exit 3\) -- removed hold:dispatcher; /m);
-  assert.match(r.stderr, /hold:worker-judge was NOT added: [\s\S]*simulated: API rate limit already exceeded/);
-  assert.deepEqual(r.labels, ["lane:any"], "the removal LANDED and the add did not -- read from the stub's state");
-  const removeAt = r.calls.findIndex((c) => c.includes("--remove-label hold:dispatcher"));
-  const addAt = r.calls.findIndex((c) => c.includes("--add-label hold:worker-judge"));
-  assert.ok(removeAt >= 0 && addAt > removeAt, `the removal must precede the failing add: ${JSON.stringify(r.calls)}`);
+  const result = withStubbedHold({ labels: ["hold:dispatcher", "lane:any"], failAdd: true }, "--session=worker-judge", "--steal");
+  assert.equal(result.status, DISPLACED_NOT_HELD_EXIT, `a failure after a landed removal must be DISPLACED_NOT_HELD; got ${result.status}: ${result.stderr}`);
+  assert.match(result.stderr, /^#9001: DISPLACED BUT NOT HELD \(exit 3\) -- removed hold:dispatcher; /m);
+  assert.match(result.stderr, /hold:worker-judge was NOT added: [\s\S]*simulated: API rate limit already exceeded/);
+  assert.deepEqual(result.labels, ["lane:any"], "the removal LANDED and the add did not -- read from the stub's state");
+  const removeAt = result.calls.findIndex((c) => c.includes("--remove-label hold:dispatcher"));
+  const addAt = result.calls.findIndex((c) => c.includes("--add-label hold:worker-judge"));
+  assert.ok(removeAt >= 0 && addAt > removeAt, `the removal must precede the failing add: ${JSON.stringify(result.calls)}`);
 });
 
 test("END TO END (#3862): over `gh`, the first hold by a session CREATES its label, with the description the hand-made ones carry, and holds the PR", () => {
-  const r = withStubbedHold({ labels: [], repoLabels: ["lane:any"] }, "--session=worker-new");
-  assert.equal(r.status, 0, r.stderr);
-  assert.deepEqual(r.labels, ["hold:worker-new"], "read from the stub's state: the label LANDED on the PR");
-  const created = r.calls.filter((c) => c.startsWith("label create"));
-  assert.equal(created.length, 1, JSON.stringify(r.calls));
+  const result = withStubbedHold({ labels: [], repoLabels: ["lane:any"] }, "--session=worker-new");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.labels, ["hold:worker-new"], "read from the stub's state: the label LANDED on the PR");
+  const created = result.calls.filter((c) => c.startsWith("label create"));
+  assert.equal(created.length, 1, JSON.stringify(result.calls));
   assert.match(created[0], /^label create hold:worker-new .*--repo \S+/, "the repository is named, not inferred from a cwd");
-  assert.equal(r.descriptions["hold:worker-new"], "This PR is HELD by worker-new and must not merge.");
-  assert.deepEqual(r.repoLabels, ["lane:any", "hold:worker-new"]);
+  assert.equal(result.descriptions["hold:worker-new"], "This PR is HELD by worker-new and must not merge.");
+  assert.deepEqual(result.repoLabels, ["lane:any", "hold:worker-new"]);
 });

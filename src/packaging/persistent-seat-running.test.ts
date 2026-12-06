@@ -143,7 +143,7 @@ function hostCheck(env: ReturnType<typeof seatHost>, ...flags: string[]) {
  * runner does not have), a `systemctl` that answers (so the check does not depend on a user manager), and a `herdr` whose `workspace list` answers `labels` -- or
  * fails every call when `broken`.
  */
-function seatHost(labels: string[], broken = false) {
+function seatHost(labels: string[], { broken = false }: { broken?: boolean } = {}) {
   const root = tmpDir("project-", scratch);
   const declaration = join(root, ".agent-org");
   mkdirSync(join(declaration, "roles"), { recursive: true });
@@ -175,7 +175,7 @@ test("2: `host:check` ITSELF fails with a line naming the absent seat, and shows
   assert.doesNotMatch(present.stdout, /seat liaison/);
   const findings = JSON.parse(hostCheck(seatHost(["ceo", "orchestrator", "liaison"]), "--json").stdout).findings;
   assert.ok(!findings.some((f: { unit: string }) => f.unit === "seat liaison"));
-  const unknown = hostCheck(seatHost([], true));
+  const unknown = hostCheck(seatHost([], { broken: true }));
   assert.match(unknown.stdout, /persistent seats: UNKNOWN/);
   assert.doesNotMatch(unknown.stdout, /seat liaison: PERSISTENT SEAT NOT RUNNING/, "an unreadable herdr is not an absent seat");
 });

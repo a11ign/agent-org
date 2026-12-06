@@ -126,8 +126,8 @@ function unsourcedFigures(file: string, block: string, gates: string, read = rea
 function citedMeasurementRecords(fromFile: string, text: string, read: (rel: string) => string | undefined): string[] {
   const dir = path.posix.dirname(fromFile);
   const records: string[] = [];
-  for (const m of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
-    const rel = path.posix.normalize(path.posix.join(dir, m[1]));
+  for (const link of text.matchAll(/\]\(([^)#\s]+\.md)(?:#[^)]*)?\)/g)) {
+    const rel = path.posix.normalize(path.posix.join(dir, link[1]));
     const body = read(rel);
     if (body !== undefined && MEASURED_HEADING.test(body.split("\n").slice(0, 8).join("\n"))) records.push(body);
   }
@@ -784,7 +784,7 @@ test("every classification still matches a real sentence, so none excuses a prob
   // a premise that later stopped being true, and kept a stale number in the public claim while the test
   // reported green.
   const text = CLAIM_FILES
-    .flatMap((file) => claimLikeLinesOutsideBlocks(file).map((l) => l.text))
+    .flatMap((file) => claimLikeLinesOutsideBlocks(file).map((claimLine) => claimLine.text))
     .join("\n");
   for (const [key, reason] of Object.entries(NOT_A_MEASURED_CLAIM)) {
     assert.ok(reason.length > 40, `NOT_A_MEASURED_CLAIM["${key}"] needs a real reason, not a placeholder`);

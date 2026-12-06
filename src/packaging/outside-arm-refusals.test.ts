@@ -56,10 +56,10 @@ type World = {
 const arms = (out: ReturnType<typeof drive>) => out.world.calls.filter((call) => call.startsWith("armPullAuto"));
 
 /** One pass over the pull request #7 with the real `arm-pr` under it. The lanes are empty unless a case brings its own. */
-function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
-  const { world, pull } = seeded(w);
+function drive(scenario: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
+  const { world, pull } = seeded(scenario);
   const lines: string[] = [];
-  const prs: OutsideArmPr[] = [{ ...LIST, ...w.list }];
+  const prs: OutsideArmPr[] = [{ ...LIST, ...scenario.list }];
   const run = (args: string[]): string => {
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
@@ -68,21 +68,21 @@ function drive(w: World = {}, lanes: { lanes: Lane[] } = NO_LANES) {
 }
 
 /** The fake code host holding pull request #7, which closes row #1, with `arm-pr`'s reads of it counted in `world.calls`. */
-function seeded(w: World) {
+function seeded(scenario: World) {
   const host = createFakeCodeHost();
   const world = host.rowsWorld;
   world.repo = REPO;
-  const pull: FakeRowPull = { number: 7, body: "Closes #1", headRefName: "agent/lane-7", labels: [], isDraft: w.list?.isDraft === true, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-23T10:00:00Z",
+  const pull: FakeRowPull = { number: 7, body: "Closes #1", headRefName: "agent/lane-7", labels: [], isDraft: scenario.list?.isDraft === true, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-23T10:00:00Z",
     comments: [], baseRefName: "main", isCrossRepository: false, reviewDecision: "REVIEW_REQUIRED", author: OUTSIDE, headRefOid: "abc123",
-    closes: [{ number: 1, repo: REPO, title: "a row", labels: [] }], ...(w.files === undefined ? {} : { files: w.files }), ...w.pull };
+    closes: [{ number: 1, repo: REPO, title: "a row", labels: [] }], ...(scenario.files === undefined ? {} : { files: scenario.files }), ...scenario.pull };
   world.pulls.set(7, pull);
-  world.rows.set(1, fakeRow(world, 1, { blockedBy: w.blockedBy ?? [] }));
-  for (const blocker of w.blockedBy ?? []) world.rows.set(blocker, fakeRow(world, blocker));
+  world.rows.set(1, fakeRow(world, 1, { blockedBy: scenario.blockedBy ?? [] }));
+  for (const blocker of scenario.blockedBy ?? []) world.rows.set(blocker, fakeRow(world, blocker));
   const rows = host.rows!;
   const read = rows.readPullForArming;
   rows.readPullForArming = (request) => {
     world.calls.push(`readPullForArming #${request.number}`);
-    return { ...read(request), ...(w.merged === true ? { state: "MERGED" } : {}) };
+    return { ...read(request), ...(scenario.merged === true ? { state: "MERGED" } : {}) };
   };
   substituteCodeHost(host);
   return { world, pull };

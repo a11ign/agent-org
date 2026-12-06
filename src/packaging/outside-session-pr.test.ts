@@ -67,7 +67,7 @@ const MIXED_VERDICT = (number: number, id = 9002) => ({
   body: [`**Review of #${number} at \`${HEAD.slice(0, 8)}\``, "Not convinced: the acceptance is not met.", "", "- no CI Acceptance run is available for this head.", "- the test does not reach the gate."].join("\n"),
 });
 
-const decided = (prs: Pr[], outsideSessionPr: boolean) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting: true, ownerlessAsk: false, outsideSessionPr }) as Order[];
+const decided = (prs: Pr[], { outsideSessionPr }: { outsideSessionPr: boolean }) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting: true, ownerlessAsk: false, outsideSessionPr }) as Order[];
 const onSubject = (orders: Order[], number: number) => orders.filter((o) => o.subject === `pr-agent-org#${number}`);
 
 test("the flag is a machinery flag in the registry, and absent or off is OFF", () => {
@@ -104,10 +104,10 @@ test("CLASSING: a same-repository labelled pull request by an undeclared author 
 test("WAKE, POSITIVE: flag on, a same-repository labelled pull request's not-convinced no-run verdict reaches its session; flag off, nothing does (positive control)", () => {
   const prs = [prOf(1640, { comments: [NO_RUN_VERDICT(1640)] })];
   assert.ok(sessionPrVerdictWakes(prs, IDENTITIES).has("pr-agent-org#1640"), "the wake set names the pull request");
-  const on = onSubject(decided(prs, true), 1640).find((o) => o.cause === "verdict-not-convinced");
-  assert.ok(on, `flag on keeps the verdict order; got ${JSON.stringify(onSubject(decided(prs, true), 1640))}`);
+  const on = onSubject(decided(prs, { outsideSessionPr: true }), 1640).find((o) => o.cause === "verdict-not-convinced");
+  assert.ok(on, `flag on keeps the verdict order; got ${JSON.stringify(onSubject(decided(prs, { outsideSessionPr: true }), 1640))}`);
   assert.equal(on.session, SESSION, "the order is addressed to the reader, the session on the label");
-  assert.equal(onSubject(decided(prs, false), 1640).length, 0, "POSITIVE CONTROL: flag off withholds the same verdict, as before");
+  assert.equal(onSubject(decided(prs, { outsideSessionPr: false }), 1640).length, 0, "POSITIVE CONTROL: flag off withholds the same verdict, as before");
 });
 
 test("WAKE, NEGATIVE: a mixed-findings verdict, a fork, a declared author and an unlabelled outsider earn no wake", () => {
@@ -115,19 +115,19 @@ test("WAKE, NEGATIVE: a mixed-findings verdict, a fork, a declared author and an
   assert.equal(sessionPrVerdictWakes([prOf(1642, { ...FORK_AUTHOR, comments: [NO_RUN_VERDICT(1642)] })], IDENTITIES).size, 0, "a fork is not woken on");
   assert.equal(sessionPrVerdictWakes([prOf(1643, { ...DECLARED_AUTHOR, comments: [NO_RUN_VERDICT(1643)] })], IDENTITIES).size, 0, "a declared-login pull request is not woken on");
   assert.equal(sessionPrVerdictWakes([prOf(1644, { labels: [], comments: [NO_RUN_VERDICT(1644)] })], IDENTITIES).size, 0, "an unlabelled outsider is not woken on");
-  assert.equal(onSubject(decided([prOf(1644, { labels: [], comments: [NO_RUN_VERDICT(1644)] })], true), 1644).length, 0, "and the unlabelled outsider gets no order at all, flag on");
+  assert.equal(onSubject(decided([prOf(1644, { labels: [], comments: [NO_RUN_VERDICT(1644)] })], { outsideSessionPr: true }), 1644).length, 0, "and the unlabelled outsider gets no order at all, flag on");
 });
 
 test("GENUINE OUTSIDER: a fork's not-convinced verdict is withheld with the flag on, as before", () => {
   const prs = [prOf(1645, { ...FORK_AUTHOR, labels: [], comments: [NO_RUN_VERDICT(1645)] })];
-  assert.equal(onSubject(decided(prs, true), 1645).length, 0, "a genuine outsider is ordered nothing");
-  assert.equal(onSubject(decided(prs, false), 1645).length, 0, "and with the flag off it is still nothing");
+  assert.equal(onSubject(decided(prs, { outsideSessionPr: true }), 1645).length, 0, "a genuine outsider is ordered nothing");
+  assert.equal(onSubject(decided(prs, { outsideSessionPr: false }), 1645).length, 0, "and with the flag off it is still nothing");
 });
 
 test("FLAG OFF: the orders of an ordinary tick are unchanged by the flag, a red build of a declared pull request included", () => {
   const prs = [prOf(1646, { ...DECLARED_AUTHOR, statusCheckRollup: [SETTLED("gate", "FAILURE")], comments: [NO_RUN_VERDICT(1646)] })];
-  assert.ok(onSubject(decided(prs, false), 1646).length > 0, "POSITIVE CONTROL: the declared pull request earns its orders with the flag off");
-  assert.deepEqual(decided(prs, true), decided(prs, false), "a declared pull request is not touched by the flag");
+  assert.ok(onSubject(decided(prs, { outsideSessionPr: false }), 1646).length > 0, "POSITIVE CONTROL: the declared pull request earns its orders with the flag off");
+  assert.deepEqual(decided(prs, { outsideSessionPr: true }), decided(prs, { outsideSessionPr: false }), "a declared pull request is not touched by the flag");
 });
 
 test("SIGNAL: the reader names a classed pull request only with the flag on, and null when the pull requests are unread", () => {
@@ -144,10 +144,10 @@ test("CLOCK: the signal counts a pull request classed OUTSIDE at 10 minutes and 
   const facts = (outside: number[] | null) => ({ claimRefusals: [], unread: [], deferredWakes: 0, unarmed: [], releaseRuns: null, sessionPrOutside: outside });
   const first = machineryValues({ facts: facts([1647]), since: T0 - 60_000, now: T0, memo: {} });
   assert.equal(first.values[MACHINERY_SIGNALS.SESSION_PR_CLASSED_OUTSIDE], 0, "a first sighting has no age");
-  const at9 = machineryValues({ facts: facts([1647]), since: T0, now: T0 + 9 * 60_000, memo: first.memo });
-  assert.equal(at9.values[MACHINERY_SIGNALS.SESSION_PR_CLASSED_OUTSIDE], 0, "at 9 minutes it does not trip");
-  const at10 = machineryValues({ facts: facts([1647]), since: T0 + 9 * 60_000, now: T0 + 10 * 60_000, memo: first.memo });
-  assert.equal(at10.values[MACHINERY_SIGNALS.SESSION_PR_CLASSED_OUTSIDE], 1, "at 10 minutes it trips");
+  const beforeLimit = machineryValues({ facts: facts([1647]), since: T0, now: T0 + 9 * 60_000, memo: first.memo });
+  assert.equal(beforeLimit.values[MACHINERY_SIGNALS.SESSION_PR_CLASSED_OUTSIDE], 0, "at 9 minutes it does not trip");
+  const atLimit = machineryValues({ facts: facts([1647]), since: T0 + 9 * 60_000, now: T0 + 10 * 60_000, memo: first.memo });
+  assert.equal(atLimit.values[MACHINERY_SIGNALS.SESSION_PR_CLASSED_OUTSIDE], 1, "at 10 minutes it trips");
 });
 
 test("NAMED READING: a classed pull request trips at 10 minutes, named by author and session; at 9 it is clear; OFF is no reading; unread is unknown", () => {

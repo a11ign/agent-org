@@ -102,7 +102,7 @@ test("a gate not given the starts or the declaration offers as it always did", (
   const lines: string[] = [];
   const orders = decide({ prs: [], readyRows: [ORG, PRODUCT] });
   assert.deepEqual(orders.map((o: { subject: string }) => o.subject), ["row-20", "row-30"]);
-  assert.deepEqual(offeredByShare([ORG, PRODUCT], { shareLog: (l: string) => lines.push(l) }).map((r: { number: number }) => r.number), [20, 30]);
+  assert.deepEqual(offeredByShare([ORG, PRODUCT], { shareLog: (line: string) => lines.push(line) }).map((r: { number: number }) => r.number), [20, 30]);
   assert.deepEqual(lines, []);
 });
 
@@ -132,7 +132,7 @@ test("recording starts never throws: an unwritable directory says so and reads a
     writeFileSync(join(dir, "not-a-directory"), "");
     const lines: string[] = [];
     const claimed = { ...ready(1, "packages/judge/a.ts"), labels: [{ name: "in-progress" }, { name: "session:worker-1" }] };
-    const read = recordEngineerStarts([claimed], { stateDir: join(dir, "not-a-directory"), declaration: DECLARATION, now: 1, log: (l: string) => lines.push(l) });
+    const read = recordEngineerStarts([claimed], { stateDir: join(dir, "not-a-directory"), declaration: DECLARATION, now: 1, log: (line: string) => lines.push(line) });
     assert.deepEqual(read, []);
     assert.equal(lines.length, 1);
     assert.match(lines[0], /^engineer-starts: could not run/);

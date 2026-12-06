@@ -150,7 +150,7 @@ function driveArm({ author, files, body = "Closes #1", labels = [] as string[], 
     return safety.code === 0 ? { kind: "clear" } : { kind: safety.code === 1 ? "refused" : "cannot-ask", why: safety.reasons.join("\n") };
   };
   const code = runArmPr({ argv: ["--pr=7", "--repo=a11ign/a11ign"], env: {}, run, sleep: () => "ok" as const,
-    log: (l: string) => said.push(l), error: (l: string) => said.push(l), lanes, deliberate });
+    log: (line: string) => said.push(line), error: (line: string) => said.push(line), lanes, deliberate });
   return { code, said: said.join("\n"), merged: pull.armed, comments: pull.comments, world };
 }
 
@@ -221,7 +221,7 @@ function drivePrOpen(files: string[], login: () => string) {
     return "abc123";
   };
   const code = main(["create", ...ARGS], { git, login, lanes: LANES, run: (a) => { sent.push(a); },
-    runAcceptance: () => 0, runMutation: () => 0, owner: () => null, out: () => {}, err: (l) => err.push(l) });
+    runAcceptance: () => 0, runMutation: () => 0, owner: () => null, out: () => {}, err: (line) => err.push(line) });
   return { code, sent, said: err.join("") };
 }
 
@@ -301,13 +301,13 @@ testEach("#811 (3): an identity NEITHER read answers is refused -- the 403 is na
       { pattern: /the GraphQL `viewer` read answered no login/, message: "and the second's" },
     ],
   },
-], (c: { login?: string; failures?: string[]; says: { pattern: RegExp; message?: string }[] }) => {
-  if (c.login !== undefined) asLogin(c.login);
-  else unreadable(...(c.failures ?? []));
+], (testCase: { login?: string; failures?: string[]; says: { pattern: RegExp; message?: string }[] }) => {
+  if (testCase.login !== undefined) asLogin(testCase.login);
+  else unreadable(...(testCase.failures ?? []));
   const out = drivePrOpen([WORKFLOW], () => loginThrough(NO_PROGRAM));
   assert.equal(out.code, EXIT_NOTHING_SENT);
   assert.deepEqual(out.sent, []);
-  for (const s of c.says) assert.match(out.said, s.pattern, s.message);
+  for (const s of testCase.says) assert.match(out.said, s.pattern, s.message);
 });
 
 test("#811 (4): the login the code host says is the login `loginThrough` answers, and the role is not asked when it says one", () => {

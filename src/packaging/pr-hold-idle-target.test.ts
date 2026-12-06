@@ -77,14 +77,14 @@ test("`idleHoldIncident` is null at 15 minutes and an incident at 16, and the bo
 test("ONCE PER HOLD: the same hold read again later carries the same key, and a new hold on the same pair carries another", () => {
   const idle = target(`closed ${FIRST}#4524`);
   const hold = heldSince(16);
-  const at16 = idleHoldIncident(hold, idle, { now: NOW, ...inForce });
-  const at40 = idleHoldIncident(hold, idle, { now: NOW + 24 * MINUTE, ...inForce });
-  assert.ok(at16 && at40);
-  assert.equal(at40.key, at16.key, "a detector that keys on the minutes would file a new incident every tick");
-  assert.notEqual(at40.minutes, at16.minutes, "the minutes move, which is why they are not in the key");
+  const firstReading = idleHoldIncident(hold, idle, { now: NOW, ...inForce });
+  const laterReading = idleHoldIncident(hold, idle, { now: NOW + 24 * MINUTE, ...inForce });
+  assert.ok(firstReading && laterReading);
+  assert.equal(laterReading.key, firstReading.key, "a detector that keys on the minutes would file a new incident every tick");
+  assert.notEqual(laterReading.minutes, firstReading.minutes, "the minutes move, which is why they are not in the key");
   const retaken = idleHoldIncident(heldSince(30), idle, { now: NOW, ...inForce });
   assert.ok(retaken);
-  assert.notEqual(retaken.key, at16.key, "taking the hold again is a new hold, and its own incident");
+  assert.notEqual(retaken.key, firstReading.key, "taking the hold again is a new hold, and its own incident");
 });
 
 test("not an incident: no hold in force, a hold with no date, a claimed target, a closing pull request, or a claim released a moment ago", () => {

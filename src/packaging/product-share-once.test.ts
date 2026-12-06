@@ -133,7 +133,7 @@ test("a memory that cannot be written prints every time and never throws", () =>
     // A directory that is a FILE: the write fails at once with ENOTDIR.
     writeFileSync(join(dir, "not-a-directory"), "");
     const lines: string[] = [];
-    const pass = (now: number) => offeredByShare([ORG], { starts: starts(1), declaration: DECLARATION, shareLog: (l: string) => lines.push(l), shareMemory: { stateDir: join(dir, "not-a-directory"), now } });
+    const pass = (now: number) => offeredByShare([ORG], { starts: starts(1), declaration: DECLARATION, shareLog: (line: string) => lines.push(line), shareMemory: { stateDir: join(dir, "not-a-directory"), now } });
     pass(0);
     pass(HOUR_MS);
     assert.equal(lines.length, 2, "silence on a broken memory would hide the empty shelf");
@@ -144,18 +144,18 @@ test("a memory that cannot be written prints every time and never throws", () =>
 
 test("the once-a-day reminder prints at 24 h and not at 23 h", () => {
   assert.equal(SHARE_LINE_REMINDER_MS, 24 * HOUR_MS);
-  const at23 = harness();
-  const at24 = harness();
+  const beforeReminder = harness();
+  const atReminder = harness();
   try {
-    at23.pass([ORG], 1, 0);
-    at23.pass([ORG], 1, 23 * HOUR_MS);
-    assert.equal(at23.lines.length, 1, "23 h on, the same state is still quiet");
-    at24.pass([ORG], 1, 0);
-    at24.pass([ORG], 1, 24 * HOUR_MS);
-    assert.equal(at24.lines.length, 2, "24 h on, the standing state is said again");
+    beforeReminder.pass([ORG], 1, 0);
+    beforeReminder.pass([ORG], 1, 23 * HOUR_MS);
+    assert.equal(beforeReminder.lines.length, 1, "23 h on, the same state is still quiet");
+    atReminder.pass([ORG], 1, 0);
+    atReminder.pass([ORG], 1, 24 * HOUR_MS);
+    assert.equal(atReminder.lines.length, 2, "24 h on, the standing state is said again");
   } finally {
-    at23.done();
-    at24.done();
+    beforeReminder.done();
+    atReminder.done();
   }
 });
 
