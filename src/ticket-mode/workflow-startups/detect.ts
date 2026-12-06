@@ -49,6 +49,13 @@ function extended(before: StuckWorkflow, read: readonly WorkflowRunBrief[]): Stu
   return newer.length === 0 ? before : { ...before, name: newer[0].name, streak: before.streak + newer.length, newest: newer[0] };
 }
 
+/**
+ * What a stuck workflow's signal is about (A11-554): its repository and its workflow file, `<repo>:<workflow file>`. Two events of one workflow are one target, so one ticket covers the workflow and a filing is deduped on it. PURE.
+ * @param repository the repository, `owner/name`
+ * @param stuck the stuck workflow
+ */
+export const workflowTarget = (repository: string, stuck: Pick<StuckWorkflow, "workflow">): string => `${repository}:${stuck.workflow}`;
+
 /** The key of the trigger a run or a stuck workflow is of: its `workflow` and its `event`. PURE. */
 const triggerKey = ({ workflow, event }: Readonly<{ workflow: string; event: string }>): string => `${workflow}\n${event}`;
 

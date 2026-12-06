@@ -1,0 +1,5 @@
+---
+"agent-org": minor
+---
+
+The board files tickets itself (A11-554). A `workflow-not-starting`, `ticketless-pull` or `stalled` item of `needs_attention` that has been listed for longer than `tickets.filing.afterHours` (6 by default) with no open ticket, and no ticket closed in the last 7 days, naming its target is filed once, as a ticket in the tracker's default state with the ticket label, the item's words and evidence, and a Decisions line naming the board and the detector. A worker that finds a defect outside its ticket's Region writes it to `found-on-path.json` after searching the open tickets, and the board files it, related to the worker's ticket, or relates the worker's ticket to the open ticket the finding names. At most `tickets.filing.dailyCap` (10) tickets are filed per UTC day, the board's and the workers' together; a candidate past the cap, a finding in an escalation item's area and every candidate while the tracker is near its issue limit are listed by `needs_attention` as `filing-held`. A search that fails files nothing. The board never queues what it files. `file_ticket` and the board share one write, `fileWith`.

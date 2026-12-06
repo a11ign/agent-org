@@ -40,7 +40,7 @@ test("A11-534: three startup_failure runs served for agent-org are one workflow-
   await board.sweep();
   const signals = loadSignals(board.dir);
   assert.deepEqual(signals, [{
-    kind: "workflow-not-starting", key: null, since: NOW - 30 * 60 * 1000, act: ACT,
+    kind: "workflow-not-starting", key: null, since: NOW - 30 * 60 * 1000, act: ACT, target: `${AGENT_ORG}:${WORKFLOW}`,
     reason: `a11ign/agent-org dependabot-auto (${WORKFLOW}, on pull_request_target): the last 3 runs ended startup_failure, from https://github.com/a11ign/agent-org/actions/runs/1: ${NO_ERROR_TEXT}`,
   }]);
   assert.deepEqual(boardSignalItems(signals).map(({ kind, reason }) => [kind, reason]), [["workflow-not-starting", signals[0].reason]]);
