@@ -3,29 +3,28 @@
 //
 // A RE-REVIEW THAT STAYS NOT CONVINCED AT AN UNCHANGED HEAD IS NEVER LOST. The door refuses a second review at an equal patch (exit 3) and keeps a copy of the verdict file it refused beside it; when the re-review's reviewer has ended and the block
 // still stands, `recordRefusedRereview` reads that file, logs `rereview: still not convinced` with the reasons on the run, opens the stand-off, and posts the result as a comment on the pull request. `startStandoffRound` then routes the stand-off once
-// for each head: to the planner when the worker's reply disputes a decision (only the planner can change one), else to the worker. `settlePlannerRound` takes the planner's decision, attaches an amended plan, and leaves the re-review to the sweep:
+// for each head: to the deciding agent when the worker's reply disputes a decision (only it can change one), else to the worker. `settlePlannerRound` takes the deciding agent's decision, attaches an amended plan, and leaves the re-review to the sweep:
 // the plan's decisions are in the re-review's brief and its look, so an amended decision is a new answer and the reviewer re-reviews bound by it.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
 import { reviewVerdict as readVerdict } from "../review-verdict.ts";
 import type { Reply } from "../plugins/contracts/code-host.ts";
 import { pullsOf } from "./board-view/view-types-and-filters.ts";
+import { blockTextOf, REPLIES_KEPT, settleDecision } from "./pool-deciding.ts";
 import { type PoolContext } from "./pool-context.ts";
 import { log, messageOf, runPlace, update } from "./pool-state.ts";
 import { planDecisions } from "./pool-ticket-text.ts";
-import { type Entry } from "./queue/queue-entries-and-outcomes.ts";
+import { type Entry, type Queue } from "./queue/queue-entries-and-outcomes.ts";
 import { type PlannerDecision } from "./queue/standoff-types.ts";
-import { plannerDecided, recordRereview, standoffRound, workerRoundEnded } from "./queue/queue-standoff.ts";
+import { type Decided, decisionUnrecorded, plannerDecided, recordRereview, standoffRound, workerRoundEnded } from "./queue/queue-standoff.ts";
 import { logHas } from "./queue/run-log.ts";
-import { REVIEWER_LOGIN, standingBlock, type ReviewerPort, type ReviewState } from "./reviewer-port.ts";
+import { standingBlock, type ReviewerPort, type ReviewState } from "./reviewer-port.ts";
 import { decisionsOf } from "./ticket-decisions.ts";
 import { STANDOFF_DECISION_FILE } from "./standoff-files.ts";
+import { parseStandoffDecision } from "./standoff-decision.ts";
 import { disputedDecision } from "./standoff-dispute.ts";
 import { isRereviewComment, rereviewComment, standoffPlannerFeedback, standoffWorkerFeedback } from "./standoff-words.ts";
 import { attemptAsync } from "../lib/attempt.ts";
-
-/** The most of the worker's replies a stand-off keeps, in characters. */
-const REPLIES_KEPT = 6000;
 
 /** The run of the queue that holds the pull request at `url`, or undefined when none does (one a person opened, or a run since removed). */
 export const heldBy = (ctx: PoolContext, url: string): Entry | undefined => ctx.store.get().entries.find((entry) => pullsOf(entry).some((pull) => pull.url === url));
@@ -107,46 +106,41 @@ function refusedVerdictOf(reviewer: ReviewerPort, ref: { pr: string; head: strin
   }
 }
 
-/** The text of the reviewer's newest block in the pull request as the host gave it (`view.reviews`, the gate's read), or null when the read carries none. */
-function blockTextOf(state: ReviewState): string | null {
-  const reviews: unknown = state.view.reviews;
-  if (!Array.isArray(reviews)) return null;
-  const mine = reviews.filter((review: any) => review?.state === "CHANGES_REQUESTED" && String(review?.author?.login ?? review?.author ?? "").toLowerCase().startsWith(REVIEWER_LOGIN));
-  const body: unknown = mine.at(-1)?.body;
-  return typeof body === "string" && body.trim() !== "" ? body.trim() : null;
-}
-
 /**
- * Routes the open stand-off of a finished run, once for each head (A11-290): a round of the planner when the worker's reply disputes a decision of the plan or the ticket and this machine has a planner, else a round of the worker, which carries the
- * re-reviewer's reasons. A stand-off the planner has decided goes to the worker, with what the planner decided. Returns whether a round was queued; the stand-off of a head the pull request has left is not routed (the heads' record settles it).
+ * Routes the open stand-off of a finished run, once for each head (A11-290): a round of the deciding agent when the worker's reply disputes a decision of the plan or the ticket, or the board opened the stand-off itself for a block the worker contested
+ * (A11-553), on every machine whether or not `tickets.planner` is set, else a round of the worker, which carries the re-reviewer's reasons. A stand-off the deciding agent has decided goes to the worker, with what it decided, unless it overrode the review: that
+ * block was a defect and the re-review is the round that follows. Returns whether a round was queued; the stand-off of a head the pull request has left is not routed (the heads' record settles it).
  */
 export function startStandoffRound(ctx: PoolContext, entry: Entry): boolean {
   const { standoff } = entry;
   if (standoff === undefined || (standoff.stage !== "open" && standoff.stage !== "planned")) return false;
   if (entry.pullHeads?.[standoff.url]?.head !== standoff.head) return false;
-  const disputed = standoff.stage === "open" && ctx.settings.planner !== null ? decisionAtIssue(ctx, entry, standoff) : null;
+  if (standoff.planner?.decision === "overridden") return false;
+  const disputed = standoff.stage === "open" ? decisionAtIssue(ctx, entry, standoff) : null;
   const stage = disputed === null ? "worker" : "planner";
-  log(`${entry.ticket.key}: ${standoff.url} stayed not convinced at ${standoff.head.slice(0, 8)}; the stand-off goes to ${stage === "planner" ? `the planner (${disputed})` : "the worker"}`);
+  log(`${entry.ticket.key}: ${standoff.url} stayed not convinced at ${standoff.head.slice(0, 8)}; the stand-off goes to ${stage === "planner" ? `the deciding agent (${disputed})` : "the worker"}`);
   update(ctx, (queue) => standoffRound(queue, entry.ticket.key, stage, stage === "planner" ? standoffPlannerFeedback(standoff) : standoffWorkerFeedback(standoff), ctx.now()));
   return true;
 }
 
 /**
- * What makes a stand-off a dispute over a decision, in words, or null when it is none (A11-290): the ticket's Decisions changed and the re-review, which had them, stayed not convinced (a reviewer that denies a Decision it was given is the planner's to
- * answer at once), or the worker's reply disputes a decision of the plan or the ticket.
+ * What makes a stand-off a dispute for the deciding agent, in words, or null when it is none (A11-290, A11-553): the worker kept its code and answered a stale block (a stand-off the board opened itself), the ticket's Decisions changed and the re-review, which
+ * had them, stayed not convinced (a reviewer that denies a Decision it was given is the deciding agent's to answer at once), or the worker's reply disputes a decision of the plan or the ticket.
  */
 function decisionAtIssue(ctx: PoolContext, entry: Entry, standoff: NonNullable<Entry["standoff"]>): string | null {
+  if (standoff.contested === true) return "the worker contests the review and pushed nothing";
   if (standoff.decisions !== null) return "the ticket's Decisions changed and the re-review stayed not convinced";
   const disputed = disputedDecision(standoff.reply === null ? [] : [standoff.reply], [planDecisions(ctx, entry.ticket.key), decisionsOf(entry.ticket.description)]);
   return disputed === null ? null : `the worker's reply disputes a decision: ${disputed}`;
 }
 
-/** What settling a stand-off round decided: the decision it took, or the words that hand the run to a person because it could not be taken. */
-export type StandoffSettled = Readonly<{ decided: PlannerDecision } | { refused: string }>;
+/** What settling a stand-off round decided: the decision it took and whether the ticket's Decisions hold it now, or the words that hand the run to a person because it could not be taken. */
+export type StandoffSettled = Readonly<{ decided: Decided } | { refused: string }>;
 
 /**
- * The planner's round ended `reviewed`: its decision is read from the run's folder. An `upheld` decision ends the round; an `amended` one first attaches the amended plan (`attachAmended`, which answers null once it is attached, else the words that
- * refuse it) and ends the round only then. Answers the decision for the caller to end the run with and record, or the refusal.
+ * The deciding agent's round ended `reviewed`: its decision is read from the run's folder. An `amended` one first attaches the amended plan (`attachAmended`, which answers null once it is attached, else the words that refuse it); an `overridden` one passes the
+ * board's two guards first and is taken as `upheld`, with the guard's words, when either trips (A11-553). The decision is then written into the ticket's Decisions, whichever it is, and the round ends. Answers the decision for the caller to end the run with and record,
+ * and whether the ticket holds it, or the refusal.
  */
 export async function settlePlannerRound(ctx: PoolContext, entry: Entry, attachAmended: () => Promise<string | null>): Promise<StandoffSettled> {
   const read = decisionOf(runPlace(ctx, entry).dir);
@@ -155,25 +149,25 @@ export async function settlePlannerRound(ctx: PoolContext, entry: Entry, attachA
     const refused = await attachAmended();
     if (refused !== null) return { refused };
   }
-  return { decided: read };
+  return { decided: await settleDecision(ctx, entry, read) };
 }
 
-/** What the planner's round wrote in {@link STANDOFF_DECISION_FILE}, or why it is no decision. */
+/** What the deciding agent's round wrote in {@link STANDOFF_DECISION_FILE}, or why it is no decision. An amended one is judged on its plan folder later, when the plan is attached. */
 function decisionOf(dir: string): PlannerDecision | string {
   const path = join(dir, STANDOFF_DECISION_FILE);
   if (!existsSync(path)) return `the planner's round wrote no ${STANDOFF_DECISION_FILE}`;
   try {
-    const { decision, reason } = JSON.parse(readFileSync(path, "utf8")) as { decision?: unknown; reason?: unknown };
-    if (decision !== "amended" && decision !== "upheld") return `${path} needs decision: "amended" or "upheld"`;
-    if (typeof reason !== "string" || reason.trim() === "") return `${path} needs a reason, in words`;
-    return { decision, reason: reason.trim() };
+    return parseStandoffDecision(readFileSync(path, "utf8"), path);
   } catch (err) {
     return `${path} cannot be read (${messageOf(err).split("\n")[0]})`;
   }
 }
 
-/** The planner's round ended with `decided`: record it on the run, which has finished by now. */
-export const recordPlannerDecision = (ctx: PoolContext, key: string, decided: PlannerDecision): void => update(ctx, (queue) => plannerDecided(queue, key, decided, ctx.now()));
+/** The deciding agent's round ended with `decided`: record it on the run, which has finished by now, with whether the ticket's Decisions hold it. `ctx` is the pool and `key` the run's ticket. */
+export function recordPlannerDecision(ctx: PoolContext, key: string, decided: Decided): void {
+  const planned = (queue: Queue): Queue => plannerDecided(queue, key, decided.decision, ctx.now());
+  update(ctx, (queue) => (decided.recorded ? planned(queue) : decisionUnrecorded(planned(queue), key)));
+}
 
 /** The worker's round for the stand-off ended: both routes that apply have ended. */
 export const recordWorkerRoundEnded = (ctx: PoolContext, key: string): void => update(ctx, (queue) => workerRoundEnded(queue, key));

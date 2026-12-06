@@ -233,7 +233,7 @@ export const isStandoffPlanner = (entry: Entry): boolean => entry.standoff?.stag
 async function writeStandoffPlanBrief(ctx: PoolContext, entry: Entry, { ticket, folder, dir, read, notes, connectors }: Readonly<{ ticket: Ticket; folder: string; dir: string; read: TicketRead; notes: string | undefined; connectors: readonly string[] }>): Promise<void> {
   await planDownloadedAgain(ctx, ticket, "stand-off");
   const pathsDir = join(dir, "paths");
-  writeFileSync(join(dir, BRIEF_FILE), standoffPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.feedback ?? ""), notes, connectors, read }));
+  writeFileSync(join(dir, BRIEF_FILE), standoffPlanBriefText({ ticket, folder, ticketDir: dir, planDir: emptyPlanDir(dir), pathsDir, planNames: planNamesIn(ctx, pathsDir), prs: entry.review ?? [], feedback: feedbackAfterReplaced(entry, entry.feedback ?? ""), notes, connectors, read, takesPlans: attachesPlans(ctx) }));
 }
 
 /** The plan files the board last downloaded, by name: the plain files that match the machine's plan pattern. None when this machine names no plan or none is there. */

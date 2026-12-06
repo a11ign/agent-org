@@ -338,15 +338,15 @@ test("A11-213: recordPullHeads keeps the stamp it is given", () => {
 
 const STANDOFF = { url: PR, head: BLOCKED.head, reasons: "**Review of #132 at `abcd1234`, by reviewer-1: not convinced**\n\nThe bundle is still 340 KB.", reply: "Plan cannot be met: 200 KB is below the entry point.", stage: "done" };
 
-test("A11-290: a stand-off whose planner round and worker round have both ended is flagged at 30 minutes, and the card says what the reviewer and the worker last said and what the planner decided", () => {
+test("A11-290: a stand-off whose planner round and worker round have both ended is flagged at 30 minutes, and the card says what the reviewer and the worker last said and what the deciding agent decided", () => {
   const note = staleBlockNote(blockedFor(31, { standoff: { ...STANDOFF, planner: { decision: "upheld", reason: "The entry point can be split." } } }), NOW);
   assert.ok(note !== null && isStaleBlockNote(note), "it is still the A11-213 note, so the board clears it as it clears that one");
   assert.ok(note.startsWith(ENDED_NOTE));
   assert.match(note, /The reviewer last said: The bundle is still 340 KB\./);
   assert.match(note, /the worker last said: Plan cannot be met: 200 KB is below the entry point\./);
-  assert.match(note, /the planner upheld: The entry point can be split\.$/);
+  assert.match(note, /the deciding agent upheld: The entry point can be split\.$/);
   const unasked = staleBlockNote(blockedFor(31, { standoff: { ...STANDOFF, reply: null } }), NOW);
-  assert.match(unasked ?? "", /the worker last said: nothing on the pull request; the planner was not asked$/);
+  assert.match(unasked ?? "", /the worker last said: nothing on the pull request; the deciding agent was not asked$/);
 });
 
 test("A11-290: the flag waits while a route is still to go: an open stand-off of a watched run, and a decision the planner took within the limit", () => {

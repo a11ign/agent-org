@@ -36,8 +36,14 @@ export function recordRereview(queue: Queue, key: string, result: RereviewResult
   });
 }
 
-/** Whether a stand-off round of kind `stage` may start from the stand-off's stage now: the planner's only from `open`, the worker's from `open` (no decision disputed, or no planner) or `planned` (the planner has decided). PURE. */
-const startsFrom = (standoff: Standoff, stage: "planner" | "worker"): boolean => (stage === "planner" ? standoff.stage === "open" : standoff.stage === "open" || standoff.stage === "planned");
+/**
+ * Whether a stand-off round of kind `stage` may start from the stand-off's stage now: the deciding agent's only from `open`, the worker's from `open` (no decision disputed) or `planned` (the deciding agent has decided), except after an `overridden` decision (A11-553):
+ * the review's block was a defect, so the worker has nothing to answer, and the re-review the changed Decisions summon is the round that follows. PURE.
+ */
+const startsFrom = (standoff: Standoff, stage: "planner" | "worker"): boolean => {
+  if (stage === "planner") return standoff.stage === "open";
+  return standoff.stage === "open" || (standoff.stage === "planned" && standoff.planner?.decision !== "overridden");
+};
 
 /** Whether `entry` is a finished run whose stand-off a round of kind `stage` may start from. PURE. */
 const mayRoute = (entry: Entry | undefined, stage: "planner" | "worker"): entry is Entry & { standoff: Standoff } => entry?.phase === "finished" && entry.standoff !== undefined && startsFrom(entry.standoff, stage);
@@ -63,6 +69,37 @@ export function plannerDecided(queue: Queue, key: string, decision: PlannerDecis
   if (entry === undefined || standoff === undefined || standoff.stage !== "planner") return queue;
   const decided = replace(queue, key, (held) => ({ ...held, standoff: { ...standoff, stage: "planned" as const, planner: decision, decidedAt: now } }));
   return logEvent(decided, key, now, { kind: "standoff", url: standoff.url, head: standoff.head, step: "decided", detail: `${decision.decision}: ${shortReason(decision.reason) ?? "no reason given"}` });
+}
+
+/** What the deciding agent decided and whether the ticket's Decisions hold it already (A11-553). */
+export type Decided = Readonly<{ decision: PlannerDecision; recorded: boolean }>;
+
+/** The deciding agent's decision on the stand-off of run `key` in `queue` is not in the ticket's Decisions yet (the tracker refused the write): the stand-off says so, and the board writes it again on its next watch (A11-553). PURE. */
+export function decisionUnrecorded(queue: Queue, key: string): Queue {
+  return replace(queue, key, (held) => (held.standoff === undefined ? held : { ...held, standoff: { ...held.standoff, recorded: false as const } }));
+}
+
+/** The deciding agent's decision of run `key` in `queue` is written into the ticket's Decisions at `now`: the stand-off no longer waits for it (A11-553). A stand-off with nothing to write is not changed. PURE. */
+export function decisionRecorded(queue: Queue, key: string, now: number): Queue {
+  const standoff = find(queue, key)?.standoff;
+  if (standoff?.recorded !== false) return queue;
+  const written = replace(queue, key, (held) => ({ ...held, standoff: withoutKeys(standoff, "recorded") }));
+  return logEvent(written, key, now, { kind: "standoff", url: standoff.url, head: standoff.head, step: "recorded", detail: null });
+}
+
+/** What a contested block is (A11-553): the pull request and head the board saw blocked, the block's text as the reviewer wrote it, the worker's replies since the block, and when the board saw them. */
+export type Contest = Readonly<{ url: string; head: string; review: string; reply: string; at: number }>;
+
+/**
+ * The worker answered a stale block with a reply and pushed nothing (A11-553): the stand-off the board opens in `queue` on run `key` for `contest`, with no re-review behind it, `reasons` being the block's own text. It goes to the deciding agent at once, whatever the reply says. A run that is not finished, or
+ * that holds a stand-off for this head already, is left alone, so a head is contested once. PURE.
+ */
+export function contestOpened(queue: Queue, key: string, contest: Contest): Queue {
+  const { url, head, review, reply, at } = contest;
+  const entry = find(queue, key);
+  if (entry?.phase !== "finished" || isFor(entry.standoff, url, head)) return queue;
+  const standoff: Standoff = { url, head, review, reasons: review, reply, decisions: null, stage: "open", contested: true };
+  return logEvent(replace(queue, key, (held) => ({ ...held, standoff })), key, at, { kind: "standoff", url, head, step: "contested", detail: shortReason(reply) });
 }
 
 /** The worker's round for the stand-off ended: both routes that apply have ended, and the A11-213 flag may stand behind them. PURE. */

@@ -9,7 +9,7 @@
 // blocks a pull request like a Before-merge line: a bullet or a plain line there can be moved too, and moving it writes the section in parts, the lines that stay under `### Before merge`.
 //
 // THE BOARD WRITES THE TICKET, FROM FIXED WORDS. The line moves under `### After merge`, in the form A11-173's After-merge checks list reads its owner from (`<line>. <who>, after merge ...`), and one entry
-// `## Decisions (the planner, <date>)` records each move. Every word is the ticket's own line, the reason's fixed words or the checked `who`: no planner prose reaches the ticket, as A11-250 requires of Decisions.
+// `## Decisions (the planner, <date>)` records each move. Every word is the ticket's own line, the reason's fixed words or the checked `who`: no planner prose reaches the ticket through this move, as A11-250 requires. The one agent-written text the Decisions hold is the deciding agent's reason (A11-553), under its own heading.
 // A line already moved is not moved again, so a re-plan and a retried attach write nothing twice.
 import { lastHeading, WHO_CHARS } from "./answer-decision.ts";
 import { linesOf, sectionEnd, type Line } from "./ticket-decisions.ts";
