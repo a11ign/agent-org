@@ -73,6 +73,15 @@ test("A11-248: a merged bottom member makes the next one up be restacked once, a
   assert.equal(run().retargets![NEXT], "#2 restacked on main after #1 merged", "and the note stays");
 });
 
+test("A11-557: a plan step stacked on the pull request of the step before it is restacked on the default branch once that one merged, though no ticket owns the step below", async () => {
+  const stepBase = { step: 1, repo: "agent-org", url: BOTTOM, branch: BOTTOM_BRANCH, head: "d".repeat(40) };
+  const { host, sweep, run, updates } = world({ entries: ({ next }) => [next], next: { stepBase, blockers: undefined, stackBase: { key: "A11-2-step-1", repo: "agent-org", branch: BOTTOM_BRANCH, sha: "d".repeat(40) } } });
+  await sweep();
+  assert.equal(host.pullAt(NEXT)!.base, "main", "its base moved to the default branch first");
+  assert.deepEqual(updates(), [`${NEXT} ${NEXT_HEAD}`], "and the default branch was merged into it, once, at the head that was read");
+  assert.equal(run().retargets![NEXT], "#2 restacked on main after #1 merged");
+});
+
 test("A11-248: a pull request is not restacked again after a restart that lost the board's memory, once its note says it was", async () => {
   const { sweep, updates, ctx } = world({ next: { retargets: { [NEXT]: "#2 restacked on main after #1 merged" } } });
   await sweep();
