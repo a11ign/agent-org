@@ -12,11 +12,11 @@ import { REPO, OK, TAGS, OLD_ID, NEW_ID, OLD_ROOT, webUi, pluginsJson, statusTex
 
 test("A11-184: the integration status is read per agent: current, outdated (v8 < v10), not installed, no line, and a line that is not a state", () => {
   const states = (text: string) => integrationStates(text).map(({ name, state, detail }) => [name, state, detail]);
-  assert.deepEqual(states(statusText("current (v10)", "current (v8)")), [["claude", "current", "current (v10)"], ["codex", "current", "current (v8)"]]);
-  assert.deepEqual(states("claude: outdated (v8 < v10)\ncodex: current (v8) (/h/.codex/x.sh)\n"), [["claude", "outdated", "outdated (v8 < v10)"], ["codex", "current", "current (v8)"]]);
-  assert.deepEqual(states("claude: not installed (/h/.claude/hooks/x.sh)\n"), [["claude", "missing", "not installed"], ["codex", "missing", "not listed by herdr"]]);
-  assert.deepEqual(states("claude: currently broken\ncodex: ???\n"), [["claude", "missing", "currently broken"], ["codex", "missing", "???"]], "unknown is never read as current: an install is idempotent");
-  assert.deepEqual(states("pi: current (v3)\n").map(([, state]) => state), ["missing", "missing"], "only claude and codex are read");
+  assert.deepEqual(states(statusText("current (v10)", "current (v8)")), [["claude", "current", "current (v10)"], ["codex", "current", "current (v8)"], ["opencode", "current", "current (v13)"]]);
+  assert.deepEqual(states("claude: outdated (v8 < v10)\ncodex: current (v8) (/h/.codex/x.sh)\n"), [["claude", "outdated", "outdated (v8 < v10)"], ["codex", "current", "current (v8)"], ["opencode", "missing", "not listed by herdr"]]);
+  assert.deepEqual(states("claude: not installed (/h/.claude/hooks/x.sh)\n"), [["claude", "missing", "not installed"], ["codex", "missing", "not listed by herdr"], ["opencode", "missing", "not listed by herdr"]]);
+  assert.deepEqual(states("claude: currently broken\ncodex: ???\n"), [["claude", "missing", "currently broken"], ["codex", "missing", "???"], ["opencode", "missing", "not listed by herdr"]], "unknown is never read as current: an install is idempotent");
+  assert.deepEqual(states("pi: current (v3)\n").map(([, state]) => state), ["missing", "missing", "missing"], "only the three agent-org agents are read");
 });
 
 test("A11-184: an installed plugin is read from plugins.json by its source, and is where its release tag or its commit says", () => {
@@ -51,18 +51,22 @@ test("A11-184: herdr is behind when its bare version is older than the newest; a
   assert.deepEqual([herdrBehind("0.9.3", "0.9.5"), herdrBehind("0.9.5", "0.9.5"), herdrBehind("0.10.0", "0.9.5"), herdrBehind("0.9.3", "0.9.5-rc1"), herdrBehind("x", "0.9.5")], [true, false, false, false, false]);
 });
 
-test("A11-184: auto-update re-installs an outdated claude integration, says what changed, and does not touch a current codex integration", () => {
+test("A11-184: auto-update re-installs an outdated claude integration, says what changed, and does not touch a current codex or opencode integration", () => {
   const upkeep = world({ claude: "outdated (v8 < v10)" });
   const { said, failed } = upkeep.run();
   assert.deepEqual(said, ["reinstalled herdr's claude integration (it was outdated (v8 < v10); now current (v10))"]);
   assert.deepEqual(failed, []);
   assert.ok(upkeep.calls.includes("integration install claude"));
   assert.ok(!upkeep.calls.includes("integration install codex"), "a current integration is left alone");
+  assert.ok(!upkeep.calls.includes("integration install opencode"), "a current integration is left alone");
 });
 
-test("A11-184: auto-update installs a missing codex integration, and with both current runs no install and says nothing", () => {
+test("A11-184: auto-update installs a missing codex integration and an outdated opencode one, and with all three current runs no install and says nothing", () => {
   const missing = world({ codex: "not installed" });
   assert.deepEqual(missing.run().said, ["reinstalled herdr's codex integration (it was not installed; now current (v8))"]);
+  const outdatedOpencode = world({ opencode: "outdated (v12 < v13)" });
+  assert.deepEqual(outdatedOpencode.run().said, ["reinstalled herdr's opencode integration (it was outdated (v12 < v13); now current (v13))"]);
+  assert.ok(outdatedOpencode.calls.includes("integration install opencode"));
   const quiet = world();
   assert.deepEqual(quiet.run(), { said: [], failed: [], newFailures: 0 }, "a quiet ten-minute run adds no line to the log");
   assert.deepEqual(quiet.calls.filter((call) => call.includes("install")), []);
@@ -76,7 +80,7 @@ test("A11-184: an integration that fails to install, or installs and is still no
   assert.deepEqual(stuck.run().failed, ["`herdr integration install claude` ran, but herdr's claude integration is still outdated (v8 < v10)"]);
   const unreadable = world({ fail: ["integration status"] });
   const { failed } = unreadable.run();
-  assert.match(failed[0], /^could not read `herdr integration status` \(herdr: integration status refused\), so herdr's claude and codex integrations were not checked$/);
+  assert.match(failed[0], /^could not read `herdr integration status` \(herdr: integration status refused\), so herdr's claude, codex and opencode integrations were not checked$/);
   assert.equal(unreadable.statuses.length, 1, "the plugins and the status file are still done");
 });
 

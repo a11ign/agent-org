@@ -1,5 +1,5 @@
 // @ts-check
-// module: keep herdr's side of an install current -- its claude and codex integrations, and the herdr plugins agent-org installed (A11-184)
+// module: keep herdr's side of an install current -- its claude, codex and opencode integrations, and the herdr plugins agent-org installed (A11-184)
 //
 // HERDR'S INTEGRATIONS ARE HOW IT KNOWS AN AGENT'S STATE (working, done, blocked) AND RESUMES ITS SESSION AFTER A RESTART, and the board reads agent status from herdr. They are versioned by
 // herdr, so a herdr upgrade leaves them `outdated (v8 < v10)` until `herdr integration install <name>` runs again; nothing did, until this module. Likewise `devswha/herdr-web-ui` was
@@ -26,8 +26,12 @@ import type { RunResult, ServiceState } from "./service.ts";
 import { TERMINAL_PLUGIN } from "./terminal.ts";
 import type { HerdrStatus, HerdrStatusFile, PluginFailure, PluginRecord } from "./herdr-status.ts";
 
-/** The herdr integrations agent-org needs: the two agents it runs. */
-export const HERDR_INTEGRATIONS = ["claude", "codex"] as const;
+/**
+ * The herdr integrations agent-org needs: the agents it runs. `opencode` joined on 2026-12-06: a row can name it (`agent:opencode`, `worker-profile.ts`'s `agentTierProfile`) and herdr 0.9.3 starts
+ * it (`agent start --kind opencode` is a possible value, measured on the box), the integration is `current (v13)` there (measured 2026-12-06, `~/.config/opencode/plugins/herdr-agent-state.js`), and
+ * herdrdev/herdr#4557 shows a permission prompt reading `working` rather than `blocked` -- which is why an opencode worker is started with `--auto` and never stops to ask.
+ */
+export const HERDR_INTEGRATIONS = ["claude", "codex", "opencode"] as const;
 export type HerdrIntegration = (typeof HERDR_INTEGRATIONS)[number];
 
 /** The herdr plugins agent-org installs and keeps current (today only the web terminal). Each builds with bun, so a move runs with bun's directory leading `PATH`. */
@@ -193,7 +197,7 @@ export function herdrUpkeep(deps: HerdrUpkeepDeps): HerdrUpkeep {
 function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
   const read = integrationsNow(deps);
   if ("why" in read) {
-    lines.failed.push(`could not read \`herdr integration status\` (${read.why}), so herdr's claude and codex integrations were not checked`);
+    lines.failed.push(`could not read \`herdr integration status\` (${read.why}), so herdr's claude, codex and opencode integrations were not checked`);
     return;
   }
   for (const before of read.states.filter(({ state }) => state !== "current")) reinstallIntegration(deps, lines, before);

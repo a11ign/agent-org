@@ -10,7 +10,7 @@ import { printDiagnostic, processState } from "../triage-provider.ts";
 import { failingAssertionLines, type CiFailure, type Gh } from "../ci-failure-class.ts";
 import { CI_RERUN_LEDGER_FILE, rerunLedgerLine, rerunRedOn5xx } from "../ci-rerun-on-5xx.ts";
 import { redRunOfHead, rerunFailedJobsOf } from "../ticket-port/ci-reads.ts";
-import { haikuTierProfile, type TierProfile } from "../worker-profile.ts";
+import { AGENT_LABEL_PREFIX, agentTierProfile, haikuTierProfile, type TierProfile } from "../worker-profile.ts";
 import { readWithFirstWaveTogether, runBatch } from "../work-gate/reads/read-memo-and-exit.ts";
 import { HOME_CHECKOUT, homeProjectDeclaration } from "../project-config.ts";
 import { REPO } from "../project-identity.ts";
@@ -674,8 +674,10 @@ function installOfClaimLine(output: string): string | undefined {
 
 /**
  * THE PROFILE OF A CLAIMED ROW, or `null` for the ordinary one. A route the tick already resolved for the row (#4629: the provider is asynchronous and the spawn is not, so the
- * tick asks BEFORE it delivers) decides; with none, the `tier:haiku` label alone does (a11ign/a11ign#4382). A row that CANNOT BE READ gets the ordinary profile and the log says so:
- * the trial never blocks a spawn, because the claim has already landed and a refused spawn here would release a row over a spend experiment.
+ * tick asks BEFORE it delivers) decides; with none, an `agent:` label (2026-12-06: which PRODUCT the row is assigned to -- `agent:opencode/<provider/model>`,
+ * `agent:codex/<model>`; `worker-profile.ts`'s `agentTierProfile`) decides, and REPLACES the Haiku trial: a row that names an agent is routed by that name or not at all,
+ * because an agent label and a cost tier is a contradiction a person must resolve. With neither, the `tier:haiku` label alone does (a11ign/a11ign#4382). A row that CANNOT BE
+ * READ gets the ordinary profile and the log says so: the checks never block a spawn, because the claim has already landed and a refused spawn here would release a row over a label.
  */
 function tierOfRow(ref: RowRef, { readRow, switchPath, routes }: { readRow: (row: number, key?: string) => RowForTier; switchPath?: string; routes?: ReadonlyMap<RouteKey, Routed> }): TierProfile | null {
   const log = (line: string) => { process.stderr.write(`${line}\n`); };
@@ -687,12 +689,15 @@ function tierOfRow(ref: RowRef, { readRow, switchPath, routes }: { readRow: (row
   }
   // The `tier:haiku` label is read from the FIRST tracker's row of that number: a keyed row with no route of its own is another row's there, so it gets the ordinary profile.
   if (ref.key !== "") return null;
+  let read: RowForTier;
   try {
-    return haikuTierProfile({ number: row, ...readRow(row) }, { switchPath, log });
+    read = readRow(row);
   } catch (err) {
-    log(`wake: could not read #${row} for the tier:haiku check (${firstLine(err)}) -- the ordinary profile.`);
+    log(`wake: could not read #${row} for the tier and agent checks (${firstLine(err)}) -- the ordinary profile.`);
     return null;
   }
+  if (read.labels.some((label) => label.startsWith(AGENT_LABEL_PREFIX))) return agentTierProfile({ number: row, ...read }, { log });
+  return haikuTierProfile({ number: row, ...read }, { switchPath, log });
 }
 
 export function routeKeyOf({ key, number }: RowRef): RouteKey {

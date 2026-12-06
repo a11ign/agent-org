@@ -40,6 +40,14 @@ export const CLAUDE_EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "
 /** `codex`'s `model_reasoning_effort`. A separate list because it is a separate product's knob. */
 export const CODEX_EFFORTS = Object.freeze(["minimal", "low", "medium", "high"]);
 
+/**
+ * OpenCode has NO effort flag: thinking is part of the MODEL, spelled in the model string's `#variant`
+ * (`opencode run --model provider/model#variant`, `opencode --help` v2.4.5, measured 2026-12-06). The
+ * honest vocabulary is therefore the one entry a profile may declare: an opencode profile says `none`,
+ * and a variant that encodes thinking lives in the model, not in this table.
+ */
+export const OPENCODE_EFFORTS = Object.freeze(["none"]);
+
 /** The model aliases the `claude` CLI accepts. Full model IDs are allowed too; these are the shorthands. */
 export const MODELS = Object.freeze(["haiku", "sonnet", "opus", "fable"]);
 
@@ -58,8 +66,8 @@ export const DECLARED_CLAUDE_MODELS = Object.freeze({
   sonnet: Object.freeze({ id: "claude-sonnet-5-5", effortLevel: "high" }),
 });
 
-/** Effort vocabulary per agent kind -- the two products do not share one. */
-export const EFFORTS = Object.freeze({ claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS });
+/** Effort vocabulary per agent kind -- the three products do not share one. */
+export const EFFORTS = Object.freeze({ claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS, opencode: OPENCODE_EFFORTS });
 
 // #2717's REGRESSION (2026-09-28, worker-2623). THE WINDOW PASSED TO `--autocompact` IS NOT THE TRIGGER --
 // Claude Code compacts roughly this far BELOW it. Measured directly: worker-2623's 139 auto-compactions
@@ -128,7 +136,7 @@ function ordinaryWorkerEffort(): string {
   return ordinary.effort;
 }
 
-export type TierProfile = { kind: "claude"; model: string; effort: string; why: string; autocompactWindow: number };
+export type TierProfile = { kind: "claude" | "codex" | "opencode"; model: string; effort: string; why: string; autocompactWindow: number };
 
 // --- THE WINDOW A ROUTE SETS (a11ign/a11ign#4738, the chairman's "use 1b" on #4627) ---
 //
@@ -204,6 +212,82 @@ export function readHaikuSwitch(path: string = HAIKU_TIER_SWITCH_PATH): { enable
   } catch (err) {
     return { enabled: false, reason: `${path} is not valid JSON (${(err as Error).message.split("\n")[0]})` };
   }
+}
+
+// --- THE AGENT LABEL: WHICH PRODUCT A ROW IS ASSIGNED TO (2026-12-06) ---
+//
+// A row labelled `agent:opencode/<provider/model>` or `agent:codex/<model>` is spawned as THAT product, not as the org's claude engineers.
+// The label spells the model because the row must: nothing here hardcodes a model of anyone's -- `agent:codex/<model>`'s model reaches the
+// worker as `-m` (a spawned worker does not depend on a config file it did not write, as `agentArgs`'s codex branch already says), and
+// `agent:opencode`'s is what the row EXPECTS its host's opencode config to serve, because the TUI takes no measured `--model` flag (see
+// `agentArgs`'s opencode branch). Routes (#4629) cannot carry this: `ROUTES` are claude tiers ("haiku/high", "sonnet/medium", "sonnet/high"),
+// one product's cost rungs, not another's.
+//
+// THE RULES, all fail-safe: no label is the common case and is silent; every refusal is logged with the fix and yields the ordinary profile,
+// so a mislabelled row still spawns -- the claim has already landed and a refused spawn here would release a row over a label.
+export const AGENT_LABEL_PREFIX = "agent:";
+
+/** The kinds an `agent:` label may name: the products a row can be assigned to beside the org's own claude engineers. */
+export const AGENT_KINDS = Object.freeze(["opencode", "codex"] as const);
+
+/**
+ * An opencode model as `opencode models` prints it: `provider/model`, optionally `provider/model#variant`
+ * (v2.4.5, measured 2026-12-06; the host lists e.g. `ai-server/qwen4-35b-a3b`). A claude alias fails this
+ * shape -- the same trap this file's history records for codex reviewers: a table that named only a model
+ * would hand an opencode worker an alias its CLI cannot resolve.
+ */
+const OPENCODE_MODEL_SHAPE = /^[a-z0-9][a-z0-9-]*\/[A-Za-z0-9._-]+(#[\w.-]+)?$/;
+
+/** Why `model` cannot be a {@link kind} worker's, or `null` when it can. Shared by {@link profileFor} and {@link agentTierProfile}. */
+export function modelRefusal(kind: "claude" | "codex" | "opencode", model: string): string | null {
+  if (kind === "opencode" && !OPENCODE_MODEL_SHAPE.test(model)) {
+    return `"${model}" is not an opencode model -- write provider/model[#variant] as \`opencode models\` prints them`;
+  }
+  return null;
+}
+
+/**
+ * The effort an `agent:<kind>` row starts with: the ordinary workers' own when the kind accepts it (`codex`
+ * does -- `high` today), else the kind's one vocabulary entry (`opencode`'s `none`: thinking is the model's,
+ * see {@link OPENCODE_EFFORTS}). Read from the ordinary profile, never typed a second time, as {@link HAIKU_EFFORT} does.
+ */
+function agentEffortFor(kind: "codex" | "opencode"): string {
+  const allowed = EFFORTS[kind] as readonly string[];
+  const ordinary = profileFor(ORDINARY_WORKER_CAUSE);
+  return !("refusal" in ordinary) && allowed.includes(ordinary.effort) ? ordinary.effort : allowed[0];
+}
+
+/**
+ * The profile a row's `agent:` label names, or `null` for the ordinary one. Mirrors {@link haikuTierProfile}: the
+ * label is read from the row's own labels, every refusal is said through `log` with its reason, and `null` never
+ * blocks a spawn. A row carrying ANY `agent:` label is routed by that name or not at all -- the Haiku trial is
+ * not consulted beside it, because an agent label and a cost tier is a contradiction a person must resolve, and
+ * silently giving the labelled row `tier:haiku`'s claude profile would resolve it by ignoring the label.
+ * @param {{ number: number, labels: readonly string[], body: string }} row
+ * @param {{ log?: (line: string) => void }} [deps]
+ */
+export function agentTierProfile(row: { number: number; labels: readonly string[]; body: string }, { log = () => {} }: { log?: (line: string) => void } = {}): TierProfile | null {
+  const named = [...new Set(row.labels.filter((label) => label.startsWith(AGENT_LABEL_PREFIX)))];
+  if (named.length === 0) return null;
+  const refuse = (why: string): null => {
+    log(`worker-profile: #${row.number} carries ${named.join(", ")} but gets the ordinary profile: ${why}`);
+    return null;
+  };
+  if (named.length > 1) return refuse(`it names ${named.length} agents (${named.join(", ")}) -- one row, one agent; a person must resolve it`);
+  const [label] = named;
+  const rest = label.slice(AGENT_LABEL_PREFIX.length);
+  const cut = rest.indexOf("/");
+  const kind = cut === -1 ? rest : rest.slice(0, cut);
+  const model = cut === -1 ? "" : rest.slice(cut + 1);
+  if (kind === "claude") return refuse(`${AGENT_LABEL_PREFIX}claude names the kind every engineer already is; leave the label off`);
+  const agentKind = (AGENT_KINDS as readonly string[]).includes(kind) ? (kind as (typeof AGENT_KINDS)[number]) : null;
+  if (agentKind === null) return refuse(`"${kind}" is not an agent kind this org can spawn; known kinds: ${AGENT_KINDS.join(", ")}`);
+  if (model === "") return refuse(`it names no model -- write \`${AGENT_LABEL_PREFIX}${agentKind}/<model>\``);
+  const bad = modelRefusal(agentKind, model);
+  if (bad !== null) return refuse(bad);
+  if (row.labels.includes(HAIKU_TIER_LABEL)) return refuse(`the row also carries ${HAIKU_TIER_LABEL}: an agent label and a cost tier is a contradiction a person must resolve`);
+  return { kind: agentKind, model, effort: agentEffortFor(agentKind), autocompactWindow: clampWindow(model, AUTOCOMPACT_WINDOW_TOKENS),
+    why: `the row carries ${label}${agentKind === "opencode" ? "; the model is what the row expects its host's opencode config to serve" : ""}` };
 }
 
 // #2750 (chairman's 2026-09-28 token-cost reading, ceo's ruling): FIVE MORE TOOLS a per-row Claude
@@ -313,10 +397,10 @@ export { PROFILES };
  *
  * @param {string} cause
  * @param {{ model?: string, effort?: string }} [override] operator override, both fields optional
- * @returns {{ kind: "claude"|"codex", model: string, effort: string, why: string } | { refusal: string }}
+ * @returns {{ kind: "claude"|"codex"|"opencode", model: string, effort: string, why: string } | { refusal: string }}
  */
-export function profileFor(cause: string, override: { model?: string; effort?: string; } = {}): { kind: "claude" | "codex"; model: string; effort: string; why: string; } | { refusal: string; } {
-  const base = (PROFILES as Record<string, {kind: "claude"|"codex", model: string, effort: string, why: string}>)[cause];
+export function profileFor(cause: string, override: { model?: string; effort?: string; } = {}): { kind: "claude" | "codex" | "opencode"; model: string; effort: string; why: string; } | { refusal: string; } {
+  const base = (PROFILES as Record<string, {kind: "claude"|"codex"|"opencode", model: string, effort: string, why: string}>)[cause];
   if (!base) {
     return { refusal: `no profile for cause "${cause}" -- add one to PROFILES with the reason. `
       + `Known causes: ${Object.keys(PROFILES).join(", ")}` };
@@ -327,6 +411,8 @@ export function profileFor(cause: string, override: { model?: string; effort?: s
   if (kind === "claude" && !MODELS.includes(model) && !model.includes("-")) {
     return { refusal: `model "${model}" is not a known claude alias (${MODELS.join(", ")}) or a full id` };
   }
+  const badModel = modelRefusal(kind, model);
+  if (badModel !== null) return { refusal: badModel };
   const allowed = EFFORTS[kind];  // keyed by the profile's own kind
   if (!allowed.includes(effort)) {
     return { refusal: `effort "${effort}" is not one of ${allowed.join(", ")} for a ${kind} worker` };
@@ -361,9 +447,10 @@ function main() {
 /**
  * The agent's own arguments for this profile -- everything after herdr's `--`.
  *
- * TWO PRODUCTS, TWO SPELLINGS, and neither is guessable from the other. `claude` takes `--model` and
+ * THREE PRODUCTS, THREE SPELLINGS, and none is guessable from the others. `claude` takes `--model` and
  * `--effort` as flags; `codex` takes `-m` and sets its reasoning effort through `-c key=value`, the same
- * override mechanism its own `config.toml` uses.
+ * override mechanism its own `config.toml` uses; `opencode` takes NEITHER at the TUI level (see its branch
+ * below) and is started with `--auto` alone.
  *
  * NOT STOPPING TO ASK IS DELIBERATE ON BOTH AND IS THE WHOLE POINT OF A SPAWNED WORKER:
  * nobody is sitting at that terminal, so a worker that stops to ask is a worker that hangs until a human
@@ -391,6 +478,24 @@ export function agentArgs(profile: { kind: string; model: string; effort: string
       "-c", `model_reasoning_effort="${profile.effort}"`,
       "-c", 'approval_policy="never"',
       "-c", 'sandbox_mode="workspace-write"'];
+  }
+  if (profile.kind === "opencode") {
+    // `--auto` IS THE OPENCODE HALF OF "NEVER STOP TO ASK", and it is the ONLY flag passed, on purpose.
+    //
+    // MEASURED 2026-12-06, opencode v2.4.5 (`opencode --help`): `--auto` is documented as "Auto-approve
+    // permissions that are not explicitly denied" -- the mechanical equivalent of codex's
+    // `approval_policy="never"` above and claude's `--dangerously-skip-permissions` below. It is not a
+    // nicety here: herdrdev/herdr#4557 shows an OpenCode permission prompt reading `working`, not
+    // `blocked`, so a worker that stops to ask is invisible to the board AND unwakeable until a human
+    // finds it -- the exact failure #1744's BLOCKED line exists for, one product over.
+    //
+    // `--model` IS NOT PASSED BECAUSE IT COULD NOT BE VERIFIED: it is not in the TUI's documented flags,
+    // and a non-tty `opencode` prints help for ANY flag (`--model x` and `--zzz-bogus` alike), so no
+    // reading of this CLI can tell acceptance from refusal. The model therefore reaches the session
+    // through the host's own opencode config, and an `agent:`-labelled row's model is the row's declared
+    // expectation of it (`agentTierProfile`'s comment). FOLLOW-UP: measure `--model` on a real tty; if
+    // it is accepted, pass `profile.model` here and say so in this comment with the date.
+    return ["--auto"];
   }
   // `--disallowedTools AskUserQuestion` IS THE CLAUDE HALF OF WHAT CODEX ALREADY HAS ABOVE.
   //
