@@ -82,6 +82,51 @@ test("A11-219: /api/queue sends a run's worker, and its own read sends its plann
   assert.deepEqual(own.runLog, [{ at: 7, kind: "queued", model: "sonnet", effort: "high", planFirst: false }]);
 });
 
+test("A11-543: queuing a ticket again on another model changes its record, keeps its place, and the answer reads what the record holds", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const batch = { ...ticketBoard.store.get().entries[0], batch: "b7-0" };
+  ticketBoard.store.set({ ...ticketBoard.store.get(), entries: [batch] });
+  const [status, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1", "NBF-2"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.equal(status, 200);
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "changed", model: "sonnet", effort: "high", from: { model: "opus", effort: "medium" } }, { key: "NBF-2", outcome: "queued", model: "sonnet", effort: "high" }]);
+  const [one, two] = ticketBoard.store.get().entries;
+  assert.deepEqual([one.ticket.key, one.model, one.effort, one.batch, two.model, two.effort], ["NBF-1", "sonnet", "high", "b7-0", "sonnet", "high"]);
+  const [, own] = await ticketBoard.api("GET", "/api/queue/NBF-1", {}) as [number, any];
+  const requeued = own.runLog.filter((event: any) => event.kind === "requeued");
+  assert.deepEqual(requeued, [{ kind: "requeued", why: "choice", from: { model: "opus", effort: "medium" }, to: { model: "sonnet", effort: "high" }, at: 7 }]);
+  const [, again] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.deepEqual(again.choices, [{ key: "NBF-1", outcome: "unchanged", model: "sonnet", effort: "high" }]);
+});
+
+test("A11-543: a queue request that says keepExisting leaves a ticket already queued on its own model, and answers that nothing changed", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const [, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high", keepExisting: true }) as [number, any];
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "unchanged", model: "opus", effort: "medium" }]);
+  assert.deepEqual([ticketBoard.store.get().entries[0].model, ticketBoard.store.get().entries[0].effort], ["opus", "medium"]);
+});
+
+test("A11-543: the board's own queueing (a sweep, a writer run, queue-children) leaves a ticket already on the queue on its own model", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  const choices = ticketBoard.queueTickets([ticket("NBF-1")], { model: "sonnet", effort: "high" }, { plan: false });
+  assert.deepEqual([choices, ticketBoard.store.get().entries.map(({ model, effort }) => [model, effort]), ticketBoard.store.get().runLog?.["NBF-1"]?.length], [[], [["opus", "medium"]], 1]);
+});
+
+test("A11-543: a ticket queued again while it runs answers that the change applies from its next round", async () => {
+  const ticketBoard = board();
+  await ticketBoard.api("GET", "/api/tickets", {});
+  await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "opus", effort: "medium" });
+  ticketBoard.store.set({ ...ticketBoard.store.get(), entries: ticketBoard.store.get().entries.map((entry) => ({ ...entry, phase: "running" as const })) });
+  const [, answer] = await ticketBoard.api("POST", "/api/queue", { keys: ["NBF-1"], model: "sonnet", effort: "high" }) as [number, any];
+  assert.deepEqual(answer.choices, [{ key: "NBF-1", outcome: "next-round", model: "sonnet", effort: "high", from: { model: "opus", effort: "medium" } }]);
+  assert.deepEqual([ticketBoard.store.get().entries[0].phase, ticketBoard.store.get().entries[0].model], ["running", "sonnet"]);
+});
+
 test("/api/parents reads the parents of the person's tickets that are not the person's own, and leaves out one it cannot read", async () => {
   const dir = tmpDir("ticket-server-parents-");
   const settings = parseTicketSettings({ clones: { "nbl-ui-netbox": "/r/netbox" }, stateDir: dir });
