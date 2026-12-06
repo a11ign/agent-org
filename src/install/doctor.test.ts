@@ -1243,9 +1243,6 @@ test("A11-184: doctor fails the claude integration when outdated and the codex i
   assert.match(broken["herdr claude integration"].fix ?? "", /run `herdr integration install claude`/);
   assert.deepEqual([broken["herdr codex integration"].ok, broken["herdr codex integration"].detail], [false, "not installed"]);
   assert.match(broken["herdr codex integration"].fix ?? "", /run `herdr integration install codex`/);
-  // PR review, 2026-12-06: herdr lists every agent it knows, so a build printing no `opencode:` line PREDATES
-  // OpenCode support -- `herdr integration install opencode` cannot teach it, and a failed row plus a repair
-  // every cycle is the noise on a frozen fleet that rule exists to avoid. The row WARNS, the upgrade is the fix.
   assert.deepEqual([broken["herdr opencode integration"].ok, broken["herdr opencode integration"].warning], [true, true]);
   assert.equal(broken["herdr opencode integration"].detail, "not listed by herdr: this herdr build predates the opencode integration, so no opencode worker can run on it");
   assert.equal(broken["herdr opencode integration"].fix, PINNED_STEP(LINUX_HAND));
@@ -1727,8 +1724,6 @@ test("A11-500: herdr's integrations are installed as the update installs them, a
   const unreadable = await repairedOn({ herdrIntegrations: () => ({ status: 1, stdout: "", stderr: "herdr: no server" }) });
   assert.deepEqual(unreadable.calls, ["herdr integration install claude", "herdr integration install codex", "herdr integration install opencode"]);
   assert.deepEqual((await repairedOn({ herdrStatus: () => ({ kind: "unreadable", why: "not JSON" }) })).calls, ["agent-org update"]);
-  // PR review, 2026-12-06: a herdr build that predates OpenCode has NO repair to fire -- the doctor row warns
-  // and names the herdr upgrade, which is a person's step; a repair here would fire every cycle on a frozen fleet.
   const unlisted = await repairedOn({ herdrIntegrations: integrationsSaying("claude: current (v10)\ncodex: current (v8)\n") });
   assert.deepEqual(unlisted.calls, [], "the unlisted opencode integration warns and repairs nothing");
 });

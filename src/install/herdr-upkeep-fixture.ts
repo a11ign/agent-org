@@ -40,7 +40,7 @@ export const webUi = (id: string, ref: string | null, at: Readonly<{ commit?: st
 export const pluginsJson = (ref: string | null, commit = PINNED_COMMIT): string => JSON.stringify([webUi(OLD_ID, ref, { commit })]);
 
 /** `herdr integration status` as herdr 0.9.3 prints it, with `claude`, `codex` and `opencode` the states of the three agents; the opencode line's path is the one measured on the box 2026-12-06. A herdr build that PREDATES OpenCode prints no opencode line at all: `unlisted` names the agents whose line herdr omits (PR review, 2026-12-06). */
-export const statusText = (claude: string, codex: string, opencode = "current (v13)", unlisted: readonly string[] = []): string =>
+export const statusText = (claude: string, codex: string, { opencode = "current (v13)", unlisted = [] }: { opencode?: string; unlisted?: readonly string[] } = {}): string =>
   [["pi", "not installed (/h/.pi/herdr-agent-state.ts)"], ["claude", `${claude} (/h/.claude/hooks/herdr-agent-state.sh)`],
     ["codex", `${codex} (/h/.codex/herdr-agent-state.sh)`], ["opencode", `${opencode} (/h/.config/opencode/plugins/herdr-agent-state.js)`]]
     .filter(([name]) => !unlisted.includes(name))
@@ -107,7 +107,7 @@ class HerdrWorld {
   /** What herdr answers `args` with, changing the world as herdr would. */
   private answer(args: readonly string[]): RunResult {
     const [noun, verb, name] = args;
-    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex, this.state.opencode, this.start.unlisted), stderr: "" };
+    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex, { opencode: this.state.opencode, unlisted: this.start.unlisted }), stderr: "" };
     if (noun === "integration" && verb === "install") return this.installIntegration(name as HerdrIntegration);
     if (noun === "plugin" && verb === "install") return this.installPlugin(args[args.indexOf("--ref") + 1]);
     if (noun === "plugin" && verb === "uninstall") return this.uninstallPlugin(name);

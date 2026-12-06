@@ -269,7 +269,6 @@ export function spawnWorker(order: { session: string; causeKey: string; cause?: 
   // #832: A ONE-SHOT RUN IS STARTED ON THE ENGINEER PILOT'S PROFILE (`ready-row-unclaimed`: sonnet/high, the row's `Tier: sonnet`). Its own cause is a spawn address and not a gate cause,
   // so `cause-declaration.ts` (not this row's file) declares no profile for it, and a declaration there would also make the gate expect to emit it.
   const profileCause = isOneShotOrder(order) || isCeoOneShotOrder(order) ? SPAWN_CAUSES[0] : String(order.cause);
-  // The claimed tree marks a codex worker as an engineer that commits and pushes, not a reviewer that reads (PR review, 2026-12-06); a claude worker ignores it, and a spawn with no claim passes none.
   const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier, claimed?.worktree);
   if ("refusal" in invocation) return { refusal: unwound(invocation.refusal, pane.workspace) };
   try {

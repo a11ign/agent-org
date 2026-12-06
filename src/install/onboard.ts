@@ -222,7 +222,7 @@ const NOTHING_YET = "before anything was written or started";
 /** What a person calls each agent herdr has an integration for. */
 const INTEGRATION_WORDS: Readonly<Record<HerdrIntegration, string>> = { claude: "Claude", codex: "Codex", opencode: "OpenCode" };
 
-/** How a person lists them: "Claude", "Claude and Codex", "Claude, Codex and OpenCode". */
+/** How a person lists `words`: "Claude", "Claude and Codex", "Claude, Codex and OpenCode". */
 const joinWords = (words: readonly string[]): string =>
   words.length < 3 ? words.join(" and ") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 

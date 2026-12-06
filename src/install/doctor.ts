@@ -56,7 +56,8 @@ import { sandboxGitEnv } from "../lib/git-env.ts";
 import { compareReleaseTags, isReleaseTag } from "../lib/release-tag.ts";
 import { COREPACK_FIXES, pinnedPnpm, type PnpmRunner, TOOL_PNPM_VERSION } from "./pnpm.ts";
 import { defaultServiceDeps, serviceState, unitProblem, type RunResult, type ServiceName, type ServiceState } from "./service.ts";
-import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, describeMissing, missingBuild, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, unknownToHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
+import { unknownToHerdr } from "./herdr-status.ts";
+import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, describeMissing, missingBuild, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
 import { HOUR_MS, readUpdateStatus, updateStatusPath, type StatusFile } from "./update-safety.ts";
 import { hostHerdrPlace, type HerdrPlace } from "./herdr-place.ts";
 import { agentOrgRepair, guardedRepair, needsFix, programRepair, realRepairSeams, repairAll, type RepairSeams } from "./doctor-repair.ts";
@@ -1017,14 +1018,15 @@ function herdrIntegrationChecks(deps: DoctorDeps): Check[] {
     const why = (read.stderr || read.stdout).trim().split("\n")[0] || `exit ${read.status}`;
     return [withRepair(failed("herdr integrations", `\`herdr integration status\` cannot be read: ${why}`, installAll), integrationsRepair(HERDR_INTEGRATIONS, deps))];
   }
-  return integrationStates(read.stdout).map((state) => {
-    const row = `herdr ${state.name} integration`;
-    if (state.state === "current") return ok(row, state.detail);
-    if (unknownToHerdr(state)) {
-      return warned(row, `not listed by herdr: this herdr build predates the ${state.name} integration, so no ${state.name} worker can run on it`, pinnedHerdrStep(deps));
-    }
-    return withRepair(failed(row, state.detail, `run \`${integrationInstallCommand(state.name)}\`, which \`agent-org update\` also runs`), integrationsRepair([state.name], deps));
-  });
+  return integrationStates(read.stdout).map((state) => integrationCheck(state, deps));
+}
+
+/** The doctor row for one herdr integration `state`, with the repair `deps` can run: current passes, one this herdr build predates warns with the herdr upgrade, else it fails. */
+function integrationCheck(state: ReturnType<typeof integrationStates>[number], deps: DoctorDeps): Check {
+  const row = `herdr ${state.name} integration`;
+  if (state.state === "current") return ok(row, state.detail);
+  if (unknownToHerdr(state)) return warned(row, `not listed by herdr: this herdr build predates the ${state.name} integration, so no ${state.name} worker can run on it`, pinnedHerdrStep(deps));
+  return withRepair(failed(row, state.detail, `run \`${integrationInstallCommand(state.name)}\`, which \`agent-org update\` also runs`), integrationsRepair([state.name], deps));
 }
 
 /** The herdr integrations' repair (A11-500): `herdr integration install <name>` for each, one after the other, the call the update makes. */

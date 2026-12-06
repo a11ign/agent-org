@@ -79,7 +79,6 @@ test("A11-184: a herdr build that prints NO opencode line is left alone by the u
   assert.deepEqual(said, [], "nothing is reinstalled and nothing is said: the quiet ten-minute run stays quiet on a herdr that predates OpenCode");
   assert.deepEqual(failed, [], "unlisted is not a failure the upkeep retries: a failed reinstall every ten minutes is the noise `unknownToHerdr` exists to avoid");
   assert.ok(!preOpenCode.calls.some((call) => call.includes("integration install")), `no install is attempted: ${preOpenCode.calls.join(", ")}`);
-  // The control: the SAME world with herdr LISTING opencode outdated does reinstall it -- the skip is the missing line, not the agent.
   const listed = world({ opencode: "outdated (v12 < v13)" });
   listed.run();
   assert.ok(listed.calls.includes("integration install opencode"));

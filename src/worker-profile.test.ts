@@ -3,9 +3,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  agentArgs, agentTierProfile, AUTOCOMPACT_WINDOW_TOKENS, clampWindow, EFFORTS, HAIKU_AUTOCOMPACT_WINDOW_TOKENS, HAIKU_MODEL_ID, LARGE_WINDOW_TOKENS, LARGEST_WINDOW_TOKENS,
-  modelRefusal, ordinaryTierProfile, profileFor, SONNET_WINDOW_RUNGS, windowCeiling,
+  agentArgs, AUTOCOMPACT_WINDOW_TOKENS, clampWindow, EFFORTS, HAIKU_AUTOCOMPACT_WINDOW_TOKENS, HAIKU_MODEL_ID, LARGE_WINDOW_TOKENS, LARGEST_WINDOW_TOKENS,
+  ordinaryTierProfile, profileFor, SONNET_WINDOW_RUNGS, windowCeiling,
 } from "./worker-profile.ts";
+import { agentTierProfile } from "./agent-label.ts";
+import { modelRefusal } from "./agent-kinds.ts";
 
 const AT = (args: string[]): number => Number(args[args.indexOf("--autocompact") + 1]);
 
@@ -32,24 +34,19 @@ test("ordinaryTierProfile is the ordinary worker's model and effort at the windo
   assert.equal(AT(agentArgs(ordinary)), AUTOCOMPACT_WINDOW_TOKENS, "the control: a profile with no window still starts at the ordinary one");
 });
 
-// 2026-12-06: OpenCode joins claude and codex as a worker kind a row can be assigned to (`agent:` labels,
-// below). Every claim here has a positive and a negative control, as this repo's tests keep.
-
 test("the effort vocabularies are per product, and opencode's is the one entry 'none': thinking is the model's, in its #variant", () => {
   assert.deepEqual([...EFFORTS.opencode], ["none"]);
   assert.deepEqual(Object.keys(EFFORTS), ["claude", "codex", "opencode"]);
 });
 
 test("an opencode worker is started with --auto and nothing else -- the one documented, measured never-stop-to-ask flag", () => {
-  assert.deepEqual(agentArgs({ kind: "opencode", model: "ai-server/qwen4-35b-a3b", effort: "none" }), ["--auto"]);
+  assert.deepEqual(agentArgs({ kind: "opencode", model: "local/qwen3-coder-30b", effort: "none" }), ["--auto"]);
   assert.notDeepEqual(agentArgs({ kind: "codex", model: "gpt-5.6-luna", effort: "high" }), ["--auto"], "the control: codex keeps its own spelling");
 });
 
 test("modelRefusal: an opencode model is provider/model[#variant] as `opencode models` prints them, and a claude alias is refused for it", () => {
-  assert.equal(modelRefusal("opencode", "ai-server/qwen4-35b-a3b"), null);
+  assert.equal(modelRefusal("opencode", "local/qwen3-coder-30b"), null);
   assert.equal(modelRefusal("opencode", "provider/model#high"), null, "the variant spelling `opencode run` documents");
-  // The shapes the first pattern refused (PR review, 2026-12-06): `opencode models` prints ids with
-  // further slashes, colons, dots and underscores in them, and a refusal here quietly starts a claude worker.
   assert.equal(modelRefusal("opencode", "openrouter/anthropic/claude-sonnet-4"), null, "the model half may hold further slashes");
   assert.equal(modelRefusal("opencode", "ollama/qwen3:32b"), null, "and colons");
   assert.equal(modelRefusal("opencode", "ollama/qwen3:32b#thinking"), null, "a variant after them");
@@ -62,14 +59,21 @@ test("modelRefusal: an opencode model is provider/model[#variant] as `opencode m
   assert.equal(modelRefusal("claude", "sonnet"), null, "claude's alias check stays in profileFor");
 });
 
-/** A row the lowerings do not refuse: an Acceptance command to verify the result with, and no Region. */
+/** That `agentTierProfile` refuses `row` with exactly one logged line, which matches `why` and names the row. */
+function assertRefusedOnce(row: { number: number; labels: readonly string[]; body: string }, why: RegExp): void {
+  const said: string[] = [];
+  assert.equal(agentTierProfile(row, { log: (line) => said.push(line) }), null, row.labels.join(", "));
+  assert.deepEqual([said.length, why.test(said[0] ?? ""), said[0]?.includes("#4999")], [1, true, true], `${row.labels.join(", ")}: one line, naming the fix and the row: ${said.join(" | ")}`);
+}
+
+/** A row carrying `labels` that the lowerings do not refuse: an Acceptance command to verify the result with, and no Region. */
 const rowWith = (labels: readonly string[]) => ({ number: 4999, labels, body: "## Acceptance\nnode -e \"process.exit(0)\"\n" });
 
 test("an agent: label names the product a row is assigned to: opencode gets its kind and 'none', codex the ordinary effort", () => {
-  const opencode = agentTierProfile(rowWith(["ready", "agent:opencode/ai-server/qwen4-35b-a3b"]));
+  const opencode = agentTierProfile(rowWith(["ready", "agent:opencode/local/qwen3-coder-30b"]));
   assert.ok(opencode !== null);
   assert.deepEqual([opencode.kind, opencode.model, opencode.effort, opencode.autocompactWindow],
-    ["opencode", "ai-server/qwen4-35b-a3b", "none", AUTOCOMPACT_WINDOW_TOKENS]);
+    ["opencode", "local/qwen3-coder-30b", "none", AUTOCOMPACT_WINDOW_TOKENS]);
   assert.match(opencode.why, /host's opencode DEFAULT model/, "the model the worker runs is the host's default, and the label's expectation is said where it is read (the TUI takes no measured --model)");
   const codex = agentTierProfile(rowWith(["agent:codex/gpt-5.6-luna"]));
   const ordinary = profileFor("ready-row-unclaimed");
@@ -83,16 +87,10 @@ test("every agent-label refusal is said with its fix and gives the ordinary prof
     [["agent:gemini/x/y"], /not an agent kind this org can spawn; known kinds: opencode, codex/],
     [["agent:claude/sonnet"], /names the kind every engineer already is/],
     [["agent:opencode/haiku"], /not an opencode model/],
-    [["agent:opencode/ai-server/x", "agent:codex/gpt-5.6-luna"], /one row, one agent/],
-    [["agent:opencode/ai-server/x", "tier:haiku"], /contradiction a person must resolve/],
+    [["agent:opencode/local/x", "agent:codex/gpt-5.6-luna"], /one row, one agent/],
+    [["agent:opencode/local/x", "tier:haiku"], /contradiction a person must resolve/],
   ];
-  for (const [labels, why] of refusals) {
-    const said: string[] = [];
-    assert.equal(agentTierProfile(rowWith(labels), { log: (line) => said.push(line) }), null, labels.join(", "));
-    assert.equal(said.length, 1, `${labels.join(", ")}: one line, and it names the fix`);
-    assert.match(said[0], why);
-    assert.match(said[0], /#4999/, "the line names the row");
-  }
+  for (const [labels, why] of refusals) assertRefusedOnce(rowWith(labels), why);
   const silent: string[] = [];
   assert.equal(agentTierProfile(rowWith(["ready"]), { log: (line) => silent.push(line) }), null, "the control: no label is the common case");
   assert.deepEqual(silent, [], "and it is silent");
@@ -101,18 +99,12 @@ test("every agent-label refusal is said with its fix and gives the ordinary prof
 test("the agent: label takes the SAME refusals the Haiku trial takes -- a lowering never overrides what a row may touch (PR review, 2026-12-06)", () => {
   const ACCEPTED = "## Acceptance\nnode -e \"process.exit(0)\"\n";
   const cases: [{ labels: readonly string[]; body: string }, RegExp][] = [
-    [{ labels: ["agent:opencode/ai-server/x", "lane:ceo"], body: ACCEPTED }, /the row carries lane:ceo/],
+    [{ labels: ["agent:opencode/local/x", "lane:ceo"], body: ACCEPTED }, /the row carries lane:ceo/],
     [{ labels: ["agent:codex/gpt-5.6-luna", "needs:chairman"], body: ACCEPTED }, /the row carries needs:chairman/],
-    [{ labels: ["agent:opencode/ai-server/x"], body: `## Region\n\n\`\`\`\n.github/workflows/ci.yml\n\`\`\`\n\n${ACCEPTED}` }, /its Region names .github\/workflows\//],
-    [{ labels: ["agent:opencode/ai-server/x"], body: "## Region\n\nsrc/x.ts\n" }, /it has no Acceptance command/],
+    [{ labels: ["agent:opencode/local/x"], body: `## Region\n\n\`\`\`\n.github/workflows/ci.yml\n\`\`\`\n\n${ACCEPTED}` }, /its Region names .github\/workflows\//],
+    [{ labels: ["agent:opencode/local/x"], body: "## Region\n\nsrc/x.ts\n" }, /it has no Acceptance command/],
   ];
-  for (const [{ labels, body }, why] of cases) {
-    const said: string[] = [];
-    assert.equal(agentTierProfile({ number: 4999, labels, body }, { log: (line) => said.push(line) }), null, labels.join(", "));
-    assert.equal(said.length, 1, `${labels.join(", ")}: one line`);
-    assert.match(said[0], why);
-    assert.match(said[0], /#4999/, "the line names the row");
-  }
+  for (const [{ labels, body }, why] of cases) assertRefusedOnce({ number: 4999, labels, body }, why);
 });
 
 test("an agent: label carries the model ids `opencode models` really prints -- further slashes, colons, dots (PR review, 2026-12-06)", () => {
@@ -132,8 +124,7 @@ test("a codex reviewer keeps its workspace-write bytes byte for byte; a codex EN
   assert.deepEqual(agentArgs(codex, { claimedWorktree: "/clone/wt" }),
     ["-m", "gpt-5.6-luna", "-c", 'model_reasoning_effort="high"', "-c", 'approval_policy="never"', "-c", 'sandbox_mode="danger-full-access"'],
     "a claimed tree is what marks the engineer: workspace-write cannot git add ANYWHERE on codex-cli 0.163.0 (measured 2026-12-06, see the branch's comment)");
-  // Neither other product has a sandbox flag to grant, so a claimed tree changes nothing for them.
   const claude = { kind: "claude", model: "sonnet", effort: "high" };
   assert.deepEqual(agentArgs(claude, { claimedWorktree: "/clone/wt" }), agentArgs(claude), "claude ignores it");
-  assert.deepEqual(agentArgs({ kind: "opencode", model: "ai-server/x", effort: "none" }, { claimedWorktree: "/clone/wt" }), ["--auto"], "opencode ignores it");
+  assert.deepEqual(agentArgs({ kind: "opencode", model: "local/x", effort: "none" }, { claimedWorktree: "/clone/wt" }), ["--auto"], "opencode ignores it");
 });

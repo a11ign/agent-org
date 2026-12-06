@@ -514,9 +514,6 @@ test("a11ign/agent-org#756: an a11ign row and an agent-org row of the SAME numbe
   assert.deepEqual(routedIdsOf(dir).sort(), ["row-659 route sonnet/medium", "row-agent-org-659 route sonnet/high"]);
 
   const claimed = (key?: string) => ({ row: 659, ...(key === undefined ? {} : { key }), branch: "b", worktree: "w", launchDir: "l" });
-  // A ROUTED ROW IS READ ONCE MORE (PR review, 2026-12-06): the `agent:` label is decided BEFORE the route,
-  // so the row is read for its labels first -- the old pin that a routed row was never read is retired by
-  // that order, and a plain row below keeps the route's answer.
   const claimer = spawnClaimer({ routes, readRow: () => ({ labels: ["ready"], body: bodyOf() }) });
   assert.equal(claimer.tier?.(claimed("agent-org")), null, "Sonnet/high is the ordinary profile, and it is not the first tracker's Sonnet/medium");
   assert.equal(claimer.tier?.(claimed())?.effort, "medium");
@@ -555,13 +552,13 @@ test("an agent: label DECIDES BEFORE the route map (PR review, 2026-12-06): a cl
     const first = row === 20 && key === "";
     const keyed = row === 21 && key === "other";
     if (!first && !keyed) throw new Error(`unexpected read of ${row}#${key}`);
-    return { labels: ["ready", first ? "agent:codex/gpt-5.6-luna" : "agent:opencode/ai-server/qwen4-35b-a3b"], body: bodyOf() };
+    return { labels: ["ready", first ? "agent:codex/gpt-5.6-luna" : "agent:opencode/local/qwen3-coder-30b"], body: bodyOf() };
   };
   const claimer = spawnClaimer({ routes, readRow });
   const codex = claimer.tier?.({ row: 20, branch: "b", worktree: "w", launchDir: "l" });
   assert.deepEqual([codex?.kind, codex?.model, codex?.effort], ["codex", "gpt-5.6-luna", "high"], "the label names the product; the route sitting in the map for that row is not consulted for it");
   const opencode = claimer.tier?.({ row: 21, key: "other", branch: "b", worktree: "w", launchDir: "l" });
-  assert.deepEqual([opencode?.kind, opencode?.model], ["opencode", "ai-server/qwen4-35b-a3b"], "a keyed row's agent: label is read from ITS OWN tracker");
+  assert.deepEqual([opencode?.kind, opencode?.model], ["opencode", "local/qwen3-coder-30b"], "a keyed row's agent: label is read from ITS OWN tracker");
 });
 
 test("an agent: label beside tier:haiku AND a haiku route is the contradiction a person must resolve (PR review, 2026-12-06): neither Haiku nor any route's profile starts", () => {
@@ -576,9 +573,23 @@ test("an agent: label beside tier:haiku AND a haiku route is the contradiction a
     "agentTierProfile refuses the contradiction and the ordinary profile starts -- the switch is ON and the map holds a Haiku rung, and neither is consulted");
 });
 
+test("a row that cannot be read gets the ORDINARY profile even with a Haiku rung in the route map: an unread row is never granted a lowering or another product (review of #2207)", () => {
+  const dir = tmpDir("engineer-route-unreadable-");
+  const switchPath = join(dir, "on.json");
+  writeFileSync(switchPath, '{ "enabled": true }');
+  const haikuRung = { route: "haiku/high", via: "override", why: "tier:haiku",
+    profile: { kind: "claude", model: HAIKU_MODEL_ID, effort: "high", why: "x", autocompactWindow: HAIKU_AUTOCOMPACT_WINDOW_TOKENS } } as const;
+  const routes = new Map([[50, haikuRung]]);
+  const claimed = { row: 50, branch: "b", worktree: "w", launchDir: "l" };
+  const unreadable = spawnClaimer({ routes, switchPath, readRow: () => { throw new Error("gh: HTTP 502"); } });
+  assert.equal(unreadable.tier?.(claimed), null, "the failed read withholds the route's lowering: the ordinary profile, which is what every refused label gives");
+  const readable = spawnClaimer({ routes, switchPath, readRow: () => ({ labels: ["ready"], body: bodyOf() }) });
+  assert.equal(readable.tier?.(claimed)?.model, HAIKU_MODEL_ID, "the control: the same row, read, takes its route");
+});
+
 test("routesForStarts leaves an agent-labelled row OUT of the route map (PR review, 2026-12-06): no provider question is spent on a row that named its product", async () => {
   const dir = tmpDir("engineer-route-agent-unrouted-");
-  const readRow = (row: number) => ({ labels: row === 40 ? ["ready", "agent:opencode/ai-server/qwen4-35b-a3b"] : ["ready"], body: bodyOf(), title: `row ${row}` });
+  const readRow = (row: number) => ({ labels: row === 40 ? ["ready", "agent:opencode/local/qwen3-coder-30b"] : ["ready"], body: bodyOf(), title: `row ${row}` });
   const routes = await routesForStarts([40, 41].map((n) => ({ causeKey: `engineers/ready-row-unclaimed/${n}` })),
     { host: withTriage(), ledgerPath: join(dir, "wake-ledger"), readRow, projectDir: dir });
   assert.deepEqual([...routes.keys()], [41], "the agent row is absent; the plain row is routed");
