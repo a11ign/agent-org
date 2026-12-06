@@ -52,7 +52,7 @@ function folderOf(remotes: Record<string, string>): { cwd: string; home: string 
   return { cwd, home: tmpDir("onboard-repos-home-") };
 }
 
-function pickerOver(cwd: string, home: string, answers: Answer[], verbose = false) {
+function pickerOver(cwd: string, home: string, answers: Answer[], { verbose = false }: { verbose?: boolean } = {}) {
   const host = createFakeCodeHost("octo");
   const { prompts, asked } = scripted(answers);
   const printed: string[] = [];
@@ -422,7 +422,7 @@ test("a prompt that is cancelled stops the picker", async () => {
 test("the clone commands are shown with --verbose, one for each repository, above the list, and not without it", async () => {
   for (const verbose of [false, true]) {
     const { cwd, home } = repos();
-    const { host, deps, printed } = pickerOver(cwd, home, [pick("a11ign/lab"), yes, pick("a11ign"), pick("a11ign/toolchain", "a11ign/plugin"), keep, accept], verbose);
+    const { host, deps, printed } = pickerOver(cwd, home, [pick("a11ign/lab"), yes, pick("a11ign"), pick("a11ign/toolchain", "a11ign/plugin"), keep, accept], { verbose });
     host.seedOwners([{ login: "octo", kind: "account" }, { login: "a11ign", kind: "organisation" }]);
     host.seedRepositories("a11ign", ["a11ign/lab", "a11ign/toolchain", "a11ign/plugin"]);
     await pickRepositories({}, deps);

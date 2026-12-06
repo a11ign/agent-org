@@ -78,7 +78,7 @@ export function zipEntry(zip: Buffer, name: string): Buffer {
   if (end < 0) throw new BunRefusal("the download is not a zip file");
   const count = zip.readUInt16LE(end + 10);
   let at = zip.readUInt32LE(end + 16);
-  for (let i = 0; i < count; i++) {
+  for (let entryIndex = 0; entryIndex < count; entryIndex++) {
     if (zip.readUInt32LE(at) !== CENTRAL) throw new BunRefusal("the zip's directory is damaged");
     const method = zip.readUInt16LE(at + 10);
     const crc = zip.readUInt32LE(at + 16);

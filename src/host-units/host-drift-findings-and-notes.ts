@@ -192,7 +192,7 @@ export function humanLoginOnHost(deps: { host?: HostConfig; readGhHosts?: typeof
   if (humans.length === 0) return [];
   const unknown = bots.filter((bot) => bot.state !== "read").map((bot) => `${bot.dir}/gh`);
   return [{ unit: personal, problem: HUMAN_LOGIN_ON_HOST, manualFix: true, repair: { item: "access", says: "log the person's account out with `gh auth logout`, as that person" },
-    detail: `it is logged in as ${humans.map((l) => `\`${l}\``).join(", ")}, which is not an org account${unknown.length === 0 ? ""
+    detail: `it is logged in as ${humans.map((login) => `\`${login}\``).join(", ")}, which is not an org account${unknown.length === 0 ? ""
       : ` (${unknown.join(" and ")} could not be read, so the bot logins are incomplete)`}. The \`gh\` wrapper sends every shell with no `
       + "`HERDR_WORKSPACE_ID` and no `GH_CONFIG_DIR` here, so each plain ssh shell and each unit that declares none acts as that person "
       + `with their admin (#3643). ${remedy}` }];
@@ -400,42 +400,42 @@ export const endedOnPurpose = (state: { enabled: string | null; windowEnded?: Wi
  * @returns {Finding[]}
  */
 export function unitDrift(states: ReturnType<typeof unitState>[]): Finding[] {
-  return (states ?? []).flatMap((s) => {
-    if (!s.present) {
-      return [{ unit: s.unit, problem: "NOT INSTALLED",
+  return (states ?? []).flatMap((state) => {
+    if (!state.present) {
+      return [{ unit: state.unit, problem: "NOT INSTALLED",
         detail: `shipped in packages/agent-org/host/ and absent from ${INSTALLED_DIR}. It cannot run.` }];
     }
-    if (s.current === false) {
+    if (state.current === false) {
       // #1974: THE ONE STALE THAT MUST NOT BE FIXED BY THE REMEDY. `host:install` copies the repository
       // OVER the host, so when the only thing the host has that the repository lacks is the line saying
       // which account the unit spends, the remedy deletes it -- and the failure it re-creates is the
       // silent one. Reported as its own problem rather than as detail on a STALE, because a reader
       // scanning problem words for "is this urgent" must not read it as the ordinary case.
-      if (s.identityRevert?.length) {
-        return [{ unit: s.unit, problem: "STALE -- REINSTALLING WOULD REVERT AN IDENTITY",
+      if (state.identityRevert?.length) {
+        return [{ unit: state.unit, problem: "STALE -- REINSTALLING WOULD REVERT AN IDENTITY",
           revertsIdentity: true,
-          detail: `the installed copy carries \`${s.identityRevert.join("`, `")}\` and the repository's `
+          detail: `the installed copy carries \`${state.identityRevert.join("`, `")}\` and the repository's `
             + "does not, so `pnpm run host:install` would DELETE that line. The unit would then inherit "
             + "whatever account `gh` falls back to -- on this host a person's -- and spend a human's "
             + "rate limit until it ran out, then refuse silently (#1974). Land the line in "
             + "packages/agent-org/host/ FIRST, then reinstall." }];
       }
-      return [{ unit: s.unit, problem: "STALE",
+      return [{ unit: state.unit, problem: "STALE",
         detail: "the installed copy differs from the one in the repository -- these are copies, not "
           + "symlinks, so a merged edit does NOT reach the host until it is reinstalled." }];
     }
-    if (s.enabled === null && s.active === null) return [];
-    if (endedOnPurpose(s)) return [];
-    if (!s.unit.endsWith(".timer")) return longRunningDrift(s);
-    if (s.enabled !== "enabled") {
-      return [{ unit: s.unit, problem: "NOT ENABLED",
-        detail: `systemd says \`${s.enabled}\` -- it will not come back after a reboot.` }];
+    if (state.enabled === null && state.active === null) return [];
+    if (endedOnPurpose(state)) return [];
+    if (!state.unit.endsWith(".timer")) return longRunningDrift(state);
+    if (state.enabled !== "enabled") {
+      return [{ unit: state.unit, problem: "NOT ENABLED",
+        detail: `systemd says \`${state.enabled}\` -- it will not come back after a reboot.` }];
     }
-    if (s.active !== "active" && s.active !== "activating") {
+    if (state.active !== "active" && state.active !== "activating") {
       // THE ONE THAT ACTUALLY HAPPENED, and the one a single "is it on?" boolean would have missed:
       // `enable` without `--now` leaves a timer enabled and not running, with no NEXT and no LAST.
-      return [{ unit: s.unit, problem: "ENABLED BUT NOT RUNNING",
-        detail: `systemd says \`${s.active}\` -- enabled without \`--now\`, so it has no next firing. `
+      return [{ unit: state.unit, problem: "ENABLED BUT NOT RUNNING",
+        detail: `systemd says \`${state.active}\` -- enabled without \`--now\`, so it has no next firing. `
           + "This is the state a11ign-corpus-snapshot.timer sat in for nine days." }];
     }
     return [];
@@ -575,18 +575,18 @@ function windowRecordPath(unit: string, deps: ShippedDeps): string | null {
  * A LONG-RUNNING SERVICE THAT IS NOT RUNNING (#3025), in words that say what it MEANS: no firing is missed when it is off, a conversation is.
  * The two states a timer reports apart stay apart (`enabled` and `active` are different questions), and `activating` is NOT read as running:
  * for a `Restart=on-failure` service it is the wait between a crash and the next start, which is a crash loop and not a listener.
- * @param {ReturnType<typeof unitState>} s @returns {Finding[]}
+ * @param {ReturnType<typeof unitState>} state @returns {Finding[]}
  */
-function longRunningDrift(s: ReturnType<typeof unitState>): Finding[] {
-  if (s.enabled !== "enabled") {
-    return [{ unit: s.unit, problem: "LISTENER NOT ENABLED",
-      detail: `systemd says \`${s.enabled}\` -- no clock starts this service, so nothing will start it after a reboot, `
+function longRunningDrift(state: ReturnType<typeof unitState>): Finding[] {
+  if (state.enabled !== "enabled") {
+    return [{ unit: state.unit, problem: "LISTENER NOT ENABLED",
+      detail: `systemd says \`${state.enabled}\` -- no clock starts this service, so nothing will start it after a reboot, `
         + "and `host:install` is what runs `enable --now` on it." }];
   }
-  if (s.active === "active") return [];
-  return [{ unit: s.unit, problem: "LISTENER ENABLED BUT NOT RUNNING",
-    detail: `systemd says \`${s.active}\` -- messages sent to the bot are not being read. \`activating\` is a crash-restart loop and \`failed\` after `
-      + "exit 2 is a refusal (config, secrets, nobody paired, lock held, a second poller): `journalctl --user -u " + s.unit + "` says which, and "
+  if (state.active === "active") return [];
+  return [{ unit: state.unit, problem: "LISTENER ENABLED BUT NOT RUNNING",
+    detail: `systemd says \`${state.active}\` -- messages sent to the bot are not being read. \`activating\` is a crash-restart loop and \`failed\` after `
+      + "exit 2 is a refusal (config, secrets, nobody paired, lock held, a second poller): `journalctl --user -u " + state.unit + "` says which, and "
       + "`host:install` will not fix a refusal." }];
 }
 
@@ -1295,11 +1295,11 @@ export function remedy(drift: Finding[]): string {
  * @param {Finding[]} drift @returns {string}
  */
 function uncovered(drift: Finding[]): string {
-  return drift.filter((d) => d.runnerVersions)
-    .map((d) => `  !! ${d.unit} is NOT fixed by the remedy below -- it reports which \`agent-org\` release each runner runs, and\n`
+  return drift.filter((finding) => finding.runnerVersions)
+    .map((finding) => `  !! ${finding.unit} is NOT fixed by the remedy below -- it reports which \`agent-org\` release each runner runs, and\n`
       + "     `host:install` moves none of them. The finding names the runners and what moves each kind.\n").join("")
-    + drift.filter((d) => d.supersededScript)
-    .map((d) => `  !! ${d.supersededScript} is NOT fixed by the remedy below. This repository owns the\n`
+    + drift.filter((finding) => finding.supersededScript)
+    .map((finding) => `  !! ${finding.supersededScript} is NOT fixed by the remedy below. This repository owns the\n`
       + "     a11ign-* units in ~/.config/systemd/user and nothing in ~/.local/bin, which also holds\n"
       + "     `gh`, `gh-real` and `herdr` -- so read it against packages/agent-org/host/ and `rm` it\n"
       + "     by hand.\n").join("")
@@ -1313,20 +1313,20 @@ function uncovered(drift: Finding[]): string {
     // own sentence says the opposite in that case, and these two must not disagree.
     // #2332: THE THIRD, and the only one that is a person's file. `host:install` owns three files on this
     // host and none of them is the global gitconfig, so a diverged credential helper survives the remedy.
-    + drift.filter((d) => d.manualFix)
-      .map((d) => `  !! ${d.unit} is NOT fixed by the remedy below -- it is a person's dotfile and\n`
+    + drift.filter((finding) => finding.manualFix)
+      .map((finding) => `  !! ${finding.unit} is NOT fixed by the remedy below -- it is a person's dotfile and\n`
         + "     `host:install` writes no line of it. Change it by hand, as the finding says.\n").join("")
     // #2896: A PROGRAM, NOT A FILE THIS REPOSITORY OWNS. `host:install` writes units and the identity files and installs no program.
     // #3539: A SEAT IS STARTED BY THE WORK TICK, NOT BY A UNIT FILE, so `host:install` has nothing to copy for it.
-    + drift.filter((d) => d.seatAbsent)
-      .map((d) => `  !! ${d.unit} is NOT fixed by the remedy below -- it is a process, and \`host:install\` starts none.\n`
+    + drift.filter((finding) => finding.seatAbsent)
+      .map((finding) => `  !! ${finding.unit} is NOT fixed by the remedy below -- it is a process, and \`host:install\` starts none.\n`
         + "     The work tick starts it; read that tick's `SEAT NOT STARTED` line if it stays absent.\n").join("")
-    + drift.filter((d) => d.hostProgram)
-      .map((d) => `  !! ${d.unit} is NOT fixed by the remedy below -- it is a program the host must have, and\n`
+    + drift.filter((finding) => finding.hostProgram)
+      .map((finding) => `  !! ${finding.unit} is NOT fixed by the remedy below -- it is a program the host must have, and\n`
         + "     `host:install` installs none. Install it as the finding says.\n").join("")
-    + drift.filter((d) => d.missingProgram && d.installedCopy === "current")
-      .map((d) => `  !! ${d.unit} is NOT fixed by the remedy below either -- it is already identical to\n`
-        + `     the repository. The file it starts, ${d.missingProgram}, is what is missing, and\n`
+    + drift.filter((finding) => finding.missingProgram && finding.installedCopy === "current")
+      .map((finding) => `  !! ${finding.unit} is NOT fixed by the remedy below either -- it is already identical to\n`
+        + `     the repository. The file it starts, ${finding.missingProgram}, is what is missing, and\n`
         + "     re-installing an already-correct unit will not create it. Update the checkout its\n"
         + "     `WorkingDirectory=` names, or fix the path in the unit and ship that.\n").join("");
 }

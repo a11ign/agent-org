@@ -90,10 +90,10 @@ export function buildQuestion(order: DecisionOrder, port: Parameters<DecisionCla
 
 /** Whether the item's edges are all closed. The adapter lists only OPEN `blockedBy`, so an entry there is an edge that holds. */
 function edgesClosed(item: TicketItem, nowMs: number): boolean {
-  const r = item.relations;
-  if (r.blockedBy.length > 0 || r.waitingFor.length > 0) return false;
-  if (r.notBefore === null) return true;
-  const at = Date.parse(r.notBefore);
+  const relations = item.relations;
+  if (relations.blockedBy.length > 0 || relations.waitingFor.length > 0) return false;
+  if (relations.notBefore === null) return true;
+  const at = Date.parse(relations.notBefore);
   return !Number.isNaN(at) && at <= nowMs;
 }
 

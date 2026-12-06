@@ -9,11 +9,11 @@ const BINARY = Buffer.from("\x7fELF pretend bun ".repeat(200));
 test("the bun binary is read out of the release zip, deflated or stored, by its name under the release's folder", () => {
   const zip = makeZip({ "bun-linux-x64/": Buffer.alloc(0), "bun-linux-x64/bun": BINARY });
   assert.deepEqual(zipEntry(zip, "bun"), BINARY);
-  assert.deepEqual(zipEntry(makeZip({ "bun-darwin-aarch64/bun": BINARY }, true), "bun"), BINARY);
+  assert.deepEqual(zipEntry(makeZip({ "bun-darwin-aarch64/bun": BINARY }, { store: true }), "bun"), BINARY);
 });
 
 test("a zip that is cut short, damaged or without bun is refused, never written as a bun that will not start", () => {
-  const zip = makeZip({ "bun-linux-x64/bun": BINARY }, true);
+  const zip = makeZip({ "bun-linux-x64/bun": BINARY }, { store: true });
   assert.throws(() => zipEntry(zip.subarray(0, zip.length - 30), "bun"), /not a zip file/);
   const corrupt = Buffer.from(zip);
   corrupt[60] ^= 0xff; // inside the stored data, after the 30-byte header and the 17-byte name
@@ -45,7 +45,7 @@ function deps(present: string[], over: Partial<BunDeps> = {}) {
 }
 
 /** A zip holding `entries`, each deflated or stored, as `zip` would write it. */
-function makeZip(entries: Record<string, Buffer>, store = false): Buffer {
+function makeZip(entries: Record<string, Buffer>, { store = false }: { store?: boolean } = {}): Buffer {
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
   let offset = 0;
@@ -80,16 +80,16 @@ function recordOf(size: number, fields: [offset: number, bits: 16 | 32, value: n
 
 test("ensureBun downloads nothing when ~/.bun/bin/bun or a bun on PATH is there", async () => {
   for (const present of ["/h/.bun/bin/bun", "/usr/bin/bun"]) {
-    const { deps: d, asked } = deps([present]);
-    assert.deepEqual(await ensureBun(d), { path: present, installed: false });
+    const { deps: bunDeps, asked } = deps([present]);
+    assert.deepEqual(await ensureBun(bunDeps), { path: present, installed: false });
     assert.deepEqual(asked, []);
   }
   assert.equal(findBun("/h", "relative:/usr/bin", (path) => path === "relative/bun"), null, "a relative PATH entry is not looked in");
 });
 
 test("ensureBun installs the release's bun into ~/.bun/bin when there is none, with no unzip and no sudo", async () => {
-  const { deps: d, written, asked } = deps([]);
-  assert.deepEqual(await ensureBun(d), { path: "/h/.bun/bin/bun", installed: true });
+  const { deps: bunDeps, written, asked } = deps([]);
+  assert.deepEqual(await ensureBun(bunDeps), { path: "/h/.bun/bin/bun", installed: true });
   assert.deepEqual(asked, ["https://github.com/oven-sh/bun/releases/latest/download/bun-linux-x64.zip"]);
   assert.deepEqual(written.get("/h/.bun/bin/bun"), BINARY);
 });

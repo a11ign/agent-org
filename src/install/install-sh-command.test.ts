@@ -42,11 +42,11 @@ fi
 
 /** An install over a home whose `.zshrc` holds `rcText`. */
 function installOver(rcText: string) {
-  const w = world();
-  writeFileSync(join(w.home, ".zshrc"), rcText);
-  const result = w.install();
+  const sandbox = world();
+  writeFileSync(join(sandbox.home, ".zshrc"), rcText);
+  const result = sandbox.install();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  return { w, result };
+  return { sandbox, result };
 }
 
 /** A bare repository with one release, v0.10.0, whose bin forwards to this checkout's, and a working copy of an older one (v0.2.0) as the checkout the alias names. */
@@ -57,7 +57,7 @@ function world() {
   const work = join(root, "work");
   mkdirSync(join(work, "src", "install"), { recursive: true });
   git(work, "init", "--quiet", "--initial-branch=main");
-  const release = (tag: string, bin: string, withCheck = true): void => {
+  const release = (tag: string, bin: string, { withCheck = true }: { withCheck?: boolean } = {}): void => {
     writeFileSync(join(work, "package.json"), `${JSON.stringify({ name: "agent-org", type: "module", version: tag.slice(1) })}\n`);
     writeFileSync(join(work, "src", "bin.ts"), bin);
     const check = join(work, "src", "install", "shell-command-cli.ts");
@@ -67,7 +67,7 @@ function world() {
     git(work, "commit", "--quiet", "-m", tag);
     git(work, "tag", tag);
   };
-  release("v0.2.0", `console.log("old");\n`, false);
+  release("v0.2.0", `console.log("old");\n`, { withCheck: false });
   release("v0.10.0", `import { spawnSync } from "node:child_process";\nprocess.exit(spawnSync(process.execPath, [${JSON.stringify(REAL_BIN)}, ...process.argv.slice(2)], { stdio: "inherit" }).status ?? 1);\n`);
   git(root, "clone", "--quiet", "--bare", work, "agent-org.git");
   git(home, "clone", "--quiet", work, join(home, "old", "agent-org"));
@@ -90,15 +90,15 @@ function world() {
 
 test("an install on a machine with an alias to an old checkout ends with the shim in place, and the alias line replaced and backed up", () => {
   const rcText = `export A=1\n${ORIGINAL_ALIAS}\nexport B=2\n`;
-  const { w, result } = installOver(rcText);
-  assert.equal(readFileSync(w.shim, "utf8"), launcherText({ agentOrgHome: w.agentOrgHome, current: join(w.agentOrgHome, "tool", "current") }), "the shim is in place");
-  const lines = readFileSync(join(w.home, ".zshrc"), "utf8").split("\n");
+  const { sandbox, result } = installOver(rcText);
+  assert.equal(readFileSync(sandbox.shim, "utf8"), launcherText({ agentOrgHome: sandbox.agentOrgHome, current: join(sandbox.agentOrgHome, "tool", "current") }), "the shim is in place");
+  const lines = readFileSync(join(sandbox.home, ".zshrc"), "utf8").split("\n");
   assert.deepEqual(lines.slice(0, 2), ["export A=1", `# agent-org (A11-285): replaced by the installed command ~/.local/bin/agent-org on ${new Date().toISOString().slice(0, 10)}; was:`]);
   assert.equal(lines[2], `# ${ORIGINAL_ALIAS}`, "the alias line is commented out, not deleted");
   assert.equal(lines[3], "export B=2");
-  const [backup, ...more] = readdirSync(w.home).filter((name) => name.startsWith(".zshrc.before-agent-org-"));
+  const [backup, ...more] = readdirSync(sandbox.home).filter((name) => name.startsWith(".zshrc.before-agent-org-"));
   assert.deepEqual(more, []);
-  assert.equal(readFileSync(join(w.home, backup), "utf8"), rcText, "the backup holds the original file");
+  assert.equal(readFileSync(join(sandbox.home, backup), "utf8"), rcText, "the backup holds the original file");
   assert.match(result.stdout, /Checked the agent-org command/);
   assert.match(result.stdout, /agent-org: commented out ~\/\.zshrc:2 \(the whole file is kept as ~\/\.zshrc\.before-agent-org-/);
   assert.match(result.stdout, /no terminal to ask on, so it is replaced without asking/);
@@ -107,30 +107,30 @@ test("an install on a machine with an alias to an old checkout ends with the shi
 
 test("an install whose shell already runs the shim changes no start-up file and reports success", () => {
   const rcText = "export A=1\n";
-  const { w, result } = installOver(rcText);
-  assert.equal(readFileSync(join(w.home, ".zshrc"), "utf8"), rcText);
-  assert.deepEqual(readdirSync(w.home).filter((name) => name.includes("before-agent-org")), []);
+  const { sandbox, result } = installOver(rcText);
+  assert.equal(readFileSync(join(sandbox.home, ".zshrc"), "utf8"), rcText);
+  assert.deepEqual(readdirSync(sandbox.home).filter((name) => name.includes("before-agent-org")), []);
   assert.match(result.stdout, /agent-org install OK/);
 });
 
 test("an alias the install cannot replace (its file is outside the home folder) ends in failure, never in success", () => {
-  const w = world();
-  const system = join(w.root, "system-zsh");
+  const sandbox = world();
+  const system = join(sandbox.root, "system-zsh");
   mkdirSync(system);
   writeFileSync(join(system, ".zshrc"), `${ORIGINAL_ALIAS}\n`);
-  const result = w.install({ ZDOTDIR: system });
+  const result = sandbox.install({ ZDOTDIR: system });
   assert.equal(result.status, 1, result.stdout);
   assert.doesNotMatch(result.stdout, /agent-org install OK/);
   for (const said of [/agent-org install FAILED: /, /is an alias, defined at .*\.zshrc:1; it runs ~\/old\/agent-org \(v0\.2\.0, against the installed v0\.10\.0\)/, /is outside your home folder \(or cannot be read\), so it is left as it is/]) {
     assert.match(result.stdout, said);
   }
   assert.equal(readFileSync(join(system, ".zshrc"), "utf8"), `${ORIGINAL_ALIAS}\n`, "a file outside home is never edited");
-  assert.equal(existsSync(join(w.agentOrgHome, "tool", "current")), true, "agent-org itself is installed; only the shell's command is wrong");
+  assert.equal(existsSync(join(sandbox.agentOrgHome, "tool", "current")), true, "agent-org itself is installed; only the shell's command is wrong");
 });
 
 test("a release that has no command check is installed as it always was, without comparing the shell's agent-org", () => {
-  const w = world();
-  const old = w.install({}, ["--version", "v0.2.0"]);
+  const sandbox = world();
+  const old = sandbox.install({}, ["--version", "v0.2.0"]);
   assert.equal(old.status, 0, old.stdout + old.stderr);
   assert.doesNotMatch(old.stdout, /Checked the agent-org command/);
 });

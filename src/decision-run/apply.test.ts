@@ -64,52 +64,52 @@ const OLD: ItemEvent = { at: "2026-10-11T09:00:00Z", actor: "a", kind: "flag-add
 const NEW: ItemEvent = { at: "2026-10-11T10:00:01Z", actor: "b", kind: "state-changed" };
 
 test("POSITIVE CONTROL: an unchanged item is posted to once with the role and run id, and changed once with the declared actions", () => {
-  const s = stub([OLD]);
-  const r = applyDecision(s.port, input());
-  assert.equal(r.outcome, "applied");
-  assert.deepEqual(s.writes, ["postDecision", "changeState"]);
-  assert.deepEqual(s.posted, [{ role: "product-manager", runId: "run-1", kind: "triage", text: "parked: nothing to do" }]);
-  assert.deepEqual(s.changed, [{ state: "parked", addFlags: ["hold"], removeFlags: ["priority"] }]);
+  const tracker = stub([OLD]);
+  const result = applyDecision(tracker.port, input());
+  assert.equal(result.outcome, "applied");
+  assert.deepEqual(tracker.writes, ["postDecision", "changeState"]);
+  assert.deepEqual(tracker.posted, [{ role: "product-manager", runId: "run-1", kind: "triage", text: "parked: nothing to do" }]);
+  assert.deepEqual(tracker.changed, [{ state: "parked", addFlags: ["hold"], removeFlags: ["priority"] }]);
 });
 
 test("an event exactly at sinceAt is the brief's own and is not a change", () => {
-  const s = stub([{ ...OLD, at: SINCE }]);
-  assert.equal(applyDecision(s.port, input()).outcome, "applied");
+  const tracker = stub([{ ...OLD, at: SINCE }]);
+  assert.equal(applyDecision(tracker.port, input()).outcome, "applied");
 });
 
 test("NEGATIVE CONTROL: an event newer than sinceAt is stale and writes nothing, wherever it sits in the tail", () => {
   for (const events of [[OLD, NEW], [NEW, OLD]]) {
-    const s = stub(events);
-    const r = applyDecision(s.port, input());
-    assert.equal(r.outcome, "stale");
-    assert.deepEqual(s.writes, []);
+    const tracker = stub(events);
+    const result = applyDecision(tracker.port, input());
+    assert.equal(result.outcome, "stale");
+    assert.deepEqual(tracker.writes, []);
   }
 });
 
 test("NEGATIVE CONTROL: an event time that cannot be read is stale, never written through", () => {
-  const s = stub([{ ...OLD, at: "not a time" }]);
-  assert.equal(applyDecision(s.port, input()).outcome, "stale");
-  assert.deepEqual(s.writes, []);
+  const tracker = stub([{ ...OLD, at: "not a time" }]);
+  assert.equal(applyDecision(tracker.port, input()).outcome, "stale");
+  assert.deepEqual(tracker.writes, []);
 });
 
 test("NEGATIVE CONTROL: an item the port could not read is unreadable and writes nothing", () => {
-  const s = stub(null);
-  assert.equal(applyDecision(s.port, input()).outcome, "unreadable");
-  assert.deepEqual(s.writes, []);
+  const tracker = stub(null);
+  assert.equal(applyDecision(tracker.port, input()).outcome, "unreadable");
+  assert.deepEqual(tracker.writes, []);
 });
 
 test("NEGATIVE CONTROL: an answer outside allowed is refused and writes nothing", () => {
-  const s = stub([OLD]);
-  const r = applyDecision(s.port, input({ decision: { answer: "close", text: "x", kind: "triage" } }));
-  assert.equal(r.outcome, "refused");
-  assert.deepEqual(s.writes, []);
+  const tracker = stub([OLD]);
+  const result = applyDecision(tracker.port, input({ decision: { answer: "close", text: "x", kind: "triage" } }));
+  assert.equal(result.outcome, "refused");
+  assert.deepEqual(tracker.writes, []);
 });
 
 test("empty actions post the decision and do not call changeState", () => {
-  const s = stub([OLD]);
-  const r = applyDecision(s.port, input({ actions: {} }));
-  assert.deepEqual(s.writes, ["postDecision"]);
-  assert.equal(r.outcome === "applied" && r.changed, false);
+  const tracker = stub([OLD]);
+  const result = applyDecision(tracker.port, input({ actions: {} }));
+  assert.deepEqual(tracker.writes, ["postDecision"]);
+  assert.equal(result.outcome === "applied" && result.changed, false);
 });
 
 test("NEGATIVE CONTROL: a live lease for another run is held and names the holder; the lease file is the holder's", () => {
@@ -140,8 +140,8 @@ test("NEGATIVE CONTROL: a stale lease being taken by another run (its lock is he
   leaseItem(dir, REF, "run-1", now);
   const lock = `${leasePath(dir, REF)}.lock`;
   writeFileSync(lock, String(now + LEASE_MS));
-  const r = leaseItem(dir, REF, "run-2", now + LEASE_MS);
-  assert.equal(r.held, true);
+  const lease = leaseItem(dir, REF, "run-2", now + LEASE_MS);
+  assert.equal(lease.held, true);
   assert.equal(JSON.parse(readFileSync(leasePath(dir, REF), "utf8")).runId, "run-1");
   rmSync(lock);
   assert.deepEqual(leaseItem(dir, REF, "run-2", now + LEASE_MS), { held: false, leaseId: "run-2" });
