@@ -6,7 +6,7 @@
  */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildRowOf, closingRowsOfMergedPull, declaredBuildRowOf, declaredRowOf, mergedPullClosingOf } from "./closing-pull-reads.ts";
+import { buildRowOf, closingRowsOfMergedPull, declaredBuildRowOf, declaredRowOf, isPullRequestNumber, mergedPullClosingOf } from "./closing-pull-reads.ts";
 
 /** A `run` that records the argument list it was given and answers `answer`. */
 const recording = (answer: unknown) => {
@@ -90,4 +90,15 @@ test("a closed row as a build row: title, body, up to 30 labels, milestone and p
   assert.deepEqual(buildRowOf({ repo: "o/r", number: 1, run: recording({ number: 1, title: "T", body: null }).run }), { number: 1, title: "T", body: "", labels: [], milestone: null, parent: null });
   assert.equal(buildRowOf({ repo: "o/r", number: 1, run: recording(null).run }), null);
   assert.throws(() => buildRowOf({ repo: "o/r", number: 1, run: refused }), /HTTP 502/);
+});
+
+test("a number is a pull request only when `issueOrPullRequest` answers PullRequest; an issue is not; a number that is neither (GitHub's NOT_FOUND) and a refused read throw", () => {
+  const { seen, run } = recording({ __typename: "PullRequest" });
+  assert.equal(isPullRequestNumber({ repo: "a11ign/a11ign", number: 5749, run }), true);
+  assert.deepEqual(seen, [["api", "graphql", "-f", 'query={repository(owner:"a11ign",name:"a11ign"){issueOrPullRequest(number:5749){__typename}}}', "--jq", ".data.repository.issueOrPullRequest"]]);
+  assert.equal(isPullRequestNumber({ repo: "o/r", number: 560, run: recording({ __typename: "Issue" }).run }), false);
+  assert.equal(isPullRequestNumber({ repo: "o/r", number: 9, run: recording(null).run }), false);
+  const notFound = (): string => { throw new Error("GraphQL: Could not resolve to an issue or pull request with the number of 9. (repository.issueOrPullRequest)"); };
+  assert.throws(() => isPullRequestNumber({ repo: "o/r", number: 9, run: notFound }), /Could not resolve/);
+  assert.throws(() => isPullRequestNumber({ repo: "o/r", number: 9, run: refused }), /HTTP 502/);
 });

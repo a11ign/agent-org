@@ -6,7 +6,7 @@ import type { CodeHostRows, RowsHelpers, RowsRun } from "../../../src/plugins/co
 import type { ClaimedRowsPage, PullHeadRead, RowsClosing, WorkerStateRow } from "../../../src/plugins/contracts/code-host-rows-closing.ts";
 import type { RowsRunners } from "./index.ts";
 import { closedRowPageOf } from "./closed-row-page.ts";
-import { buildRowOf, mergedPullClosingOf, closingRowsOfMergedPull, declaredBuildRowOf, declaredRowOf } from "./closing-pull-reads.ts";
+import { buildRowOf, mergedPullClosingOf, closingRowsOfMergedPull, declaredBuildRowOf, declaredRowOf, isPullRequestNumber } from "./closing-pull-reads.ts";
 import { withOwnRun } from "./with-own-run.ts";
 
 /** A comment of a row as the claim record is read from it. */
@@ -26,7 +26,7 @@ export function closingRowsOf(runners: RowsRunners, _helpers: () => RowsHelpers)
   return {
     rateLimitDumpOf: withOwnRun(rateLimitDumpOf, own), closeCompletedRow: withOwnRun(closeCompletedRow, own), rowNumberStateAndLabelsOf: withOwnRun(rowNumberStateAndLabelsOf, own),
     rowStateAndLabelsOf: withOwnRun(rowStateAndLabelsOf, own), commentsOfRowIn: withOwnRun(commentsOfRowIn, own), declaredRowOf: withOwnRun(declaredRowOf, own),
-    declaredBuildRowOf: withOwnRun(declaredBuildRowOf, own), buildRowOf: withOwnRun(buildRowOf, own), mergedPullClosingOf: withOwnRun(mergedPullClosingOf, own),
+    declaredBuildRowOf: withOwnRun(declaredBuildRowOf, own), isPullRequestNumber: withOwnRun(isPullRequestNumber, own), buildRowOf: withOwnRun(buildRowOf, own), mergedPullClosingOf: withOwnRun(mergedPullClosingOf, own),
     closingRowsOfMergedPull: withOwnRun(closingRowsOfMergedPull, own), fileRowInMilestone: withOwnRun(fileRowInMilestone, own), addBlockedByEdge: withOwnRun(addBlockedByEdge, own),
     addSubIssueTo: withOwnRun(addSubIssueTo, own), closedRowPageOf: withOwnRun(closedRowPageOf, own), claimedRowsWithComments: withOwnRun(claimedRowsWithComments, own),
     headBranchAndForkOf: withOwnRun(headBranchAndForkOf, own), consumerFileTextOf: withOwnRun(consumerFileTextOf, own), rowWithCommentsOf: withOwnRun(rowWithCommentsOf, own),

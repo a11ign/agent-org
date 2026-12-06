@@ -117,6 +117,11 @@ function closingReads(world: FakeRowsWorld): Omit<Pick<CodeHostRows, keyof RowsC
       const row = findRow(world, repo, number);
       return row === null ? null : { row: declaredOf(world, row), build: buildOf(world, row) };
     },
+    isPullRequestNumber: ({ repo, number }) => {
+      if (isHome(world, repo) && world.pulls.has(number) && !world.rows.has(number)) return true;
+      if (findRow(world, repo, number) !== null) return false;
+      throw new Error(`GraphQL: Could not resolve to an issue or pull request with the number of ${number}. (repository.issueOrPullRequest)`);
+    },
     buildRowOf: ({ repo, number }) => {
       const row = findRow(world, repo, number);
       return row === null ? null : buildOf(world, row);
