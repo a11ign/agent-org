@@ -1,9 +1,9 @@
 // no-token: none -- the fake tracker holds tickets in memory, and the suite writes only into a scratch folder
 import { test } from "node:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import assert from "node:assert/strict";
+import { tmpDir } from "../../lib/tmp-fixture.ts";
 import { runTrackerConformance } from "../conformance/tracker.ts";
 import { ContractError } from "../conformance/suite.ts";
 import type { TicketSource } from "../contracts/tracker.ts";
@@ -85,15 +85,11 @@ test("a thing with no read is not a tracker, and nothing else is run", async () 
 test("download writes the files a ticket holds, with their text, into the folder it is given, and a ticket the fake holds nothing of has none", async () => {
   const fake = seeded();
   fake.attach("FAKE-1", "attachment-1-FAKE-1-0001-plan-x.md", "## Paths\n\n- `a:b.ts`\n");
-  const dir = mkdtempSync(join(tmpdir(), "fake-tracker-"));
-  try {
-    const paths = await fake.download(fakeTicket("FAKE-1"), dir);
-    assert.deepEqual(paths, [join(dir, "attachment-1-FAKE-1-0001-plan-x.md")]);
-    assert.equal(readFileSync(paths[0], "utf8"), "## Paths\n\n- `a:b.ts`\n");
-    assert.deepEqual(await fake.download(fakeTicket("FAKE-404"), dir), [], "a ticket never seeded has no files, so a core test that queues any ticket and downloads for it works");
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tmpDir("fake-tracker-");
+  const paths = await fake.download(fakeTicket("FAKE-1"), dir);
+  assert.deepEqual(paths, [join(dir, "attachment-1-FAKE-1-0001-plan-x.md")]);
+  assert.equal(readFileSync(paths[0], "utf8"), "## Paths\n\n- `a:b.ts`\n");
+  assert.deepEqual(await fake.download(fakeTicket("FAKE-404"), dir), [], "a ticket never seeded has no files, so a core test that queues any ticket and downloads for it works");
 });
 
 test("A11-173: comment posts one comment on a ticket in any state, moves nothing, and is refused for a ticket the tracker has none of", async () => {

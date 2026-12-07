@@ -6,17 +6,13 @@
 // own read of the declaration says why): the code host is the only block built, so no tracker's key is read for a wrapper.
 import { readFileSync } from "node:fs";
 import { hostConfigPath } from "../host-config.ts";
+import { attempt } from "../lib/attempt.ts";
 import { providersOfText } from "../ticket-mode/providers.ts";
 import { activatePlugins, realPluginDeps } from "./active.ts";
 import { defaultCatalog } from "./registry.ts";
 
 /** Activates the code host the host file names, for this process. REFUSES, by name, a plugin the loader refuses. */
 export async function activateCodeHost(env: NodeJS.ProcessEnv = process.env): Promise<void> {
-  let text: string | null = null;
-  try {
-    text = readFileSync(hostConfigPath({ env }), "utf8");
-  } catch {
-    text = null;
-  }
-  await activatePlugins(providersOfText(text), defaultCatalog(), realPluginDeps({ env, stateDir: "", pick: "assigned" }), undefined, ["codeHost"]);
+  const read = attempt(() => readFileSync(hostConfigPath({ env }), "utf8"));
+  await activatePlugins(providersOfText(read.ok ? read.value : null), defaultCatalog(), realPluginDeps({ env, stateDir: "", pick: "assigned" }), undefined, ["codeHost"]);
 }

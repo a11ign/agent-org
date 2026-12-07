@@ -107,19 +107,7 @@ export function bareRstestRunReason(body: string, tool: string): string | null {
   const section = extractAcceptanceSection(body);
   if (section.kind !== "commands") return null;
   const region = declaredRegionFiles(body, { rootFiles: new Set() }) ?? [];
-  const corrected: { command: string; fixed: string; }[] = [];
-  for (const command of section.commands) {
-    for (const run of command.matchAll(RSTEST_RUN)) {
-      const at = run.index ?? 0;
-      const rest = command.slice(at + run[0].length).split(/&&|\|\||[;|]/)[0];
-      if (CONFIG_FLAG.test(rest)) continue;
-      const inAgentOrg = cdIsAgentOrg(command, at) ?? regionIsAgentOrg(command, region);
-      if (!inAgentOrg) continue;
-      const fixed = `${command.slice(0, at + run[0].length)} --config ${AGENT_ORG_RSTEST_CONFIG}${command.slice(at + run[0].length)}`;
-      corrected.push({ command, fixed });
-      break;
-    }
-  }
+  const corrected = section.commands.flatMap((command) => correctionOf(command, region) ?? []);
   if (corrected.length === 0) return null;
   return `${tool}: REFUSING -- the Acceptance section runs \`rstest run\` against agent-org without \`--config ${AGENT_ORG_RSTEST_CONFIG}\`: `
     + corrected.map(({ command }) => `\`${command}\``).join(", ")
@@ -128,6 +116,24 @@ export function bareRstestRunReason(body: string, tool: string): string | null {
     + "stay unrunnable. Write the corrected command instead: "
     + corrected.map(({ fixed }) => `\`${fixed}\``).join(", ")
     + ". (Nothing was filed.)";
+}
+
+/** `command` and what to write in its place, for its first `rstest run` that needs agent-org's config; null when none does. `region` is the row's. */
+function correctionOf(command: string, region: string[]): { command: string; fixed: string; } | null {
+  for (const run of command.matchAll(RSTEST_RUN)) {
+    const fixed = withConfig(command, run, region);
+    if (fixed !== null) return { command, fixed };
+  }
+  return null;
+}
+
+/** `command` with the config flag added to `run`, one of its `rstest run`s, or null when that one has a config or runs elsewhere than agent-org by `region`. */
+function withConfig(command: string, run: RegExpExecArray, region: string[]): string | null {
+  const at = run.index ?? 0;
+  const end = at + run[0].length;
+  const rest = command.slice(end).split(/&&|\|\||[;|]/)[0];
+  if (CONFIG_FLAG.test(rest) || !(cdIsAgentOrg(command, at) ?? regionIsAgentOrg(command, region))) return null;
+  return `${command.slice(0, end)} --config ${AGENT_ORG_RSTEST_CONFIG}${command.slice(end)}`;
 }
 
 /**

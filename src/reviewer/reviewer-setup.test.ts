@@ -8,9 +8,9 @@ import { test } from "node:test";
 import { testEach } from "../lib/test-each.ts";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "../lib/tmp-fixture.ts";
 import { fileURLToPath } from "node:url";
 
 // ---- The verdict door's repository (#2952)
@@ -24,6 +24,14 @@ const DOOR_CALLS = 5;
 const HEAD = "abc1234";
 const VERDICT_LINE = `**Review of #7 at \`${HEAD}\`: convinced**`;
 
+/** The door run with `GH_REPO` set to `bad` exits 2, says why, and calls `gh` not once. */
+function assertRefusedBeforeGh(bad: string): void {
+  const { status, calls, stderr } = runDoor(bad);
+  assert.equal(status, 2, bad);
+  assert.deepEqual(calls, [], `${bad} reached gh`);
+  assert.match(stderr, /GH_REPO must be owner\/name/, bad);
+}
+
 /**
  * Runs the door with a `gh` stub first on PATH that appends one line of argv per call to a log. The stub answers the
  * review read-back with the body the door just sent, so the attribution `statuses` POST is reached: all FIVE calls
@@ -31,30 +39,26 @@ const VERDICT_LINE = `**Review of #7 at \`${HEAD}\`: convinced**`;
  * also reads the pull request and its reviews BEFORE posting, so the stub answers those too: a pull request nobody has reviewed yet.
  */
 function runDoor(ghRepo: string | undefined): { status: number | null; calls: string[]; stderr: string } {
-  const dir = mkdtempSync(join(tmpdir(), "door-"));
-  try {
-    const log = join(dir, "gh.log");
-    const verdictFile = join(dir, "verdict.md");
-    writeFileSync(verdictFile, `${VERDICT_LINE}\n\nbody\n`);
-    writeFileSync(
-      join(dir, "gh"),
-      // The review body is the WHOLE verdict file since #3030: one call stays one log line (newlines logged as spaces), and the
-      // read-back answers as `gh --jq @tsv` does, with the body's newlines spelled `\n`.
-      `#!/usr/bin/env bash\na="$*"; printf '%s\\n' "\${a//$'\\n'/ }" >> "${log}"\n` +
-        `[[ "$*" == *"/pulls/7 "* ]] && printf '${HEAD}\\tmain\\n'\n` +
-        `[[ "$*" == *"select("* ]] && exit 0\n` +
-        `[[ "$*" == *"/reviews?"* ]] && printf 'https://example/review/1\\tdeadbeef\\t%s\\n' '${VERDICT_LINE}\\n\\nbody'\nexit 0\n`,
-      { mode: 0o755 },
-    );
-    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, A11Y_REVIEWER_SESSION: "reviewer-7" };
-    delete env.GH_REPO;
-    if (ghRepo !== undefined) env.GH_REPO = ghRepo;
-    const run = spawnSync("bash", [DOOR, "7", "convinced", verdictFile], { env, encoding: "utf8" });
-    const calls = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
-    return { status: run.status, calls, stderr: run.stderr };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const dir = tmpDir("door-");
+  const log = join(dir, "gh.log");
+  const verdictFile = join(dir, "verdict.md");
+  writeFileSync(verdictFile, `${VERDICT_LINE}\n\nbody\n`);
+  writeFileSync(
+    join(dir, "gh"),
+    // The review body is the WHOLE verdict file since #3030: one call stays one log line (newlines logged as spaces), and the
+    // read-back answers as `gh --jq @tsv` does, with the body's newlines spelled `\n`.
+    `#!/usr/bin/env bash\na="$*"; printf '%s\\n' "\${a//$'\\n'/ }" >> "${log}"\n` +
+      `[[ "$*" == *"/pulls/7 "* ]] && printf '${HEAD}\\tmain\\n'\n` +
+      `[[ "$*" == *"select("* ]] && exit 0\n` +
+      `[[ "$*" == *"/reviews?"* ]] && printf 'https://example/review/1\\tdeadbeef\\t%s\\n' '${VERDICT_LINE}\\n\\nbody'\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${dir}:${process.env.PATH}`, A11Y_REVIEWER_SESSION: "reviewer-7" };
+  delete env.GH_REPO;
+  if (ghRepo !== undefined) env.GH_REPO = ghRepo;
+  const run = spawnSync("bash", [DOOR, "7", "convinced", verdictFile], { env, encoding: "utf8" });
+  const calls = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+  return { status: run.status, calls, stderr: run.stderr };
 }
 
 /** The repository each of the door's three `gh` calls names, in the order they ran. */
@@ -88,9 +92,6 @@ testEach("every gh call the door makes names the repository it was given", [
 
 test("a GH_REPO that is not owner/name is refused with exit 2 before any gh call", () => {
   for (const bad of ["agent-org", "a11ign/", "/agent-org", "a11ign/agent-org/extra", "a11ign/agent org", "a11ign/a;b", "https://github.com/a11ign/agent-org"]) {
-    const { status, calls, stderr } = runDoor(bad);
-    assert.equal(status, 2, bad);
-    assert.deepEqual(calls, [], `${bad} reached gh`);
-    assert.match(stderr, /GH_REPO must be owner\/name/, bad);
+    assertRefusedBeforeGh(bad);
   }
 });

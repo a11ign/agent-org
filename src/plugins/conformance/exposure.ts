@@ -81,14 +81,7 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
     run: async ({ exposure }) => {
       if ((await addressOf(exposure)) === null) return;
       expect(exposure.serve(PORT, LOCAL).status === 0, "serve() must serve the port");
-      try {
-        exposure.unserve(PORT, { local: LOCAL + 1 });
-        expect(exposure.portState(PORT, LOCAL).kind === "ours", "unserve() must leave an entry that proxies to another loopback port than the caller's");
-        exposure.unserve(PORT);
-        expect(exposure.portState(PORT, LOCAL).kind === "ours", "unserve() must leave an entry when the caller names no loopback port: it cannot be proven the caller's");
-      } finally {
-        exposure.unserve(PORT, { local: LOCAL });
-      }
+      checkThenUnserve(exposure, () => expectOthersKept(exposure));
     },
   },
   "one path of a port is served open to the internet on its own, and unserve removes it": {
@@ -121,12 +114,7 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
       }
       expect(exposure.claim(PORT, LOCAL, "ui") === null, "claim() must be null for a port nothing holds");
       expect(exposure.serve(PORT, LOCAL).status === 0, "serve() must serve the port");
-      try {
-        expect(exposure.claim(PORT, LOCAL, "ui") === null, "claim() must be null for a port the board's own proxy holds");
-        expect(exposure.served().some((entry) => entry === `${address.name}:${PORT}`), "served() must list the host:port entry just served");
-      } finally {
-        exposure.unserve(PORT, { local: LOCAL });
-      }
+      checkThenUnserve(exposure, () => expectListed(exposure, address.name));
     },
   },
 };
@@ -141,4 +129,27 @@ export function runExposureConformance(exposure: Exposure, options: ExposureOpti
     always: ALWAYS,
     conditional: CONDITIONAL,
   });
+}
+
+/** Runs `check`, then takes the caller's entry off `exposure`, whether or not the check passed. */
+function checkThenUnserve(exposure: Exposure, check: () => void): void {
+  try {
+    check();
+  } finally {
+    exposure.unserve(PORT, { local: LOCAL });
+  }
+}
+
+/** The entry `exposure` serves must outlast an `unserve` that is not its caller's. */
+function expectOthersKept(exposure: Exposure): void {
+  exposure.unserve(PORT, { local: LOCAL + 1 });
+  expect(exposure.portState(PORT, LOCAL).kind === "ours", "unserve() must leave an entry that proxies to another loopback port than the caller's");
+  exposure.unserve(PORT);
+  expect(exposure.portState(PORT, LOCAL).kind === "ours", "unserve() must leave an entry when the caller names no loopback port: it cannot be proven the caller's");
+}
+
+/** A port `exposure` serves for the board is the board's to claim, and is listed under the machine's `name`. */
+function expectListed(exposure: Exposure, name: string): void {
+  expect(exposure.claim(PORT, LOCAL, "ui") === null, "claim() must be null for a port the board's own proxy holds");
+  expect(exposure.served().some((entry) => entry === `${name}:${PORT}`), "served() must list the host:port entry just served");
 }

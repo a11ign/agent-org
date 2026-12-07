@@ -137,37 +137,44 @@ export function fileOverlapReason(myFiles: string[], otherPrFiles: {
   if (mine.size === 0) return { reason: null, emptyOtherPrs };
 
   for (const other of otherPrFiles) {
-    // #2101: BEFORE THE COMPARABILITY CHECK, not after. A row's own PR with a truncated file list would
-    // otherwise be refused as NOT COMPARABLE -- the same deadlock arriving through #1419's door -- and
-    // there is nothing to compare either way: this is the row's own work.
-    if (isOwnPrOf(other, rowNumber, adoptedBranch)) continue;
-    if (!Number.isInteger(other.changedFiles) || other.files.length !== other.changedFiles) {
-      return { emptyOtherPrs, reason: notComparableReason(other) };
-    }
-    // #1419: the empty-list path, decided explicitly. A PR whose OWN count is 0 is #462's shape (a merged head read as
-    // an empty diff) and stays a note; a COMPLETE list that is all changesets simply cannot collide and is no note.
-    if (other.changedFiles === 0) {
-      emptyOtherPrs.push(other.repo === undefined ? other.number : `${other.repo}#${other.number}`);
-      continue;
-    }
-    const theirs = other.files.filter((p) => !isExcludedFromOverlap(p));
-    if (theirs.length === 0) continue;
-    // #941: an entry ending in `/` is a directory the row declared, and it covers every file under it.
-    // #2617: an entry is compared only with the files of the repository it is prefixed for (a bare one is the first's).
-    const overlap = theirs.filter((p) => [...mine].some((entry) => regionCoversIn(entry, other.repoKey ?? "", p)));
-    // #2493: AFTER THE OVERLAP IS KNOWN, so the closed rows' `blockedBy` is read only for a held PR that
-    // actually collides -- the one read this exclusion is allowed to add.
-    if (overlap.length > 0 && isHeldPrWaitingOn(other, rowNumber, blockersOf)) continue;
-    if (overlap.length > 0) {
-      return {
-        emptyOtherPrs,
-        reason: `overlaps ${prName(other)}, which already touches: ${overlap.join(", ")}. B4: no two open `
-          + "pull requests touch the same file -- sequence with that PR's author, or narrow this row's "
-          + "region to what does not overlap.",
-      };
-    }
+    const reason = otherPrRefusal(other, mine, { rowNumber, blockersOf, adoptedBranch, emptyOtherPrs });
+    if (reason !== null) return { emptyOtherPrs, reason };
   }
   return { reason: null, emptyOtherPrs };
+}
+
+/** An open pull request as B4 compares it. */
+type OtherPr = Parameters<typeof fileOverlapReason>[1][number];
+
+/** What is known of the row asking, and where a pull request with no changed file is noted. */
+type Asking = { rowNumber: number | null; blockersOf?: (row: number) => number[] | null; adoptedBranch: string | null; emptyOtherPrs: (number | string)[]; };
+
+/** Why `other` refuses the claim of the Region entries `mine`, or null. `asking` says whose claim it is. */
+function otherPrRefusal(other: OtherPr, mine: Set<string>, asking: Asking): string | null {
+  // #2101: BEFORE THE COMPARABILITY CHECK, not after. A row's own PR with a truncated file list would
+  // otherwise be refused as NOT COMPARABLE -- the same deadlock arriving through #1419's door -- and
+  // there is nothing to compare either way: this is the row's own work.
+  if (isOwnPrOf(other, asking.rowNumber, asking.adoptedBranch)) return null;
+  if (!Number.isInteger(other.changedFiles) || other.files.length !== other.changedFiles) return notComparableReason(other);
+  // #1419: the empty-list path, decided explicitly. A PR whose OWN count is 0 is #462's shape (a merged head read as
+  // an empty diff) and stays a note; a COMPLETE list that is all changesets simply cannot collide and is no note.
+  if (other.changedFiles !== 0) return sharedFilesReason(other, mine, asking);
+  asking.emptyOtherPrs.push(other.repo === undefined ? other.number : `${other.repo}#${other.number}`);
+  return null;
+}
+
+/** The refusal for the files `other` touches that `mine` covers, or null when there are none or `other` is held and waits on the asking row, which `rowNumber` and `blockersOf` say. */
+function sharedFilesReason(other: OtherPr, mine: Set<string>, { rowNumber, blockersOf }: Asking): string | null {
+  const theirs = other.files.filter((p) => !isExcludedFromOverlap(p));
+  // #941: an entry ending in `/` is a directory the row declared, and it covers every file under it.
+  // #2617: an entry is compared only with the files of the repository it is prefixed for (a bare one is the first's).
+  const overlap = theirs.filter((p) => [...mine].some((entry) => regionCoversIn(entry, other.repoKey ?? "", p)));
+  // #2493: AFTER THE OVERLAP IS KNOWN, so the closed rows' `blockedBy` is read only for a held PR that
+  // actually collides -- the one read this exclusion is allowed to add.
+  if (overlap.length === 0 || isHeldPrWaitingOn(other, rowNumber, blockersOf)) return null;
+  return `overlaps ${prName(other)}, which already touches: ${overlap.join(", ")}. B4: no two open `
+    + "pull requests touch the same file -- sequence with that PR's author, or narrow this row's "
+    + "region to what does not overlap.";
 }
 
 /**
@@ -261,16 +268,26 @@ export function claimedRegionOverlapReason(myFiles: string[], claimedRows: { num
   if (mine.length === 0) return null;
   const countedByPr = new Set(openPrs.flatMap(closedRowsOf));
   for (const claimed of claimedRows) {
-    if (claimed.number === rowNumber || countedByPr.has(claimed.number)) continue;
-    const shared = sharedRegionEntries(mine, regionEntriesOf(claimed.files));
-    if (shared.length === 0 || areBlockedOnEachOther(rowNumber, claimed.number, blockersOf)) continue;
-    return `overlaps the Region of #${claimed.number}, a row already claimed (\`${CLAIM_LABEL}\`) that has no open pull request `
-      + `declaring \`Closes #${claimed.number}\` yet, and which declares: ${shared.join(", ")}. B4: no two rows are worked on the same `
-      + "file at once -- this row waits until that row closes or is released (the gate offers it again by itself), or stack it "
-      + `on that row's branch with its author. If that row holds no code, its holder labels it \`${NO_CODE_LEFT_LABEL}\` and the gate `
-      + "offers this row on the next tick.";
+    const shared = competingEntries(claimed, mine, { rowNumber, countedByPr, blockersOf });
+    if (shared.length > 0) return claimedOverlapRefusal(claimed.number, shared);
   }
   return null;
+}
+
+/** The entries of `mine` that the row `claimed` competes for: none for the asking row (`rowNumber`), one `countedByPr` already, or one that `blockersOf` joins to the asker. */
+function competingEntries(claimed: { number: number; files: string[]; }, mine: string[], { rowNumber, countedByPr, blockersOf }: { rowNumber: number | null; countedByPr: Set<number>; blockersOf?: (row: number) => number[] | null; }): string[] {
+  if (claimed.number === rowNumber || countedByPr.has(claimed.number)) return [];
+  const shared = sharedRegionEntries(mine, regionEntriesOf(claimed.files));
+  return shared.length === 0 || areBlockedOnEachOther(rowNumber, claimed.number, blockersOf) ? [] : shared;
+}
+
+/** The refusal naming the claimed row `number` and the `shared` entries it declares. */
+function claimedOverlapRefusal(number: number, shared: string[]): string {
+  return `overlaps the Region of #${number}, a row already claimed (\`${CLAIM_LABEL}\`) that has no open pull request `
+    + `declaring \`Closes #${number}\` yet, and which declares: ${shared.join(", ")}. B4: no two rows are worked on the same `
+    + "file at once -- this row waits until that row closes or is released (the gate offers it again by itself), or stack it "
+    + `on that row's branch with its author. If that row holds no code, its holder labels it \`${NO_CODE_LEFT_LABEL}\` and the gate `
+    + "offers this row on the next tick.";
 }
 
 /**
@@ -286,13 +303,19 @@ function sharedRegionEntries(mine: string[], theirs: string[]): string[] {
   const shared = new Set<string>();
   for (const mineEntry of mine) {
     for (const theirsEntry of theirs) {
-      const [mineRegion, theirsRegion] = [splitRegionEntry(mineEntry), splitRegionEntry(theirsEntry)];
-      if (mineRegion.key !== theirsRegion.key) continue;
-      if (regionCovers(mineRegion.path, theirsRegion.path)) shared.add(theirsEntry);
-      else if (regionCovers(theirsRegion.path, mineRegion.path)) shared.add(mineEntry);
+      const met = moreSpecificOf(mineEntry, theirsEntry);
+      if (met !== null) shared.add(met);
     }
   }
   return [...shared];
+}
+
+/** Of `mineEntry` and `theirsEntry`, the one the other covers, or null when they do not meet. */
+function moreSpecificOf(mineEntry: string, theirsEntry: string): string | null {
+  const [mineRegion, theirsRegion] = [splitRegionEntry(mineEntry), splitRegionEntry(theirsEntry)];
+  if (mineRegion.key !== theirsRegion.key) return null;
+  if (regionCovers(mineRegion.path, theirsRegion.path)) return theirsEntry;
+  return regionCovers(theirsRegion.path, mineRegion.path) ? mineEntry : null;
 }
 
 /**
@@ -384,12 +407,11 @@ function claimedRegionFiles(body: string, options?: { rootFiles?: Set<string>; }
  */
 function fencedLinesOf(section: string): string[] | null {
   let inFence = false;
-  const kept = [];
-  for (const line of section.split(/\r\n|\r|\n/)) {
+  const kept = section.split(/\r\n|\r|\n/).filter((line) => {
     const isFence = FENCE_LINE.test(line);
     if (isFence) inFence = !inFence;
-    if (isFence || inFence) kept.push(line);
-  }
+    return isFence || inFence;
+  });
   return kept.length === 0 ? null : kept;
 }
 

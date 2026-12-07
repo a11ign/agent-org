@@ -59,8 +59,7 @@ test("a code host that is a fake, or a plugin of a contract major this agent-org
 // --- 2. what row mode uses, in order
 
 test("row mode uses the substituted code host, then the activated one, then the host file's, each once, and forgetting starts over", () => {
-  forgetActivation();
-  try {
+  fromNoneActivated(() => {
     const loaded = loadedCodeHost({});
     assert.equal(loadedCodeHost({}), loaded, "the host file's code host is loaded once per process");
     const fake = createFakeCodeHost();
@@ -69,21 +68,26 @@ test("row mode uses the substituted code host, then the activated one, then the 
     forgetActivation();
     assert.notEqual(loadedCodeHost({}), fake, "forgetting takes the substitute away");
     assert.notEqual(loadedCodeHost({}), loaded, "and the one loaded on row mode's own, which is loaded again");
+  });
+});
+
+/** Runs `check` with nothing activated or substituted, and forgets again what it left. */
+function fromNoneActivated(check: () => void): void {
+  try {
+    forgetActivation();
+    check();
   } finally {
     forgetActivation();
   }
-});
+}
 
 // --- 3. a code host with no rows
 
 test("a code host with no rows refuses a row-mode program by name, and the real one serves it", () => {
-  forgetActivation();
-  try {
+  fromNoneActivated(() => {
     substituteCodeHost(noRows());
     assert.throws(() => rows(), /row mode needs a code host that implements rows: .+ does not/);
-  } finally {
-    forgetActivation();
-  }
+  });
   assert.equal(rows().tracker, "github", "CONTROL: with the substitute gone the host file's code host serves them");
   forgetActivation();
 });

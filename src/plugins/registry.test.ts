@@ -1,9 +1,9 @@
 // no-token: none -- the checkout is an in-memory fixture, except one case that writes a scratch folder
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "../lib/tmp-fixture.ts";
 import { FAKES } from "./built-in.ts";
 import { resolveProviders } from "../ticket-mode/providers.ts";
 import { blockSettings, buildCatalog, defaultCatalog, isTrackerConnector, ownsConnector, type PackageFiles, pluginNamed, pluginsOfConcern, trackerWritingOf } from "./registry.ts";
@@ -118,42 +118,38 @@ test("this checkout's catalog is read once, holds no refusal, and reads a real p
   assert.deepEqual([linear?.concern, linear?.where, linear?.contract, linear?.dir?.endsWith("/plugins/linear")], ["tracker", "bundled", "1.13", true], "linear is the bundled package, found on disk");
   assert.deepEqual(["local", "tailscale", "telegram"].map((name) => { const found = pluginNamed(defaultCatalog(), name); return [name, found?.concern, found?.where, found?.contract]; }),
     [["local", "exposure", "bundled", "1.1"], ["tailscale", "exposure", "bundled", "1.2"], ["telegram", "messaging", "bundled", "1.1"]], "A11-162: the exposures and the messaging provider are bundled packages too, not rows in core");
-  const root = mkdtempSync(join(tmpdir(), "registry-"));
-  try {
-    mkdirSync(join(root, "plugins", "disk-plugin"), { recursive: true });
-    writeFileSync(join(root, "plugins", "README.md"), "not a plugin");
-    writeFileSync(join(root, "plugins", "disk-plugin", "index.ts"), "export {};\n");
-    writeFileSync(join(root, "plugins", "disk-plugin", "package.json"), JSON.stringify(manifest({ concern: "publisher" })));
-    const catalog = buildCatalog({ root });
-    assert.equal(pluginNamed(catalog, "disk-plugin")?.concern, "publisher");
-    assert.deepEqual(catalog.refusals, []);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  assertReadFromDisk(tmpDir("registry-"));
 });
 
+/** A plugin written to the `plugins` folder under `root` is found there, and a file beside it is not. */
+function assertReadFromDisk(root: string): void {
+  mkdirSync(join(root, "plugins", "disk-plugin"), { recursive: true });
+  writeFileSync(join(root, "plugins", "README.md"), "not a plugin");
+  writeFileSync(join(root, "plugins", "disk-plugin", "index.ts"), "export {};\n");
+  writeFileSync(join(root, "plugins", "disk-plugin", "package.json"), JSON.stringify(manifest({ concern: "publisher" })));
+  const catalog = buildCatalog({ root });
+  assert.equal(pluginNamed(catalog, "disk-plugin")?.concern, "publisher");
+  assert.deepEqual(catalog.refusals, []);
+}
+
 test("a plugins folder or a package.json that exists and cannot be read is refused by name, never taken for an absent one", () => {
-  const root = mkdtempSync(join(tmpdir(), "registry-unreadable-"));
-  try {
-    // `plugins` is a file, not a folder: listing it fails with ENOTDIR, which is not "no plugins here".
-    writeFileSync(join(root, "plugins"), "not a folder");
-    const notAFolder = buildCatalog({ root });
-    assert.deepEqual(notAFolder.refusals.map(({ plugin }) => plugin), ["plugins"]);
-    assert.match(notAFolder.refusals[0].why, /the plugins folder .*plugins cannot be read: /);
-    rmSync(join(root, "plugins"));
-    // `package.json` is a folder: reading it fails with EISDIR, which is not "this folder is no plugin".
-    mkdirSync(join(root, "plugins", "broken", "package.json"), { recursive: true });
-    const broken = buildCatalog({ root });
-    assert.equal(pluginNamed(broken, "broken"), undefined);
-    assert.match(broken.refusals.find(({ plugin }) => plugin === "broken")?.why ?? "", /^plugin broken: package\.json cannot be read: /);
-    // A checkout with no plugins folder, and a folder with no package.json, are absent and refuse nothing.
-    rmSync(join(root, "plugins"), { recursive: true });
-    assert.deepEqual(buildCatalog({ root }).refusals, []);
-    mkdirSync(join(root, "plugins", "empty"), { recursive: true });
-    assert.deepEqual(buildCatalog({ root }).refusals, []);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
+  const root = tmpDir("registry-unreadable-");
+  // `plugins` is a file, not a folder: listing it fails with ENOTDIR, which is not "no plugins here".
+  writeFileSync(join(root, "plugins"), "not a folder");
+  const notAFolder = buildCatalog({ root });
+  assert.deepEqual(notAFolder.refusals.map(({ plugin }) => plugin), ["plugins"]);
+  assert.match(notAFolder.refusals[0].why, /the plugins folder .*plugins cannot be read: /);
+  rmSync(join(root, "plugins"));
+  // `package.json` is a folder: reading it fails with EISDIR, which is not "this folder is no plugin".
+  mkdirSync(join(root, "plugins", "broken", "package.json"), { recursive: true });
+  const broken = buildCatalog({ root });
+  assert.equal(pluginNamed(broken, "broken"), undefined);
+  assert.match(broken.refusals.find(({ plugin }) => plugin === "broken")?.why ?? "", /^plugin broken: package\.json cannot be read: /);
+  // A checkout with no plugins folder, and a folder with no package.json, are absent and refuse nothing.
+  rmSync(join(root, "plugins"), { recursive: true });
+  assert.deepEqual(buildCatalog({ root }).refusals, []);
+  mkdirSync(join(root, "plugins", "empty"), { recursive: true });
+  assert.deepEqual(buildCatalog({ root }).refusals, []);
 });
 
 const writing = {

@@ -50,11 +50,7 @@ const ALWAYS: Readonly<Record<string, (subject: Subject) => unknown>> = {
     expect(isObject(answer) && ("label" in answer ? isString(answer.label) : isString((answer as { refusal?: unknown }).refusal)), "start() must answer { label } or { refusal }");
     if (refusal !== null) expect("refusal" in answer, "start() must refuse while refusal() says the reviewer cannot start here");
     else expect("label" in answer, `start() must start a reviewer for ${probe.ref.pr}: ${"refusal" in answer ? answer.refusal : ""}`);
-    if ("label" in answer) {
-      expect(await reviewer.live(probe.ref) === true, "live() must be true once start() answered a label");
-      expect((await reviewer.listedPulls()).includes(probe.ref.pr), "listedPulls() must list the pull request a reviewer was started for");
-      expect(SETTLED.includes(await reviewer.settled(probe.ref)), "settled() must be working, ended or gone");
-    }
+    if ("label" in answer) await expectStarted({ reviewer, probe });
   },
   "verdictFileOf is a path or null": ({ reviewer, probe }) => {
     const file = reviewer.verdictFileOf(probe.ref);
@@ -97,4 +93,11 @@ export function runReviewerConformance(reviewer: Reviewer, probe: ReviewerProbe)
     shape: ({ reviewer: candidate }) => expect(hasFunctions(candidate, OPERATIONS), `a reviewer is an object with ${OPERATIONS.join(", ")} functions`),
     always: ALWAYS,
   });
+}
+
+/** What a `reviewer` that answered a label for the `probe` then says of it. */
+async function expectStarted({ reviewer, probe }: Subject): Promise<void> {
+  expect(await reviewer.live(probe.ref) === true, "live() must be true once start() answered a label");
+  expect((await reviewer.listedPulls()).includes(probe.ref.pr), "listedPulls() must list the pull request a reviewer was started for");
+  expect(SETTLED.includes(await reviewer.settled(probe.ref)), "settled() must be working, ended or gone");
 }

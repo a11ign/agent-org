@@ -41,6 +41,24 @@ const leaving = (over: Partial<Outgoing> = {}, left: Left[] = [], hostPath = "")
   return { machineName: null, release: () => ({ ok: true, detail: "" }), ...over };
 };
 
+/** Switching to `local` from a host whose terminal is `terminal` leaves `expected` as the exposure's terminal. */
+async function assertTerminalAfterSwitch(terminal: string, expected: string | undefined): Promise<void> {
+  const host = scratch(SWITCHED.replace(TERMINAL_ON_TAILNET, terminal), undefined, leavingTailscale([]));
+  const result = await host.run("enable", "local");
+  assert.equal(result.status, 0, result.err);
+  assert.equal(JSON.parse(host.text()).tickets.providers.exposure.terminal, expected, terminal);
+}
+
+/** `command` on the enabled tailscale releases it while the host file is as it was, and says so. */
+async function assertReleasedFirst(command: string): Promise<void> {
+  const released: string[] = [];
+  const host = scratch(SWITCHED, undefined, leavingTailscale(released));
+  const result = await host.run(command, "tailscale");
+  assert.equal(result.status, 0, result.err);
+  assert.deepEqual(released, [SWITCHED], `${command}: released before the file changed`);
+  assert.match(result.out, /took this board's tailscale serve entries off the tailnet/);
+}
+
 /** A scratch host file holding `initial`, and a runner of one command against it that captures what it says. `outgoing` answers for a plugin the command leaves. */
 function scratch(initial: string = HOST, project?: string, outgoing?: (hostPath: string, left: Left[]) => ReturnType<typeof leaving>) {
   const dir = mkdtempSync(join(tmpdir(), "plugin-cli-"));
@@ -98,11 +116,19 @@ test("`plugin list` reads messaging from the project's project.json, and says it
   assert.match(out, /^ {2}fake-messaging +available/m);
 });
 
+type Scratch = ReturnType<typeof scratch>;
+
+/** Runs the command `argv`, which `host` must refuse, and answers what it said on stderr. */
+async function refusalSaid(host: Scratch, ...argv: string[]): Promise<string> {
+  const { status, err } = await host.run(...argv);
+  assert.equal(status, 1, argv.join(" "));
+  return err;
+}
+
 test("disabling the only tracker or the only code host is refused by name, and the file is not touched", async () => {
   const host = scratch();
   for (const [name, sentence] of [["linear", "linear is the only tracker, and exactly one tracker must be enabled"], ["github", "github is the only code host, and exactly one code host must be enabled"]]) {
-    const { status, err } = await host.run("disable", name);
-    assert.equal(status, 1, name);
+    const err = await refusalSaid(host, "disable", name);
     assert.ok(err.includes(sentence), err);
   }
   assert.equal(host.text(), HOST);
@@ -138,8 +164,7 @@ test("enabling a plugin that is on, or disabling one that is off, says so and wr
 test("enable and disable are refused by name for a plugin no block names", async () => {
   const host = scratch();
   for (const command of ["enable", "disable"]) {
-    const { status, err } = await host.run(command, "atomic");
-    assert.equal(status, 1);
+    const err = await refusalSaid(host, command, "atomic");
     assert.equal(err, "agent-org plugin: atomic is not installed: run `agent-org plugin install atomic`");
   }
   assert.equal((await host.run("enable", "no-such-plugin")).err, "agent-org plugin: no plugin is named no-such-plugin: `agent-org plugin list` shows the plugins");
@@ -175,8 +200,7 @@ test("install over a block that names another plugin is refused unless --replace
 test("a fake is neither installed nor enabled on a host, though the reader would accept it: it has no code to run, so the start would be refused", async () => {
   const host = scratch();
   for (const argv of [["install", "fake-tracker", "--replace"], ["enable", "fake-tracker"]]) {
-    const { status, err } = await host.run(...argv);
-    assert.equal(status, 1, argv.join(" "));
+    const err = await refusalSaid(host, ...argv);
     assert.match(err, /fake-tracker is an in-memory tracker for core's tests: it runs no host, so it cannot be installed or enabled/);
   }
   assert.equal(host.text(), HOST);
@@ -241,8 +265,7 @@ test("a write is refused while the concern is read from an old key, naming `agen
   const host = scratch(old);
   assert.match((await host.run("list")).out, /^publisher: slack \(from aliases \(tickets\.publish\)\)$/m);
   for (const argv of [["disable", "slack"], ["enable", "slack"], ["uninstall", "slack"], ["install", "slack", "--set", `run=${RUN}`], ["config", "slack", "model=sonnet"]]) {
-    const { status, err } = await host.run(...argv);
-    assert.equal(status, 1, argv.join(" "));
+    const err = await refusalSaid(host, ...argv);
     assert.match(err, /publisher settings are still read from old keys: run `agent-org doctor --fix` to move them to tickets\.providers\.publish, then try again/);
   }
   assert.equal(host.text(), old);
@@ -377,10 +400,7 @@ test("A11-162: `enable local` on a host whose exposure is tailscale switches the
 
 test("A11-162: a terminal on this machine's loopback, or on another machine, survives a switch: only the outgoing plugin's own address is dropped", async () => {
   for (const [terminal, kept] of [["http://127.0.0.1:7318/?ws={workspace}&pane={pane}", true], ["https://elsewhere.example:9444/?ws={workspace}&pane={pane}", true], [TERMINAL_ON_TAILNET, false]] as const) {
-    const host = scratch(SWITCHED.replace(TERMINAL_ON_TAILNET, terminal), undefined, leavingTailscale([]));
-    const result = await host.run("enable", "local");
-    assert.equal(result.status, 0, result.err);
-    assert.equal(JSON.parse(host.text()).tickets.providers.exposure.terminal, kept ? terminal : undefined, terminal);
+    await assertTerminalAfterSwitch(terminal, kept ? terminal : undefined);
   }
 });
 
@@ -399,14 +419,7 @@ test("A11-162: a release that cannot refuses the switch by name, and nothing is 
 });
 
 test("A11-162: disable and uninstall of the enabled tailscale release it first, and enabling it back after a disable releases nothing", async () => {
-  for (const command of ["disable", "uninstall"]) {
-    const released: string[] = [];
-    const host = scratch(SWITCHED, undefined, leavingTailscale(released));
-    const result = await host.run(command, "tailscale");
-    assert.equal(result.status, 0, result.err);
-    assert.deepEqual(released, [SWITCHED], `${command}: released before the file changed`);
-    assert.match(result.out, /took this board's tailscale serve entries off the tailnet/);
-  }
+  for (const command of ["disable", "uninstall"]) await assertReleasedFirst(command);
   const released: string[] = [];
   const host = scratch(SWITCHED, undefined, leavingTailscale(released));
   await host.run("disable", "tailscale");

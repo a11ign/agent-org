@@ -6,6 +6,7 @@
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { attempt } from "../../lib/attempt.ts";
 import { branchCiOf, type FakeBranchCi, type FakeWorkflowRuns, workflowRunsOf } from "./code-host-ci.ts";
 import { createFakeRows, emptyRowsWorld } from "./code-host-rows.ts";
 import { pullRecordsOf } from "./code-host-pull-record.ts";
@@ -257,17 +258,19 @@ function repositoriesOf(state: FakeRepositories, calls: string[]): CodeHostRepos
       calls.push(`cloneRepository ${fullName} ${path}`);
       const failure = state.cloneFailures.get(fullName);
       if (failure !== undefined) return failure;
-      try {
-        if (readdirSync(path).length > 0) return `destination path '${path}' already exists and is not an empty directory.`;
-      } catch (error) {
-        void error; // no such directory: the clone makes it
-      }
+      if (holdsSomething(path)) return `destination path '${path}' already exists and is not an empty directory.`;
       mkdirSync(dirname(path), { recursive: true });
       makeCheckout(fullName, path);
       state.cloned.push({ fullName, path });
       return null;
     },
   };
+}
+
+/** Whether `path` is a directory with something in it. One that cannot be listed holds nothing: the clone makes it. */
+function holdsSomething(path: string): boolean {
+  const listed = attempt(() => readdirSync(path));
+  return listed.ok && listed.value.length > 0;
 }
 
 /** The fake's checkout: a directory whose `.git/config` names `fullName`'s GitHub address, which is all the scan of a folder reads. */
@@ -328,15 +331,25 @@ function sweepOf(pulls: Pulls, retargets: { url: string; base: string }[]): Code
       if (pull === undefined) {
         if (previous[url] !== undefined) notes[url] = previous[url];
       } else if (pull.state === "open" && stacked.has(pull.base) && baseMerged(pulls, pull)) {
-        const fallback = defaults.get(pull.repository) ?? "main";
-        defaults.set(pull.repository, fallback);
-        pull.base = fallback;
-        retargets.push({ url, base: fallback });
-        log(`retargeted ${url} to ${fallback}`);
+        pull.base = defaultBranchKept(defaults, pull.repository);
+        noteRetarget({ url, base: pull.base }, { retargets, log });
       }
     }
     return notes;
   };
+}
+
+/** The default branch of `repository`, which `defaults` keeps from now on. */
+function defaultBranchKept(defaults: RetargetRequest["defaults"], repository: string): string {
+  const fallback = defaults.get(repository) ?? "main";
+  defaults.set(repository, fallback);
+  return fallback;
+}
+
+/** Notes the `retarget` in `retargets`, and tells `log` of it. */
+function noteRetarget(retarget: { url: string; base: string }, { retargets, log }: Pick<RetargetRequest, "log"> & { retargets: { url: string; base: string }[] }): void {
+  retargets.push(retarget);
+  log(`retargeted ${retarget.url} to ${retarget.base}`);
 }
 
 /** The merge queue's failure read and the hold over what a test seeded. */
@@ -390,14 +403,17 @@ export function equalPatchApprovalOf(url: string, pull: FakePull | undefined, he
   if (own[0]?.state === "DISMISSED") return "none";
   const headId = pull.patchIds[head];
   if (headId === undefined) return null;
+  const ids = pull.patchIds;
+  const verdicts = own.filter(({ state, commit }) => (state === "APPROVED" || state === "CHANGES_REQUESTED") && commit !== head);
   // The newest verdict at an equal patch decides: a block posted after the approval at the same patch carries nothing.
-  for (const review of own.filter(({ state, commit }) => (state === "APPROVED" || state === "CHANGES_REQUESTED") && commit !== head)) {
-    const id = pull.patchIds[review.commit];
-    if (id === undefined) return null;
-    if (id !== headId) continue;
-    return review.state === "APPROVED" ? { commit: review.commit, review: `${url}#review-${review.at}`, at: review.at } : "none";
-  }
-  return "none";
+  const decisive = verdicts.find(({ commit }) => ids[commit] === undefined || ids[commit] === headId);
+  return decisive === undefined ? "none" : carriedBy(url, decisive, ids[decisive.commit]);
+}
+
+/** What the deciding `review` of the pull request at `url` carries to the head; null when its patch `id` was not given. */
+function carriedBy(url: string, review: FakePull["reviews"][number], id: string | undefined): EqualPatchApproval | "none" | null {
+  if (id === undefined) return null;
+  return review.state === "APPROVED" ? { commit: review.commit, review: `${url}#review-${review.at}`, at: review.at } : "none";
 }
 
 /** The stack merge's reads and its request over what a test seeded. A pull request the fake does not hold cannot be read, and is null. */

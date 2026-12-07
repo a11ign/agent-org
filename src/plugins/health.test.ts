@@ -232,13 +232,16 @@ test("A11-163: a value filled into a command is one word of it: a path with a sp
 test("A11-163: every secret command the shipped plugins show parses in the shells a person may have: zsh reads `read -p` as a coprocess, so none uses it", () => {
   const commands = defaultCatalog().plugins.flatMap((plugin) => Object.values(plugin.settings)).flatMap((entry) => (entry.setCommand === undefined ? [] : [entry.setCommand]));
   assert.ok(commands.length >= 6);
-  for (const command of commands) {
-    assert.doesNotMatch(command, /\bread\b[^;)]*\s-[a-z]*[ps]/, `a prompt is printed, not read with -p: ${command}`);
-    const text = command.replace(/\{value\|([^}]*)\}/g, "$1");
-    const probes = { sh: spawnSync("sh", ["-n", "-c", text], { encoding: "utf8" }), bash: spawnSync("bash", ["-n", "-c", text], { encoding: "utf8" }), zsh: spawnSync("zsh", ["-n", "-c", text], { encoding: "utf8" }) };
-    for (const [shell, probe] of Object.entries(probes)) if (probe.error === undefined) assert.equal(probe.status, 0, `${shell} parses ${command}: ${probe.stderr}`);
-  }
+  for (const command of commands) assertParsedByEveryShell(command);
 });
+
+/** `command` prompts without `read -p`, and each shell that is installed parses it. */
+function assertParsedByEveryShell(command: string): void {
+  assert.doesNotMatch(command, /\bread\b[^;)]*\s-[a-z]*[ps]/, `a prompt is printed, not read with -p: ${command}`);
+  const text = command.replace(/\{value\|([^}]*)\}/g, "$1");
+  const probes = { sh: spawnSync("sh", ["-n", "-c", text], { encoding: "utf8" }), bash: spawnSync("bash", ["-n", "-c", text], { encoding: "utf8" }), zsh: spawnSync("zsh", ["-n", "-c", text], { encoding: "utf8" }) };
+  for (const [shell, probe] of Object.entries(probes)) if (probe.error === undefined) assert.equal(probe.status, 0, `${shell} parses ${command}: ${probe.stderr}`);
+}
 
 test("A11-163: the answer sent to the page carries the plugin the messaging key names and whether it is on, and none of the key's settings", () => {
   const messaging: MessagingState = { provider: "telegram", enabled: true, settings: { tokenFile: "~/.config/agent-org/bot.token", pasted: "123:SECRET-TOKEN" } };
