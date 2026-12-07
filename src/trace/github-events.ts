@@ -95,8 +95,7 @@ function readPages(gh: Gh, path: string, items: (reply: any) => any): any[] {
   throw new Error(`gh api ${path}: more than ${MAX_PAGES} pages; refusing to print a trace that stops part way`);
 }
 
-/** `got`, one page of what `gh api` answered for `path`, added to `all` and returned; a reply that is no list is refused. */
-export function appendPage(all: any[], got: unknown, path: string): any[] {
+function appendPage(all: any[], got: unknown, path: string): any[] {
   if (!Array.isArray(got)) throw new Error(`gh api ${path}: the reply carried no list where one was expected`);
   all.push(...got);
   return got;

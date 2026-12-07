@@ -31,7 +31,6 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { rolloutId } from "./codex-turns.ts";
 import { newestLineAt } from "./transcript-tail.ts";
-import type { TimedRecord } from "./transcript-tail.ts";
 import { QUIET_MS } from "./store.ts";
 import { homeProjectDeclaration } from "../project-config.ts";
 import { attempt } from "../lib/attempt.ts";
@@ -331,7 +330,7 @@ function owedOf(path: string, now: number): Owed | null {
   return transcript ? { transcript, at: found.at } : null;
 }
 
-function newestTurnLine(path: string, by: number): TimedRecord | null {
+function newestTurnLine(path: string, by: number): ReturnType<typeof newestLineAt> {
   try {
     return newestLineAt(path, by, producesTurn);
   } catch (cause) {

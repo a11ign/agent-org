@@ -36,7 +36,7 @@ import { isManagerSpend, mainManagerSpend } from "./manager-spend.ts";
 import { eventsOfCodexSession } from "./codex-turns.ts";
 import { TICK_COST_FILE, tickHealthLine, tickHealthOf } from "../work-tick-health.ts"; // a leaf: the tick's own record, read here for the two health signals (agent-org#1208)
 import { ghCallLines, ghIngestLines, ingestGhCalls } from "./gh-calls.ts";
-import { appendPage, countingGh, readGithubEvents } from "./github-events.ts";
+import { countingGh, readGithubEvents } from "./github-events.ts";
 import { freshnessLine, storeFreshness, transcriptRoots } from "./freshness.ts";
 import { fingerprint, HEAD_BYTES, loadState, planRead, saveState, stateFileFor } from "./ingest-state.ts";
 import type { Carry, FileState, IngestState } from "./ingest-state.ts";
@@ -397,6 +397,12 @@ function pagedList({ gh, path, params = [], done = () => false }: { gh: (args: s
     if (reply.length < LIST_PAGE || done(reply)) return { items, reached: true };
   }
   return { items, reached: false };
+}
+
+function appendPage(items: any[], reply: unknown, path: string): any[] {
+  if (!Array.isArray(reply)) throw new Error(`gh api ${path}: the reply carried no list where one was expected`);
+  items.push(...reply);
+  return reply;
 }
 
 /** The pull request numbered `number`, or `null` on a 404 (it is a row); any other failure throws. */

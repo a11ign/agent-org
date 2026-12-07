@@ -5,7 +5,7 @@ import { attempt } from "../lib/attempt.ts";
 const TRANSCRIPT_TAIL_FIRST_BYTES = 256 * 1024;
 const TRANSCRIPT_TAIL_LAST_BYTES = 32 * 1024 * 1024;
 
-export type TimedRecord = { at: number; record: any };
+type TimedRecord = { at: number; record: any };
 type Wanted = { by: number; wanted: (record: any) => boolean };
 
 /** The newest line of a transcript that `wanted` accepts and that is at or before `by`, with its time, read from the tail of `path` as `newestMessageAt` reads it; `null` when none is found. */

@@ -502,7 +502,7 @@ function holdSources(ctx: Context): WaitSource[] {
 }
 
 /** `event` put into `on` when it puts a label on, or `close`d against the event that did when it takes one off. */
-export function pairLabelEvent(event: TraceEvent, on: Map<string, TraceEvent>, close: (put: TraceEvent, to: number) => void) {
+function pairLabelEvent(event: TraceEvent, on: Map<string, TraceEvent>, close: (put: TraceEvent, to: number) => void) {
   const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
   const put = on.get(key);
   if (event.kind === "labeled" && !put) on.set(key, event);

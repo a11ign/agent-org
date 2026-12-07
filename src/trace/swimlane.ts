@@ -12,7 +12,7 @@
 //             approved draft not yet marked ready, which is INFERRED and is drawn and worded as such. A wait with no record is not drawn (the waterfall's "unexplained").
 //   arrows    from an order's marker on the gate lane to the first turn of the session it woke (the first turn ending at or after the delivery and before that session's next order).
 //   repeats   outlined in red, on the bar they happened at: a second review at a head, a re-queue at a head, the first re-run check of a wave, a re-wake with the same order, a compaction.
-import { duration, pairLabelEvent, waterfall } from "./waterfall.ts";
+import { duration, waterfall } from "./waterfall.ts";
 import type { TraceEvent } from "./store.ts";
 
 type Repeat = { kind: string; at: number; phase: string; summary: string; evidence: string[] };
@@ -327,6 +327,17 @@ function recordedWaits(events: TraceEvent[], now: number): WaitSegment[] {
   for (const event of events.filter((one) => one.source === "github" && (one.kind === "labeled" || one.kind === "unlabeled") && one.name)) pairLabelEvent(event, on, close);
   for (const put of on.values()) close(put, now);
   return [...deferrals, ...labels];
+}
+
+/** `event` put into `on` when it puts a label on, or `close`d against the event that did when it takes one off. */
+function pairLabelEvent(event: TraceEvent, on: Map<string, TraceEvent>, close: (put: TraceEvent, to: number) => void) {
+  const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
+  const put = on.get(key);
+  if (event.kind === "labeled" && !put) on.set(key, event);
+  else if (event.kind === "unlabeled" && put) {
+    close(put, event.at);
+    on.delete(key);
+  }
 }
 
 /**
