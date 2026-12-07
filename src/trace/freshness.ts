@@ -30,8 +30,11 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { rolloutId } from "./codex-turns.ts";
+import { newestLineAt } from "./transcript-tail.ts";
+import type { TimedRecord } from "./transcript-tail.ts";
 import { QUIET_MS } from "./store.ts";
 import { homeProjectDeclaration } from "../project-config.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** The chairman's number: how old a message may be, and still be the one a `turn` is owed for, and how recent a transcript's newest message must be to count as working. */
 export const STALE_AFTER_MS = 10 * 60 * 1000;
@@ -47,9 +50,6 @@ const OWED_WINDOW_MS = STALE_AFTER_MS;
 const TAIL_FIRST_BYTES = 1024 * 1024;
 const TAIL_LAST_BYTES = 32 * 1024 * 1024;
 const TURN_KIND = "\"kind\":\"turn\"";
-/** The tail of a transcript read first for its newest message, and the most it grows to when that tail holds none (a last line of one huge tool result). */
-const TRANSCRIPT_TAIL_FIRST_BYTES = 256 * 1024;
-const TRANSCRIPT_TAIL_LAST_BYTES = 32 * 1024 * 1024;
 const INGEST_TIMEOUT_MS = 20 * MS_PER_MINUTE; // a cold start (a lost state file) re-reads every transcript, which is minutes; the unit's own limit is above this
 /** `type` of a record that is a message: Claude Code's two, and Codex's `response_item` (a Codex rollout has no bookkeeping line that rewrites itself after the last item). */
 const MESSAGE_TYPES = new Set(["assistant", "user", "response_item"]);
@@ -159,14 +159,22 @@ function writeEpisode(path: string, episode: Episode) {
 
 function readEpisode(path: string, log: (line: string) => void): Episode {
   if (!existsSync(path)) return NO_EPISODE;
+  return parseEpisodeFile(path, log);
+}
+
+function parseEpisodeFile(path: string, log: (line: string) => void): Episode {
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    if (typeof parsed?.open !== "boolean" || typeof parsed.commented !== "boolean" || typeof parsed.ordered !== "boolean") throw new Error("not an episode record");
-    return parsed;
+    return episodeFrom(readFileSync(path, "utf8"));
   } catch (cause) {
     log(`trace freshness: ${path} could not be read (${firstLine(cause)}); the episode starts afresh, so an open one may be raised a second time`);
     return NO_EPISODE;
   }
+}
+
+function episodeFrom(text: string): Episode {
+  const parsed = JSON.parse(text);
+  if (typeof parsed?.open !== "boolean" || typeof parsed.commented !== "boolean" || typeof parsed.ordered !== "boolean") throw new Error("not an episode record");
+  return parsed;
 }
 
 /** Whether the effect landed. A refusal is reported and returned, never thrown: the other effect and the state write still happen. */
@@ -249,22 +257,35 @@ export function newestTurnAt(storePath: string, now: number = Date.now()): numbe
 function* linesFromEnd(storePath: string): Generator<string[]> {
   const fd = openSync(storePath, "r");
   try {
-    let end = fstatSync(fd).size;
-    let carry: Buffer = Buffer.alloc(0); // the head of the line the chunk after this one (nearer the end) began in the middle of
-    for (let window = TAIL_FIRST_BYTES; end > 0; window = Math.min(window * 2, TAIL_LAST_BYTES)) {
-      const start = Math.max(0, end - window);
-      const chunk = Buffer.alloc(end - start);
-      readSync(fd, chunk, 0, chunk.length, start);
-      const bytes = Buffer.concat([chunk, carry]);
-      const firstBreak = start > 0 ? bytes.indexOf(10) : -1; // a chunk that does not begin the file begins in the middle of a line, which the chunk before it finishes
-      carry = start > 0 ? bytes.subarray(0, firstBreak < 0 ? bytes.length : firstBreak) : Buffer.alloc(0);
-      const whole = start > 0 ? (firstBreak < 0 ? "" : bytes.toString("utf8", firstBreak + 1)) : bytes.toString("utf8");
-      yield whole.split("\n");
-      end = start;
-    }
+    yield* chunksFromEnd(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+function* chunksFromEnd(fd: number): Generator<string[]> {
+  let chunk: Chunk = { end: fstatSync(fd).size, carry: Buffer.alloc(0), lines: [] };
+  for (let window = TAIL_FIRST_BYTES; chunk.end > 0; window = Math.min(window * 2, TAIL_LAST_BYTES)) {
+    chunk = chunkBefore(fd, chunk, window);
+    yield chunk.lines;
+  }
+}
+
+/** A chunk's whole `lines`, where the one before it stops (`end`), and `carry`: the head of the line this chunk began in the middle of, which that one finishes. */
+type Chunk = { end: number; carry: Buffer; lines: string[] };
+
+function chunkBefore(fd: number, { end, carry }: Chunk, window: number): Chunk {
+  const start = Math.max(0, end - window);
+  const bytes = Buffer.alloc(end - start);
+  readSync(fd, bytes, 0, bytes.length, start);
+  return { end: start, ...splitAtFirstBreak(Buffer.concat([bytes, carry]), start) };
+}
+
+function splitAtFirstBreak(bytes: Buffer, start: number): { carry: Buffer; lines: string[] } {
+  const firstBreak = start > 0 ? bytes.indexOf(10) : -1; // a chunk that does not begin the file begins in the middle of a line, which the chunk before it finishes
+  const carry = start > 0 ? bytes.subarray(0, firstBreak < 0 ? bytes.length : firstBreak) : Buffer.alloc(0);
+  const whole = start > 0 ? (firstBreak < 0 ? "" : bytes.toString("utf8", firstBreak + 1)) : bytes.toString("utf8");
+  return { carry, lines: whole.split("\n") };
 }
 
 /** The messages the ingest is owed a turn for, one at most per transcript: the newest owed message of each transcript under `roots` (see `owedOf`). */
@@ -303,47 +324,19 @@ function owedOf(path: string, now: number): Owed | null {
   const since = now - OWED_AFTER_MS - OWED_WINDOW_MS;
   const modified = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
   if (modified < since) return null;
-  let found: { at: number; record: any } | null;
-  try {
-    found = newestLineAt(path, now - OWED_AFTER_MS, producesTurn);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null; // gone between the listing and the read
-    throw cause;
-  }
+  const found = newestTurnLine(path, now - OWED_AFTER_MS);
   if (found === null || found.at < since) return null;
   // a Claude transcript's turns are keyed by the file's name (store.ts `transcriptId`); a Codex rollout's by its uuid, and one with no uuid has no key and is not owed
   const transcript = found.record.type === "assistant" ? basename(path, ".jsonl") : rolloutId(path);
   return transcript ? { transcript, at: found.at } : null;
 }
 
-/** The newest line of a transcript that `wanted` accepts and that is at or before `by`, with its time, read from the tail as `newestMessageAt` reads it; `null` when none is found. */
-function newestLineAt(path: string, by: number, wanted: (record: any) => boolean): { at: number; record: any } | null {
-  const fd = openSync(path, "r");
+function newestTurnLine(path: string, by: number): TimedRecord | null {
   try {
-    const size = fstatSync(fd).size;
-    for (let window = TRANSCRIPT_TAIL_FIRST_BYTES; ; window *= 2) {
-      const length = Math.min(size, window);
-      const bytes = Buffer.alloc(length);
-      readSync(fd, bytes, 0, length, size - length);
-      const lines = bytes.toString("utf8").split("\n");
-      if (length < size) lines.shift(); // a window that does not begin the file begins in the middle of a line
-      let newest: { at: number; record: any } | null = null;
-      for (const line of lines) {
-        if (!line.includes("\"timestamp\"")) continue;
-        try {
-          const record = JSON.parse(line);
-          if (!wanted(record) || typeof record.timestamp !== "string") continue;
-          const at = Date.parse(record.timestamp);
-          const isNewerThanNewest = !Number.isNaN(at) && at <= by && (newest === null || at > newest.at);
-          if (isNewerThanNewest) newest = { at, record };
-        } catch {
-          // the line being written
-        }
-      }
-      if (newest !== null || length >= size || window >= TRANSCRIPT_TAIL_LAST_BYTES) return newest;
-    }
-  } finally {
-    closeSync(fd);
+    return newestLineAt(path, by, producesTurn);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null; // gone between the listing and the read
+    throw cause;
   }
 }
 
@@ -355,28 +348,36 @@ export function unmetOwed(storePath: string, owed: Owed[]): Owed[] {
   const unmet = new Map(owed.map((message) => [message.transcript, message]));
   if (unmet.size > 0 && existsSync(storePath)) {
     for (const turn of turnsFromEnd(storePath)) {
-      const message = turn.transcript === undefined ? undefined : unmet.get(turn.transcript);
-      if (message !== undefined && turn.at >= message.at) unmet.delete(message.transcript);
+      dropMet(unmet, turn);
       if (unmet.size === 0) break;
     }
   }
   return [...unmet.values()];
 }
 
+type StoredTurn = { at: number; transcript?: string };
+
+function dropMet(unmet: Map<string, Owed>, turn: StoredTurn) {
+  const message = turn.transcript === undefined ? undefined : unmet.get(turn.transcript);
+  if (message !== undefined && turn.at >= message.at) unmet.delete(message.transcript);
+}
+
 /** Every `turn` line of the store, newest chunk first, as its time and the transcript it was built from (absent for a turn that has none). */
-function* turnsFromEnd(storePath: string): Generator<{ at: number; transcript?: string }> {
+function* turnsFromEnd(storePath: string): Generator<StoredTurn> {
   for (const lines of linesFromEnd(storePath)) {
     for (const line of lines) {
-      if (!line.includes(TURN_KIND)) continue;
-      let turn: any;
-      try {
-        turn = JSON.parse(line);
-      } catch {
-        continue; // the line being written
-      }
-      if (typeof turn?.at === "number") yield { at: turn.at, transcript: turn.transcript };
+      const turn = storedTurn(line);
+      if (turn !== null) yield turn;
     }
   }
+}
+
+/** The turn `line` of the store records, or `null`: it is not a turn's, or it does not parse because it is the line being written. */
+function storedTurn(line: string): StoredTurn | null {
+  if (!line.includes(TURN_KIND)) return null;
+  const parsed = attempt(() => JSON.parse(line));
+  const turn = parsed.ok ? parsed.value : null;
+  return typeof turn?.at === "number" ? { at: turn.at, transcript: turn.transcript } : null;
 }
 
 /**
@@ -390,12 +391,7 @@ export function sessionsWorking({ roots, now, windowMs = STALE_AFTER_MS }: { roo
   const wroteSettledMessage = (path: string): boolean => {
     const modified = statSync(path, { throwIfNoEntry: false })?.mtimeMs ?? 0;
     if (modified < since) return false;
-    try {
-      return (newestMessageAt(path, now - QUIET_MS) ?? 0) >= since;
-    } catch (cause) {
-      if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return false; // gone between the listing and the read: no message in the window; any other refusal is "could not tell"
-      throw cause;
-    }
+    return holdsMessageSince(path, since, now - QUIET_MS);
   };
   const written = (dir: string, depth: number): boolean => readdirSync(dir, { withFileTypes: true }).some((entry) => {
     const path = join(dir, entry.name);
@@ -403,6 +399,15 @@ export function sessionsWorking({ roots, now, windowMs = STALE_AFTER_MS }: { roo
     return entry.name.endsWith(".jsonl") && wroteSettledMessage(path);
   });
   return roots.some(({ dir, depth, optional }) => (optional && !existsSync(dir) ? false : written(dir, depth)));
+}
+
+function holdsMessageSince(path: string, since: number, by: number): boolean {
+  try {
+    return (newestMessageAt(path, by) ?? 0) >= since;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return false; // gone between the listing and the read: no message in the window; any other refusal is "could not tell"
+    throw cause;
+  }
 }
 
 /**

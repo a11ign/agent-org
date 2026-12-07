@@ -591,14 +591,18 @@ test("REPRICED: a changed price in PRICES moves a turn that was stored at the ol
   const events = [storedAt("2026-09-22T10:00:00Z", "claude-sonnet-5", 0.007)];
   const row = PRICES.find((price) => price.prefix === "claude-sonnet-5");
   const was = row.input;
-  try {
-    assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
-    row.input = was * 2;
-    assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, (1000 * 4 + 500 * 10) / 1e6);
-  } finally {
-    row.input = was;
-  }
-  assertNear(weekOf(oneRow(events), WEEK_A).rows[0].dollars, 0.007);
+  const dollarsOfRow = () => weekOf(oneRow(events), WEEK_A).rows[0].dollars;
+  const dollarsAtDoubledInput = () => { row.input = was * 2; return dollarsOfRow(); };
+  const assertAtStoredAndDoubledPrice = () => {
+    try {
+      assertNear(dollarsOfRow(), 0.007);
+      assertNear(dollarsAtDoubledInput(), (1000 * 4 + 500 * 10) / 1e6);
+    } finally {
+      row.input = was;
+    }
+  };
+  assertAtStoredAndDoubledPrice();
+  assertNear(dollarsOfRow(), 0.007);
 });
 
 
@@ -722,22 +726,30 @@ test("parseMergePaths: a merge commit repeated once per parent keeps its FIRST s
 test("readMergePaths: the command as run, on a real merge whose first parent holds an unrelated change, reads the pull request's own paths and not the first parent's other work", () => {
   const checkout = mkdtempSync(join(tmpdir(), "merge-paths-"));
   try {
-    const git = (...args: string[]) => execFileSync("git", ["-C", checkout, "-c", "user.email=a@b", "-c", "user.name=n", "-c", "commit.gpgsign=false", ...args], { env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
-    const commitFile = (path: string, message: string|NodeJS.ArrayBufferView<ArrayBufferLike>) => { mkdirSync(join(checkout, path, ".."), { recursive: true }); writeFileSync(join(checkout, path), message); git("add", "."); git("commit", "-qm", message); };
-    git("init", "-q", "-b", "main");
-    commitFile("README", "base");
-    git("checkout", "-qb", "pr");
-    commitFile("packages/agent-org/keep.mjs", "the pull request");
-    git("checkout", "-q", "main");
-    commitFile("docs/unrelated.md", "other work on main");
-    git("merge", "-q", "--no-ff", "pr", "-m", "Merge pull request #7 from a11ign/agent/x");
-    git("update-ref", "refs/remotes/origin/main", "main");
-    const { paths, note } = readMergePaths({ checkout, rowRepo: ROW_REPO, since: 0 });
-    assert.equal(note, null);
-    assert.deepEqual([...paths], [[`${ROW_REPO}#7`, ["packages/agent-org/keep.mjs"]]]); // a population of one, not an empty map: the positive control
-    assert.equal(readMergePaths({ checkout: join(checkout, "absent"), rowRepo: ROW_REPO, since: 0 }).paths.size, 0);
+    mergeBesideOtherWork(checkout);
+    assertReadsOnlyThePullRequest(checkout);
   } finally { rmSync(checkout, { recursive: true, force: true }); }
 });
+
+function mergeBesideOtherWork(checkout: string) {
+  const git = (...args: string[]) => execFileSync("git", ["-C", checkout, "-c", "user.email=a@b", "-c", "user.name=n", "-c", "commit.gpgsign=false", ...args], { env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
+  const commitFile = (path: string, message: string|NodeJS.ArrayBufferView<ArrayBufferLike>) => { mkdirSync(join(checkout, path, ".."), { recursive: true }); writeFileSync(join(checkout, path), message); git("add", "."); git("commit", "-qm", message); };
+  git("init", "-q", "-b", "main");
+  commitFile("README", "base");
+  git("checkout", "-qb", "pr");
+  commitFile("packages/agent-org/keep.mjs", "the pull request");
+  git("checkout", "-q", "main");
+  commitFile("docs/unrelated.md", "other work on main");
+  git("merge", "-q", "--no-ff", "pr", "-m", "Merge pull request #7 from a11ign/agent/x");
+  git("update-ref", "refs/remotes/origin/main", "main");
+}
+
+function assertReadsOnlyThePullRequest(checkout: string) {
+  const { paths, note } = readMergePaths({ checkout, rowRepo: ROW_REPO, since: 0 });
+  assert.equal(note, null);
+  assert.deepEqual([...paths], [[`${ROW_REPO}#7`, ["packages/agent-org/keep.mjs"]]]); // a population of one, not an empty map: the positive control
+  assert.equal(readMergePaths({ checkout: join(checkout, "absent"), rowRepo: ROW_REPO, since: 0 }).paths.size, 0);
+}
 
 // THE DERIVATION: one transcript whose window growth is known by hand.
 const order = (timestamp: string, session: string) => JSON.stringify({ type: "user", timestamp, message: { role: "user", content: `\n\n<pasted_content id="1">\nYou are \`${session}\` -- an order.\n</pasted_content>` } });

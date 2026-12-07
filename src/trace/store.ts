@@ -41,6 +41,7 @@ export { type Tokens, tokensOf };
 // The price table and the formula live in `prices.ts`, a leaf, so ticket mode prices its outcome records at prices from its config with the same formula (A11-430).
 export { PRICES };
 import type { Carry, Previous } from "./ingest-state.ts";
+import { attempt } from "../lib/attempt.ts";
 
 export const DEFINITIONS = [
   "EVENT: one record in the store, `kind` turn | wake | compaction | gh_call | deferral, or one of GitHub's (`GITHUB_KINDS`). A record is never edited; running the ingest twice adds nothing, because every record has a stable `id`.",
@@ -214,22 +215,10 @@ export function eventsOfTranscript({ text, file, ledger, rowRepo, carry = null, 
   const used = carry?.used ?? [];
   const free = ledger.filter((entry) => entry.session === session && !used.some((spent) => spent.at === entry.at && spent.key === entry.key));
   const paired = matchLedger(wakes, free);
-  const events: TraceEvent[] = [];
-  const placed: NonNullable<Carry["owner"]>[] = [];
-  const spent: { at: number; key: string; }[] = [];
-  for (const wake of paired.wakes) {
-    const key = ledger.find((entry) => entry.session === session && entry.at === wake.typedAt && entry.cause === wake.cause)?.key ?? null;
-    if (key) spent.push({ at: wake.typedAt, key });
-    const subject = key ? subjectOf(key) : { row: null, pr: null, repo: null };
-    const several = key ? subjectsOf(key) : {};
-    const isSessionOnlyCopy = subject.row === null && subject.pr === null && !several.rows && !several.prs;
-    const named_ = isSessionOnlyCopy ? { ...subjectOfSession(session, rowRepo) } : { ...subject, ...several };
-    const id = `wake:${session}:${wake.at}`;
-    const cause = wake.cause === "unknown" ? null : wake.cause;
-    placed.push({ at: wake.at, id, ...named_, cause, causeKey: key });
-    events.push({ id, kind: "wake", source: "wake-ledger", at: wake.at, session, ...named_, cause, causeKey: key, wakeId: id, bytes: wake.bytes,
-      deliveryLagMs: cause === null ? null : Math.max(0, wake.at - wake.typedAt) });
-  }
+  const placings = paired.wakes.map((wake) => placedWake(wake, { ledger, session, rowRepo }));
+  const events: TraceEvent[] = placings.map(({ event }) => event);
+  const placed = placings.map(({ owner }) => owner);
+  const spent = placings.flatMap(({ spentLines }) => spentLines);
   // The wake in force at the offset: the carried one answers for a turn before the first wake of this read, which is how the row survives a resume.
   const latest = placed.at(-1) ?? carry?.owner ?? null;
   const owner = (at: number) => placed.findLast((wake) => wake.at <= at) ?? carry?.owner
@@ -243,6 +232,24 @@ export function eventsOfTranscript({ text, file, ledger, rowRepo, carry = null, 
     session, events, unreadable: unreadable.filter((start) => start < boundary || start === tail).length, consumed: boundary, held: held.length, settleAt,
     carry: { session: carry?.session ?? named, owner: latest, lastAt, used: remembered, previous: reads.previous }, namedLate: carry !== null && carry.session === null && named !== null,
   };
+}
+
+function placedWake(wake: ReturnType<typeof matchLedger>["wakes"][number], { ledger, session, rowRepo }: { ledger: LedgerEntry[]; session: string; rowRepo: string; }) {
+  const key = ledger.find((entry) => entry.session === session && entry.at === wake.typedAt && entry.cause === wake.cause)?.key ?? null;
+  const named = subjectNamedBy(key, session, rowRepo);
+  const id = `wake:${session}:${wake.at}`;
+  const cause = wake.cause === "unknown" ? null : wake.cause;
+  const owner = { at: wake.at, id, ...named, cause, causeKey: key };
+  const event: TraceEvent = { id, kind: "wake", source: "wake-ledger", at: wake.at, session, ...named, cause, causeKey: key, wakeId: id, bytes: wake.bytes,
+    deliveryLagMs: cause === null ? null : Math.max(0, wake.at - wake.typedAt) };
+  return { owner, event, spentLines: key ? [{ at: wake.typedAt, key }] : [] };
+}
+
+function subjectNamedBy(key: string | null, session: string, rowRepo: string) {
+  const subject = key ? subjectOf(key) : { row: null, pr: null, repo: null };
+  const several: ReturnType<typeof subjectsOf> = key ? subjectsOf(key) : {};
+  const isSessionOnlyCopy = subject.row === null && subject.pr === null && !several.rows && !several.prs;
+  return isSessionOnlyCopy ? { ...subjectOfSession(session, rowRepo) } : { ...subject, ...several };
 }
 
 /**
@@ -273,8 +280,7 @@ function messageGroups(records: Rec[]): MessageGroup[] {
   const byMessage: Map<string, MessageGroup> = new Map();
   for (const [position, { record }] of records.entries()) {
     const id = record?.type === "assistant" ? record.message?.id : null;
-    if (!id || !record.message.usage) continue;
-    byMessage.set(id, { id, first: byMessage.get(id)?.first ?? position, last: position, record });
+    if (id && record.message.usage) byMessage.set(id, { id, first: byMessage.get(id)?.first ?? position, last: position, record });
   }
   return [...byMessage.values()];
 }
@@ -288,23 +294,24 @@ export function readRecords(text: string): { records: Rec[]; unreadable: number[
   const records: Rec[] = [];
   const unreadable: number[] = [];
   let start = 0;
-  let tail = null;
   const lines = text.split("\n");
   for (const [index, line] of lines.entries()) {
-    const length = Buffer.byteLength(line);
-    if (line.trim()) {
-      try {
-        const record = JSON.parse(line);
-        const at = Date.parse(record?.timestamp);
-        records.push({ start, index, at: Number.isNaN(at) ? NaN : at, record });
-      } catch {
-        unreadable.push(start); // a live transcript's last line is often half written; counted and reported, never silently dropped
-        if (index === lines.length - 1) tail = start;
-      }
-    }
-    start += length + 1;
+    if (line.trim()) takeLine(line, { start, index }, { records, unreadable });
+    start += Buffer.byteLength(line) + 1;
   }
+  const lastLineStart = Buffer.byteLength(text) - Buffer.byteLength(lines[lines.length - 1]);
+  const tail = unreadable.at(-1) === lastLineStart ? lastLineStart : null;
   return { records, unreadable, end: tail ?? Buffer.byteLength(text), tail };
+}
+
+/** Puts `line`, found at `position`, into `into`: as a record, or as unreadable (a live transcript's last line is often half written: counted and reported, never silently dropped). */
+function takeLine(line: string, position: { start: number; index: number; }, into: { records: Rec[]; unreadable: number[]; }) {
+  try {
+    const record = JSON.parse(line);
+    into.records.push({ ...position, at: Date.parse(record?.timestamp), record });
+  } catch {
+    into.unreadable.push(position.start);
+  }
 }
 
 /**
@@ -389,20 +396,22 @@ export function repoWriteOf(blocks: Rec[]): boolean {
  * @param blocks the records of one API message
  */
 export function touchesOf(blocks: Rec[], rowRepo: string): { touchedRows?: number[]; touchedPrs?: number[]; } {
-  const rows = new Set<number>();
-  const prs = new Set<number>();
-  for (const { record } of blocks) {
-    for (const block of Array.isArray(record?.message?.content) ? record.message.content : []) {
-      const command = block?.type === "tool_use" && typeof block.input?.command === "string" ? block.input.command : "";
-      if (OTHER_CLONE.test(command)) continue;
-      for (const [, noun, number, rest] of command.matchAll(GH_WRITES)) {
-        const repoFlag = /(?:--repo|-R)[ =](\S+)/.exec(rest)?.[1];
-        if (repoFlag && repoFlag !== rowRepo) continue;
-        (noun === "issue" ? rows : prs).add(Number(number));
-      }
-    }
-  }
+  const writes = blocks.flatMap(({ record }) => (Array.isArray(record?.message?.content) ? record.message.content : [])).flatMap((block: any) => ghWritesOf(block, rowRepo));
+  const rows = new Set(writes.filter(({ noun }) => noun === "issue").map(({ number }) => number));
+  const prs = new Set(writes.filter(({ noun }) => noun === "pr").map(({ number }) => number));
   return { ...(rows.size > 0 ? { touchedRows: [...rows].sort((a, b) => a - b) } : {}), ...(prs.size > 0 ? { touchedPrs: [...prs].sort((a, b) => a - b) } : {}) };
+}
+
+function ghWritesOf(block: any, rowRepo: string): { noun: string; number: number; }[] {
+  const command = block?.type === "tool_use" && typeof block.input?.command === "string" ? block.input.command : "";
+  if (OTHER_CLONE.test(command)) return [];
+  const here = [...command.matchAll(GH_WRITES)].filter(([, , , rest]) => namesNoOtherRepo(rest, rowRepo));
+  return here.map(([, noun, number]) => ({ noun, number: Number(number) }));
+}
+
+function namesNoOtherRepo(rest: string, rowRepo: string) {
+  const repoFlag = /(?:--repo|-R)[ =](\S+)/.exec(rest)?.[1];
+  return !repoFlag || repoFlag === rowRepo;
 }
 
 /**
@@ -430,15 +439,16 @@ function toolReadsOf({ records, groups, end, carried }: { records: Rec[]; groups
   const previous = { main: carried?.main ?? null, side: carried?.side ?? null };
   const lastAt = { main: -1, side: -1 };
   const byMessage: Map<string, ToolRead | null> = new Map();
-  for (const group of groups) {
-    const thread: "main" | "side" = group.record.isSidechain === true ? "side" : "main";
+  const readAndAdvance = (group: MessageGroup): ToolRead | null => {
+    const thread = group.record.isSidechain === true ? "side" : "main";
     const prior = previous[thread];
     const clean = prior !== null && prior.clean && onlyToolResults(records, { from: lastAt[thread] + 1, to: group.first, side: thread === "side" });
     const tokens = tokensOf(group.record.message.usage);
-    byMessage.set(group.id, prior === null ? null : toolReadOf(prior, { window: windowOf(tokens), clean }));
     previous[thread] = { window: windowOf(tokens), output: tokens.output, tools: toolsCalled(records, group), clean: true };
     lastAt[thread] = group.last;
-  }
+    return prior === null ? null : toolReadOf(prior, { window: windowOf(tokens), clean });
+  };
+  for (const group of groups) byMessage.set(group.id, readAndAdvance(group));
   for (const thread of ["main", "side"] as const) {
     const last = previous[thread];
     if (last !== null) previous[thread] = { ...last, clean: (lastAt[thread] >= 0 || last.clean) && onlyToolResults(records, { from: lastAt[thread] + 1, to: end, side: thread === "side" }) };
@@ -454,9 +464,10 @@ function toolsCalled(records: Rec[], { id, first, last }: MessageGroup): string[
 
 /** Whether the records in `[from, to)` of one side (main thread or a subagent's) hold only tool results: a prompt, an order or a compaction summary there means the window grew by more than the results. */
 function onlyToolResults(records: Rec[], { from, to, side }: { from: number; to: number; side: boolean; }) {
-  return records.slice(from, to).every(({ record }) => record?.type !== "user" || (record.isSidechain === true) !== side
-    || (Array.isArray(record.message?.content) && record.message.content.some((block: { type?: string; }) => block?.type === "tool_result")));
+  return records.slice(from, to).every(({ record }) => record?.type !== "user" || (record.isSidechain === true) !== side || holdsToolResult(record));
 }
+
+const holdsToolResult = (record: any): boolean => Array.isArray(record.message?.content) && record.message.content.some((block: { type?: string; }) => block?.type === "tool_result");
 
 /** @param prior the message before @returns `null` when that message called no read tool */
 function toolReadOf(prior: Previous, { window, clean }: { window: number; clean: boolean; }): ToolRead | null {
@@ -493,15 +504,19 @@ function assistantBefore(records: Rec[], priorAt: number | null) {
  * @param first position of the message's first block
  */
 function toolMsBefore(records: Rec[], first: number, startedAt: number | null): number | null {
-  let resultAt = Number.NaN;
+  const answers = userRecordsBefore(records, first);
+  if (!answers.every(({ record }) => holdsToolResult(record))) return null;
+  const times = answers.map(({ at }) => at).filter((at) => !Number.isNaN(at));
+  return startedAt === null || times.length === 0 ? null : Math.max(0, times.reduce((latest, at) => Math.max(latest, at)) - startedAt);
+}
+
+/** The user records of `records` between position `first` and the assistant record before it. */
+function userRecordsBefore(records: Rec[], first: number): Rec[] {
+  const users: Rec[] = [];
   for (let position = first - 1; position >= 0 && records[position].record?.type !== "assistant"; position--) {
-    const { at, record } = records[position];
-    if (record?.type !== "user") continue;
-    const answered = Array.isArray(record.message?.content) && record.message.content.some((block: { type?: string; }) => block?.type === "tool_result");
-    if (!answered) return null;
-    if (!Number.isNaN(at)) resultAt = Number.isNaN(resultAt) ? at : Math.max(resultAt, at);
+    if (records[position].record?.type === "user") users.push(records[position]);
   }
-  return startedAt === null || Number.isNaN(resultAt) ? null : Math.max(0, resultAt - startedAt);
+  return users;
 }
 
 /**
@@ -588,26 +603,30 @@ export function readStoreLight(path: string, chunkBytes: number = STORE_READ_CHU
   const unparsed = new Set<string>();
   if (!existsSync(path)) return { events: [], unparsed };
   const last = new Map<string, TraceEvent>();
+  eachLineOfFile(path, (line) => {
+    if (line.length === 0) return;
+    if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
+      const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
+      if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)
+        && line.subarray(close + 1, close + 1 + GH_CALL_AFTER_ID.length).equals(GH_CALL_AFTER_ID)) {
+        unparsed.add(line.toString("utf8", ID_PREFIX.length, close));
+        return;
+      }
+    }
+    const event = JSON.parse(line.toString("utf8"));
+    last.delete(event.id);
+    last.set(event.id, event);
+  }, chunkBytes);
+  return { events: [...last.values()], unparsed };
+}
+
+function eachLineOfFile(path: string, take: (line: Buffer, terminated: boolean) => void, chunkBytes: number): void {
   const fd = openSync(path, "r");
   try {
-    eachLine(fd, (line) => {
-      if (line.length === 0) return;
-      if (line.subarray(0, ID_PREFIX.length).equals(ID_PREFIX)) {
-        const close = line.indexOf(QUOTE_BYTE, ID_PREFIX.length);
-        if (close !== -1 && !line.subarray(ID_PREFIX.length, close).includes(BACKSLASH_BYTE)
-          && line.subarray(close + 1, close + 1 + GH_CALL_AFTER_ID.length).equals(GH_CALL_AFTER_ID)) {
-          unparsed.add(line.toString("utf8", ID_PREFIX.length, close));
-          return;
-        }
-      }
-      const event = JSON.parse(line.toString("utf8"));
-      last.delete(event.id);
-      last.set(event.id, event);
-    }, chunkBytes);
+    eachLine(fd, take, chunkBytes);
   } finally {
     closeSync(fd);
   }
-  return { events: [...last.values()], unparsed };
 }
 
 /**
@@ -618,16 +637,18 @@ export function readStoreLight(path: string, chunkBytes: number = STORE_READ_CHU
 function eachLine(fd: number, take: (line: Buffer, terminated: boolean) => void, chunkBytes: number = STORE_READ_CHUNK): void {
   const chunk = Buffer.allocUnsafe(chunkBytes);
   let carry: Buffer = Buffer.alloc(0);
-  for (let read = readSync(fd, chunk, 0, chunkBytes, null); read > 0; read = readSync(fd, chunk, 0, chunkBytes, null)) {
-    let start = 0;
-    for (let end = chunk.indexOf(NEWLINE_BYTE); end !== -1 && end < read; end = chunk.indexOf(NEWLINE_BYTE, start)) {
-      take(carry.length > 0 ? Buffer.concat([carry, chunk.subarray(start, end)]) : chunk.subarray(start, end), true);
-      carry = Buffer.alloc(0);
-      start = end + 1;
-    }
-    carry = Buffer.concat([carry, chunk.subarray(start, read)]);
-  }
+  for (let read = readSync(fd, chunk, 0, chunkBytes, null); read > 0; read = readSync(fd, chunk, 0, chunkBytes, null)) carry = takeEndedLines(chunk.subarray(0, read), carry, take);
   take(carry, false);
+}
+
+/** Gives `take` each line of `bytes` that a newline ends, the first with `carried` before it, and returns a copy of what no newline ended yet. */
+function takeEndedLines(bytes: Buffer, carried: Buffer, take: (line: Buffer, terminated: boolean) => void): Buffer {
+  let start = 0;
+  for (let end = bytes.indexOf(NEWLINE_BYTE); end !== -1; end = bytes.indexOf(NEWLINE_BYTE, start)) {
+    take(start === 0 && carried.length > 0 ? Buffer.concat([carried, bytes.subarray(0, end)]) : bytes.subarray(start, end), true);
+    start = end + 1;
+  }
+  return Buffer.concat(start === 0 ? [carried, bytes] : [bytes.subarray(start)]);
 }
 
 const ID_PREFIX = Buffer.from('{"id":"');
@@ -647,17 +668,12 @@ export function duplicateIds(path: string, chunkBytes: number = STORE_READ_CHUNK
   const copies = new Map<string, number>();
   let lines = 0;
   if (existsSync(path)) {
-    const fd = openSync(path, "r");
-    try {
-      eachLine(fd, (line, terminated) => {
-        if (!terminated || line.length === 0) return;
-        const id = idOfLine(line);
-        lines += 1;
-        copies.set(id, (copies.get(id) ?? 0) + 1);
-      }, chunkBytes);
-    } finally {
-      closeSync(fd);
-    }
+    eachLineOfFile(path, (line, terminated) => {
+      if (!terminated || line.length === 0) return;
+      const id = idOfLine(line);
+      lines += 1;
+      copies.set(id, (copies.get(id) ?? 0) + 1);
+    }, chunkBytes);
   }
   const ids = new Map([...copies].filter(([, count]) => count > 1));
   return { lines, distinct: copies.size, extra: lines - copies.size, ids };
@@ -694,21 +710,23 @@ const NO_KEY = { row: "(no row)", cause: "(no cause)" };
  */
 export function costBy(events: TraceEvent[], by: CostBy, since: number | null = null): { rows: CostRow[]; total: CostRow; } {
   const sum = (key: string): CostRow => ({ key, turns: 0, unpriced: 0, usd: 0, usdAtClientRate: 0 });
-  let total = sum("total");
   const rows = new Map<string, CostRow>();
-  const added = (row: CostRow, usd: number | null, atClient: number | null): CostRow => {
+  const added = (row: CostRow, { usd, atClient }: { usd: number | null; atClient: number | null; }): CostRow => {
     if (usd === null || atClient === null) return { ...row, turns: row.turns + 1, unpriced: row.unpriced + 1 };
     return { ...row, turns: row.turns + 1, usd: row.usd + usd, usdAtClientRate: row.usdAtClientRate + atClient };
   };
-  for (const event of events) {
-    if (event.kind !== "turn" || (since !== null && event.at < since)) continue;
-    const usd = event.tokens ? costOf(event.model, event.tokens) : null;
-    const atClient = event.tokens ? costOf(event.model, event.tokens, CLIENT_CACHE_READ_RATE) : null;
-    total = added(total, usd, atClient);
-    for (const key of costKeys(event, by)) rows.set(key, added(rows.get(key) ?? sum(key), usd, atClient));
-  }
+  const early = (event: TraceEvent) => since !== null && event.at < since;
+  const priced = events.filter((event) => event.kind === "turn" && !early(event)).map(pricedTurn);
+  const total = priced.reduce(added, sum("total"));
+  for (const one of priced) for (const key of costKeys(one.turn, by)) rows.set(key, added(rows.get(key) ?? sum(key), one));
   const settled = (row: CostRow): CostRow => ({ ...row, usd: Math.round(row.usd * COST_PRECISION) / COST_PRECISION, usdAtClientRate: Math.round(row.usdAtClientRate * COST_PRECISION) / COST_PRECISION });
   return { rows: [...rows.values()].map(settled).sort((a, b) => a.key.localeCompare(b.key, "en", { numeric: true })), total: settled(total) };
+}
+
+function pricedTurn(turn: TraceEvent) {
+  const usd = turn.tokens ? costOf(turn.model, turn.tokens) : null;
+  const atClient = turn.tokens ? costOf(turn.model, turn.tokens, CLIENT_CACHE_READ_RATE) : null;
+  return { turn, usd, atClient };
 }
 
 /** The keys a turn is reported under. A turn on SEVERAL rows (`rows`, `row` null) is under each of them, as `DEFINITIONS` says, so the rows of a `--by row` are not to be added. */
@@ -766,11 +784,17 @@ export function compactStore({ store, dryRun, now = Date.now() }: { store: strin
  * @param during a parameter so a test can append at each stage, as the receiver would
  */
 export function rewriteStore(path: string, { appended = "", dryRun = false, during = () => {} }: { appended?: string; dryRun?: boolean; during?: (stage: RewriteStage) => void; } = {}): StoreCount {
+  const count = rewriteUntilNotReplaced(path, { appended, dryRun, during });
+  if (!dryRun) restampStoreBytes(path);
+  return count;
+}
+
+type RewriteOptions = { appended: string; dryRun: boolean; during: (stage: RewriteStage) => void; };
+
+function rewriteUntilNotReplaced(path: string, options: RewriteOptions): StoreCount {
   for (let attempt = 0; attempt < REWRITE_ATTEMPTS; attempt += 1) {
-    const count = rewriteOnce(path, { appended, dryRun, during });
-    if (count === null) continue;
-    if (!dryRun) restampStoreBytes(path);
-    return count;
+    const count = rewriteOnce(path, options);
+    if (count !== null) return count;
   }
   throw new Error(`${path} was replaced by another writer in each of ${REWRITE_ATTEMPTS} attempts to rewrite it: nothing was lost, run it again`);
 }
@@ -786,81 +810,132 @@ export function rewriteStore(path: string, { appended = "", dryRun = false, duri
  * an `appendFileSync` that opened the old file before the rename and writes after the sweep found nothing. A line appended by another process that is itself a copy of an id the pass
  * kept is added raw, so the id is on the file twice until the next rewrite, and `readStore` takes the later.
  */
-function rewriteOnce(path: string, { appended, dryRun, during }: { appended: string; dryRun: boolean; during: (stage: RewriteStage) => void; }): StoreCount | null {
+function rewriteOnce(path: string, { appended, dryRun, during }: RewriteOptions): StoreCount | null {
   const fd = openSync(path, "r");
   const temp = `${path}.${process.pid}.tmp`;
   let renamed = false;
-  try {
-    const kept = new Map<string, { kind: string; line: Buffer | null; }>();
-    const byKind: Record<string, number> = {};
-    let removed = 0;
-    const keep = (line: Buffer) => {
-      if (line.length === 0) return;
-      const event = JSON.parse(line.toString("utf8"));
-      const earlier = kept.get(event.id);
-      if (earlier) {
-        kept.delete(event.id); // delete then set, as `readStore` does: the id sits at its last copy
-        removed += 1;
-        byKind[earlier.kind] = (byKind[earlier.kind] ?? 0) + 1;
-      }
-      kept.set(event.id, { kind: String(event.kind ?? "unknown"), line: dryRun ? null : Buffer.from(line) });
-    };
-    let consumed = 0; // the bytes up to and including the last newline that was read
-    eachLine(fd, (line, terminated) => {
-      if (!terminated) return; // the unterminated end is the tail's: a line a writer is still writing
-      consumed += line.length + 1;
-      keep(line);
-    });
-    during("scanned");
-    for (const line of linesOf(Buffer.from(appended))) keep(line);
-    const count = { lines: kept.size + removed, distinct: kept.size, removed, byKind };
-    if (dryRun) return count;
-    const out = openSync(temp, "w", fstatSync(fd).mode & 0o777);
-    try {
-      let pending: Buffer[] = [];
-      let pendingBytes = 0;
-      const flush = () => {
-        writeFileSync(out, Buffer.concat(pending));
-        pending = [];
-        pendingBytes = 0;
-      };
-      for (const { line } of kept.values()) {
-        pending.push(line as Buffer, Buffer.from("\n"));
-        pendingBytes += (line as Buffer).length + 1;
-        if (pendingBytes >= STORE_READ_CHUNK) flush();
-      }
-      flush();
-      during("written");
-      const late = settledTail(fd, consumed); // appended while the file was being read and the temp file written: after the lines above, before the rename
-      writeFileSync(out, late);
-      fsyncSync(out);
-      consumed += late.length;
-    } finally {
-      closeSync(out);
-    }
-    if (statSync(path).ino !== fstatSync(fd).ino) return null; // another rewrite replaced the file: what it wrote is not in this pass
+  const putInPlace = () => {
     renameSync(temp, path);
     renamed = true;
-    during("renamed");
-    const after = settledTail(fd, consumed); // a write that reached the old inode before the rename
-    if (after.length > 0) appendFileSync(path, after);
-    return count;
+  };
+  try {
+    return rewritePass(path, { fd, temp, putInPlace }, { appended, dryRun, during });
   } finally {
     closeSync(fd);
     if (!renamed) rmSync(temp, { force: true });
   }
 }
 
+/** The file a pass reads, the temp file it writes, and the rename that puts that in the store's place. */
+type Pass = { fd: number; temp: string; putInPlace: () => void; };
+
+/** The last copy of each id a pass has met (`line` is not held on a dry run), and the earlier copies it dropped, counted by kind. */
+type Copies = { kept: Map<string, { kind: string; line: Buffer | null; }>; dropped: Map<string, number>; dryRun: boolean; };
+
+function rewritePass(path: string, pass: Pass, { appended, dryRun, during }: RewriteOptions): StoreCount | null {
+  const copies: Copies = { kept: new Map(), dropped: new Map(), dryRun };
+  const scanned = keepCopies(pass.fd, copies, { appended, during });
+  const count = countOf(copies);
+  if (dryRun) return count;
+  const consumed = writeTemp(pass, copies.kept, { scanned, during });
+  if (statSync(path).ino !== fstatSync(pass.fd).ino) return null; // another rewrite replaced the file: what it wrote is not in this pass
+  swapIn(path, pass, { consumed, during });
+  return count;
+}
+
+function countOf({ kept, dropped }: Copies): StoreCount {
+  const removed = [...dropped.values()].reduce((sum, lines) => sum + lines, 0);
+  return { lines: kept.size + removed, distinct: kept.size, removed, byKind: Object.fromEntries(dropped) };
+}
+
+/** Takes the file at `fd` and then `appended` into `copies`, calling `during` between the two; returns the bytes up to and including the last newline read, past which a writer is still writing its line. */
+function keepCopies(fd: number, copies: Copies, { appended, during }: { appended: string; during: (stage: RewriteStage) => void; }): number {
+  let consumed = 0;
+  eachLine(fd, (line, terminated) => {
+    if (!terminated) return;
+    consumed += line.length + 1;
+    keepLine(copies, line);
+  });
+  during("scanned");
+  for (const line of linesOf(Buffer.from(appended))) keepLine(copies, line);
+  return consumed;
+}
+
+function keepLine(copies: Copies, line: Buffer) {
+  if (line.length === 0) return;
+  const event = JSON.parse(line.toString("utf8"));
+  const earlier = copies.kept.get(event.id);
+  if (earlier) dropEarlier(copies, event.id, earlier.kind);
+  copies.kept.set(event.id, { kind: String(event.kind ?? "unknown"), line: copies.dryRun ? null : Buffer.from(line) });
+}
+
+/** Drops the copy of `id` that `copies` held, of kind `kind`: deleted before it is set again, as `readStore` does, so the id sits at its last copy. */
+function dropEarlier(copies: Copies, id: string, kind: string) {
+  copies.kept.delete(id);
+  copies.dropped.set(kind, (copies.dropped.get(kind) ?? 0) + 1);
+}
+
+/** Writes `kept`, then what was appended past `scanned`, to the temp file of `pass`, calling `during` between the two; returns the bytes of the old file now accounted for. */
+function writeTemp(pass: Pass, kept: Copies["kept"], { scanned, during }: { scanned: number; during: (stage: RewriteStage) => void; }): number {
+  const out = openSync(pass.temp, "w", fstatSync(pass.fd).mode & 0o777);
+  try {
+    writeKept(out, kept);
+    return scanned + writeLate(out, pass.fd, { from: scanned, during });
+  } finally {
+    closeSync(out);
+  }
+}
+
+function writeKept(out: number, kept: Copies["kept"]) {
+  const pending: Buffer[] = [];
+  let pendingBytes = 0;
+  for (const { line } of kept.values()) {
+    pending.push(line as Buffer, Buffer.from("\n"));
+    pendingBytes = flushFull(out, pending, pendingBytes + (line as Buffer).length + 1);
+  }
+  writeFileSync(out, Buffer.concat(pending));
+}
+
+/** Writes to `out` and empties `pending` once its `bytes` reach a chunk; returns the bytes still pending. */
+function flushFull(out: number, pending: Buffer[], bytes: number): number {
+  if (bytes < STORE_READ_CHUNK) return bytes;
+  writeFileSync(out, Buffer.concat(pending.splice(0)));
+  return 0;
+}
+
+/** Adds to `out` what was appended to `fd` past `from` while it was being read and the temp file written (`during` is told first): after the kept lines, before the rename. Returns how many bytes that was. */
+function writeLate(out: number, fd: number, { from, during }: { from: number; during: (stage: RewriteStage) => void; }): number {
+  during("written");
+  const late = settledTail(fd, from);
+  writeFileSync(out, late);
+  fsyncSync(out);
+  return late.length;
+}
+
+/** Renames the temp file of `pass` over `path` (`during` is told), then appends to it what reached the old file past `consumed` before the rename. */
+function swapIn(path: string, pass: Pass, { consumed, during }: { consumed: number; during: (stage: RewriteStage) => void; }) {
+  pass.putInPlace();
+  during("renamed");
+  const after = settledTail(pass.fd, consumed);
+  if (after.length > 0) appendFileSync(path, after);
+}
+
 /** The bytes of `fd` from `from` to its end NOW, once the last of them is a newline: a writer's line is read whole, never as the half a read caught mid-write. */
 function settledTail(fd: number, from: number): Buffer {
   let tail = Buffer.alloc(0);
   for (let poll = 0; poll < TAIL_POLLS; poll += 1) {
-    tail = Buffer.alloc(fstatSync(fd).size - from);
-    tail = tail.subarray(0, tail.length > 0 ? readSync(fd, tail, 0, tail.length, from) : 0);
-    if (tail.length === 0 || tail[tail.length - 1] === NEWLINE_BYTE) return tail;
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, TAIL_POLL_MS);
+    tail = bytesFrom(fd, from);
+    if (endsMidLine(tail)) Atomics.wait(new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)), 0, 0, TAIL_POLL_MS);
+    else return tail;
   }
   throw new Error(`the store ends in a line with no newline (${tail.length} bytes after byte ${from}) that was not completed in ${TAIL_POLLS * TAIL_POLL_MS} ms`);
+}
+
+const endsMidLine = (bytes: Buffer) => bytes.length > 0 && bytes[bytes.length - 1] !== NEWLINE_BYTE;
+
+function bytesFrom(fd: number, from: number) {
+  const bytes = Buffer.alloc(fstatSync(fd).size - from);
+  return bytes.subarray(0, bytes.length > 0 ? readSync(fd, bytes, 0, bytes.length, from) : 0);
 }
 
 /** Open, append, done: for a caller with one batch. */
@@ -873,21 +948,9 @@ export const appendEvents = (path: string, events: TraceEvent[]) => appendToStor
  * it they would stay as first read.
  */
 export function appendToStore(store: { path: string; events: TraceEvent[]; at: Map<string, number>; unparsed?: Set<string>; }, events: TraceEvent[]): { added: number; superseded: number; skipped: number; } {
-  const fresh: TraceEvent[] = [];
-  let superseded = 0;
-  for (const event of events) {
-    if (store.unparsed?.has(event.id)) continue; // held, but read for its id only (`openStoreLight`): it cannot be compared, so it is never superseded here, and the hourly full run does that
-    const held = store.at.get(event.id);
-    if (held === undefined) {
-      store.at.set(event.id, store.events.length);
-      store.events.push(event); // one at a time, never push(...fresh): a cold run is tens of thousands of events, past the argument limit
-      fresh.push(event);
-    } else if (JSON.stringify(store.events[held]) !== JSON.stringify(event)) {
-      store.events.splice(held, 1, event);
-      fresh.push(event);
-      superseded += 1;
-    }
-  }
+  const changes = events.map((event) => ({ event, change: holdEvent(store, event) }));
+  const fresh = changes.filter(({ change }) => change !== "skipped").map(({ event }) => event);
+  const superseded = changes.filter(({ change }) => change === "superseded").length;
   if (fresh.length > 0) {
     const lines = fresh.map((event) => `${JSON.stringify(event)}\n`).join("");
     if (superseded > 0 && existsSync(store.path)) rewriteStore(store.path, { appended: lines });
@@ -897,6 +960,25 @@ export function appendToStore(store: { path: string; events: TraceEvent[]; at: M
     }
   }
   return { added: fresh.length - superseded, superseded, skipped: events.length - fresh.length };
+}
+
+/**
+ * Puts `event` into the open `store` in memory and says what that did. An id `openStoreLight` read for its id only cannot be compared, so it is never superseded here: the hourly full run does that.
+ * A new event is pushed on its own, never `push(...fresh)`: a cold run is tens of thousands of events, past the argument limit.
+ */
+function holdEvent(store: Parameters<typeof appendToStore>[0], event: TraceEvent): "added" | "superseded" | "skipped" {
+  if (store.unparsed?.has(event.id)) return "skipped";
+  const held = store.at.get(event.id);
+  if (held === undefined) return addEvent(store, event);
+  if (JSON.stringify(store.events[held]) === JSON.stringify(event)) return "skipped";
+  store.events.splice(held, 1, event);
+  return "superseded";
+}
+
+function addEvent({ at, events }: { at: Map<string, number>; events: TraceEvent[]; }, event: TraceEvent): "added" {
+  at.set(event.id, events.length);
+  events.push(event);
+  return "added";
 }
 
 /**
@@ -919,17 +1001,12 @@ export function openStore(path: string, read: (path: string) => TraceEvent[] = r
 export function readStore(path: string, chunkBytes: number = STORE_READ_CHUNK): TraceEvent[] {
   if (!existsSync(path)) return [];
   const last = new Map<string, TraceEvent>();
-  const fd = openSync(path, "r");
-  try {
-    eachLine(fd, (line) => {
-      if (line.length === 0) return;
-      const event = JSON.parse(line.toString("utf8"));
-      last.delete(event.id); // delete then set: a map keeps the position of the FIRST set, and the event sits at its last copy
-      last.set(event.id, event);
-    }, chunkBytes);
-  } finally {
-    closeSync(fd);
-  }
+  eachLineOfFile(path, (line) => {
+    if (line.length === 0) return;
+    const event = JSON.parse(line.toString("utf8"));
+    last.delete(event.id); // delete then set: a map keeps the position of the FIRST set, and the event sits at its last copy
+    last.set(event.id, event);
+  }, chunkBytes);
   return [...last.values()];
 }
 
@@ -983,27 +1060,22 @@ const SENT_BY_UNKNOWN = /^Sent to you by a caller/;
  * @param texts the contents of the log files
  */
 export function sendsOfLogs(texts: string[]): Send[] {
-  const sends: Send[] = [];
-  for (const line of texts.flatMap((text) => text.split("\n"))) {
-    let record: any;
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof record?.session !== "string") continue;
-    let from: string | null | undefined;
-    let at: unknown;
-    if ("sender" in record) {
-      from = typeof record.sender === "string" && record.sender !== "" ? record.sender : null;
-      at = record.sentAt;
-    } else if (typeof record.prompt === "string") {
-      from = SENT_BY.exec(record.prompt)?.[1] ?? (SENT_BY_UNKNOWN.test(record.prompt) ? null : undefined);
-      at = record.queuedAt;
-    }
-    if (from !== undefined && typeof at === "number" && from !== record.session) sends.push({ from, at });
-  }
-  return sends;
+  return texts.flatMap((text) => text.split("\n")).flatMap(sendsOfLine);
+}
+
+function sendsOfLine(line: string): Send[] {
+  const parsed = attempt(() => JSON.parse(line));
+  if (!parsed.ok || typeof parsed.value?.session !== "string") return [];
+  const record = parsed.value;
+  const { from, at } = senderOf(record);
+  return from !== undefined && typeof at === "number" && from !== record.session ? [{ from, at }] : [];
+}
+
+/** Who sent a logged `record` and when, from either log's shape; `from` is `undefined` for a line that is no send. */
+function senderOf(record: any): { from: string | null | undefined; at: unknown; } {
+  if ("sender" in record) return { from: typeof record.sender === "string" && record.sender !== "" ? record.sender : null, at: record.sentAt };
+  if (typeof record.prompt !== "string") return { from: undefined, at: undefined };
+  return { from: SENT_BY.exec(record.prompt)?.[1] ?? (SENT_BY_UNKNOWN.test(record.prompt) ? null : undefined), at: record.queuedAt };
 }
 
 /** The UTC hour of a time, as the ledger's rollup writes it (`2026-10-08T13`). */
@@ -1019,21 +1091,33 @@ const MS_PER_HOUR_OF = 60 * 60 * 1000;
  * @param ledgerCalls calls per `<hour>\t<account>`, from the ledger files and their rollups
  */
 export function countedHours({ ledgerCalls, events }: { ledgerCalls: Map<string, number>; events: TraceEvent[]; }): Set<string> {
-  const stored: Map<string, number> = new Map();
-  // One `hourOf` per distinct hour, not two per call: four million calls made it 22 s of every ingest run (A11-514).
-  const hourNames: Map<number, string> = new Map();
-  for (const event of events) {
-    if (event.kind !== "gh_call") continue;
-    const bucket = Math.floor(event.at / MS_PER_HOUR_OF);
-    let hour = hourNames.get(bucket);
-    if (hour === undefined) hourNames.set(bucket, (hour = hourOf(event.at)));
-    const key = `${hour}\t${event.account}`;
-    stored.set(key, (stored.get(key) ?? 0) + 1);
-  }
+  const stored = callsPerHourAndAccount(events);
   const hours = new Set([...ledgerCalls.keys(), ...stored.keys()].map((key) => key.split("\t")[0]));
   const short = new Set([...stored].filter(([key, calls]) => calls > 0 && !ledgerCalls.has(key)).map(([key]) => key.split("\t")[0]));
   for (const [key, calls] of ledgerCalls) if ((stored.get(key) ?? 0) < calls) short.add(key.split("\t")[0]);
   return new Set([...hours].filter((hour) => !short.has(hour)));
+}
+
+function callsPerHourAndAccount(events: TraceEvent[]): Map<string, number> {
+  const calls: Map<string, number> = new Map();
+  const nameOfHour = rememberedHourNames();
+  for (const event of events) {
+    if (event.kind === "gh_call") addCall(calls, `${nameOfHour(event.at)}\t${event.account}`);
+  }
+  return calls;
+}
+
+const addCall = (calls: Map<string, number>, key: string) => calls.set(key, (calls.get(key) ?? 0) + 1);
+
+/** `hourOf`, computed once per distinct hour and not once per call: four million calls made it 22 s of every ingest run (A11-514). */
+function rememberedHourNames(): (ms: number) => string {
+  const hourNames: Map<number, string> = new Map();
+  return (ms) => {
+    const bucket = Math.floor(ms / MS_PER_HOUR_OF);
+    let hour = hourNames.get(bucket);
+    if (hour === undefined) hourNames.set(bucket, (hour = hourOf(ms)));
+    return hour;
+  };
 }
 
 const pushTo = (map: Map<string, TraceEvent[]>, key: string, event: TraceEvent) => {
@@ -1061,52 +1145,92 @@ export function wakeOutcomes({ events, sends, readable, now }: { events: TraceEv
   for (const wakes of wakesOf.values()) {
     wakes.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
     for (const [index, wake] of wakes.entries()) {
-      const turns = turnsOfWake.get(wake.id);
-      if (typeof wake.outcome === "string" || !turns?.length) continue;
-      turns.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-      const next = wakes[index + 1];
-      const lastTurnAt = turns[turns.length - 1].at;
-      const from = Math.floor(wake.at / MS_PER_SECOND) * MS_PER_SECOND;
-      const to = Math.min(lastTurnAt + WINDOW_SLACK_MS, next?.at ?? Number.POSITIVE_INFINITY);
-      const calls = [...new Set(turns.map((turn) => turn.transcript))].flatMap((id) => (id ? callsOf.get(id) ?? [] : [])).filter((call) => call.at >= from && call.at <= to);
-      const written = (call: TraceEvent) => LEDGER_WRITES.has(call.command ?? "") && call.exit === 0;
-      const wrote = calls.some(written) || turns.some((turn) => (turn.touchedRows?.length ?? 0) + (turn.touchedPrs?.length ?? 0) > 0 || turn.repoWrite === true);
-      if (!wrote && next === undefined && now - lastTurnAt < OUTCOME_QUIET_MS) continue;
-      let outcome: WakeOutcome | null = "wrote";
-      if (!wrote) {
-        const issued = turns.reduce((sum, turn) => sum + (turn.ghCommands ?? 0), 0);
-        const blind = !readable(from, to) || turns.some((turn) => turn.repoWrite === undefined || turn.ghCommands === undefined || !turn.transcript)
-          || (issued > 0 && calls.length === 0) || calls.some((call) => !LEDGER_READS.has(call.command ?? "") && !written(call));
-        const sent = sends.filter((send) => send.at >= from && send.at <= to);
-        if (blind) outcome = null;
-        else if (sent.some((send) => send.from === wake.session)) outcome = "escalated";
-        else outcome = sent.some((send) => send.from === null) ? null : "no-op";
-      }
-      const runId = turns[0].transcript ?? null;
-      if (wake.outcome !== outcome || wake.runId !== runId) corrected.push({ ...wake, outcome, runId });
+      const copy = correctedWake(wake, wakes[index + 1], { turnsOfWake, callsOf, sends, readable, now });
+      if (copy !== null) corrected.push(copy);
     }
   }
   return corrected;
+}
+
+/** What `wakeOutcomes` reads to rule on one wake. */
+type Evidence = { turnsOfWake: Map<string, TraceEvent[]>; callsOf: Map<string, TraceEvent[]>; sends: Send[]; readable: (from: number, to: number) => boolean; now: number; };
+
+/** The corrected copy of `wake`, whose session's next wake is `next`, or `null` when `evidence` changes nothing yet. */
+function correctedWake(wake: TraceEvent, next: TraceEvent | undefined, evidence: Evidence): TraceEvent | null {
+  const turns = untoldTurns(wake, evidence.turnsOfWake);
+  if (turns === null) return null;
+  const outcome = outcomeOfWake({ wake, next, turns }, evidence);
+  if (outcome === undefined) return null;
+  const runId = turns[0].transcript ?? null;
+  return wake.outcome !== outcome || wake.runId !== runId ? { ...wake, outcome, runId } : null;
+}
+
+/** The turns of `wake` in time order, or `null` when its outcome is told or `turnsOfWake` holds none for it. */
+function untoldTurns(wake: TraceEvent, turnsOfWake: Map<string, TraceEvent[]>): TraceEvent[] | null {
+  const turns = turnsOfWake.get(wake.id);
+  if (typeof wake.outcome === "string" || !turns?.length) return null;
+  return turns.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
+}
+
+function outcomeOfWake({ wake, next, turns }: { wake: TraceEvent; next: TraceEvent | undefined; turns: TraceEvent[]; }, { callsOf, sends, readable, now }: Evidence): WakeOutcome | null | undefined {
+  const lastTurnAt = turns[turns.length - 1].at;
+  const from = Math.floor(wake.at / MS_PER_SECOND) * MS_PER_SECOND;
+  const to = Math.min(lastTurnAt + WINDOW_SLACK_MS, next?.at ?? Number.POSITIVE_INFINITY);
+  const calls = callsWithin(turns, callsOf, { from, to });
+  if (calls.some(isLedgerWrite) || turns.some(changedSomething)) return "wrote";
+  if (next === undefined && now - lastTurnAt < OUTCOME_QUIET_MS) return undefined;
+  if (!readable(from, to) || isUnaccounted(turns, calls)) return null;
+  return unwrittenOutcome(wake.session, sends.filter((send) => send.at >= from && send.at <= to));
+}
+
+function callsWithin(turns: TraceEvent[], callsOf: Map<string, TraceEvent[]>, { from, to }: { from: number; to: number; }): TraceEvent[] {
+  const transcripts = [...new Set(turns.map((turn) => turn.transcript))];
+  return transcripts.flatMap((id) => (id ? callsOf.get(id) ?? [] : [])).filter((call) => call.at >= from && call.at <= to);
+}
+
+const isLedgerWrite = (call: TraceEvent) => LEDGER_WRITES.has(call.command ?? "") && call.exit === 0;
+
+const changedSomething = (turn: TraceEvent) => (turn.touchedRows?.length ?? 0) + (turn.touchedPrs?.length ?? 0) > 0 || turn.repoWrite === true;
+
+/** Whether `turns` or their ledger `calls` leave room for a write nobody saw. */
+function isUnaccounted(turns: TraceEvent[], calls: TraceEvent[]): boolean {
+  const issued = turns.reduce((sum, turn) => sum + (turn.ghCommands ?? 0), 0);
+  return turns.some((turn) => turn.repoWrite === undefined || turn.ghCommands === undefined || !turn.transcript)
+    || (issued > 0 && calls.length === 0) || calls.some((call) => !LEDGER_READS.has(call.command ?? "") && !isLedgerWrite(call));
+}
+
+/** The outcome of a wake of `session` that wrote nothing, from what was `sent` in its window. */
+function unwrittenOutcome(session: string, sent: Send[]): WakeOutcome | null {
+  if (sent.some((send) => send.from === session)) return "escalated";
+  return sent.some((send) => send.from === null) ? null : "no-op";
 }
 
 export type OutcomeRow = { cause: string; wakes: number; wrote: number; noOp: number; escalated: number; null: number; unsettled: number };
 
 /** The split of the wakes in `[from, to)` by cause. An outcome that is `null` or ABSENT counts as `null`: both are "not told", which is the line a reader must not mistake for `no-op`; `unsettled` is the absent ones, a part of `null`. */
 export function outcomeSplit({ events, window }: { events: TraceEvent[]; window: { from: number; to: number; }; }): { window: { from: number; to: number; }; total: OutcomeRow; byCause: OutcomeRow[]; } {
-  const row = (cause: string): OutcomeRow => ({ cause, wakes: 0, wrote: 0, noOp: 0, escalated: 0, null: 0, unsettled: 0 });
-  const total = row("all causes");
+  const total = emptyOutcomeRow("all causes");
   const byCause: Map<string, OutcomeRow> = new Map();
   for (const event of events) {
     if (event.kind !== "wake" || event.at < window.from || event.at >= window.to) continue;
-    const cause = event.cause ?? "(no cause)";
-    const line = byCause.get(cause) ?? row(cause);
-    byCause.set(cause, line);
-    const field = event.outcome === "wrote" ? "wrote" : event.outcome === "no-op" ? "noOp" : event.outcome === "escalated" ? "escalated" : "null";
-    for (const into of [line, total]) {
-      into.wakes += 1;
-      into[field] += 1;
-      if (event.outcome === undefined) into.unsettled += 1;
-    }
+    countOutcome(event, [causeRowOf(byCause, event.cause ?? "(no cause)"), total]);
   }
   return { window, total, byCause: [...byCause.values()].sort((a, b) => b.wakes - a.wakes || a.cause.localeCompare(b.cause)) };
+}
+
+const emptyOutcomeRow = (cause: string): OutcomeRow => ({ cause, wakes: 0, wrote: 0, noOp: 0, escalated: 0, null: 0, unsettled: 0 });
+
+function causeRowOf(byCause: Map<string, OutcomeRow>, cause: string): OutcomeRow {
+  const row = byCause.get(cause) ?? emptyOutcomeRow(cause);
+  byCause.set(cause, row);
+  return row;
+}
+
+function countOutcome(wake: TraceEvent, rows: OutcomeRow[]) {
+  const field = wake.outcome === "wrote" ? "wrote" : wake.outcome === "no-op" ? "noOp" : wake.outcome === "escalated" ? "escalated" : "null";
+  for (const into of rows) {
+    into.wakes += 1;
+    into[field] += 1;
+  }
+  if (wake.outcome === undefined) for (const into of rows) into.unsettled += 1;
 }

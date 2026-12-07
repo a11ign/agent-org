@@ -52,16 +52,8 @@ export function ingestGhCalls({ ledgers, store, state, now, rekey = true }: { le
       continue;
     }
     try {
-      const done = readLedger({ file, entry: state.files[file], now });
-      if (!done) {
-        report.unchanged += 1;
-        continue;
-      }
-      const { calls, skipped } = callsOfLedgerText(done.text);
-      for (const call of calls) batch.set(call.id, call);
-      Object.assign(report, { read: report.read + 1, calls: report.calls + calls.length, skippedLines: report.skippedLines + skipped, heldBack: report.heldBack + done.heldBack, bytes: report.bytes + done.bytes });
-      if (done.reread) report.reread.push(`${file}: ${done.reread}`);
-      files[file] = done.next;
+      const next = ingestLedger({ file, entry: state.files[file], now }, { batch, report });
+      if (next) files[file] = next;
     } catch (cause) {
       report.failed.push(`${file}: ${(cause as Error).message}`);
     }
@@ -69,6 +61,19 @@ export function ingestGhCalls({ ledgers, store, state, now, rekey = true }: { le
   const fresh = rekey ? [...batch.values()] : [...batch.values()].filter((call) => !store.at.has(call.id));
   const { added, superseded } = appendToStore(store, keyed(fresh, store.events));
   return { report: { ...report, added, rekeyed: superseded }, state: { ...state, files } };
+}
+
+function ingestLedger(asked: Parameters<typeof readLedger>[0], { batch, report }: { batch: Map<string, TraceEvent>; report: GhCallsReport; }): FileState | null {
+  const done = readLedger(asked);
+  if (!done) {
+    Object.assign(report, { unchanged: report.unchanged + 1 });
+    return null;
+  }
+  const { calls, skipped } = callsOfLedgerText(done.text);
+  for (const call of calls) batch.set(call.id, call);
+  Object.assign(report, { read: report.read + 1, calls: report.calls + calls.length, skippedLines: report.skippedLines + skipped, heldBack: report.heldBack + done.heldBack, bytes: report.bytes + done.bytes });
+  if (done.reread) report.reread.push(`${asked.file}: ${done.reread}`);
+  return done.next;
 }
 
 /**
@@ -82,14 +87,8 @@ function readLedger({ file, entry, now }: { file: string; entry: FileState | und
   if (plan.action === "skip") return null;
   const start = plan.action === "resume" && entry ? entry.offset : 0;
   const lines = bytes.subarray(start, bytes.lastIndexOf(NEWLINE) + 1).toString("utf8").split("\n").slice(0, -1);
-  let heldBack = 0;
-  let settleAt: number | null = null;
-  while (lines.length > 0 && Date.parse(parseLine(lines[lines.length - 1])?.time ?? "") > now - SETTLE_MS) {
-    settleAt ??= Date.parse(parseLine(lines[lines.length - 1])?.time as string) + SETTLE_MS; // the newest held line, and a quiet ledger is read again from then
-    lines.pop();
-    heldBack += 1;
-  }
-  const text = lines.map((line) => `${line}\n`).join("");
+  const { settled, heldBack, settleAt } = holdBackUnsettled(lines, now);
+  const text = settled.map((line) => `${line}\n`).join("");
   const consumed = Buffer.byteLength(text);
   const head = start === 0 ? bytes.subarray(0, Math.min(HEAD_BYTES, consumed)) : null;
   const next: FileState = {
@@ -97,6 +96,18 @@ function readLedger({ file, entry, now }: { file: string; entry: FileState | und
     headBytes: head ? head.length : (entry?.headBytes ?? 0), headHash: head ? fingerprint(head) : (entry?.headHash ?? fingerprint(Buffer.alloc(0))),
   };
   return { text, next, heldBack, reread: plan.reason, bytes: consumed };
+}
+
+function holdBackUnsettled(lines: string[], now: number) {
+  let kept = lines.length;
+  while (kept > 0 && timeOfLine(lines[kept - 1]) > now - SETTLE_MS) kept -= 1;
+  const heldBack = lines.length - kept;
+  const settleAt = heldBack > 0 ? timeOfLine(lines[lines.length - 1]) + SETTLE_MS : null; // the newest held line, and a quiet ledger is read again from then
+  return { settled: lines.slice(0, kept), heldBack, settleAt };
+}
+
+function timeOfLine(line: string) {
+  return Date.parse(parseLine(line)?.time ?? "");
 }
 
 /**
@@ -110,19 +121,24 @@ export function callsOfLedgerText(text: string): { calls: TraceEvent[]; skipped:
   let skipped = 0;
   for (const line of text.split("\n").filter((each) => each !== "")) {
     const entry = parseLine(line);
-    if (entry === null) {
-      skipped += 1;
-      continue;
-    }
-    const nth = seen.get(line) ?? 0;
-    seen.set(line, nth + 1);
-    calls.push({
-      id: `gh-call:${fingerprint(Buffer.from(line)).slice(0, ID_HASH_CHARS)}:${nth}`, kind: "gh_call", source: "gh-ledger", at: Date.parse(entry.time), session: "gh-ledger", row: null, pr: null, repo: null,
-      cause: null, causeKey: null, wakeId: null, account: entry.account, resource: entry.resource, cost: entry.cost, exit: entry.status, command: entry.command, workspace: entry.workspace,
-      script: callerScript(entry.caller), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), keyedBy: null,
-    });
+    if (entry === null) skipped += 1;
+    else calls.push(callOf(entry, line, countOccurrence(seen, line)));
   }
   return { calls, skipped };
+}
+
+function countOccurrence(seen: Map<string, number>, line: string) {
+  const before = seen.get(line) ?? 0;
+  seen.set(line, before + 1);
+  return before;
+}
+
+function callOf(entry: NonNullable<ReturnType<typeof parseLine>>, line: string, nth: number): TraceEvent {
+  return {
+    id: `gh-call:${fingerprint(Buffer.from(line)).slice(0, ID_HASH_CHARS)}:${nth}`, kind: "gh_call", source: "gh-ledger", at: Date.parse(entry.time), session: "gh-ledger", row: null, pr: null, repo: null,
+    cause: null, causeKey: null, wakeId: null, account: entry.account, resource: entry.resource, cost: entry.cost, exit: entry.status, command: entry.command, workspace: entry.workspace,
+    script: callerScript(entry.caller), ...(entry.sessionId ? { sessionId: entry.sessionId } : {}), keyedBy: null,
+  };
 }
 
 /**

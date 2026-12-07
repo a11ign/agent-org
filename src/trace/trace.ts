@@ -36,17 +36,18 @@ import { isManagerSpend, mainManagerSpend } from "./manager-spend.ts";
 import { eventsOfCodexSession } from "./codex-turns.ts";
 import { TICK_COST_FILE, tickHealthLine, tickHealthOf } from "../work-tick-health.ts"; // a leaf: the tick's own record, read here for the two health signals (agent-org#1208)
 import { ghCallLines, ghIngestLines, ingestGhCalls } from "./gh-calls.ts";
-import { countingGh, readGithubEvents } from "./github-events.ts";
+import { appendPage, countingGh, readGithubEvents } from "./github-events.ts";
 import { freshnessLine, storeFreshness, transcriptRoots } from "./freshness.ts";
 import { fingerprint, HEAD_BYTES, loadState, planRead, saveState, stateFileFor } from "./ingest-state.ts";
 import type { Carry, FileState, IngestState } from "./ingest-state.ts";
 import type { GhCallsReport } from "./gh-calls.ts";
 import { appendToStore, CLIENT_CACHE_READ_RATE, compactStore, COST_BY, costBy, DEFINITIONS, duplicateIds, eventsForRow, eventsOfDeferrals, eventsOfTranscript, hourOf, openStore, openStoreLight, readStore, repriceEvents, subjectOf, sendsOfLogs, subjectsOf as subjectsOfKey, wakeOutcomes, countedHours, withCompactionUsage, outcomeSplit } from "./store.ts";
 import { DEFINITIONS as WATERFALL_DEFINITIONS, renderWaterfall, waterfall } from "./waterfall.ts";
-import type { Stats } from "node:fs";
+import type { Dirent, Stats } from "node:fs";
 import type { LedgerEntry, PullRequest } from "../wakes-per-row.ts";
 import type { CostBy, CostRow, Duplicates, OutcomeRow, Tokens, TraceEvent } from "./store.ts";
 import type { Move } from "./aggregate.ts";
+import { attempt } from "../lib/attempt.ts";
 
 const DEFAULT_SINCE_DAYS = 3;
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
@@ -220,10 +221,14 @@ async function mainOrReportStop() {
   try {
     await main();
   } catch (error) {
-    if (!isSpent(error)) throw error;
-    console.error((error as Error).message);
-    process.exitCode = 1;
+    reportStop(error);
   }
+}
+
+function reportStop(error: unknown) {
+  if (!isSpent(error)) throw error;
+  console.error((error as Error).message);
+  process.exitCode = 1;
 }
 
 async function main() {
@@ -324,15 +329,17 @@ function costReport({ rows, total }: { rows: CostRow[]; total: CostRow; }, { by,
 function parseCostArgs(argv: string[]) {
   const [, ...given] = argv.filter((word) => word !== "--");
   const flags: Record<string, string> = {};
-  for (let index = 0; index < given.length; index += 2) {
-    const name = given[index];
-    if (!["--by", "--since", "--store"].includes(name) || given[index + 1] === undefined) throw new Error(`unknown argument ${given.slice(index).join(" ")}: ${COST_USAGE}`);
-    flags[name.slice(2)] = given[index + 1];
-  }
+  for (let index = 0; index < given.length; index += 2) Object.assign(flags, costFlagAt(given, index));
   if (!COST_BY.includes(flags.by as CostBy)) throw new Error(`--by must be one of ${COST_BY.join(", ")} (got ${flags.by ?? "nothing"}): ${COST_USAGE}`);
   const since = flags.since === undefined ? null : Date.parse(flags.since);
   if (since !== null && Number.isNaN(since)) throw new Error(`--since must be an ISO time (got ${flags.since})`);
   return { by: flags.by as CostBy, since, store: flags.store ?? defaultStore() };
+}
+
+function costFlagAt(given: string[], index: number) {
+  const name = given[index];
+  if (!["--by", "--since", "--store"].includes(name) || given[index + 1] === undefined) throw new Error(`unknown argument ${given.slice(index).join(" ")}: ${COST_USAGE}`);
+  return { [name.slice(2)]: given[index + 1] };
 }
 
 /** `trace compact-store [--store <path>] [--dry-run]`: any other argument is refused, because a misspelt `--dry-run` would rewrite the store. */
@@ -386,9 +393,7 @@ function pullsClosing({ row, rowRepo, gh }: { row: number; rowRepo: string; gh: 
 function pagedList({ gh, path, params = [], done = () => false }: { gh: (args: string[]) => any; path: string; params?: string[]; done?: (page: any[]) => boolean; }): { items: any[]; reached: boolean; } {
   const items: any[] = [];
   for (let page = 1; page <= LIST_MAX_PAGES; page += 1) {
-    const reply = gh(["-X", "GET", path, ...params.flatMap((param) => ["-f", param]), "-f", `per_page=${LIST_PAGE}`, "-f", `page=${page}`]);
-    if (!Array.isArray(reply)) throw new Error(`gh api ${path}: the reply carried no list where one was expected`);
-    items.push(...reply);
+    const reply = appendPage(items, gh(["-X", "GET", path, ...params.flatMap((param) => ["-f", param]), "-f", `per_page=${LIST_PAGE}`, "-f", `page=${page}`]), path);
     if (reply.length < LIST_PAGE || done(reply)) return { items, reached: true };
   }
   return { items, reached: false };
@@ -462,13 +467,18 @@ function deferralHeldLine(everything: TraceEvent[]) {
 /** The earliest turn or wake the store holds, per kind of actor, over the whole store: an absence before it is "not read", never "nothing happened". */
 function heldFrom(everything: TraceEvent[]) {
   const first: Map<string, number> = new Map();
-  for (const event of everything) {
-    if (event.source === "github" || event.source === "gh-ledger" || event.source === "deferral-log") continue;
-    const kind = kindOfActor(event);
-    first.set(kind, Math.min(first.get(kind) ?? Number.POSITIVE_INFINITY, event.at));
-  }
+  for (const event of everything) if (isOfASession(event)) keepEarliest(first, event);
   const iso = (ms: number) => new Date(ms).toISOString().slice(0, "YYYY-MM-DDTHH:MM".length);
   return [...first].sort(([, a], [, b]) => a - b).map(([kind, at]) => `  ${kind.padEnd(28)} held from ${iso(at)}Z`);
+}
+
+function isOfASession({ source }: TraceEvent) {
+  return source !== "github" && source !== "gh-ledger" && source !== "deferral-log";
+}
+
+function keepEarliest(first: Map<string, number>, event: TraceEvent) {
+  const kind = kindOfActor(event);
+  first.set(kind, Math.min(first.get(kind) ?? Number.POSITIVE_INFINITY, event.at));
 }
 
 /** The KIND of actor, for "since when do we hold its transcripts": a worker or reviewer per row is one kind. */
@@ -479,18 +489,17 @@ function kindOfActor(event: TraceEvent) {
 
 /** One line per actor of the row: its turns, its priced cost, and its output tokens. */
 function actorTotals(turns: TraceEvent[]) {
-  const byActor: Map<string, { turns: number; priced: number; cost: number; output: number; }> = new Map();
-  for (const turn of turns) {
-    const total = byActor.get(actorOf(turn)) ?? { turns: 0, priced: 0, cost: 0, output: 0 };
-    total.turns += 1;
-    total.output += turn.tokens?.output ?? 0;
-    if (typeof turn.costUsd === "number") {
-      total.priced += 1;
-      total.cost += turn.costUsd;
-    }
-    byActor.set(actorOf(turn), total);
-  }
+  const byActor: Map<string, ActorTotal> = new Map();
+  for (const turn of turns) byActor.set(actorOf(turn), addTurn(byActor.get(actorOf(turn)) ?? { turns: 0, priced: 0, cost: 0, output: 0 }, turn));
   return [...byActor].map(([actor, t]) => `  ${actor.padEnd(26)} ${String(t.turns).padStart(4)} turns  $${t.cost.toFixed(COST_DECIMALS)} over ${t.priced} priced  out ${t.output}`);
+}
+
+type ActorTotal = { turns: number; priced: number; cost: number; output: number; };
+
+function addTurn(total: ActorTotal, { tokens, costUsd }: TraceEvent): ActorTotal {
+  const counted = { ...total, turns: total.turns + 1, output: total.output + (tokens?.output ?? 0) };
+  if (typeof costUsd !== "number") return counted;
+  return { ...counted, priced: total.priced + 1, cost: total.cost + costUsd };
 }
 
 function line(event: TraceEvent): string {
@@ -498,16 +507,18 @@ function line(event: TraceEvent): string {
   const who = event.session.padEnd(18);
   if (event.source === "github") return `${when}  ${who} ${githubDetail(event)}`;
   if (event.kind === "deferral") return `${when}  ${who} DEFERRED ${event.causeKey}  waited ${clock((event.completedAt ?? event.at) - (event.startedAt ?? event.at))} (from ${isoSeconds(event.startedAt ?? event.at)}Z), ${event.how}`;
-  if (event.kind === "turn" && event.tokens) {
-    const cost = event.costUsd === null || event.costUsd === undefined ? "$?" : `$${event.costUsd.toFixed(COST_DECIMALS)}`;
-    const wall = event.wallClockMs === null || event.wallClockMs === undefined ? "?" : clock(event.wallClockMs);
-    return `${when}  ${who} turn   ${wall.padStart(7)}  ${cost.padStart(8)}  ${tokenLine(event.tokens)}  ${event.model}${event.sidechain ? " (subagent)" : ""}`;
-  }
+  if (event.kind === "turn" && event.tokens) return `${when}  ${who} ${turnDetail(event, event.tokens)}`;
   if (event.kind === "wake") {
     const lag = event.deliveryLagMs === null || event.deliveryLagMs === undefined ? "" : `  lag ${clock(event.deliveryLagMs)}`;
     return `${when}  ${who} WAKE   ${event.causeKey ?? "(no ledger line)"}${lag}`;
   }
   return `${when}  ${who} COMPACTION`;
+}
+
+function turnDetail(event: TraceEvent, tokens: NonNullable<TraceEvent["tokens"]>) {
+  const cost = event.costUsd === null || event.costUsd === undefined ? "$?" : `$${event.costUsd.toFixed(COST_DECIMALS)}`;
+  const wall = event.wallClockMs === null || event.wallClockMs === undefined ? "?" : clock(event.wallClockMs);
+  return `turn   ${wall.padStart(7)}  ${cost.padStart(8)}  ${tokenLine(tokens)}  ${event.model}${event.sidechain ? " (subagent)" : ""}`;
 }
 
 function clock(ms: number) {
@@ -576,21 +587,26 @@ export function ingestDeferrals({ logs, rowRepo, store, state, now }: { logs: st
       continue;
     }
     try {
-      const done = readDeferralLog({ file, entry: state.files[file], now });
-      if (!done) {
-        report.unchanged += 1;
-        continue;
-      }
-      batch.push(...eventsOfDeferrals(done.spans, rowRepo));
-      Object.assign(report, { read: report.read + 1, spans: report.spans + done.spans.length });
-      if (done.reread) report.reread.push(`${file}: ${done.reread}`);
-      files[file] = done.next;
+      const next = ingestDeferralLog({ file, entry: state.files[file], now }, { rowRepo, batch, report });
+      if (next) files[file] = next;
     } catch (cause) {
       report.failed.push(`${file}: ${(cause as Error).message}`);
     }
   }
   report.added = appendToStore(store, batch).added;
   return { report, state: { ...state, files } };
+}
+
+function ingestDeferralLog(asked: Parameters<typeof readDeferralLog>[0], { rowRepo, batch, report }: { rowRepo: string; batch: TraceEvent[]; report: DeferralsReport; }): FileState | null {
+  const done = readDeferralLog(asked);
+  if (!done) {
+    Object.assign(report, { unchanged: report.unchanged + 1 });
+    return null;
+  }
+  batch.push(...eventsOfDeferrals(done.spans, rowRepo));
+  Object.assign(report, { read: report.read + 1, spans: report.spans + done.spans.length });
+  if (done.reread) report.reread.push(`${asked.file}: ${done.reread}`);
+  return done.next;
 }
 
 /**
@@ -632,18 +648,8 @@ function ingest({ root, codexRoot = null, since, ledger, rowRepo, store, state, 
     ...(codexRoot && existsSync(codexRoot) ? [{ kind: "codex" as const, files: transcriptsSince(codexRoot, since, CODEX_DEPTH) }] : [])];
   for (const { kind, file, stat } of sources.flatMap((source) => source.files.map((found) => ({ kind: source.kind, ...found })))) {
     try {
-      const done = readTranscript({ file, kind, stat, entry: state.files[file], ledger, rowRepo, now }, meter);
-      if (!done) {
-        counts.unchanged += 1;
-        continue;
-      }
-      for (const event of done.result.events) batch.push(event);
-      counts.unreadableLines += done.result.unreadable;
-      counts.heldBack += done.result.held;
-      if (done.reread) reread.push(done.reread);
-      files[file] = done.next;
-      counts.read += 1;
-      if (kind === "codex") counts.codexRead += 1;
+      const next = ingestTranscript({ file, kind, stat, entry: state.files[file], ledger, rowRepo, now }, { meter, batch, reread, counts });
+      if (next) files[file] = next;
     } catch (cause) {
       failed.push(`${file}: ${(cause as Error).message}`);
     }
@@ -652,21 +658,38 @@ function ingest({ root, codexRoot = null, since, ledger, rowRepo, store, state, 
   return { ...counts, bytesRead: meter.bytes, failed, reread, added, coldStart, firstRunAt: state.firstRunAt, firstRunSince: state.firstRunSince, state: { ...state, files } };
 }
 
+type TranscriptCounts = { read: number; unchanged: number; unreadableLines: number; heldBack: number; codexRead: number; };
+
+function ingestTranscript(asked: Parameters<typeof readTranscript>[0], { meter, batch, reread, counts }: { meter: ByteMeter; batch: TraceEvent[]; reread: string[]; counts: TranscriptCounts; }): FileState | null {
+  const done = readTranscript(asked, meter);
+  if (!done) {
+    Object.assign(counts, { unchanged: counts.unchanged + 1 });
+    return null;
+  }
+  for (const event of done.result.events) batch.push(event);
+  countTranscript(counts, asked.kind, done.result);
+  if (done.reread) reread.push(done.reread);
+  return done.next;
+}
+
+function countTranscript(counts: TranscriptCounts, kind: keyof typeof READERS, result: ReturnType<typeof eventsOfTranscript>) {
+  const codexRead = counts.codexRead + (kind === "codex" ? 1 : 0);
+  Object.assign(counts, { unreadableLines: counts.unreadableLines + result.unreadable, heldBack: counts.heldBack + result.held, read: counts.read + 1, codexRead });
+}
+
 /**
  * The `.jsonl` files exactly `depth` directories under `root`, modified since `since`. Claude Code keeps a session at `projects/<project>/<id>.jsonl` (depth 1, and its
  * `<id>/subagents/` files, deeper, are not read); Codex at `sessions/<year>/<month>/<day>/rollout-*.jsonl` (depth 3).
  */
 function transcriptsSince(root: string, since: number, depth: number): { file: string; stat: Stats; }[] {
-  const found: { file: string; stat: Stats; }[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const path = join(root, entry.name);
-    if (depth > 0 && entry.isDirectory()) found.push(...transcriptsSince(path, since, depth - 1));
-    if (depth === 0 && entry.name.endsWith(".jsonl")) {
-      const stat = statOrNull(path);
-      if (stat && stat.mtimeMs >= since) found.push({ file: path, stat });
-    }
-  }
-  return found;
+  return readdirSync(root, { withFileTypes: true }).flatMap((entry) => transcriptsAt(entry, { path: join(root, entry.name), since, depth }));
+}
+
+function transcriptsAt(entry: Dirent, { path, since, depth }: { path: string; since: number; depth: number; }): { file: string; stat: Stats; }[] {
+  if (depth > 0 && entry.isDirectory()) return transcriptsSince(path, since, depth - 1);
+  if (depth !== 0 || !entry.name.endsWith(".jsonl")) return [];
+  const stat = statOrNull(path);
+  return stat && stat.mtimeMs >= since ? [{ file: path, stat }] : [];
 }
 
 /** A file that vanished between the listing and the stat is not a transcript to read; any other failure is real and throws. */
@@ -711,14 +734,17 @@ function readTranscript({ file, kind, stat, entry, ledger, rowRepo, now }: {
 /** Read `[start, end)` of a file, counting what was read: the report says how many bytes a run touched, so "only what changed" is a measurement. */
 function readRange(file: string, start: number, end: number, meter: ByteMeter) {
   const buffer = Buffer.alloc(Math.max(0, end - start));
-  const descriptor = openSync(file, "r");
+  readIntoAndClose(openSync(file, "r"), buffer, start);
+  meter.add(buffer.length);
+  return buffer;
+}
+
+function readIntoAndClose(descriptor: number, buffer: Buffer, start: number) {
   try {
     readSync(descriptor, buffer, 0, buffer.length, start);
   } finally {
     closeSync(descriptor);
   }
-  meter.add(buffer.length);
-  return buffer;
 }
 
 /** The bytes an ingest has read from transcripts, counted as each range is read. */
@@ -751,24 +777,17 @@ export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = 
   // A light run holds no `gh_call` event, which a wake's outcome is read from: the hourly full run settles them, and they are written in 3-hour batches anyway (`SETTLE_AFTER_MS`).
   if (light) return report;
   if (!ghLedgers.some((file) => existsSync(file))) return report; // a host that has had no ledger has nothing to tell from: the wakes stay as they are, absent, and print under `null`
-  let sends: ReturnType<typeof sendsOfLogs>;
-  let counted: Set<string>;
-  try {
-    sends = sendsOfLogs(promptLogs.filter((file) => existsSync(file)).map((file) => readFileSync(file, "utf8")));
-  } catch (error) {
-    return { ...report, failed: [`wake outcomes not derived, a prompt:session log cannot be read: ${(error as Error).message}`] };
-  }
-  try {
-    counted = countedHours({ ledgerCalls: ledgerCallsPerHour(ghLedgers), events: store.events });
-  } catch {
-    return report;
-  }
+  const prompted = attempt(() => sendsOfLogs(promptLogs.filter((file) => existsSync(file)).map((file) => readFileSync(file, "utf8"))));
+  if (!prompted.ok) return { ...report, failed: [`wake outcomes not derived, a prompt:session log cannot be read: ${(prompted.error as Error).message}`] };
+  const hours = attempt(() => countedHours({ ledgerCalls: ledgerCallsPerHour(ghLedgers), events: store.events }));
+  if (!hours.ok) return report;
+  const counted = hours.value;
   const readable = (from: number, to: number) => {
     if (!Number.isFinite(from) || !Number.isFinite(to)) return false; // a span with no end is not a span the ledger can be whole for, and its scan would not end
     for (let hour = Math.floor(from / MS_PER_HOUR) * MS_PER_HOUR; hour <= to; hour += MS_PER_HOUR) if (!counted.has(hourOf(hour))) return false;
     return true;
   };
-  const corrected = wakeOutcomes({ events: store.events, sends, readable, now });
+  const corrected = wakeOutcomes({ events: store.events, sends: prompted.value, readable, now });
   report.countedHours = counted.size;
   report.pending = corrected.length;
   if (corrected.length === 0 || Math.min(...corrected.map((wake) => wake.at)) > now - SETTLE_AFTER_MS) return report;
@@ -790,42 +809,40 @@ export function settleWakeOutcomes({ store, ghLedgers, promptLogs, servedLogs = 
  * holds (`held`, its id index) is not built again. A line that is not a record is listed in `failed` by file and skipped, and a file that cannot be read is listed and the rest are read.
  */
 export function servedWakeEvents({ files, held }: { files: string[]; held: ReadonlyMap<string, number>; }): { events: TraceEvent[]; failed: string[]; } {
-  const events: TraceEvent[] = [];
-  const failed: string[] = [];
-  const seen = new Set<string>();
-  for (const file of files) {
-    if (!existsSync(file)) continue;
-    let text: string;
-    try {
-      text = readFileSync(file, "utf8");
-    } catch (error) {
-      failed.push(`${file}: ${(error as Error).message}`);
-      continue;
-    }
-    for (const line of text.split("\n").filter((rawLine) => rawLine.trim() !== "")) {
-      let record: any;
-      try {
-        record = JSON.parse(line);
-      } catch {
-        failed.push(`${file}: a line is not JSON`);
-        continue;
-      }
-      const ok = record?.servedBy === "run" && typeof record.at === "number" && Number.isFinite(record.at) && typeof record.session === "string" && typeof record.causeKey === "string"
-        && typeof record.runId === "string" && record.runId !== "";
-      if (!ok) {
-        failed.push(`${file}: a line is not a served-by-run record`);
-        continue;
-      }
-      const id = `wake:${record.session}:${record.at}`;
-      if (held.has(id) || seen.has(id)) continue;
-      seen.add(id);
-      events.push({
-        id, kind: "wake", source: "wake-ledger", at: record.at, session: record.session, ...subjectOf(record.causeKey), ...subjectsOfKey(record.causeKey),
-        cause: typeof record.cause === "string" ? record.cause : null, causeKey: record.causeKey, wakeId: id, outcome: "wrote", runId: record.runId, servedBy: "run",
-      } as TraceEvent);
-    }
-  }
-  return { events, failed };
+  const tally: ServedTally = { held, seen: new Set(), events: [], failed: [] };
+  for (const file of files) if (existsSync(file)) readServedFile(file, tally);
+  return { events: tally.events, failed: tally.failed };
+}
+
+type ServedTally = { held: ReadonlyMap<string, number>; seen: Set<string>; events: TraceEvent[]; failed: string[]; };
+
+function readServedFile(file: string, tally: ServedTally) {
+  const text = attempt(() => readFileSync(file, "utf8"));
+  if (!text.ok) return void tally.failed.push(`${file}: ${(text.error as Error).message}`);
+  for (const line of text.value.split("\n").filter((rawLine) => rawLine.trim() !== "")) readServedLine(line, file, tally);
+}
+
+function readServedLine(line: string, file: string, tally: ServedTally) {
+  const parsed = attempt<any>(() => JSON.parse(line));
+  if (!parsed.ok) return void tally.failed.push(`${file}: a line is not JSON`);
+  const record = parsed.value;
+  if (!isServedRecord(record)) return void tally.failed.push(`${file}: a line is not a served-by-run record`);
+  addServedWake(record, tally);
+}
+
+function isServedRecord(record: any) {
+  return record?.servedBy === "run" && typeof record.at === "number" && Number.isFinite(record.at) && typeof record.session === "string" && typeof record.causeKey === "string"
+    && typeof record.runId === "string" && record.runId !== "";
+}
+
+function addServedWake(record: any, { held, seen, events }: ServedTally) {
+  const id = `wake:${record.session}:${record.at}`;
+  if (held.has(id) || seen.has(id)) return;
+  seen.add(id);
+  events.push({
+    id, kind: "wake", source: "wake-ledger", at: record.at, session: record.session, ...subjectOf(record.causeKey), ...subjectsOfKey(record.causeKey),
+    cause: typeof record.cause === "string" ? record.cause : null, causeKey: record.causeKey, wakeId: id, outcome: "wrote", runId: record.runId, servedBy: "run",
+  } as TraceEvent);
 }
 
 /**
@@ -835,13 +852,14 @@ export function servedWakeEvents({ files, held }: { files: string[]; held: Reado
 function ledgerCallsPerHour(ledgers: string[]): Map<string, number> {
   const calls: Map<string, number> = new Map();
   const add = (hour: string, account: string, made: number) => calls.set(`${hour}\t${account}`, (calls.get(`${hour}\t${account}`) ?? 0) + made);
-  for (const file of ledgers) {
-    if (!existsSync(file)) continue;
-    const rollup = rollupPathOf(file);
-    for (const entry of parseGhLedger(readFileSync(file, "utf8"))) add(hourOf(Date.parse(entry.time)), entry.account, 1);
-    for (const row of parseRollup(existsSync(rollup) ? readFileSync(rollup, "utf8") : "")) add(row.hour, row.account, row.calls);
-  }
+  for (const file of ledgers) if (existsSync(file)) addLedgerCalls(file, add);
   return calls;
+}
+
+function addLedgerCalls(file: string, add: (hour: string, account: string, made: number) => void) {
+  const rollup = rollupPathOf(file);
+  for (const entry of parseGhLedger(readFileSync(file, "utf8"))) add(hourOf(Date.parse(entry.time)), entry.account, 1);
+  for (const row of parseRollup(existsSync(rollup) ? readFileSync(rollup, "utf8") : "")) add(row.hour, row.account, row.calls);
 }
 
 async function mainAggregate() {
@@ -922,19 +940,23 @@ export function readMergePaths({ checkout, rowRepo, since }: { checkout: string;
  */
 export function parseMergePaths(text: string, rowRepo: string): Map<string, string[]> {
   const paths: Map<string, string[]> = new Map();
-  const seen = new Set();
+  const seen = new Set<string>();
   let current: string[] | null = null;
   for (const line of text.split("\n")) {
-    if (line.startsWith("@@\t")) {
-      const [sha, ...subject] = line.slice("@@\t".length).split("\t");
-      const found = MERGE_SUBJECT.exec(subject.join("\t"));
-      const number = found?.[1] ?? found?.[2];
-      current = number && !seen.has(sha) ? [] : null;
-      seen.add(sha);
-      if (number && current) paths.set(`${rowRepo}#${number}`, current);
-    } else if (line.trim() && current) current.push(line.trim());
+    if (line.startsWith("@@\t")) current = openMergeSection(line, { rowRepo, seen, paths });
+    else if (line.trim() && current) current.push(line.trim());
   }
   return paths;
+}
+
+function openMergeSection(line: string, { rowRepo, seen, paths }: { rowRepo: string; seen: Set<string>; paths: Map<string, string[]>; }): string[] | null {
+  const [sha, ...subject] = line.slice("@@\t".length).split("\t");
+  const found = MERGE_SUBJECT.exec(subject.join("\t"));
+  const number = found?.[1] ?? found?.[2];
+  const section: string[] | null = number && !seen.has(sha) ? [] : null;
+  seen.add(sha);
+  if (number && section) paths.set(`${rowRepo}#${number}`, section);
+  return section;
 }
 
 /**
@@ -985,14 +1007,18 @@ export function readMoves({ rowRepo, gh }: { rowRepo: string; gh: (args: string[
  * Each merged row's tracker by its Region, as `row-file` files a row (`rowTracker`): one counted read of each row's body, until the budget is spent. A row the budget cut
  * is not in the map, and its week is PARTIAL. A Region that is missing or unreadable is `unclassified`, never read as org by default.
  */
-function readTrackers({ rows, rowRepo, declaration, gh }: { rows: number[]; rowRepo: string; declaration: ProjectDeclaration; gh: (args: string[]) => any; }): Map<number, TrackerClass> {
+function readTrackers(asked: { rows: number[]; rowRepo: string; declaration: ProjectDeclaration; gh: (args: string[]) => any; }): Map<number, TrackerClass> {
   const trackerOf = new Map<number, TrackerClass>();
+  fillTrackers(trackerOf, asked);
+  return trackerOf;
+}
+
+function fillTrackers(trackerOf: Map<number, TrackerClass>, { rows, rowRepo, declaration, gh }: Parameters<typeof readTrackers>[0]) {
   try {
     for (const row of rows) trackerOf.set(row, trackerClassOf(gh([`repos/${rowRepo}/issues/${row}`]).body, declaration));
   } catch (error) {
     if (!isSpent(error)) throw error;
   }
-  return trackerOf;
 }
 
 function trackerClassOf(body: string | null | undefined, declaration: ProjectDeclaration): TrackerClass {
@@ -1075,6 +1101,9 @@ export function budgetedGh({ gh, budget, floor = 0, gapMs = 0, pause = pauseMs, 
     const left = gh.rate?.remaining;
     if (left !== undefined && left < floor) throw stop(`X-Ratelimit-Remaining is ${left}, under the floor of ${floor}`, "floor");
     if (lastEnd !== null && clock() - lastEnd < gapMs) pause(gapMs - (clock() - lastEnd));
+    return countedAndTimed(args);
+  };
+  const countedAndTimed = (args: string[]) => {
     try {
       return counted(args);
     } finally {
@@ -1087,15 +1116,18 @@ export function budgetedGh({ gh, budget, floor = 0, gapMs = 0, pause = pauseMs, 
       try {
         reply = attempt(args);
       } catch (error) {
-        const status = httpStatusOf(error);
-        if (status === null || !RETRYABLE_STATUSES.has(status)) throw error;
-        if (tried >= GH_ATTEMPTS) throw stop(`stopped at gh api ${args.join(" ")}: HTTP ${status} after ${tried} attempts`, "failure");
-        pause(RETRY_PAUSE_MS * tried);
+        pauseForRetry(error, { args, tried });
       }
     }
     const pool = gh.rate?.resource ?? null;
     if (pool !== REST_POOL) throw new Error(`a reply came from ${pool === null ? "no named pool (X-Ratelimit-Resource is absent)" : `the "${pool}" pool`}, not "${REST_POOL}": ${args.join(" ")} must not be read by this report, because a pool that is not named cannot be known not to be the search API (30 calls a minute per user)`);
     return reply;
+  };
+  const pauseForRetry = (error: unknown, { args, tried }: { args: string[]; tried: number; }) => {
+    const status = httpStatusOf(error);
+    if (status === null || !RETRYABLE_STATUSES.has(status)) throw error;
+    if (tried >= GH_ATTEMPTS) throw stop(`stopped at gh api ${args.join(" ")}: HTTP ${status} after ${tried} attempts`, "failure");
+    pause(RETRY_PAUSE_MS * tried);
   };
   return Object.defineProperties(bounded, { calls: { get: () => counted.calls }, stopped: { get: () => stopped } }) as typeof bounded & { calls: number; stopped: { reason: "budget" | "floor" | "failure"; message: string; } | null; };
 }
@@ -1173,41 +1205,59 @@ export function githubEventsOfMerged({ pulls, rowRepo, held, gh }: { pulls: Pull
   const closed = new Set(held.filter((event) => event.kind === "closed" && event.row !== null).map((event) => event.row));
   const events: TraceEvent[] = [];
   const unreadRows: number[] = [];
-  let stopped = false;
-  for (const pull of [...pulls].sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt))) {
-    const closes = rowsClosedBy(pull.body ?? "", rowRepo);
-    let left = { pull: !merged.has(`${pull.repo === rowRepo ? "primary" : pull.repo.split("/")[1]}#${pull.number}`), rows: closes.filter((row) => !closed.has(row)) };
-    if (!stopped) {
-      const read = readPull({ pull, pending: left, rowRepo, gh });
-      events.push(...read.events);
-      left = read.left;
-      stopped = left.pull || left.rows.length > 0;
-    }
-    if (left.pull || left.rows.length > 0) unreadRows.push(...closes);
-  }
+  const reading: MergedReading = { merged, closed, rowRepo, gh, events, unreadRows, stopped: false };
+  for (const pull of [...pulls].sort((a, b) => Date.parse(a.mergedAt) - Date.parse(b.mergedAt))) readMergedPull(pull, reading);
   return { events, unreadRows };
+}
+
+type MergedReading = { merged: Set<string>; closed: Set<number | null>; rowRepo: string; gh: (args: string[]) => any; events: TraceEvent[]; unreadRows: number[]; stopped: boolean; };
+
+function readMergedPull(pull: PullRequest, reading: MergedReading) {
+  const closes = rowsClosedBy(pull.body ?? "", reading.rowRepo);
+  const pending = pendingOf(pull, closes, reading);
+  const left = reading.stopped ? pending : readUntilSpent(pull, pending, reading);
+  if (isUnfinished(left)) reading.unreadRows.push(...closes);
+}
+
+function pendingOf(pull: PullRequest, closes: number[], { merged, closed, rowRepo }: MergedReading) {
+  return { pull: !merged.has(`${pull.repo === rowRepo ? "primary" : pull.repo.split("/")[1]}#${pull.number}`), rows: closes.filter((row) => !closed.has(row)) };
+}
+
+function readUntilSpent(pull: PullRequest, pending: { pull: boolean; rows: number[]; }, reading: MergedReading) {
+  const read = readPull({ pull, pending, rowRepo: reading.rowRepo, gh: reading.gh });
+  reading.events.push(...read.events);
+  Object.assign(reading, { stopped: isUnfinished(read.left) });
+  return read.left;
+}
+
+function isUnfinished({ pull, rows }: { pull: boolean; rows: number[]; }) {
+  return pull || rows.length > 0;
 }
 
 /**
  * Read what `pending` names of one pull request and the rows it closes, until the budget is spent. A subject whose reading the budget cut off is NOT stored (its events come back only
  * from a whole reading); what finished before it is. Returns what is still pending, which is non-empty only when the budget stopped it.
  */
-function readPull({ pull, pending, rowRepo, gh }: { pull: PullRequest; pending: { pull: boolean; rows: number[]; }; rowRepo: string; gh: (args: string[]) => any; }) {
+function readPull(asked: { pull: PullRequest; pending: { pull: boolean; rows: number[]; }; rowRepo: string; gh: (args: string[]) => any; }) {
   const events: TraceEvent[] = [];
-  const left = { ...pending };
+  const left = { ...asked.pending };
+  readPending(asked, { events, left });
+  return { events, left };
+}
+
+function readPending({ pull, rowRepo, gh }: Parameters<typeof readPull>[0], { events, left }: { events: TraceEvent[]; left: { pull: boolean; rows: number[]; }; }) {
   try {
     if (left.pull) {
       events.push(...pullEventsOf({ pull, rowRepo, gh }));
-      left.pull = false;
+      Object.assign(left, { pull: false });
     }
     if (left.rows.length > 0) {
       events.push(...readGithubEvents({ rows: left.rows, prs: [], repo: rowRepo, gh }));
-      left.rows = [];
+      Object.assign(left, { rows: [] });
     }
   } catch (error) {
     if (!isSpent(error)) throw error;
   }
-  return { events, left };
 }
 
 /** One pull request's own events, tagged with its repository's short name when it is a keyed repository's (how the store keeps `repo`). */
@@ -1333,15 +1383,17 @@ export function parseMapArgs(argv: string[], now: number = Date.now()) {
  */
 export function parseWeek(text: string, now: number) {
   const iso = /^(?:(\d{4})-W)?(\d{1,2})$/i.exec(text);
-  if (iso) {
-    const week = Number(iso[2]);
-    if (week < 1 || week > MAX_ISO_WEEK) throw new Error(`--week ${text} is not an ISO week (1 to ${MAX_ISO_WEEK})`);
-    const year = iso[1] ? Number(iso[1]) : new Date(now).getUTCFullYear();
-    return weekStart(Date.UTC(year, 0, ISO_WEEK_ONE_DAY)) + (week - 1) * WEEK_DAYS * MS_PER_DAY;
-  }
+  if (iso) return mondayOfNumberedWeek(iso, text, now);
   const day = Date.parse(text);
   if (Number.isNaN(day)) throw new Error(`--week must be an ISO week (2026-W40 or 40) or a date in the week (got ${text})`);
   return weekStart(day);
+}
+
+function mondayOfNumberedWeek(iso: RegExpExecArray, text: string, now: number) {
+  const week = Number(iso[2]);
+  if (week < 1 || week > MAX_ISO_WEEK) throw new Error(`--week ${text} is not an ISO week (1 to ${MAX_ISO_WEEK})`);
+  const year = iso[1] ? Number(iso[1]) : new Date(now).getUTCFullYear();
+  return weekStart(Date.UTC(year, 0, ISO_WEEK_ONE_DAY)) + (week - 1) * WEEK_DAYS * MS_PER_DAY;
 }
 
 /** The first turn after each wake needs the transcripts and the wake ledger and nothing from GitHub, so it makes no `gh` call. */
@@ -1350,11 +1402,15 @@ export function parseWeek(text: string, now: number) {
  */
 export function writeSwimlanes({ out, subjects, now, github }: { out: string; subjects: { title: string; found: TraceEvent[]; }[]; now: number; github: { calls: number; read: number; added: number; }; }) {
   const several = subjects.length > 1;
-  for (const { title, found } of subjects) {
-    const path = several ? out.replace(/(\.html?)?$/, `-${title.replace(/\W+/g, "-")}$1`) : out;
-    writeFileSync(path, swimlane({ events: found, now, title }));
-    console.log(`wrote ${path}: the swimlane of ${title}, ${found.length} events; GitHub: ${github.calls} REST calls (gh api), ${github.added} events new to the store`);
+  for (const subject of subjects) {
+    const path = several ? out.replace(/(\.html?)?$/, `-${subject.title.replace(/\W+/g, "-")}$1`) : out;
+    writeSwimlane(subject, { path, now, github });
   }
+}
+
+function writeSwimlane({ title, found }: { title: string; found: TraceEvent[]; }, { path, now, github }: { path: string; now: number; github: { calls: number; added: number; }; }) {
+  writeFileSync(path, swimlane({ events: found, now, title }));
+  console.log(`wrote ${path}: the swimlane of ${title}, ${found.length} events; GitHub: ${github.calls} REST calls (gh api), ${github.added} events new to the store`);
 }
 
 /**

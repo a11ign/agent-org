@@ -329,15 +329,16 @@ const unmarked = ({ draft, queued = false }) => {
 const OPENED_READY = /opened ready \(draft: false\)/;
 
 test("VERIFY READS `opened.draft`: the opened-ready note prints only for draft: false, queued or not, and never as a guess (#3670)", () => {
-  for (const queued of [true, false]) {
-    const verify = unmarked({ draft: false, queued });
-    assert.match(verify.runs[0].note, OPENED_READY);
-    assert.deepEqual([verify.state, verify.runs[0].wallClockMs], ["ended", 0], "a pull request opened ready has a verify of nothing, whether or not it has been queued yet");
-  }
+  for (const queued of [true, false]) assertVerifyOfNothing(unmarked({ draft: false, queued }));
   for (const draft of [true, null, undefined]) {
     for (const queued of [true, false]) assert.doesNotMatch(unmarked({ draft, queued }).runs[0].note, OPENED_READY, `draft: ${draft}, queued: ${queued} is not known to be opened ready`);
   }
 });
+
+function assertVerifyOfNothing(verify: ReturnType<typeof unmarked>) {
+  assert.match(verify.runs[0].note, OPENED_READY);
+  assert.deepEqual([verify.state, verify.runs[0].wallClockMs], ["ended", 0], "a pull request opened ready has a verify of nothing, whether or not it has been queued yet");
+}
 
 test("VERIFY: a draft with no ready mark is still a draft, one queued without it says the mark is missing, and an unread draft says the store does not know (#3670)", () => {
   const draft = unmarked({ draft: true });

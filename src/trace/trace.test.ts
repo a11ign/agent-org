@@ -350,21 +350,32 @@ test("--html writes the swimlane to the path, one file per row when a number nam
   const dir = tmpDir("trace-swimlane-");
   const subject = (title: string) => ({ title, found: [{ id: "gh:a:filed", kind: "filed", source: "github", session: "github", at: at("2026-10-04T10:00:00Z"), row: 9001, pr: null, repo: null, cause: null, causeKey: null, wakeId: null, actor: "product-manager" }] });
   const now = at("2026-10-04T12:00:00Z");
-  const lines: any[] = [];
-  const log = console.log;
-  console.log = (line) => lines.push(line);
-  try {
+  const lines = linesPrintedBy("log", () => {
     writeSwimlanes({ out: join(dir, "one.html"), subjects: [subject("row #9001")], now, github: { calls: 2, read: 1, added: 1 } });
     writeSwimlanes({ out: join(dir, "many.html"), subjects: [subject("row #9001"), subject("row #9002")], now, github: { calls: 2, read: 1, added: 1 } });
-  } finally {
-    console.log = log;
-  }
+  });
   assert.match(readFileSync(join(dir, "one.html"), "utf8"), /^<!doctype html>[\s\S]*<title>Swimlane row #9001<\/title>/);
   assert.match(readFileSync(join(dir, "many-row-9001.html"), "utf8"), /<h1>Swimlane: row #9001<\/h1>/);
   assert.match(readFileSync(join(dir, "many-row-9002.html"), "utf8"), /<h1>Swimlane: row #9002<\/h1>/);
   assert.equal(lines.length, 3);
   assert.match(lines[0], new RegExp(`^wrote ${join(dir, "one.html").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}: the swimlane of row #9001, 1 events; GitHub: 2 REST calls`));
 });
+
+function linesPrintedBy(stream: "log" | "error", act: () => void) {
+  const lines: any[] = [];
+  collectWhile({ stream, lines }, act);
+  return lines;
+}
+
+function collectWhile({ stream, lines }: { stream: "log" | "error"; lines: any[] }, act: () => void) {
+  const original = console[stream];
+  try {
+    console[stream] = (line) => lines.push(line);
+    act();
+  } finally {
+    console[stream] = original;
+  }
+}
 
 test("ARGS --aggregate: the flag takes no value, --since is rounded down to its Monday, and a bad time is refused", () => {
   assert.equal(isAggregate(["--", "--aggregate"]), true);
@@ -593,16 +604,20 @@ test("REPRICED: repriceEvents prices from PRICES now, never from the line, and l
 
 test("REPRICED: a changed price in PRICES moves a turn stored at the old one", () => {
   const row = PRICES.find((price) => price.prefix === "claude-opus-5");
-  const was = row.output;
   const stored = storedTurn("turn:opus", "claude-opus-5", costOf("claude-opus-5", storedTurn("x", "x", null).tokens));
-  try {
-    row.output = was * 2;
-    assert.equal(repriceEvents([stored])[0].costUsd, (1000 * 5 + 500 * 50) / 1e6);
-  } finally {
-    row.output = was;
-  }
+  atOutputPrice(row, row.output * 2, () => assert.equal(repriceEvents([stored])[0].costUsd, (1000 * 5 + 500 * 50) / 1e6));
   assert.equal(repriceEvents([stored])[0].costUsd, stored.costUsd);
 });
+
+function atOutputPrice(row: { output: number }, price: number, act: () => void) {
+  const was = row.output;
+  try {
+    Object.assign(row, { output: price });
+    act();
+  } finally {
+    Object.assign(row, { output: was });
+  }
+}
 
 const REPRICED_REPORT = [
   { name: "the line shows dollars", pattern: /turn\s+\?\s+\$0\.0070\s.*claude-sonnet-5\n/, message: "the line shows dollars" },
@@ -855,14 +870,7 @@ test("VALIDATED (#4097): a missing or corrupt store of validators asks for every
   const dir = tmpDir("validators-");
   assert.deepEqual(readValidators(dir), new Map(), "no file: no validators");
   writeFileSync(join(dir, ".validators.json"), "{not json");
-  const said: any[] = [];
-  const original = console.error;
-  console.error = (line) => said.push(line);
-  try {
-    assert.deepEqual(readValidators(dir), new Map());
-  } finally {
-    console.error = original;
-  }
+  const said = linesPrintedBy("error", () => assert.deepEqual(readValidators(dir), new Map()));
   assert.match(said.join(""), /unreadable/, "a corrupt store is named, not swallowed");
   const github = fakeGithub(rowPages());
   meteredGhApi({ held: readValidators(dir), run: github.run })([ROW_12]);
@@ -946,16 +954,6 @@ function meteredFake({ start, resource = "core" }) {
 /** The error `execFileSync` throws for a `gh api` that exits 1: `gh` says the status on stderr, and the message carries it after the command. */
 const ghFailure = (status: number, text = "Error") => Object.assign(new Error(`Command failed: gh api repos/a11ign/a11ign/commits/b79830d/check-runs\ngh: ${text} (HTTP ${status})`), { status: 1, stderr: `gh: ${text} (HTTP ${status})\n`, stdout: `HTTP/2.0 ${status} ${text}\r\n\r\n{}` });
 
-/** A `gh` whose calls throw `failures` in order and then answer; `made` is every call that reached it. */
-function flakyGh(failures: string|any[], { rate = { remaining: 4000, resource: "core" } } = {}) {
-  const gh = () => {
-    gh.made += 1;
-    if (gh.made <= failures.length) throw failures[gh.made - 1];
-    return { ok: true };
-  };
-  return Object.assign(gh, { made: 0, rate });
-}
-
 test("RETRY (#3700): the status of a failed gh call is read off its stderr, its message or its -i reply, and a failure naming none is null, never 0", () => {
   assert.equal(httpStatusOf(ghFailure(500, "Internal Server Error")), 500);
   assert.equal(httpStatusOf({ stderr: "", message: "x", stdout: "HTTP/2.0 502 Bad Gateway\r\nretry-after: 1" }), 502);
@@ -976,29 +974,43 @@ test("RETRY (#3700): a 500 that the next call clears is survived, every try is a
 });
 
 test("RETRY (#3700): each of 500, 502, 503 and 504 is retried", () => {
-  for (const status of [500, 502, 503, 504]) {
-    const underlying = flakyGh([ghFailure(status)]);
-    const bounded = budgetedGh({ gh: underlying, budget: 10, pause: () => {} });
-    bounded(["x"]);
-    assert.equal(underlying.made, 2, `HTTP ${status} was tried again`);
-  }
+  for (const status of [500, 502, 503, 504]) assertTriedAgain(status);
 });
 
+function assertTriedAgain(status: number) {
+  const underlying = flakyGh([ghFailure(status)]);
+  const bounded = budgetedGh({ gh: underlying, budget: 10, pause: () => {} });
+  bounded(["x"]);
+  assert.equal(underlying.made, 2, `HTTP ${status} was tried again`);
+}
+
+/** A `gh` whose calls throw `failures` in order and then answer; `made` is every call that reached it. */
+function flakyGh(failures: string|any[], { rate = { remaining: 4000, resource: "core" } } = {}) {
+  const gh = () => {
+    gh.made += 1;
+    if (gh.made <= failures.length) throw failures[gh.made - 1];
+    return { ok: true };
+  };
+  return Object.assign(gh, { made: 0, rate });
+}
+
 test("RETRY (#3700): a 4xx is an ANSWER and is NOT retried: 404, 403 and 422 each reach the caller as they came, after one call and no pause", () => {
-  for (const status of [404, 403, 422]) {
-    const waits: unknown = [];
-    const failure = ghFailure(status);
-    const underlying = flakyGh([failure, failure, failure]);
-    const bounded = budgetedGh({ gh: underlying, budget: 10, pause: (ms) => waits.push(ms) });
-    assert.throws(() => bounded(["x"]), (error) => error === failure, `HTTP ${status} is the error itself, not a stop`);
-    assert.equal(underlying.made, 1, `HTTP ${status} was asked once`);
-    assert.deepEqual(waits, [], `HTTP ${status} waited for nothing`);
-    assert.equal(bounded.stopped, null);
-  }
+  for (const status of [404, 403, 422]) assertAnsweredAtOnce(status);
   const unknown = flakyGh([new Error("spawn gh ENOENT")]);
   assert.throws(() => budgetedGh({ gh: unknown, budget: 10, pause: () => {} })(["x"]), /ENOENT/);
   assert.equal(unknown.made, 1, "a failure that names no status is not retried either");
 });
+
+function assertAnsweredAtOnce(status: number) {
+  const waits: unknown = [];
+  const failure = ghFailure(status);
+  const underlying = flakyGh([failure, failure, failure]);
+  const bounded = budgetedGh({ gh: underlying, budget: 10, pause: (ms) => waits.push(ms) });
+  assert.throws(() => bounded(["x"]), (error) => error === failure, `HTTP ${status} is the error itself, not a stop`);
+  assert.equal(underlying.made, 1, `HTTP ${status} was asked once`);
+  assert.deepEqual(waits, [], `HTTP ${status} waited for nothing`);
+  assert.equal(bounded.stopped, null);
+}
 
 test("RETRY (#3700): a 500 that outlasts its tries STOPS the run with the url and the status, as a stop (code, reason failure), not a stack", () => {
   const underlying = flakyGh([ghFailure(500), ghFailure(500), ghFailure(500), ghFailure(500)]);

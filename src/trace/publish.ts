@@ -143,24 +143,49 @@ export function publish({ out, repos, rows: wantedRows, readHead, render, now, m
   const stamp = readStamp(out);
   const reason = whyRun({ heads, stamp, now, maxAgeMs, minGapMs });
   if (reason === null) return { ran: false, reason, pages: [], held: [] };
-  mkdirSync(out, { recursive: true });
-  const staging = mkdtempSync(join(out, ".staging-"));
+  return regenerate({ out, rows: wantedRows, render, now, heads, stamp, reason });
+}
+
+type Regeneration = { out: string; rows: () => WantedRow[]; render: (page: Page) => void; now: number; heads: Record<string, string>; stamp: Stamp | null; reason: string; };
+
+function regenerate(run: Regeneration) {
+  const staging = stagingIn(run.out);
   try {
-    const wanted = wantedRows();
-    const held = new Set(wanted.filter((one) => pageStillHolds({ wanted: one, stamp, out, now })).map(({ row }) => row));
-    const { pages, failed } = renderAll({ staging, rows: wanted.map(({ row }) => row), held, render });
-    for (const { file, held: inPlace } of pages) if (!inPlace) renameSync(join(staging, file), join(out, file));
-    retire(out, pages.map(({ file }) => file));
-    const index = join(staging, "index.html");
-    writeFileSync(index, indexPage({ generatedAt: now, reason, heads, pages, failed }));
-    renameSync(index, join(out, "index.html"));
-    if (failed.length > 0) throw new Error(`${failed.length} of ${failed.length + pages.length} pages were not regenerated (the others are published, no stamp is written so the next run retries):\n${failed.join("\n")}`);
-    writeFileSync(join(staging, STAMP_FILE), JSON.stringify({ at: now, heads, rows: rowsToStamp({ wanted, pages, stamp, now }) }));
-    renameSync(join(staging, STAMP_FILE), join(out, STAMP_FILE));
-    return { ran: true, reason, pages: pages.map(({ file }) => file), held: pages.filter(({ held: inPlace }) => inPlace).map(({ file }) => file) };
+    return publishThrough(staging, run);
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
+}
+
+function stagingIn(out: string) {
+  mkdirSync(out, { recursive: true });
+  return mkdtempSync(join(out, ".staging-"));
+}
+
+function publishThrough(staging: string, { out, rows: wantedRows, render, now, heads, stamp, reason }: Regeneration) {
+  const wanted = wantedRows();
+  const held = new Set(wanted.filter((one) => pageStillHolds({ wanted: one, stamp, out, now })).map(({ row }) => row));
+  const { pages, failed } = renderAll({ staging, rows: wanted.map(({ row }) => row), held, render });
+  placePages({ staging, out, pages });
+  writeThenPlace({ staging, out, file: "index.html", text: indexPage({ generatedAt: now, reason, heads, pages, failed }) });
+  refuseFailedPages(pages.length, failed);
+  writeThenPlace({ staging, out, file: STAMP_FILE, text: JSON.stringify({ at: now, heads, rows: rowsToStamp({ wanted, pages, stamp, now }) }) });
+  return { ran: true, reason, pages: pages.map(({ file }) => file), held: pages.filter(({ held: inPlace }) => inPlace).map(({ file }) => file) };
+}
+
+function placePages({ staging, out, pages }: { staging: string; out: string; pages: { file: string; held: boolean; }[]; }) {
+  for (const { file, held } of pages) if (!held) renameSync(join(staging, file), join(out, file));
+  retire(out, pages.map(({ file }) => file));
+}
+
+function writeThenPlace({ staging, out, file, text }: { staging: string; out: string; file: string; text: string; }) {
+  const staged = join(staging, file);
+  writeFileSync(staged, text);
+  renameSync(staged, join(out, file));
+}
+
+function refuseFailedPages(published: number, failed: string[]) {
+  if (failed.length > 0) throw new Error(`${failed.length} of ${failed.length + published} pages were not regenerated (the others are published, no stamp is written so the next run retries):\n${failed.join("\n")}`);
 }
 
 /**
@@ -192,14 +217,18 @@ function renderAll({ staging, rows, held, render }: { staging: string; rows: num
       continue;
     }
     try {
-      render(page);
-      if (!written(page.out)) throw new Error("the renderer returned without writing the page");
+      renderWritten(page, render);
       pages.push({ file, label, held: false });
     } catch (cause) {
       failed.push(`${file}: ${String((cause as Error).message).split("\n")[0]}`);
     }
   }
   return { pages, failed };
+}
+
+function renderWritten(page: Page, render: (page: Page) => void) {
+  render(page);
+  if (!written(page.out)) throw new Error("the renderer returned without writing the page");
 }
 
 /**
@@ -241,6 +270,10 @@ export function whyRun({ heads, stamp, now, maxAgeMs, minGapMs = MIN_GAP_MS }: {
 export function readStamp(out: string): Stamp | null {
   const path = join(out, STAMP_FILE);
   if (!existsSync(path)) return null;
+  return parseStamp(path);
+}
+
+function parseStamp(path: string): Stamp | null {
   try {
     const stamp = JSON.parse(readFileSync(path, "utf8"));
     return Number.isFinite(stamp.at) && typeof stamp.heads === "object" && stamp.heads !== null ? { at: stamp.at, heads: stamp.heads, rows: stampedRows(stamp.rows) } : null;
@@ -256,6 +289,10 @@ export function readStamp(out: string): Stamp | null {
 export function readValidators(out: string): Validators {
   const path = join(out, VALIDATORS_FILE);
   if (!existsSync(path)) return new Map();
+  return parseValidators(path);
+}
+
+function parseValidators(path: string): Validators {
   try {
     const held = JSON.parse(readFileSync(path, "utf8"));
     return new Map(Object.entries<any>(held).filter(([, one]) => typeof one?.etag === "string" && one.value !== undefined && Number.isFinite(one.used)));
@@ -282,16 +319,17 @@ export function saveValidators({ out, held, now }: { out: string; held: Validato
  */
 export function conditionalReader({ held, ask, now }: { held: Validators; ask: Ask; now: number; }) {
   const reads = { asked: 0, notModified: 0 };
+  const answerFromKept = (path: string, kept: ReturnType<Validators["get"]>) => {
+    if (!kept) throw new Error(`gh api ${path}: HTTP 304 to a request that carried no validator, so there is no kept answer to return`);
+    reads.notModified += 1;
+    Object.assign(kept, { used: now });
+    return kept.value;
+  };
   const read = (path: string, reduce: (body: any) => any) => {
     const kept = held.get(path);
     const reply = ask(path, kept ? kept.etag : null);
     reads.asked += 1;
-    if (reply.status === HTTP_NOT_MODIFIED) {
-      if (!kept) throw new Error(`gh api ${path}: HTTP 304 to a request that carried no validator, so there is no kept answer to return`);
-      reads.notModified += 1;
-      kept.used = now;
-      return kept.value;
-    }
+    if (reply.status === HTTP_NOT_MODIFIED) return answerFromKept(path, kept);
     const value = reduce(reply.body);
     if (reply.etag === null) held.delete(path);
     else held.set(path, { etag: reply.etag, value, used: now });
@@ -317,16 +355,19 @@ export function conditionalReader({ held, ask, now }: { held: Validators; ask: A
  */
 export function recentClosedRows(repo: string, count: number, since: number, readFresh: ReturnType<typeof conditionalReader>["readFresh"]): WantedRow[] {
   if (count === 0) return [];
-  const closed = [];
+  const closed: any[] = [];
   for (let page = 1; page <= CLOSED_ROWS_MAX_PAGES; page += 1) {
-    const path = `repos/${repo}/issues?state=closed&since=${new Date(since).toISOString()}&sort=updated&direction=desc&per_page=${CLOSED_ROWS_PAGE}&page=${page}`;
-    const listed = readFresh(path, (reply) => listedIssues(reply, path));
-    closed.push(...closedSince(listed, since));
-    if (listed.length < CLOSED_ROWS_PAGE || nothingUnreadCanDisplace({ closed, count, lastUpdated: listed[listed.length - 1].updated_at })) {
-      return newestFirst(closed).slice(0, count).map((issue) => ({ row: issue.number, input: issue.updated_at ?? null }));
-    }
+    if (gatherClosedPage({ repo, since, page, count, closed, readFresh })) return newestFirst(closed).slice(0, count).map((issue) => ({ row: issue.number, input: issue.updated_at ?? null }));
   }
   throw new Error(`${repo} has more than ${CLOSED_ROWS_MAX_PAGES * CLOSED_ROWS_PAGE} issues closed and updated since ${new Date(since).toISOString()}; a list cut short could miss the newest rows, so narrow the window`);
+}
+
+/** Adds the rows closed since `since` on page `page` of `repo` to `closed`, read by `readFresh`; true when no unread page can change the newest `count`. */
+function gatherClosedPage({ repo, since, page, count, closed, readFresh }: { repo: string; since: number; page: number; count: number; closed: any[]; readFresh: ReturnType<typeof conditionalReader>["readFresh"]; }) {
+  const path = `repos/${repo}/issues?state=closed&since=${new Date(since).toISOString()}&sort=updated&direction=desc&per_page=${CLOSED_ROWS_PAGE}&page=${page}`;
+  const listed = readFresh(path, (reply) => listedIssues(reply, path));
+  closed.push(...closedSince(listed, since));
+  return listed.length < CLOSED_ROWS_PAGE || nothingUnreadCanDisplace({ closed, count, lastUpdated: listed[listed.length - 1].updated_at });
 }
 
 /** What of an issue the closed-rows list needs, and so what is kept: a page of 100 issues is not. */

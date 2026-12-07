@@ -115,17 +115,17 @@ function main() {
  */
 export function readGrowth({ from, to, root, sessions }: Query): { requests: Request[]; transcripts: number; } {
   const wanted = new RegExp(sessions);
-  const requests: Request[] = [];
-  let transcripts = 0;
-  for (const file of transcriptFiles(root)) {
-    if (statSync(file).mtimeMs < from) continue;
-    const text = readFileSync(file, "utf8");
-    const session = sessionOfTranscript(text);
-    if (session === null || !wanted.test(session)) continue;
-    transcripts += 1;
-    requests.push(...requestsOf(text, session).filter((request) => request.at >= from && request.at < to));
-  }
-  return { requests, transcripts };
+  const read = [...transcriptFiles(root)].map((file) => requestsInWindow(file, { from, to, wanted })).filter((requests) => requests !== null);
+  return { requests: read.flat(), transcripts: read.length };
+}
+
+/** The requests of `file` from `from` to before `to`, or `null` when it is no transcript of a session `wanted` matches that was written since `from`. */
+function requestsInWindow(file: string, { from, to, wanted }: { from: number; to: number; wanted: RegExp; }): Request[] | null {
+  if (statSync(file).mtimeMs < from) return null;
+  const text = readFileSync(file, "utf8");
+  const session = sessionOfTranscript(text);
+  if (session === null || !wanted.test(session)) return null;
+  return requestsOf(text, session).filter((request) => request.at >= from && request.at < to);
 }
 
 /**
@@ -205,14 +205,16 @@ export function messagesOf(records: Rec[]): Message[] {
   const byId: Map<string, Message> = new Map();
   for (const [position, { record, at }] of records.entries()) {
     const id = record?.type === "assistant" ? record.message?.id : null;
-    if (!id || !record.message.usage) continue;
-    const seen = byId.get(id);
-    byId.set(id, {
-      id, first: seen?.first ?? position, last: position, thread: record.isSidechain === true ? "side" : "main",
-      tools: [...(seen?.tools ?? []), ...toolNamesOf(record)], commands: [...(seen?.commands ?? []), ...bashCommandsOf(record)], cacheRead: tokensOf(record.message.usage).cacheRead, at,
-    });
+    if (id && record.message.usage) byId.set(id, messageWithRecord(byId.get(id), { record, at, position }));
   }
   return [...byId.values()];
+}
+
+function messageWithRecord(seen: Message | undefined, { record, at, position }: Pick<Rec, "record" | "at"> & { position: number; }): Message {
+  return {
+    id: record.message.id, first: seen?.first ?? position, last: position, thread: record.isSidechain === true ? "side" : "main",
+    tools: [...(seen?.tools ?? []), ...toolNamesOf(record)], commands: [...(seen?.commands ?? []), ...bashCommandsOf(record)], cacheRead: tokensOf(record.message.usage).cacheRead, at,
+  };
 }
 
 /** The seat a transcript belongs to: the name in its first order, as the store reads it. */
@@ -273,15 +275,20 @@ export function commandOf(request: Request): string {
 export function commandName(line: string): string {
   let setup: string | null = null;
   for (const segment of segmentsOf(line)) {
-    if (segment === null) return UNPARSED;
-    const words = afterPrefix(segment);
-    if (words.length === 0) continue;
-    const name = nameOfSegment(words);
-    if (!COMMAND_NAME.test(name) || baseName(unquote(words[0])) === "") return UNPARSED;
-    if (!SETUP_COMMANDS.has(name)) return name;
-    setup ??= name;
+    const name = commandOfSegment(segment);
+    if (name === null || SETUP_COMMANDS.has(name)) setup ??= name;
+    else return name;
   }
   return setup ?? UNPARSED;
+}
+
+/** The command `segment` runs, `UNPARSED` when it cannot be read, `null` when there are no words past its prefix. */
+function commandOfSegment(segment: string[] | null): string | null {
+  if (segment === null) return UNPARSED;
+  const words = afterPrefix(segment);
+  if (words.length === 0) return null;
+  const name = nameOfSegment(words);
+  return !COMMAND_NAME.test(name) || baseName(unquote(words[0])) === "" ? UNPARSED : name;
 }
 
 /** The words past the leading assignments (`FOO=1 cmd`) and a subshell's opening `(` */
@@ -315,26 +322,32 @@ function subcommandOf(args: string[]): string | null {
  * Yields null, once, when a quote is left open or a character is neither a word nor an operator.
  */
 export function* segmentsOf(line: string): Generator<string[] | null> {
-  const text = line.replace(/\\\n/g, " ").trim();
-  let words: string[] = [];
-  let at = 0;
-  while (at < text.length) {
-    SPACE.lastIndex = at;
-    SPACE.exec(text);
-    WORD.lastIndex = SPACE.lastIndex;
-    const word = WORD.exec(text)?.[0];
-    if (word !== undefined) {
-      words.push(word);
-      at = WORD.lastIndex;
-      continue;
-    }
-    OPERATOR.lastIndex = SPACE.lastIndex;
-    if (!OPERATOR.test(text)) return void (yield null);
-    yield words;
-    words = [];
-    at = OPERATOR.lastIndex;
+  const words: string[] = [];
+  for (const token of shellTokens(line.replace(/\\\n/g, " ").trim())) {
+    if (token === null) return void (yield null);
+    if (token === END_OF_COMMAND) yield words.splice(0);
+    else words.push(token);
   }
   yield words;
+}
+
+const END_OF_COMMAND = Symbol("an operator between two commands");
+type ShellToken = string | typeof END_OF_COMMAND | null;
+
+function* shellTokens(text: string): Generator<ShellToken> {
+  for (let read = tokenAt(text, 0); read !== null; read = tokenAt(text, read.end)) yield read.token;
+}
+
+/** The token of `text` past the space at `at`, and where it ends: a word, an operator, or `null` for what is neither, which ends the text. `null` altogether past the end. */
+function tokenAt(text: string, at: number): { token: ShellToken; end: number; } | null {
+  if (at >= text.length) return null;
+  SPACE.lastIndex = at;
+  SPACE.exec(text);
+  WORD.lastIndex = SPACE.lastIndex;
+  const word = WORD.exec(text)?.[0];
+  if (word !== undefined) return { token: word, end: WORD.lastIndex };
+  OPERATOR.lastIndex = SPACE.lastIndex;
+  return OPERATOR.test(text) ? { token: END_OF_COMMAND, end: OPERATOR.lastIndex } : { token: null, end: text.length };
 }
 
 /** `reading` is the command's own inputs, printed so the table can be re-asked; `byCommand` adds the Bash split. */

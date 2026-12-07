@@ -12,7 +12,7 @@
 //             approved draft not yet marked ready, which is INFERRED and is drawn and worded as such. A wait with no record is not drawn (the waterfall's "unexplained").
 //   arrows    from an order's marker on the gate lane to the first turn of the session it woke (the first turn ending at or after the delivery and before that session's next order).
 //   repeats   outlined in red, on the bar they happened at: a second review at a head, a re-queue at a head, the first re-run check of a wave, a re-wake with the same order, a compaction.
-import { duration, waterfall } from "./waterfall.ts";
+import { duration, pairLabelEvent, waterfall } from "./waterfall.ts";
 import type { TraceEvent } from "./store.ts";
 
 type Repeat = { kind: string; at: number; phase: string; summary: string; evidence: string[] };
@@ -213,12 +213,14 @@ function waitSvg(item: ReturnType<typeof layoutOf>["lanes"][number]["waits"][num
 function axisSvg(layout: ReturnType<typeof layoutOf>, axis: { start: number; }) {
   const first = Math.ceil(axis.start / layout.ticks) * layout.ticks;
   const ticks = [];
-  for (let at = first; at <= axis.start + layout.span; at += layout.ticks) {
-    const px = layout.x(at).toFixed(1);
-    const label = layout.span > 24 * 60 * MS_PER_MINUTE ? stamp(at).slice("YYYY-".length, "YYYY-MM-DD HH:MM".length) : clock(at).slice(0, "HH:MM".length);
-    ticks.push(`<line class="grid" x1="${px}" y1="${LAYOUT.top - 6}" x2="${px}" y2="${layout.height - LAYOUT.top / 2}"/><text class="tick" x="${px}" y="${LAYOUT.top - 12}" text-anchor="middle">${label}</text>`);
-  }
+  for (let at = first; at <= axis.start + layout.span; at += layout.ticks) ticks.push(tickSvg(layout, at));
   return ticks.join("");
+}
+
+function tickSvg(layout: ReturnType<typeof layoutOf>, at: number) {
+  const px = layout.x(at).toFixed(1);
+  const label = layout.span > 24 * 60 * MS_PER_MINUTE ? stamp(at).slice("YYYY-".length, "YYYY-MM-DD HH:MM".length) : clock(at).slice(0, "HH:MM".length);
+  return `<line class="grid" x1="${px}" y1="${LAYOUT.top - 6}" x2="${px}" y2="${layout.height - LAYOUT.top / 2}"/><text class="tick" x="${px}" y="${LAYOUT.top - 12}" text-anchor="middle">${label}</text>`;
 }
 
 /** An order's arrow runs from the foot of its tick on the gate lane to the head of the turn it woke. */
@@ -322,15 +324,7 @@ function recordedWaits(events: TraceEvent[], now: number): WaitSegment[] {
   const on: Map<string, TraceEvent> = new Map();
   const labels: WaitSegment[] = [];
   const close = (put: TraceEvent, to: number) => labels.push({ lane: GATE, from: put.at, to, source: "label", inferred: false, evidence: [put.id], text: `label ${put.name} on (put on by ${put.actor})` });
-  for (const event of events.filter((one) => one.source === "github" && (one.kind === "labeled" || one.kind === "unlabeled") && one.name)) {
-    const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
-    const put = on.get(key);
-    if (event.kind === "labeled" && !put) on.set(key, event);
-    else if (event.kind === "unlabeled" && put) {
-      close(put, event.at);
-      on.delete(key);
-    }
-  }
+  for (const event of events.filter((one) => one.source === "github" && (one.kind === "labeled" || one.kind === "unlabeled") && one.name)) pairLabelEvent(event, on, close);
   for (const put of on.values()) close(put, now);
   return [...deferrals, ...labels];
 }

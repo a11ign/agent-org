@@ -44,34 +44,41 @@ export const thresholdFor = (flag: number | null, host: { provider: "jev"; minCo
 
 async function main() {
   try {
-    const args = parseArgs(process.argv.slice(2));
-    const host = args.host === null ? readHostConfig() : readHostConfig(args.host);
-    if (host.triage?.provider !== "jev") throw new Error("the host declares no `jev` triage provider, so there is nobody to ask: no request was made and no file was written");
-    const sheet = args.input === null ? loadLabels() : loadLabels(pathToFileURL(args.input));
-    const threshold = thresholdFor(args.threshold, host.triage);
-    const { readings, usage } = await scoreSheet({ sheet, deps: { host }, threshold });
-    writeFileSync(args.out, `${JSON.stringify(readings, null, 2)}\n`);
-    process.stdout.write(`${renderRun({ sheet, readings, usage, threshold })}\npredictions written to ${args.out}\n`);
-    // A run in which nothing that was asked came back readable (a key that cannot be read, a dead API) wrote 100 `wake`s and measured nothing: it must not look like a result.
-    const asked = readings.filter((r) => r.outcome !== "no-cause");
-    if (asked.length > 0 && asked.every((r) => r.outcome === "failed")) process.exitCode = 1;
+    await scoreAndWrite(parseArgs(process.argv.slice(2)));
   } catch (error) {
     process.stderr.write(`triage-jev: ${error instanceof Error ? error.message : String(error)}\nusage: node src/trace/triage-jev.ts --out <predictions.json> [--threshold <0..1>] [--input <sheet.json>] [--host <host.json>]\n`);
     process.exitCode = 1;
   }
 }
 
+async function scoreAndWrite(args: ReturnType<typeof parseArgs>) {
+  const host = args.host === null ? readHostConfig() : readHostConfig(args.host);
+  if (host.triage?.provider !== "jev") throw new Error("the host declares no `jev` triage provider, so there is nobody to ask: no request was made and no file was written");
+  const sheet = args.input === null ? loadLabels() : loadLabels(pathToFileURL(args.input));
+  const threshold = thresholdFor(args.threshold, host.triage);
+  const { readings, usage } = await scoreSheet({ sheet, deps: { host }, threshold });
+  writeFileSync(args.out, `${JSON.stringify(readings, null, 2)}\n`);
+  process.stdout.write(`${renderRun({ sheet, readings, usage, threshold })}\npredictions written to ${args.out}\n`);
+  failWhenNothingWasRead(readings);
+}
+
+function failWhenNothingWasRead(readings: Awaited<ReturnType<typeof scoreSheet>>["readings"]) {
+  // A run in which nothing that was asked came back readable (a key that cannot be read, a dead API) wrote 100 `wake`s and measured nothing: it must not look like a result.
+  const asked = readings.filter((r) => r.outcome !== "no-cause");
+  if (asked.length > 0 && asked.every((r) => r.outcome === "failed")) process.exitCode = 1;
+}
+
 export function parseArgs(argv: string[]): { input: string | null; out: string; threshold: number | null; host: string | null; } {
   const flags = new Map<string, string>();
-  for (let argIndex = 0; argIndex < argv.length; argIndex++) {
-    const flag = argv[argIndex];
-    if (!["--input", "--out", "--threshold", "--host"].includes(flag)) throw new Error(`unexpected argument ${flag}`);
-    const value = argv[++argIndex];
-    if (value === undefined || value.startsWith("--")) throw new Error(`${flag} takes a value`);
-    flags.set(flag.slice(2), value);
-  }
+  for (let argIndex = 0; argIndex < argv.length; argIndex += 2) flags.set(...flagPair(argv[argIndex], argv[argIndex + 1]));
   if (!flags.has("out")) throw new Error("--out <predictions.json> is required: the predictions file is the product");
   return { input: flags.get("input") ?? null, out: flags.get("out") as string, threshold: flags.has("threshold") ? parseThreshold(flags.get("threshold") as string) : null, host: flags.get("host") ?? null };
+}
+
+function flagPair(flag: string, value: string | undefined): [string, string] {
+  if (!["--input", "--out", "--threshold", "--host"].includes(flag)) throw new Error(`unexpected argument ${flag}`);
+  if (value === undefined || value.startsWith("--")) throw new Error(`${flag} takes a value`);
+  return [flag.slice(2), value];
 }
 
 /** @returns the `--threshold` as a number from 0 to 1 */

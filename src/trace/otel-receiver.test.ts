@@ -53,8 +53,7 @@ const lines = (path: string|number|URL|Buffer<ArrayBufferLike>) => (existsSync(p
 async function withReceiver(body: { ({ post,storePath }: { post: any; storePath: any; }): Promise<void>; ({ post }: { post: any; }): Promise<void>; ({ post }: { post: any; }): Promise<void>; ({ post,storePath }: { post: any; storePath: any; }): Promise<void>; ({ post,storePath,logged }: { post: any; storePath: any; logged: any; }): Promise<void>; ({ post,storePath }: { post: any; storePath: any; }): Promise<void>; ({ post,storePath }: { post: any; storePath: any; }): Promise<void>; ({ post }: { post: any; }): Promise<void>; (arg0: { post: (payload: any,{ path,headers,method }?: { path?: string|undefined; headers?: { "content-type": string; }|undefined; method?: string|undefined; }) => Promise<Response>; storePath: string; logged: any[]; server: Server<IncomingMessage,ServerResponse>; }): any; }, { storePath = join(tmpDir("otel-"), "events.ndjson"), ...options } = {}) {
   const logged: string[] = [];
   const server = await createReceiver({ storePath, log: (line) => logged.push(line), ...options });
-  await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
-  const url = `http://${LOOPBACK}:${server.address().port}`;
+  const url = await listeningUrl(server);
   const post = (payload: BodyInit|null|undefined, { path = "/v1/logs", headers = { "content-type": "application/json" }, method = "POST" } = {}) =>
     fetch(`${url}${path}`, { method, headers, ...(method === "POST" ? { body: typeof payload === "string" ? payload : JSON.stringify(payload) } : {}) });
   try {
@@ -63,6 +62,11 @@ async function withReceiver(body: { ({ post,storePath }: { post: any; storePath:
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }
+}
+
+async function listeningUrl(server: Server) {
+  await new Promise((resolve) => server.listen(0, LOOPBACK, resolve));
+  return `http://${LOOPBACK}:${server.address().port}`;
 }
 
 test("A REAL api_request becomes ONE source:otel record with org.role, prompt.id and cost_usd; the run's other events become none", async () => {
@@ -199,16 +203,24 @@ test("THE PROGRAM, STARTED AS THE UNIT STARTS IT, receives a post and appends it
   });
   const child = spawn(process.execPath, [SCRIPT, `--port=${port}`, `--store=${storePath}`], { stdio: ["ignore", "pipe", "pipe"] });
   try {
-    await new Promise((resolve, reject) => {
-      child.once("error", reject);
-      child.once("exit", (code) => reject(new Error(`exited ${code} before listening`)));
-      child.stdout.on("data", (chunk) => { if (String(chunk).includes("listening")) resolve(undefined); });
-    });
-    const response = await fetch(`http://${LOOPBACK}:${port}/v1/logs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(REQUEST) });
-    assert.equal(response.status, 200);
-    assert.deepEqual(lines(storePath).map((event) => event.role), ["worker-probe"]);
+    await untilListening(child);
+    await assertPostIsAppended(port, storePath);
   } finally {
     child.removeAllListeners("exit");
     child.kill("SIGTERM");
   }
 });
+
+function untilListening(child: ReturnType<typeof spawn>) {
+  return new Promise((resolve, reject) => {
+    child.once("error", reject);
+    child.once("exit", (code) => reject(new Error(`exited ${code} before listening`)));
+    child.stdout.on("data", (chunk) => { if (String(chunk).includes("listening")) resolve(undefined); });
+  });
+}
+
+async function assertPostIsAppended(port: unknown, storePath: string) {
+  const response = await fetch(`http://${LOOPBACK}:${port}/v1/logs`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(REQUEST) });
+  assert.equal(response.status, 200);
+  assert.deepEqual(lines(storePath).map((event) => event.role), ["worker-probe"]);
+}

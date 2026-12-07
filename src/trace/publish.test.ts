@@ -108,16 +108,20 @@ test("an unreadable stamp regenerates, and an index escapes what it prints (#351
   const out = join(scratch(), "pages");
   mkdirSync(out);
   writeFileSync(join(out, STAMP_FILE), "{not json");
-  const quiet = console.error;
-  console.error = () => {};
-  try {
-    assert.equal(readStamp(out), null);
-  } finally {
-    console.error = quiet;
-  }
+  withoutErrorLog(() => assert.equal(readStamp(out), null));
   const page = indexPage({ generatedAt: T0, reason: "<b>x</b>", heads: { "a/b": "abcdefghijkl" }, pages: [{ file: "row-1.html", label: "a & b" }], failed: [] });
   assert.ok(page.includes("&lt;b&gt;x&lt;/b&gt;") && page.includes("a &amp; b") && page.includes("<code>abcdefghi</code>"));
 });
+
+function withoutErrorLog(body: () => void) {
+  const loud = console.error;
+  try {
+    console.error = () => {};
+    body();
+  } finally {
+    console.error = loud;
+  }
+}
 
 /** `read` as the publisher gives it, over a fake that answers every path with `reply(path)` and records the paths. */
 const reading = (reply: { (): { number: any; closed_at: any; updated_at: string; }[]; (path: any): { number: any; updated_at: string; closed_at: string; }[]; (path: any): { number: any; updated_at: string; closed_at: string; }[]; (path: any): { pull_request?: {}|undefined; number: number; closed_at: string; updated_at: string; }[]; (path: any): { number: any; closed_at: string; updated_at: string; }[]; (): { number: any; closed_at: string; updated_at: string; }[]; (): { items: never[]; }; (arg0: any): any; }) => {
@@ -159,28 +163,36 @@ test("the early stop returns exactly what reading the whole list would, over man
   const since = Date.parse("2026-09-28T12:00:00Z");
   let seed = 7;
   const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
-  let stoppedEarly = 0;
-  let readOn = 0;
+  const reads: { asked: number; wholeList: number }[] = [];
   for (let trial = 0; trial < 300; trial += 1) {
-    const length = Math.floor(next() * 450);
-    const slots = Array.from({ length }, (_, index) => index).sort(() => next() - 0.5); // distinct closing times, in no order
-    const issues = slots.map((slot, index) => {
-      const closed = since - 2 * 24 * 60 * MINUTE + slot * 11 * MINUTE;
-      return { number: index + 1, closed_at: new Date(closed).toISOString(), updated_at: new Date(closed + Math.floor(next() * 3) * 7 * 60 * MINUTE + Math.floor(next() * 5) * MINUTE).toISOString(), ...(next() < 0.3 ? { pull_request: {} } : {}) };
-    });
-    issues.push({ number: 0, closed_at: "2026-09-12T04:42:49Z", updated_at: new Date(since + 90 * 24 * 60 * MINUTE).toISOString() }); // the record issue: old closing, updated after everything
-    const served = [...issues].sort((one, other) => Date.parse(other.updated_at) - Date.parse(one.updated_at));
-    for (const count of [1, 3, 6, 40]) {
-      const { asked, read } = reading((path: string) => { const at = Number(path.split("&page=")[1]); return served.slice((at - 1) * 100, at * 100); });
-      const got = recentClosedRows("a11ign/a11ign", count, since, read).map(({ row }) => row);
-      const whole = issues.filter((one) => !one.pull_request && Date.parse(one.closed_at) >= since).sort((one, other) => Date.parse(other.closed_at) - Date.parse(one.closed_at)).slice(0, count).map(({ number }) => number);
-      assert.deepEqual(got, whole, `trial ${trial}, count ${count}`);
-      if (asked.length < Math.ceil(served.length / 100)) stoppedEarly += 1;
-      if (asked.length > 1) readOn += 1;
-    }
+    const { issues, served } = shapedList(next, since);
+    for (const count of [1, 3, 6, 40]) reads.push({ asked: pagesAskedForTheSameAnswer({ issues, served }, { since, count, label: `trial ${trial}, count ${count}` }), wholeList: Math.ceil(served.length / 100) });
   }
+  const stoppedEarly = reads.filter(({ asked, wholeList }) => asked < wholeList).length;
+  const readOn = reads.filter(({ asked }) => asked > 1).length;
   assert.ok(stoppedEarly > 100 && readOn > 100, `POSITIVE CONTROL: the stop fired in ${stoppedEarly} cases and was held back in ${readOn}, so the equality above is not one page-sized list`);
 });
+
+/** A list of up to 450 issues drawn from `next`, their closing times around `since`: as built, and as GitHub serves it (newest update first). */
+function shapedList(next: () => number, since: number) {
+  const length = Math.floor(next() * 450);
+  const slots = Array.from({ length }, (_, index) => index).sort(() => next() - 0.5);
+  const issues: { number: number; closed_at: string; updated_at: string; pull_request?: object }[] = slots.map((slot, index) => {
+    const closed = since - 2 * 24 * 60 * MINUTE + slot * 11 * MINUTE;
+    return { number: index + 1, closed_at: new Date(closed).toISOString(), updated_at: new Date(closed + Math.floor(next() * 3) * 7 * 60 * MINUTE + Math.floor(next() * 5) * MINUTE).toISOString(), ...(next() < 0.3 ? { pull_request: {} } : {}) };
+  });
+  issues.push({ number: 0, closed_at: "2026-09-12T04:42:49Z", updated_at: new Date(since + 90 * 24 * 60 * MINUTE).toISOString() }); // the record issue: old closing, updated after everything
+  return { issues, served: [...issues].sort((one, other) => Date.parse(other.updated_at) - Date.parse(one.updated_at)) };
+}
+
+/** Asserts, as `label`, that the newest `count` closed since `since` read from `served` match all of `issues` read whole; returns the pages asked for. */
+function pagesAskedForTheSameAnswer({ issues, served }: { issues: any[]; served: any[] }, { since, count, label }: { since: number; count: number; label: string }) {
+  const { asked, read } = reading((path: string) => { const at = Number(path.split("&page=")[1]); return served.slice((at - 1) * 100, at * 100); });
+  const got = recentClosedRows("a11ign/a11ign", count, since, read).map(({ row }) => row);
+  const whole = issues.filter((one) => !one.pull_request && Date.parse(one.closed_at) >= since).sort((one, other) => Date.parse(other.closed_at) - Date.parse(one.closed_at)).slice(0, count).map(({ number }) => number);
+  assert.deepEqual(got, whole, label);
+  return asked.length;
+}
 
 test("recentClosedRows pages the list until a short page, and REFUSES a list it cannot finish rather than cutting it short (#3695)", () => {
   const since = Date.parse("2026-09-28T12:00:00Z");
@@ -219,15 +231,6 @@ function github({ heads: held, closed }) {
     return status === 304 ? { status, etag: sent, body: null } : { status, etag: current, body };
   };
   return { ask, log, heads: held, closed };
-}
-/** A renderer whose pages carry the number of the render that made them, so "was not rewritten" is a page that still says the OLD number. */
-function numbered() {
-  const calls: string[] = [];
-  const render = ({ kind, row, out }) => {
-    calls.push(kind === "map" ? "map" : `row ${row}`);
-    writeFileSync(out, `<title>${kind} ${row ?? ""}</title><!-- render ${calls.length} -->`);
-  };
-  return { render, calls };
 }
 const go = (out: string, gh: { ask: any; log?: any[]; heads?: any; closed?: any; }, { render }: { render: (({ kind,row,out }: { kind: any; row: any; out: any; }) => void)|(() => never); calls?: any[]; }, at = T0, over = {}) => runPublisher({ out, repos, trackerRepo: repos[0], recent: 6, rows: [], ask: gh.ask, render, now: at, maxAgeMs: HOUR, minGapMs: 0, ...over });
 const page = (out: string, file: string) => readFileSync(join(out, file), "utf8");
@@ -283,27 +286,36 @@ test("a moved head redraws the map and no row whose own input did not move; a ne
 });
 
 test("a missing or corrupt validator store falls back to an unconditional request and never to a skipped page (#4077)", () => {
-  const quiet = console.error;
-  console.error = () => {};
-  try {
-    for (const [name, stored] of [["missing", null], ["not JSON", "{not json"], ["wrong shape", JSON.stringify({ "repos/a11ign/a11ign/branches/main": { etag: 5 }, "repos/a11ign/agent-org/branches/main": { etag: "W/\"x\"" } })]]) {
-      const out = join(scratch(), "pages");
-      mkdirSync(out, { recursive: true });
-      if (stored !== null) writeFileSync(join(out, VALIDATORS_FILE), stored);
-      assert.deepEqual(readValidators(out), new Map(), `${name}: no validator survives`);
-      const gh = fixture();
-      const drawn = numbered();
-      const result = go(out, gh, drawn);
-      assert.ok(gh.log.length > 0 && gh.log.every(({ sent }) => sent === null), `${name}: every request was unconditional`);
-      assert.equal(result.ran, true);
-      assert.deepEqual(drawn.calls, ["map", "row 3512", "row 3406"], `${name}: every page was drawn, none skipped`);
-      assert.equal(readValidators(out).size, repos.length, `${name}: and the store holds a head for each repository again, for the next run`);
-    }
-  } finally {
-    console.error = quiet;
-  }
+  withoutErrorLog(() => {
+    for (const [name, stored] of [["missing", null], ["not JSON", "{not json"], ["wrong shape", JSON.stringify({ "repos/a11ign/a11ign/branches/main": { etag: 5 }, "repos/a11ign/agent-org/branches/main": { etag: "W/\"x\"" } })]]) assertEveryPageDrawn(name as string, stored);
+  });
   assert.throws(() => conditionalReader({ held: new Map(), ask: () => ({ status: 304, etag: null, body: null }), now: T0 }).read("repos/x/branches/main", () => 1), /HTTP 304 to a request that carried no validator/, "a 304 to a request that asked for nothing is refused, not answered with a value it does not have");
 });
+
+/** A publication over a validator store holding `stored` (none when `null`), named `name` in what it asserts. */
+function assertEveryPageDrawn(name: string, stored: string | null) {
+  const out = join(scratch(), "pages");
+  mkdirSync(out, { recursive: true });
+  if (stored !== null) writeFileSync(join(out, VALIDATORS_FILE), stored);
+  assert.deepEqual(readValidators(out), new Map(), `${name}: no validator survives`);
+  const gh = fixture();
+  const drawn = numbered();
+  const result = go(out, gh, drawn);
+  assert.ok(gh.log.length > 0 && gh.log.every(({ sent }) => sent === null), `${name}: every request was unconditional`);
+  assert.equal(result.ran, true);
+  assert.deepEqual(drawn.calls, ["map", "row 3512", "row 3406"], `${name}: every page was drawn, none skipped`);
+  assert.equal(readValidators(out).size, repos.length, `${name}: and the store holds a head for each repository again, for the next run`);
+}
+
+/** A renderer whose pages carry the number of the render that made them, so "was not rewritten" is a page that still says the OLD number. */
+function numbered() {
+  const calls: string[] = [];
+  const render = ({ kind, row, out }) => {
+    calls.push(kind === "map" ? "map" : `row ${row}`);
+    writeFileSync(out, `<title>${kind} ${row ?? ""}</title><!-- render ${calls.length} -->`);
+  };
+  return { render, calls };
+}
 
 test("a stamp from before rows were remembered draws every row, and a page deleted from the directory is drawn again (#4077)", () => {
   const out = join(scratch(), "pages");

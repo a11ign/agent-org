@@ -186,13 +186,10 @@ function reviewRounds(ctx: Context, pull: Pull, { several }: { several: boolean;
   let unreviewed = true;
   const tag = several ? `#${pull.number} ` : "";
   for (const item of items) {
+    if (item.kind !== "ready-mark") unreviewed = item.kind === "push";
     if (item.kind === "review") {
       if (pending) rounds.push(cut(ctx, { phase: "review", label: `${tag}${pending.what} -> review`, from: pending.at, to: item.at }));
       pending = null;
-      unreviewed = false;
-    } else if (item.kind === "push") {
-      unreviewed = true;
-      pending ??= { at: item.at, what: item.what };
     } else if (unreviewed) pending ??= { at: item.at, what: item.what };
   }
   if (pending) rounds.push(cut(ctx, { phase: "review", label: `${tag}${pending.what} -> review`, from: pending.at, to: null }));
@@ -214,8 +211,8 @@ function wavesOf(runs: TraceEvent[]): TraceEvent[][] {
   const waves: TraceEvent[][] = [];
   let until = Number.NEGATIVE_INFINITY;
   for (const run of runs) {
-    if ((run.startedAt ?? run.at) > until + WAVE_GAP_MS) waves.push([]);
-    waves.at(-1)?.push(run);
+    if ((run.startedAt ?? run.at) > until + WAVE_GAP_MS) waves.push([run]);
+    else waves.at(-1)?.push(run);
     until = Math.max(until, run.completedAt ?? Number.POSITIVE_INFINITY);
   }
   return waves;
@@ -499,17 +496,20 @@ function holdSources(ctx: Context): WaitSource[] {
     const target = name.startsWith(ANSWER_PREFIX) ? `waiting on ${name.slice(ANSWER_PREFIX.length)}` : "held";
     held.push({ source: "label", inferred: false, evidence: [put.id], label: `label ${name} (${target}; put on by ${put.actor})`, spans: normalize([[put.at, to]]) });
   };
-  for (const event of ctx.events.filter((e) => e.source === "github" && (e.kind === "labeled" || e.kind === "unlabeled") && e.name)) {
-    const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
-    const put = on.get(key);
-    if (event.kind === "labeled" && !put) on.set(key, event);
-    else if (event.kind === "unlabeled" && put) {
-      close(put, event.at);
-      on.delete(key);
-    }
-  }
+  for (const event of ctx.events.filter((e) => e.source === "github" && (e.kind === "labeled" || e.kind === "unlabeled") && e.name)) pairLabelEvent(event, on, close);
   for (const put of on.values()) close(put, endOf(ctx, null));
   return held.filter((source) => source.spans.length > 0);
+}
+
+/** `event` put into `on` when it puts a label on, or `close`d against the event that did when it takes one off. */
+export function pairLabelEvent(event: TraceEvent, on: Map<string, TraceEvent>, close: (put: TraceEvent, to: number) => void) {
+  const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
+  const put = on.get(key);
+  if (event.kind === "labeled" && !put) on.set(key, event);
+  else if (event.kind === "unlabeled" && put) {
+    close(put, event.at);
+    on.delete(key);
+  }
 }
 
 function deferralSources(ctx: Context): WaitSource[] {
@@ -533,13 +533,15 @@ function partition(runs: Resolved[], span: Span): { exclusive: Map<string, numbe
   const points = [...new Set([span[0], span[1], ...runs.flatMap((run) => [run.from, run.end])].filter((at) => at >= span[0] && at <= span[1]))].sort((a, b) => a - b);
   const exclusive: Map<string, number> = new Map();
   const holes: Span[] = [];
-  for (let pointIndex = 0; pointIndex + 1 < points.length; pointIndex += 1) {
-    const [from, to] = [points[pointIndex], points[pointIndex + 1]];
-    const owner = primaryAt(runs.filter((run) => run.end > run.from), from);
-    exclusive.set(owner?.phase ?? BETWEEN, (exclusive.get(owner?.phase ?? BETWEEN) ?? 0) + (to - from));
-    if (!owner) holes.push([from, to]);
-  }
+  for (let pointIndex = 0; pointIndex + 1 < points.length; pointIndex += 1) attribute([points[pointIndex], points[pointIndex + 1]], runs, { exclusive, holes });
   return { exclusive, holes: normalize(holes) };
+}
+
+/** The stretch from `from` to `to` added to the phase of `runs` that has it, in `exclusive`, or to `holes` when none does. */
+function attribute([from, to]: Span, runs: Resolved[], { exclusive, holes }: { exclusive: Map<string, number>; holes: Span[]; }) {
+  const owner = primaryAt(runs.filter((run) => run.end > run.from), from);
+  exclusive.set(owner?.phase ?? BETWEEN, (exclusive.get(owner?.phase ?? BETWEEN) ?? 0) + (to - from));
+  if (!owner) holes.push([from, to]);
 }
 
 function repeatsOf(ctx: Context, runs: Resolved[]): Repeat[] {
@@ -556,13 +558,19 @@ function rewakes(ctx: Context): Omit<Repeat, "phase">[] {
   const last: Map<string, TraceEvent> = new Map();
   const repeats: Omit<Repeat, "phase">[] = [];
   for (const wake of ctx.wakes.filter((e) => e.causeKey)) {
-    const key = `${wake.session}\t${String(wake.causeKey).split(DEFERRED_MARK)[0]}`;
-    const before = last.get(key);
+    const before = noteWake(wake, last);
     if (before) repeats.push({ kind: "re-wake with the same cause key", at: wake.at, summary: `${wake.session}: ${wake.causeKey}`,
       evidence: [`delivered ${stamp(before.at)} (${before.id})`, `delivered again ${stamp(wake.at)} (${wake.id}), ${duration(wake.at - before.at)} later`] });
-    last.set(key, wake);
   }
   return repeats;
+}
+
+/** The wake `last` holds under the same session and cause key as `wake`, which takes its place there. */
+function noteWake(wake: TraceEvent, last: Map<string, TraceEvent>): TraceEvent | undefined {
+  const key = `${wake.session}\t${String(wake.causeKey).split(DEFERRED_MARK)[0]}`;
+  const before = last.get(key);
+  last.set(key, wake);
+  return before;
 }
 
 /**
@@ -622,25 +630,27 @@ function classify(span: Span, { working, sources }: { working: Span[]; sources: 
   const waits: Wait[] = [];
   for (const source of sources) {
     const hit = intersect(rest, source.spans);
-    if (hit.length === 0) continue;
-    waits.push({ source: source.source, label: source.label, inferred: source.inferred, evidence: source.evidence, ms: lengthOf(hit) });
-    rest = minus(rest, hit);
+    if (hit.length > 0) {
+      waits.push({ source: source.source, label: source.label, inferred: source.inferred, evidence: source.evidence, ms: lengthOf(hit) });
+      rest = minus(rest, hit);
+    }
   }
   return { workingMs: lengthOf(worked), waits, unexplainedMs: lengthOf(rest) };
 }
 
 /** The parts of `spans` that are not in `cuts`. Both are normalized. */
 function minus(spans: Span[], cuts: Span[]): Span[] {
+  return spans.flatMap((span) => piecesLeft(span, cuts));
+}
+
+function piecesLeft([start, to]: Span, cuts: Span[]): Span[] {
   const left: Span[] = [];
-  for (const [start, to] of spans) {
-    let from = start;
-    for (const [cutFrom, cutTo] of cuts) {
-      if (cutTo <= from || cutFrom >= to) continue;
-      if (cutFrom > from) left.push([from, cutFrom]);
-      from = Math.max(from, cutTo);
-    }
-    if (from < to) left.push([from, to]);
+  let from = start;
+  for (const [cutFrom, cutTo] of cuts) {
+    if (cutFrom > from && cutFrom < to && cutTo > from) left.push([from, cutFrom]);
+    if (cutFrom < to) from = Math.max(from, cutTo);
   }
+  if (from < to) left.push([from, to]);
   return left;
 }
 
@@ -650,13 +660,17 @@ function intersect(left: Span[], right: Span[]): Span[] {
   let leftIndex = 0;
   let rightIndex = 0;
   while (leftIndex < left.length && rightIndex < right.length) {
-    const from = Math.max(left[leftIndex][0], right[rightIndex][0]);
-    const to = Math.min(left[leftIndex][1], right[rightIndex][1]);
-    if (to > from) both.push([from, to]);
+    both.push(...overlapOf(left[leftIndex], right[rightIndex]));
     if (left[leftIndex][1] < right[rightIndex][1]) leftIndex += 1;
     else rightIndex += 1;
   }
   return both;
+}
+
+function overlapOf(one: Span, other: Span): Span[] {
+  const from = Math.max(one[0], other[0]);
+  const to = Math.min(one[1], other[1]);
+  return to > from ? [[from, to]] : [];
 }
 
 function runOf(run: Resolved, held: { working: Span[]; sources: WaitSource[]; }): Run {
@@ -703,11 +717,13 @@ function phaseOf(phase: string, built: Built, { runs, exclusive, turns, repeats 
 /** Returns the same wait of several runs, once */
 function mergeWaits(runs: Run[]): Wait[] {
   const merged: Map<string, Wait> = new Map();
-  for (const wait of runs.flatMap((run) => run.waits)) {
-    const key = `${wait.source}\t${wait.label}`;
-    const known = merged.get(key);
-    if (known) known.ms += wait.ms;
-    else merged.set(key, { ...wait });
-  }
+  for (const wait of runs.flatMap((run) => run.waits)) addWait(wait, merged);
   return [...merged.values()].sort((a, b) => b.ms - a.ms);
+}
+
+function addWait(wait: Wait, merged: Map<string, Wait>) {
+  const key = `${wait.source}\t${wait.label}`;
+  const known = merged.get(key);
+  if (known) known.ms += wait.ms;
+  else merged.set(key, { ...wait });
 }

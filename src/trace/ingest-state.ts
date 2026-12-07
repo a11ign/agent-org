@@ -13,6 +13,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { attempt } from "../lib/attempt.ts";
 
 // A version moves when a fix to what a turn CARRIES must reach turns already stored: the state of another version is a cold start, every transcript is read from byte 0, and
 // `appendToStore` supersedes each stored turn with the differing copy. 3: `toolMs` (a11ign/a11ign#3669), absent from every turn stored before it, so its tool time printed as `unexplained` (#3680). 4: `toolRead` (a11ign/a11ign#3967), the tokens a `Read`, `Grep` or `Glob` result added to the window, absent from every turn stored before it. 5: `effort` (agent-org#469), the effort Claude Code wrote on the transcript record, absent from every turn stored before it, so every row of the Haiku trial would read `unknown`. 6: `repoWrite` and `ghCommands` (agent-org#487), whether a turn wrote to the repository and how many `gh` commands its text named, absent from every turn stored before them, so a wake's outcome could not be `no-op` or `escalated` and read `null`.
@@ -36,20 +37,24 @@ export const stateFileFor = (storePath: string) => `${storePath}.ingest-state.js
 
 export const fingerprint = (bytes: Buffer | Uint8Array) => createHash("sha1").update(bytes).digest("hex");
 
+const parseStateFile = (statePath: string) => attempt<any>(() => JSON.parse(readFileSync(statePath, "utf8")));
+
 /** The state to resume from, or an empty one and the reason it is empty. `coldStart` is `null` only when a state was read and trusted. */
 export function loadState({ statePath, storePath, now, since }: { statePath: string; storePath: string; now: number; since: number; }): { state: IngestState; coldStart: string | null; } {
-  const cold = (reason: string) => ({ state: emptyState({ now, since }), coldStart: reason });
-  if (!existsSync(statePath)) return cold("no state file: first run against this store");
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(statePath, "utf8"));
-  } catch (cause) {
-    return cold(`state file unreadable (${(cause as Error).message})`);
-  }
-  if (parsed?.version !== STATE_VERSION || typeof parsed.files !== "object" || parsed.files === null) return cold(`state file is not version ${STATE_VERSION}`);
+  const read = trustedState(statePath, storePath);
+  return typeof read === "string" ? { state: emptyState({ now, since }), coldStart: read } : { state: read, coldStart: null };
+}
+
+/** The state at `statePath` when it can be trusted against the store at `storePath`, else why it cannot. */
+function trustedState(statePath: string, storePath: string): IngestState | string {
+  if (!existsSync(statePath)) return "no state file: first run against this store";
+  const read = parseStateFile(statePath);
+  if (!read.ok) return `state file unreadable (${(read.error as Error).message})`;
+  const parsed = read.value;
+  if (parsed?.version !== STATE_VERSION || typeof parsed.files !== "object" || parsed.files === null) return `state file is not version ${STATE_VERSION}`;
   const storeBytes = existsSync(storePath) ? statSync(storePath).size : 0;
-  if (storeBytes < parsed.storeBytes) return cold(`the store is smaller (${storeBytes} bytes) than at the last run (${parsed.storeBytes}): it was deleted or replaced`);
-  return { state: parsed, coldStart: null };
+  if (storeBytes < parsed.storeBytes) return `the store is smaller (${storeBytes} bytes) than at the last run (${parsed.storeBytes}): it was deleted or replaced`;
+  return parsed;
 }
 
 export function emptyState({ now, since }: { now: number; since: number; }): IngestState {
@@ -63,14 +68,9 @@ export function emptyState({ now, since }: { now: number; since: number; }): Ing
 export function restampStoreBytes(storePath: string) {
   const statePath = stateFileFor(storePath);
   if (!existsSync(statePath)) return;
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(statePath, "utf8"));
-  } catch {
-    return;
-  }
-  if (typeof parsed?.storeBytes !== "number") return;
-  saveState(statePath, { ...parsed, storeBytes: statSync(storePath).size });
+  const read = parseStateFile(statePath);
+  if (!read.ok || typeof read.value?.storeBytes !== "number") return;
+  saveState(statePath, { ...read.value, storeBytes: statSync(storePath).size });
 }
 
 /** Written to a sibling and renamed, so a run killed mid-write leaves the old state, not half of a new one. */

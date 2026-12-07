@@ -41,6 +41,7 @@ import { REPO } from "../project-identity.ts";
 import { rows } from "../plugins/rows.ts";
 import { SESSION_PREFIX } from "../project-vocabulary.ts";
 import { eventsOfTranscript, repriceEvents } from "./store.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /** The cause whose profile a per-row engineer is spawned with (`SPAWN_CAUSES` in wake.ts). */
 export const PILOT_CAUSE = "ready-row-unclaimed";
@@ -224,25 +225,36 @@ function resolved(deps: Deps) {
   };
 }
 
+type PilotRun = { issue: Issue; caps: Caps; args: string[]; order: string; worktree: string; branch: string; row: number; namedOn: number; };
+
 /** Work the row in the throwaway worktree and say what happened. The worktree is removed in `finally`, so a run that throws is cleaned up as well as one that finishes. */
-function work(run: { issue: Issue; caps: Caps; args: string[]; order: string; worktree: string; branch: string; row: number; namedOn: number; }, env: ReturnType<typeof resolved>) {
+function work(run: PilotRun, env: ReturnType<typeof resolved>) {
   const remove = addWorktree({ git: env.git, checkout: env.checkout, worktree: run.worktree, branch: run.branch });
   try {
-    const launched = launchClaude({ claudeBin: env.claudeBin, args: run.args, order: run.order, cwd: run.worktree });
-    const { sessionId, result } = readStream(launched.stdout);
-    const section = extractAcceptanceSection(run.issue.body);
-    const acceptanceExit = section.kind === "commands" ? runAcceptance(section.commands, run.worktree) : null;
-    const subtype = result?.subtype ?? null;
-    const record = {
-      row: run.row, namedOn: run.namedOn, sessionId: sessionId ?? result?.session_id ?? null, claudeVersion: claudeVersion(env.claudeBin), caps: run.caps,
-      resultSubtype: subtype, exitCode: launched.exit, launchError: launched.launchError, numTurns: result?.num_turns ?? null,
-      cliTotalCostUsd: result?.total_cost_usd ?? null, ...traceCost({ sessionId: sessionId ?? result?.session_id ?? null, configDir: env.configDir }),
-      acceptanceExitCode: acceptanceExit, success: successOf(subtype, acceptanceExit),
-    };
+    const record = measuredRecord(run, env);
     return { record, path: writeRecord(env.recordDir, run.row, record) };
   } finally {
     remove();
   }
+}
+
+function measuredRecord(run: PilotRun, env: ReturnType<typeof resolved>) {
+  const launched = launchClaude({ claudeBin: env.claudeBin, args: run.args, order: run.order, cwd: run.worktree });
+  const stream = readStream(launched.stdout);
+  const section = extractAcceptanceSection(run.issue.body);
+  const acceptanceExit = section.kind === "commands" ? runAcceptance(section.commands, run.worktree) : null;
+  return recordOfRun(run, env, { launched, stream, acceptanceExit });
+}
+
+function recordOfRun(run: PilotRun, env: ReturnType<typeof resolved>, { launched, stream: { sessionId, result }, acceptanceExit }: { launched: ReturnType<typeof launchClaude>; stream: ReturnType<typeof readStream>; acceptanceExit: number | null; }) {
+  const session = sessionId ?? result?.session_id ?? null;
+  const subtype = result?.subtype ?? null;
+  return {
+    row: run.row, namedOn: run.namedOn, sessionId: session, claudeVersion: claudeVersion(env.claudeBin), caps: run.caps,
+    resultSubtype: subtype, exitCode: launched.exit, launchError: launched.launchError, numTurns: result?.num_turns ?? null,
+    cliTotalCostUsd: result?.total_cost_usd ?? null, ...traceCost({ sessionId: session, configDir: env.configDir }),
+    acceptanceExitCode: acceptanceExit, success: successOf(subtype, acceptanceExit),
+  };
 }
 
 function claudeVersion(claudeBin: string) {
@@ -284,11 +296,15 @@ function addWorktree({ git, checkout, worktree, branch }: { git: (args: string[]
 /** The row's own Acceptance, as written, in the worktree. Its exit is the first non-zero command's, else 0. */
 export function runAcceptance(commands: string[], cwd: string) {
   for (const command of commands) {
-    const ran = spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", timeout: ACCEPTANCE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
-    const exit = ran.status ?? 1;
+    const exit = exitOfCommand(command, cwd);
     if (exit !== 0) return exit;
   }
   return 0;
+}
+
+function exitOfCommand(command: string, cwd: string) {
+  const ran = spawnSync("bash", ["-c", command], { cwd, encoding: "utf8", timeout: ACCEPTANCE_TIMEOUT_MS, maxBuffer: OUTPUT_BUFFER_BYTES });
+  return ran.status ?? 1;
 }
 
 /** The trace store's dollars for one transcript, found by session id under `<config>/projects/*`. */
@@ -309,13 +325,17 @@ export function traceCost({ sessionId, configDir }: { sessionId: string | null; 
 export function readStream(stdout: string) {
   let sessionId = null;
   let result = null;
-  for (const line of stdout.split("\n")) {
-    let record;
-    try { record = JSON.parse(line); } catch { continue; } // a non-JSON line is the CLI's chatter; the result line is what counts and its absence is recorded
+  for (const record of stdout.split("\n").map(parsedStreamLine)) {
     if (typeof record?.session_id === "string") sessionId ??= record.session_id;
     if (record?.type === "result") result = record;
   }
   return { sessionId, result };
+}
+
+/** `line` as JSON, or `undefined`: a non-JSON line is the CLI's chatter, and the result line is what counts, its absence being recorded. */
+function parsedStreamLine(line: string) {
+  const parsed = attempt(() => JSON.parse(line));
+  return parsed.ok ? parsed.value : undefined;
 }
 
 /** The dry run's whole output: nothing is launched and no worktree is made. */

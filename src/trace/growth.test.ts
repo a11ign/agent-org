@@ -86,21 +86,23 @@ test("an order or a prompt between two requests is the cause, not the tool befor
 });
 
 test("the first request of a session and the first after a compaction or a clear have no growth: not derivable, never 0", () => {
-  for (const [name, marker, why] of [["summary", compaction(3), NOT_DERIVABLE.AFTER_COMPACTION], ["boundary", boundary(3), NOT_DERIVABLE.AFTER_COMPACTION], ["clear", cleared(3), NOT_DERIVABLE.AFTER_CLEAR]]) {
-    const text = lines([order(0), ...step(1, { id: "a", read: 5000, tools: ["Read"] }), ...step(2, { id: "b", read: 5200, tools: ["Bash"] }), marker, ...step(4, { id: "c", read: 0, tools: ["Bash"] }), ...step(5, { id: "d", read: 900 })]);
-    const requestsById = byId(requestsOf(text, "worker-9"));
-    assert.equal(requestsById.a.growth, null, name);
-    assert.equal(requestsById.a.reason, NOT_DERIVABLE.FIRST, name);
-    assert.equal(requestsById.c.growth, null, name); // 0 - 5200 would be -5200, and a "0" here would read as a request that grew nothing
-    assert.equal(requestsById.c.reason, why, name);
-    assert.equal(requestsById.d.growth, 900, name); // the window after the break is differenced against ITS first request, not against the one before the break
-    assert.equal(requestsById.d.tool, START_OF_WINDOW, name);
-  }
+  for (const [name, marker, why] of [["summary", compaction(3), NOT_DERIVABLE.AFTER_COMPACTION], ["boundary", boundary(3), NOT_DERIVABLE.AFTER_COMPACTION], ["clear", cleared(3), NOT_DERIVABLE.AFTER_CLEAR]]) assertNoGrowthAcross(String(name), marker, why);
   // NEGATIVE CONTROL: a request that really grew nothing is 0, which is a reading, and is not confused with the above.
   const flat = byId(requestsOf(lines([order(0), ...step(1, { id: "a", read: 100, tools: ["Read"] }), ...step(2, { id: "b", read: 100, tools: ["Bash"] })]), "worker-9"));
   assert.equal(flat.b.growth, 0);
   assert.equal(flat.b.reason, null);
 });
+
+function assertNoGrowthAcross(name: string, marker: unknown, why: unknown) {
+  const text = lines([order(0), ...step(1, { id: "a", read: 5000, tools: ["Read"] }), ...step(2, { id: "b", read: 5200, tools: ["Bash"] }), marker, ...step(4, { id: "c", read: 0, tools: ["Bash"] }), ...step(5, { id: "d", read: 900 })]);
+  const requestsById = byId(requestsOf(text, "worker-9"));
+  assert.equal(requestsById.a.growth, null, name);
+  assert.equal(requestsById.a.reason, NOT_DERIVABLE.FIRST, name);
+  assert.equal(requestsById.c.growth, null, name); // 0 - 5200 would be -5200, and a "0" here would read as a request that grew nothing
+  assert.equal(requestsById.c.reason, why, name);
+  assert.equal(requestsById.d.growth, 900, name); // the window after the break is differenced against ITS first request, not against the one before the break
+  assert.equal(requestsById.d.tool, START_OF_WINDOW, name);
+}
 
 test("a fall in cache read is not growth, and the request after it holds a rewrite of the window, not a tool result", () => {
   const expired = lines([order(0), ...step(1, { id: "a", read: 900, tools: ["Read"] }), ...step(2, { id: "b", read: 1000, tools: ["Bash"] }), ...step(3, { id: "c", read: 0, tools: ["Bash"] }), ...step(4, { id: "d", read: 1200, tools: ["Read"] }), ...step(5, { id: "e", read: 1300 })]);
@@ -162,21 +164,29 @@ test("the seat is the one the first order names, and a result that quotes anothe
 test("reading a directory: the window and the seat filter select requests, and the request before the window still anchors the first one in it", () => {
   const root = mkdtempSync(join(tmpdir(), "growth-"));
   try {
-    mkdirSync(join(root, "-home-agent-repos-wt-9"));
-    writeFileSync(join(root, "-home-agent-repos-wt-9", "w.jsonl"), WORKER);
-    writeFileSync(join(root, "-home-agent-repos-wt-9", "c.jsonl"), lines([order(0, "ceo"), ...step(1, { id: "c0", read: 0, tools: ["Read"] }), ...step(2, { id: "c1", read: 500 })]));
-    writeFileSync(join(root, "-home-agent-repos-wt-9", "old.jsonl"), WORKER);
-    utimesSync(join(root, "-home-agent-repos-wt-9", "old.jsonl"), new Date(T0 - 10 * 86_400_000), new Date(T0 - 10 * 86_400_000));
-    const query = { from: T0 + 3000, to: T0 + 5000, root, sessions: "^worker-[0-9]+$" };
-    const { requests, transcripts } = readGrowth(query);
-    assert.deepEqual(requests.map((request) => request.id), ["m2", "m3"]); // m4 is at +5s, the window's end, which is exclusive
-    assert.equal(requests[0].growth, 50); // 150-100: m1, before the window, is what m2 is differenced against
-    assert.equal(transcripts, 1); // w.jsonl; the ceo's is another seat, and old.jsonl was last written before the window
-    assert.equal(readGrowth({ ...query, sessions: "^ceo$" }).transcripts, 1); // NEGATIVE CONTROL: the filter is the pattern's, not a fixed one
+    writeSeatTranscripts(join(root, "-home-agent-repos-wt-9"));
+    assertWindowAndSeatSelect(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function writeSeatTranscripts(project: string) {
+  mkdirSync(project);
+  writeFileSync(join(project, "w.jsonl"), WORKER);
+  writeFileSync(join(project, "c.jsonl"), lines([order(0, "ceo"), ...step(1, { id: "c0", read: 0, tools: ["Read"] }), ...step(2, { id: "c1", read: 500 })]));
+  writeFileSync(join(project, "old.jsonl"), WORKER);
+  utimesSync(join(project, "old.jsonl"), new Date(T0 - 10 * 86_400_000), new Date(T0 - 10 * 86_400_000));
+}
+
+function assertWindowAndSeatSelect(root: string) {
+  const query = { from: T0 + 3000, to: T0 + 5000, root, sessions: "^worker-[0-9]+$" };
+  const { requests, transcripts } = readGrowth(query);
+  assert.deepEqual(requests.map((request) => request.id), ["m2", "m3"]); // m4 is at +5s, the window's end, which is exclusive
+  assert.equal(requests[0].growth, 50); // 150-100: m1, before the window, is what m2 is differenced against
+  assert.equal(transcripts, 1); // w.jsonl; the ceo's is another seat, and old.jsonl was last written before the window
+  assert.equal(readGrowth({ ...query, sessions: "^ceo$" }).transcripts, 1); // NEGATIVE CONTROL: the filter is the pattern's, not a fixed one
+}
 
 test("the arguments name a window and refuse an empty or backwards one", () => {
   assert.deepEqual(parseArgs(["--from=2026-10-01T00:00:00Z", "--to=2026-10-02T00:00:00Z", "--root=/x"]),
@@ -204,7 +214,7 @@ test("a marker resets the window of the thread it is written in: a subagent's ow
     ...step(2, { id: "m1", read: 100, tools: ["Bash"] }),
     ...step(3, { id: "m2", read: 150 }),
   ]), "worker-9"));
-  for (const [name, marker, why] of [["summary", compaction(1.4), NOT_DERIVABLE.AFTER_COMPACTION], ["boundary", boundary(1.4), NOT_DERIVABLE.AFTER_COMPACTION], ["clear", cleared(1.4), NOT_DERIVABLE.AFTER_CLEAR]]) {
+  const assertResetsOnlyItsThread = (name: string, marker: Parameters<typeof run>[0], why: unknown) => {
     const own = run(side(marker));
     assert.deepEqual([own.s1.growth, own.s1.reason], [null, why], name); // 110 - 100 would be 10 tokens of growth from before the reset
     assert.deepEqual([own.m1.growth, own.m2.growth], [100, 50], name); // and the parent is unreset by it
@@ -212,7 +222,8 @@ test("a marker resets the window of the thread it is written in: a subagent's ow
     const parents = run(marker);
     assert.deepEqual([parents.s1.growth, parents.s1.reason], [10, null], name);
     assert.deepEqual([parents.m1.growth, parents.m1.reason], [null, why], name);
-  }
+  };
+  for (const [name, marker, why] of [["summary", compaction(1.4), NOT_DERIVABLE.AFTER_COMPACTION], ["boundary", boundary(1.4), NOT_DERIVABLE.AFTER_COMPACTION], ["clear", cleared(1.4), NOT_DERIVABLE.AFTER_CLEAR]]) assertResetsOnlyItsThread(name as string, marker as Parameters<typeof run>[0], why);
 });
 
 // THE BY-COMMAND FIXTURE `SHELL`: every request's writer is a Bash call with a command of its own, one per kind the row names. Cache reads rise by 10 each request, so each request's growth is 10 and
@@ -281,19 +292,27 @@ test("without --by-command the printed table is the one it always was; with it, 
 test("the command refuses a flag it does not know and names --by-command as one it does", () => {
   const root = mkdtempSync(join(tmpdir(), "growth-cli-"));
   try {
-    mkdirSync(join(root, "p"));
-    writeFileSync(join(root, "p", "s.jsonl"), SHELL);
-    const run = (...flags: (string|undefined)[]) => spawnSync(process.execPath, [new URL("./growth.ts", import.meta.url).pathname, `--from=${stamp(0)}`, `--to=${stamp(100)}`, `--root=${root}`, ...flags], { encoding: "utf8" });
-    const split = run("--by-command");
-    assert.equal(split.status, 0, split.stderr);
-    assert.match(split.stdout, /\| git status \| 2 \|/);
-    assert.match(split.stdout, /: EQUAL\./);
-    const typo = run("--by-comand");
-    assert.notEqual(typo.status, 0);
-    assert.match(typo.stderr, /--by-comand/);
-    assert.match(typo.stderr, /--by-command/); // and it is the suggestion, which is how a flag the guard knows reads
-    assert.doesNotMatch(run().stdout, /Bash by command/);
+    writeShellTranscript(join(root, "p"));
+    assertFlagsGuarded(root);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+function writeShellTranscript(project: string) {
+  mkdirSync(project);
+  writeFileSync(join(project, "s.jsonl"), SHELL);
+}
+
+function assertFlagsGuarded(root: string) {
+  const run = (...flags: (string|undefined)[]) => spawnSync(process.execPath, [new URL("./growth.ts", import.meta.url).pathname, `--from=${stamp(0)}`, `--to=${stamp(100)}`, `--root=${root}`, ...flags], { encoding: "utf8" });
+  const split = run("--by-command");
+  assert.equal(split.status, 0, split.stderr);
+  assert.match(split.stdout, /\| git status \| 2 \|/);
+  assert.match(split.stdout, /: EQUAL\./);
+  const typo = run("--by-comand");
+  assert.notEqual(typo.status, 0);
+  assert.match(typo.stderr, /--by-comand/);
+  assert.match(typo.stderr, /--by-command/); // and it is the suggestion, which is how a flag the guard knows reads
+  assert.doesNotMatch(run().stdout, /Bash by command/);
+}

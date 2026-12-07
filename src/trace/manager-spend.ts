@@ -59,13 +59,18 @@ export function parseManagerSpendArgs(argv: string[]) {
   const [, ...given] = argv.filter((word) => word !== "--");
   const flags: Record<string, string> = {};
   for (let index = 0; index < given.length; index += 2) {
-    const name = given[index];
-    if (!["--day", "--sessions", "--store"].includes(name) || given[index + 1] === undefined) throw new Error(`unknown argument ${given.slice(index).join(" ")}: ${USAGE}`);
-    flags[name.slice(2)] = given[index + 1];
+    const [name, value] = flagAt(given, index);
+    flags[name] = value;
   }
   if (flags.day === undefined) throw new Error(`--day is required: ${USAGE}`);
   parseDay(flags.day);
   return { day: flags.day, sessions: flags.sessions === undefined ? MANAGERS : flags.sessions.split(",").filter((name) => name.length > 0), store: flags.store ?? defaultStore() };
+}
+
+function flagAt(given: string[], index: number): [string, string] {
+  const name = given[index];
+  if (!["--day", "--sessions", "--store"].includes(name) || given[index + 1] === undefined) throw new Error(`unknown argument ${given.slice(index).join(" ")}: ${USAGE}`);
+  return [name.slice(2), given[index + 1]];
 }
 
 export function parseDay(day: string): { from: number; to: number } {
@@ -117,15 +122,7 @@ export function managerSpendReading(events: TraceEvent[], { day, sessions = MANA
   for (const row of spent.rows) Object.assign(rows.get(row.key) as SpendRow, { turns: row.turns, unpriced: row.unpriced, usd: row.usd, usdAtClientRate: row.usdAtClientRate });
   for (const event of inDay) {
     if (event.kind !== "wake") continue;
-    const row = rows.get(event.session) as SpendRow;
-    row.wakes += 1;
-    if (event.outcome === "wrote") row.wrote += 1;
-    else if (event.outcome === "no-op") row.noOp += 1;
-    else if (event.outcome === "escalated") row.escalated += 1;
-    else row.outcomeUnknown += 1;
-    const served = (event as Wake).servedBy;
-    if (served === "run") row.servedByRun += 1;
-    else if (served === undefined || served === null) row.lackingServedBy += 1;
+    rows.set(event.session, withWake(rows.get(event.session) as SpendRow, event));
   }
   const total = emptyRow("total");
   for (const row of rows.values()) for (const key of Object.keys(total) as (keyof SpendRow)[]) if (key !== "session") total[key] = (total[key] as number) + (row[key] as number) as never;
@@ -134,12 +131,27 @@ export function managerSpendReading(events: TraceEvent[], { day, sessions = MANA
   const byCause = new Map<string | null, { wakes: number; servedByRun: number }>();
   for (const event of inDay) {
     if (event.kind !== "wake") continue;
-    const group = byCause.get(event.cause) ?? { wakes: 0, servedByRun: 0 };
-    group.wakes += 1;
-    if ((event as Wake).servedBy === "run") group.servedByRun += 1;
-    byCause.set(event.cause, group);
+    countCause(byCause, event);
   }
   const causes = [...byCause].map(([cause, group]) => ({ cause, ...group, share: total.wakes === 0 ? 0 : group.wakes / total.wakes }))
     .sort((a, b) => b.wakes - a.wakes || causeName(a.cause).localeCompare(causeName(b.cause)));
   return { day, from, to, sessions, rows: [...rows.values()], total, causes, band: TARGET_BAND, baseline: BASELINE_USD };
+}
+
+function withWake(row: SpendRow, wake: Wake): SpendRow {
+  const counted = { ...row, wakes: row.wakes + 1 };
+  if (wake.outcome === "wrote") counted.wrote += 1;
+  else if (wake.outcome === "no-op") counted.noOp += 1;
+  else if (wake.outcome === "escalated") counted.escalated += 1;
+  else counted.outcomeUnknown += 1;
+  if (wake.servedBy === "run") counted.servedByRun += 1;
+  else if (wake.servedBy === undefined || wake.servedBy === null) counted.lackingServedBy += 1;
+  return counted;
+}
+
+function countCause(byCause: Map<string | null, { wakes: number; servedByRun: number }>, wake: Wake) {
+  const group = byCause.get(wake.cause) ?? { wakes: 0, servedByRun: 0 };
+  group.wakes += 1;
+  if (wake.servedBy === "run") group.servedByRun += 1;
+  byCause.set(wake.cause, group);
 }

@@ -162,17 +162,19 @@ test("each refusal fires for its own input and is silent for the same input made
     ["missing-cap", options({ caps: { maxBudgetUsd: 2.5 } }), validIssues()],
     ["not-open", options(), { ...validIssues(), [EVEN_ROW]: issue(EVEN_ROW, { state: "CLOSED" }) }],
   ];
-  for (const [expected, opts, issues] of cases) {
-    const rig = fixture(issues);
-    play("success", "pass");
-    const got = await runPilot({ ...opts, dryRun: true }, rig.deps);
-    assert.equal(refusedWith(got), expected, `${expected} must fire`);
-    assert.equal(rig.launches().length, 0);
-  }
+  for (const [expected, opts, issues] of cases) await assertRefusedUnlaunched(expected, opts, issues);
   // a row NOT carrying a session label, with another label, is not "claimed"
   const other = fixture({ ...validIssues(), [EVEN_ROW]: issue(EVEN_ROW, { labels: ["lane:any", "ready"] }) });
   assert.equal(refusedWith(await runPilot(options({ dryRun: true }), other.deps)), null);
 });
+
+async function assertRefusedUnlaunched(expected: string, opts: any, issues: Parameters<typeof fixture>[0]) {
+  const rig = fixture(issues);
+  play("success", "pass");
+  const got = await runPilot({ ...opts, dryRun: true }, rig.deps);
+  assert.equal(refusedWith(got), expected, `${expected} must fire`);
+  assert.equal(rig.launches().length, 0);
+}
 
 test("the pure refusals, one by one: early, fleet answer, Pilot-rows line, flag spelling", () => {
   assert.equal(earlyRefusal({ row: 4300, caps: CAPS, namedOn: 1 }), null);
@@ -194,21 +196,23 @@ test("success is true only when the result is `success` AND the Acceptance exite
     ["success", "fail", false],
     ["error_max_budget_usd", "fail", false],
   ];
-  for (const [subtype, accept, expected] of cases) {
-    const rig = fixture(validIssues());
-    play(subtype, accept, subtype === "success" ? 0 : 1);
-    const got: any = await runPilot(options(), rig.deps);
-    const written = JSON.parse(readFileSync(join(rig.deps.recordDir, `${EVEN_ROW}.json`), "utf8"));
-    assert.equal(written.success, expected, `${subtype} + acceptance ${accept}`);
-    assert.equal(written.resultSubtype, subtype);
-    assert.equal(written.acceptanceExitCode, accept === "pass" ? 0 : 1);
-    assert.equal(written.exitCode, subtype === "success" ? 0 : 1);
-    assert.deepEqual(got.record, written);
-  }
+  for (const one of cases) await assertSuccessRecorded(one);
   assert.equal(successOf("success", 0), true);
   assert.equal(successOf("success", null), false);
   assert.equal(successOf(null, 0), false);
 });
+
+async function assertSuccessRecorded([subtype, accept, expected]: [string, "pass" | "fail", boolean]) {
+  const rig = fixture(validIssues());
+  play(subtype, accept, subtype === "success" ? 0 : 1);
+  const got: any = await runPilot(options(), rig.deps);
+  const written = JSON.parse(readFileSync(join(rig.deps.recordDir, `${EVEN_ROW}.json`), "utf8"));
+  assert.equal(written.success, expected, `${subtype} + acceptance ${accept}`);
+  assert.equal(written.resultSubtype, subtype);
+  assert.equal(written.acceptanceExitCode, accept === "pass" ? 0 : 1);
+  assert.equal(written.exitCode, subtype === "success" ? 0 : 1);
+  assert.deepEqual(got.record, written);
+}
 
 test("the record carries the fields the row names, with the trace store's dollars beside the CLI's unused figure", async () => {
   const rig = fixture(validIssues());
@@ -280,16 +284,7 @@ test("the stub itself fails on a write (the negative control for the stub)", () 
 });
 
 test("the throwaway worktree is gone after a run that succeeds AND after one that fails", async () => {
-  for (const [subtype, accept, exit] of [["success", "pass", 0], ["error_max_turns", "fail", 1]] as const) {
-    const rig = fixture(validIssues());
-    play(subtype, accept, exit);
-    await runPilot(options(), rig.deps);
-    const [launch] = rig.launches();
-    assert.equal(launch.cwd.endsWith(`wt-${EVEN_ROW}`), true, "positive control: the run happened in the worktree");
-    assert.equal(existsSync(rig.worktree), false, `${subtype}: worktree removed`);
-    assert.doesNotMatch(sh(rig.deps.checkout, "worktree", "list"), /wt-4300/);
-    assert.equal(sh(rig.deps.checkout, "branch", "--list", `pilot/headless-${EVEN_ROW}`).trim(), "", "and so is its branch");
-  }
+  for (const [subtype, accept, exit] of [["success", "pass", 0], ["error_max_turns", "fail", 1]] as const) await assertWorktreeRemoved(subtype, accept, exit);
   // a claude that cannot start still leaves a record and no worktree
   const rig = fixture(validIssues());
   const got: any = await runPilot(options(), { ...rig.deps, claudeBin: join(rig.root, "no-such-claude") });
@@ -323,3 +318,14 @@ test("--dry-run launches nothing, makes no worktree and prints the arguments and
   await runPilot(options(), rig.deps);
   assert.equal(rig.launches().length, 1);
 });
+
+async function assertWorktreeRemoved(subtype: string, accept: "pass" | "fail", exit: number) {
+  const rig = fixture(validIssues());
+  play(subtype, accept, exit);
+  await runPilot(options(), rig.deps);
+  const [launch] = rig.launches();
+  assert.equal(launch.cwd.endsWith(`wt-${EVEN_ROW}`), true, "positive control: the run happened in the worktree");
+  assert.equal(existsSync(rig.worktree), false, `${subtype}: worktree removed`);
+  assert.doesNotMatch(sh(rig.deps.checkout, "worktree", "list"), /wt-4300/);
+  assert.equal(sh(rig.deps.checkout, "branch", "--list", `pilot/headless-${EVEN_ROW}`).trim(), "", "and so is its branch");
+}

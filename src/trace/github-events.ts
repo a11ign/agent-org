@@ -89,12 +89,17 @@ function eventsOfSubject({ subject, repo, gh }: { subject: Subject; repo: string
 function readPages(gh: Gh, path: string, items: (reply: any) => any): any[] {
   const all: any[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const got = items(gh([`${path}?per_page=${PAGE}&page=${page}`]));
-    if (!Array.isArray(got)) throw new Error(`gh api ${path}: the reply carried no list where one was expected`);
-    all.push(...got);
+    const got = appendPage(all, items(gh([`${path}?per_page=${PAGE}&page=${page}`])), path);
     if (got.length < PAGE) return all;
   }
   throw new Error(`gh api ${path}: more than ${MAX_PAGES} pages; refusing to print a trace that stops part way`);
+}
+
+/** `got`, one page of what `gh api` answered for `path`, added to `all` and returned; a reply that is no list is refused. */
+export function appendPage(all: any[], got: unknown, path: string): any[] {
+  if (!Array.isArray(got)) throw new Error(`gh api ${path}: the reply carried no list where one was expected`);
+  all.push(...got);
+  return got;
 }
 
 function timeOf(iso: string | undefined, what: string): number {

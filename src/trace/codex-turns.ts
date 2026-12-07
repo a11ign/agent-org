@@ -31,20 +31,13 @@ export const rolloutId = (file: string) => basename(file).match(/([0-9a-f]{8}(?:
  */
 export function eventsOfCodexSession({ text, file, rowRepo, carry = null }: { text: string; file: string; rowRepo: string; carry?: CodexCarry | null; }): { session: string; events: TraceEvent[]; unreadable: number; consumed: number; carry: CodexCarry; } {
   const { records, unreadable, end } = readRecords(text);
-  let session = carry?.session ?? null;
-  let model = carry?.model ?? null;
-  let inputAt = carry?.inputAt ?? null;
+  let carried: CodexCarry = { session: carry?.session ?? null, model: carry?.model ?? null, inputAt: carry?.inputAt ?? null };
   const requests: { at: number; response: string; usage: { input_tokens?: number; cached_input_tokens?: number; output_tokens?: number }; model: string | null; since: number | null; }[] = [];
   for (const { record, at } of records) {
-    if (record.type === "session_meta" && session === null) session = sessionNamed(record.payload?.cwd, file, rowRepo);
-    if (record.type === "turn_context" && typeof record.payload?.model === "string") model = record.payload.model;
-    if (isModelInput(record) && !Number.isNaN(at)) inputAt = at;
-    const isTokenUsage = record.type === "token_usage_record" && record.payload?.usage && record.payload.response_id && !Number.isNaN(at);
-    if (isTokenUsage) {
-      requests.push({ at, response: record.payload.response_id, usage: record.payload.usage, model, since: inputAt });
-    }
+    carried = carriedPast(carried, { record, at }, { file, rowRepo });
+    if (isTokenUsage(record, at)) requests.push({ at, response: record.payload.response_id, usage: record.payload.usage, model: carried.model, since: carried.inputAt });
   }
-  const named = session ?? `unnamed:${basename(file)}`;
+  const named = carried.session ?? `unnamed:${basename(file)}`;
   const subject = subjectOfSession(named, rowRepo);
   const events = requests.map(({ at, response, usage, model: used, since }) => {
     const cached = usage.cached_input_tokens ?? 0;
@@ -55,7 +48,19 @@ export function eventsOfCodexSession({ text, file, rowRepo, carry = null }: { te
       harness: "codex" as const,
     };
   });
-  return { session: named, events, unreadable: unreadable.length, consumed: end, carry: { session, model, inputAt } };
+  return { session: named, events, unreadable: unreadable.length, consumed: end, carry: carried };
+}
+
+function carriedPast({ session, model, inputAt }: CodexCarry, { record, at }: { record: any; at: number }, { file, rowRepo }: { file: string; rowRepo: string }): CodexCarry {
+  return {
+    session: record.type === "session_meta" && session === null ? sessionNamed(record.payload?.cwd, file, rowRepo) : session,
+    model: record.type === "turn_context" && typeof record.payload?.model === "string" ? record.payload.model : model,
+    inputAt: isModelInput(record) && !Number.isNaN(at) ? at : inputAt,
+  };
+}
+
+function isTokenUsage(record: any, at: number) {
+  return record.type === "token_usage_record" && record.payload?.usage && record.payload.response_id && !Number.isNaN(at);
 }
 
 /** The session's name from the directory it ran in. */
