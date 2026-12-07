@@ -29,9 +29,7 @@ export function readDiff(diff: string): ReadDiff {
   let inHunk = false;
   for (const line of diff.split("\n")) {
     if (line.startsWith("diff --git ")) {
-      const path = headerPath(line);
-      lines = path === null ? null : (files.get(comparedPath(path)) ?? []);
-      if (path !== null) files.set(comparedPath(path), lines as string[]);
+      lines = openFileOfHeader(files, line);
       inHunk = false;
     } else if (line.startsWith("@@")) {
       inHunk = true;
@@ -41,6 +39,16 @@ export function readDiff(diff: string): ReadDiff {
     }
   }
   return files;
+}
+
+/** The list in `files` that the changed lines under the `diff --git` header `line` go to, added when new, or null when it names no path. */
+function openFileOfHeader(files: Map<string, string[]>, line: string): string[] | null {
+  const path = headerPath(line);
+  if (path === null) return null;
+  const compared = comparedPath(path);
+  const lines = files.get(compared) ?? [];
+  files.set(compared, lines);
+  return lines;
 }
 
 /** The path a file is compared under: its folder, for a file its author names. PURE. */

@@ -11,6 +11,7 @@ import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { attempt } from "../lib/attempt.ts";
 
 const TWENTY_MINUTES = 1_200_000;
 const BIG_BUFFER = 256 * 1024 * 1024;
@@ -46,18 +47,15 @@ export async function codexReviewCounted(ask: ReviewAsk): Promise<CountedReview>
 
 /** The tokens of every `turn.completed` event in `codex exec --json`'s output, or null when it has none. Lines that are not JSON are skipped. PURE. */
 export function codexTokensOf(stdout: string): number | null {
-  let tokens: number | null = null;
-  for (const line of stdout.split("\n")) {
-    let event: { type?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } | null };
-    try {
-      event = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (event?.type !== "turn.completed") continue;
-    const { input_tokens: input, output_tokens: output } = event.usage ?? {};
-    if (typeof input !== "number" || typeof output !== "number") return null;
-    tokens = (tokens ?? 0) + input + output;
-  }
-  return tokens;
+  const turns = stdout.split("\n").map(turnTokensOf).filter((turn) => turn !== undefined);
+  if (turns.length === 0) return null;
+  return turns.reduce<number | null>((total, turn) => (total === null || turn === null ? null : total + turn), 0);
+}
+
+/** The tokens of one `line` of the output: null for a completed turn that does not say them, `undefined` for any other line. PURE. */
+function turnTokensOf(line: string): number | null | undefined {
+  const parsed = attempt((): { type?: unknown; usage?: { input_tokens?: unknown; output_tokens?: unknown } | null } | null => JSON.parse(line));
+  if (!parsed.ok || parsed.value?.type !== "turn.completed") return undefined;
+  const { input_tokens: input, output_tokens: output } = parsed.value.usage ?? {};
+  return typeof input === "number" && typeof output === "number" ? input + output : null;
 }

@@ -21,6 +21,7 @@ import { homeHostConfig, stateEntryPath } from "../host-config.ts";
 import { decide, decisionLogPathFrom, decisionSwitchesPath, type DecisionDeps } from "../decision-provider.ts";
 import { FAILURE_LEDGER_FILE, SPEC_LINT_REFUSED_KIND, recordFailure } from "../failure-ledger.ts";
 import { answerLabelRefusal } from "../answer-label-guard.ts";
+import { attempt } from "../lib/attempt.ts";
 import { testsFirstOf } from "../merge-guard.ts";
 import { githubTicketAdapter, TRACKER as TICKET_TRACKER } from "../ticket-port/github-adapter.ts";
 import { SPEC_REVIEW_LABEL, SPEC_REVIEW_WAKE, lintRowBody, machineDeps, reviewSpec, specBlocksOf, specLintFlagOf, specLintRefusalReason, type LintDeps, type ReviewVerdict } from "../spec-lint.ts";
@@ -173,11 +174,14 @@ function mergeIssueDeps(deps: NonNullable<Parameters<typeof createIssue>[1]>) {
 export function primaryMilestoneTitles({ run = defaultRun, repo = REPO }: { run?: typeof defaultRun; repo?: string; } = {}): string[] | null {
   try {
     const code = rows();
-    const listed = code.milestonesOf({ repo, run: code.argumentsRunOf(run) });
-    return listed.filter((milestone) => PRIMARY_MILESTONE_LINE.test(String(milestone.description ?? ""))).map((milestone) => String(milestone.title ?? ""));
+    return primaryTitlesAmong(code.milestonesOf({ repo, run: code.argumentsRunOf(run) }));
   } catch {
     return null; // CANNOT_ASK: `primaryMilestoneRefusal` says so and files, rather than refusing on a read it could not make
   }
+}
+
+function primaryTitlesAmong(listed: ReturnType<ReturnType<typeof rows>["milestonesOf"]>): string[] {
+  return listed.filter((milestone) => PRIMARY_MILESTONE_LINE.test(String(milestone.description ?? ""))).map((milestone) => String(milestone.title ?? ""));
 }
 
 /**
@@ -422,71 +426,108 @@ export function roadmapPlan(argv: string[], tracker: Tracker, deps: { run: typeo
   if (parent === null) return { set: null, warning: null };
   const ref = parentRef(parent, tracker.repo);
   if (ref === null) return { refusal: `row-file: REFUSING to file -- \`--parent=${parent}\` is not a row number, an issue URL or \`owner/repo#n\`, so its Roadmap value cannot be read. Nothing was filed.` };
-  let epicValue: string | null;
-  try {
-    epicValue = epicRoadmapValue(deps.roadmapItems(ref, deps.run), tracker);
-  } catch (error) {
-    return { refusal: `row-file: REFUSING to file -- could not read the Roadmap value of ${ref.repo}#${ref.number}, so whether this row owes one is unknown: ${(error as Error).message}. Nothing was filed.` };
-  }
-  if (epicValue === null && given === null) return { set: null, warning: null };
-  let field: RoadmapField | null;
-  try {
-    field = deps.roadmapField(tracker, deps.run);
-  } catch (error) {
-    return { refusal: `row-file: REFUSING to file -- could not read the \`${ROADMAP_FIELD}\` field of ${tracker.board.owner}/projects/${tracker.board.number}: ${(error as Error).message}. Nothing was filed.` };
-  }
-  if (field === null) {
-    return { refusal: `row-file: REFUSING to file -- ${tracker.board.owner}/projects/${tracker.board.number} has no \`${ROADMAP_FIELD}\` field, so a row filed under ${ref.repo}#${ref.number} (${epicValue === null ? "no value" : `\`${epicValue}\``}) cannot be given one. Nothing was filed.` };
-  }
-  const names = field.options.map((option) => `\`${option.name}\``).join(", ");
-  const option = given === null ? undefined : field.options.find((o) => o.name === given.trim())
+  const epic = attempt(() => epicRoadmapValue(deps.roadmapItems(ref, deps.run), tracker));
+  if (!epic.ok) return unreadEpicRefusal(ref, epic.error);
+  if (epic.value === null && given === null) return { set: null, warning: null };
+  return plannedValue({ ref, tracker, given, epicValue: epic.value }, deps);
+}
+
+type RoadmapAsk = { ref: { repo: string; number: number }; tracker: Tracker; given: string | null; epicValue: string | null };
+
+function unreadEpicRefusal(ref: RoadmapAsk["ref"], error: unknown): RoadmapPlan {
+  return { refusal: `row-file: REFUSING to file -- could not read the Roadmap value of ${ref.repo}#${ref.number}, so whether this row owes one is unknown: ${(error as Error).message}. Nothing was filed.` };
+}
+
+function plannedValue(asked: RoadmapAsk, deps: Parameters<typeof roadmapPlan>[2]): RoadmapPlan {
+  const read = attempt(() => deps.roadmapField(asked.tracker, deps.run));
+  if (!read.ok) return unreadFieldRefusal(asked.tracker, read.error);
+  const field = read.value;
+  if (field === null) return missingFieldRefusal(asked);
+  const option = asked.given === null ? undefined : optionNamed(field, asked.given);
+  if (option === undefined) return unnamedOptionRefusal(asked, field);
+  return { set: { field, option }, warning: differingValueWarning(asked, option.name) };
+}
+
+function unreadFieldRefusal(tracker: Tracker, error: unknown): RoadmapPlan {
+  return { refusal: `row-file: REFUSING to file -- could not read the \`${ROADMAP_FIELD}\` field of ${tracker.board.owner}/projects/${tracker.board.number}: ${(error as Error).message}. Nothing was filed.` };
+}
+
+function missingFieldRefusal({ ref, tracker, epicValue }: RoadmapAsk): RoadmapPlan {
+  return { refusal: `row-file: REFUSING to file -- ${tracker.board.owner}/projects/${tracker.board.number} has no \`${ROADMAP_FIELD}\` field, so a row filed under ${ref.repo}#${ref.number} (${epicValue === null ? "no value" : `\`${epicValue}\``}) cannot be given one. Nothing was filed.` };
+}
+
+function optionNamed(field: RoadmapField, given: string) {
+  return field.options.find((o) => o.name === given.trim())
     ?? field.options.find((o) => o.name.toLowerCase() === given.trim().toLowerCase());
-  if (option === undefined) {
-    const said = given === null ? `its epic ${ref.repo}#${ref.number} carries \`${ROADMAP_FIELD}\` = \`${epicValue}\`, and \`${ROADMAP_FLAG}<option>\` is absent`
-      : `\`${ROADMAP_FLAG}${given}\` names no option of the project`;
-    return { refusal: `row-file: REFUSING to file -- ${said}. Every row filed under a roadmap epic is given its value (a11ign#928); name one of: ${names}. Nothing was filed.` };
-  }
-  const warning = epicValue !== null && epicValue !== option.name
-    ? `row-file: WARNING -- \`${ROADMAP_FLAG}${option.name}\` differs from ${ref.repo}#${ref.number}'s \`${ROADMAP_FIELD}\` (\`${epicValue}\`); the row is given the one you named.` : null;
-  return { set: { field, option }, warning };
+}
+
+function unnamedOptionRefusal({ ref, given, epicValue }: RoadmapAsk, field: RoadmapField): RoadmapPlan {
+  const names = field.options.map((option) => `\`${option.name}\``).join(", ");
+  const said = given === null ? `its epic ${ref.repo}#${ref.number} carries \`${ROADMAP_FIELD}\` = \`${epicValue}\`, and \`${ROADMAP_FLAG}<option>\` is absent`
+    : `\`${ROADMAP_FLAG}${given}\` names no option of the project`;
+  return { refusal: `row-file: REFUSING to file -- ${said}. Every row filed under a roadmap epic is given its value (a11ign#928); name one of: ${names}. Nothing was filed.` };
+}
+
+function differingValueWarning({ ref, epicValue }: RoadmapAsk, optionName: string): string | null {
+  return epicValue !== null && epicValue !== optionName
+    ? `row-file: WARNING -- \`${ROADMAP_FLAG}${optionName}\` differs from ${ref.repo}#${ref.number}'s \`${ROADMAP_FIELD}\` (\`${epicValue}\`); the row is given the one you named.` : null;
 }
 
 /** Files the planned row: the create call, then the read-back that confirms the board, the labels and the roadmap value landed. */
-function fileIssue({ session, tracker, declaration, blast, laneLabels, roadmap, boarding, filedArgv }: Exclude<ReturnType<typeof planIssue>, number>,
-  ctx: ReturnType<typeof mergeIssueDeps>): number {
-  const { spawnGh, run, fetchBoardStatus, fetchLabels, moveStatus, ensureLabels, roadmapItems } = ctx;
-  let url: string;
-  try {
-    ensureReleaseLabel(filedArgv, tracker, declaration, { run, ensureLabels });
-    if (kindLabelOf(filedArgv) !== null) ensureLabels([DEFECT_LABEL], { run, repo: tracker.repo }); // #4123: `gh issue create` refuses a label the repository lacks
-    url = spawnGh(filedArgv);
-  } catch (error) {
-    process.stderr.write(`row-file: gh issue create failed -- nothing was filed. `
-      + `${(error as Error).message}\n`);
-    return (error as { status?: number }).status ?? 1;
-  }
+function fileIssue(planned: PlannedRow, ctx: ReturnType<typeof mergeIssueDeps>): number {
+  const created = attempt(() => createPlannedIssue(planned, ctx));
+  if (!created.ok) return reportNothingFiled(created.error);
+  const url = created.value;
   const issueNumber = issueNumberFromUrl(url);
-  if (issueNumber === null) {
-    process.stderr.write(`row-file: FILED, but could not read an issue number back from gh's own output `
-      + `-- cannot board it or verify it. gh printed: ${url}\n`);
-    return 2;
-  }
+  if (issueNumber === null) return reportUnreadNumber(url);
+  const problem = boardOrExplain({ issueNumber, url }, planned, ctx) ?? setRoadmapOrExplain(issueNumber, planned, ctx);
+  if (problem !== null) return reportUnfinished(problem);
+  return announceFiled(issueNumber, planned);
+}
 
-  const result = boardAndVerify({ issueNumber, url, boarding, session, laneLabels, tracker,
+type PlannedRow = Exclude<ReturnType<typeof planIssue>, number>;
+
+function createPlannedIssue({ tracker, declaration, filedArgv }: PlannedRow, { spawnGh, run, ensureLabels }: ReturnType<typeof mergeIssueDeps>): string {
+  ensureReleaseLabel(filedArgv, tracker, declaration, { run, ensureLabels });
+  if (kindLabelOf(filedArgv) !== null) ensureLabels([DEFECT_LABEL], { run, repo: tracker.repo }); // #4123: `gh issue create` refuses a label the repository lacks
+  return spawnGh(filedArgv);
+}
+
+function reportNothingFiled(error: unknown): number {
+  process.stderr.write(`row-file: gh issue create failed -- nothing was filed. `
+    + `${(error as Error).message}\n`);
+  return (error as { status?: number }).status ?? 1;
+}
+
+function reportUnreadNumber(url: string): number {
+  return reportUnfinished(`row-file: FILED, but could not read an issue number back from gh's own output `
+    + `-- cannot board it or verify it. gh printed: ${url}\n`);
+}
+
+function reportUnfinished(problem: string): number {
+  process.stderr.write(problem);
+  return 2;
+}
+
+function boardOrExplain(created: { issueNumber: number; url: string }, planned: PlannedRow, ctx: ReturnType<typeof mergeIssueDeps>): string | null {
+  const { session, tracker, laneLabels, boarding, filedArgv } = planned;
+  const { run, fetchBoardStatus, fetchLabels, moveStatus, ensureLabels } = ctx;
+  const result = boardAndVerify({ ...created, boarding, session, laneLabels, tracker,
     ...releaseExpectation(filedArgv) }, { run, fetchBoardStatus, fetchLabels, moveStatus, ensureLabels });
-  if (!result.ok) {
-    process.stderr.write(`row-file: ${result.message}\n`);
-    return 2;
-  }
-  if (roadmap.set !== null) {
-    const failed = setRoadmapValue(issueNumber, tracker, roadmap.set, { run, roadmapItems });
-    if (failed !== null) {
-      process.stderr.write(`row-file: FILED as #${issueNumber} and boarded, but its \`${ROADMAP_FIELD}\` could not be set to \`${roadmap.set.option.name}\` -- ${failed}. `
-        + `Set it by hand: gh project item-edit --id <item> --project-id ${roadmap.set.field.projectId} --field-id ${roadmap.set.field.fieldId} `
-        + `--single-select-option-id ${roadmap.set.option.id}\n`); // #516: a failed set is a failure, not a warning
-      return 2;
-    }
-  }
+  return result.ok ? null : `row-file: ${result.message}\n`;
+}
+
+/** `#516`: a failed set of the value is a failure, not a warning. `issueNumber`, `planned` and `ctx` are the filed row's. */
+function setRoadmapOrExplain(issueNumber: number, { tracker, roadmap }: PlannedRow, { run, roadmapItems }: ReturnType<typeof mergeIssueDeps>): string | null {
+  if (roadmap.set === null) return null;
+  const failed = setRoadmapValue(issueNumber, tracker, roadmap.set, { run, roadmapItems });
+  if (failed === null) return null;
+  return `row-file: FILED as #${issueNumber} and boarded, but its \`${ROADMAP_FIELD}\` could not be set to \`${roadmap.set.option.name}\` -- ${failed}. `
+    + `Set it by hand: gh project item-edit --id <item> --project-id ${roadmap.set.field.projectId} --field-id ${roadmap.set.field.fieldId} `
+    + `--single-select-option-id ${roadmap.set.option.id}\n`;
+}
+
+function announceFiled(issueNumber: number, { tracker, blast }: PlannedRow): number {
   if (blast.note) process.stderr.write(`${blast.note}\n`);
   process.stdout.write(`https://github.com/${tracker.repo}/issues/${issueNumber}\n`);
   return 0;
@@ -512,18 +553,30 @@ function ensureReleaseLabel(filedArgv: string[], tracker: Tracker, declaration: 
  * @returns {string | null}
  */
 export function setRoadmapValue(issueNumber: number, tracker: Tracker, set: { field: RoadmapField; option: { id: string; name: string } }, deps: { run: typeof defaultRun; roadmapItems: typeof roadmapItemsOf }): string | null {
-  const issue = { repo: tracker.repo, number: issueNumber };
-  const onBoard = (item: RoadmapItem) => item.number === tracker.board.number && item.owner.toLowerCase() === tracker.board.owner.toLowerCase();
   try {
-    const item = deps.roadmapItems(issue, deps.run).find(onBoard);
-    if (item === undefined) return `#${issueNumber} is not an item of ${tracker.board.owner}/projects/${tracker.board.number}`;
-    const code = rows();
-    code.setBoardItemOption({ itemId: item.id, projectId: set.field.projectId, fieldId: set.field.fieldId, optionId: set.option.id, run: code.argumentsRunOf(deps.run) });
-    const after = deps.roadmapItems(issue, deps.run).find(onBoard)?.value ?? null;
-    return after === set.option.name ? null : `the read-back shows \`${ROADMAP_FIELD}\` = ${after === null ? "no value" : `\`${after}\``}, not \`${set.option.name}\``;
+    return setThenReadBack({ issueNumber, tracker, set }, deps);
   } catch (error) {
     return (error as Error).message;
   }
+}
+
+function setThenReadBack({ issueNumber, tracker, set }: { issueNumber: number; tracker: Tracker; set: Parameters<typeof setRoadmapValue>[2] },
+  deps: Parameters<typeof setRoadmapValue>[3]): string | null {
+  const itemOnBoard = () => deps.roadmapItems({ repo: tracker.repo, number: issueNumber }, deps.run).find((item) => isOnBoardOf(item, tracker));
+  const item = itemOnBoard();
+  if (item === undefined) return `#${issueNumber} is not an item of ${tracker.board.owner}/projects/${tracker.board.number}`;
+  setItemValue(item.id, set, deps.run);
+  const after = itemOnBoard()?.value ?? null;
+  return after === set.option.name ? null : `the read-back shows \`${ROADMAP_FIELD}\` = ${after === null ? "no value" : `\`${after}\``}, not \`${set.option.name}\``;
+}
+
+function isOnBoardOf(item: RoadmapItem, { board }: Tracker): boolean {
+  return item.number === board.number && item.owner.toLowerCase() === board.owner.toLowerCase();
+}
+
+function setItemValue(itemId: string, set: Parameters<typeof setRoadmapValue>[2], run: typeof defaultRun): void {
+  const code = rows();
+  code.setBoardItemOption({ itemId, projectId: set.field.projectId, fieldId: set.field.fieldId, optionId: set.option.id, run: code.argumentsRunOf(run) });
 }
 
 /**
@@ -544,15 +597,26 @@ function blastRadiusOf(body: string, run: typeof defaultRun, declaration: Parame
  */
 export function moveTrackerStatus(issueNumber: number, statusName: string, { run = defaultRun, tracker = homeTracker() }: { run?: typeof defaultRun; tracker?: Tracker; } = {}): ReturnType<typeof moveProjectStatus> {
   if (sameTracker(tracker, homeTracker())) return moveProjectStatus(issueNumber, statusName);
+  return moveOnBoardOf(tracker, { issueNumber, statusName, run });
+}
+
+function moveOnBoardOf(tracker: Tracker, move: { issueNumber: number; statusName: string; run: typeof defaultRun }): ReturnType<typeof moveProjectStatus> {
   try {
-    const code = rows();
-    code.setProjectStatus({ owner: tracker.board.owner, projectNumber: tracker.board.number, url: `https://github.com/${tracker.repo}/issues/${issueNumber}`, status: statusName, run: code.argumentsRunOf(run) });
+    setStatusOnBoardOf(tracker, move);
     return { moved: true };
   } catch (error) {
-    const message = (error as Error).message;
-    return { moved: false, notOnBoard: /is not an item in project/.test(message),
-      reason: `could not move #${issueNumber}'s Status to "${statusName}" on ${tracker.board.owner}/projects/${tracker.board.number} -- ${message}` };
+    return unmovedStatus(tracker, move, (error as Error).message);
   }
+}
+
+function setStatusOnBoardOf({ repo, board }: Tracker, { issueNumber, statusName, run }: Parameters<typeof moveOnBoardOf>[1]): void {
+  const code = rows();
+  code.setProjectStatus({ owner: board.owner, projectNumber: board.number, url: `https://github.com/${repo}/issues/${issueNumber}`, status: statusName, run: code.argumentsRunOf(run) });
+}
+
+function unmovedStatus({ board }: Tracker, { issueNumber, statusName }: Parameters<typeof moveOnBoardOf>[1], message: string): ReturnType<typeof moveProjectStatus> {
+  return { moved: false, notOnBoard: /is not an item in project/.test(message),
+    reason: `could not move #${issueNumber}'s Status to "${statusName}" on ${board.owner}/projects/${board.number} -- ${message}` };
 }
 
 /**
@@ -605,85 +669,107 @@ export function boardAndVerify({ issueNumber, url, boarding, session, laneLabels
     fetchLabels: typeof fetchIssueLabels; moveStatus: typeof moveTrackerStatus;
     ensureLabels: typeof ensureLabelsOn;
 }): { ok: true; } | { ok: false; message: string; } {
-  const { repo } = tracker;
-  const { number: boardNumber, owner: boardOwner } = tracker.board;
   const code = rows();
-  const asked = code.argumentsRunOf(run);
-  // #1249: `allLabels` is derived HERE, above the first step that can fail, so every refusal below can
-  // name the labels it skipped. An operator cannot derive them -- they come from the Region -- so a
-  // message that says "the labels" instead of `backlog`/`lane:any` is one they have to reconstruct.
-  const allLabels = [boarding.label, ...laneLabels];
-  const repairLabels = `gh issue edit ${issueNumber} --repo ${repo} `
-    + `${allLabels.map((label) => `--add-label ${label}`).join(" ")}`;
-  try {
-    code.addRowToProject({ owner: boardOwner, projectNumber: boardNumber, url, run: asked });
-  } catch (error) {
-    // #1249, SECOND RUNG: this one skips TWO steps, not one. item-add is the first of three, and the
-    // Status and the labels below both sit behind it -- so an operator who follows this message exactly
-    // gets the row onto the board with no Status and no labels, which is the partial filing this whole
-    // ladder exists to refuse, one rung up. Reported by worker-capture on #1250, whose point was that
-    // the first fix reached the rung MY filing hit and not the rung THEIRS did.
-    return { ok: false,
-      message: boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels, lead }, error) };
-  }
-  const statusResult = moveStatus(issueNumber, boarding.status, { run, tracker });
-  if (!statusResult.moved) {
-    // #1249: NAME EVERY STEP THIS SKIPS, not only the one that failed.
-    //
-    // #1248 was filed with NO LABELS AT ALL and this message said only that the Status had not moved.
-    // The label step is below and never runs, so an operator who follows the refusal exactly fixes the
-    // Status and stops -- and the row stays invisible to every label-keyed view, which is #623's defect
-    // arriving through a partial filing rather than through a missing label.
-    //
-    // THE ORDER IS KEPT AND THE MESSAGE CARRIES THE WEIGHT. Applying labels first would leave a labelled
-    // row on a Status failure, which is friendlier -- but it makes the Status the partial half instead,
-    // and the board is what the org reads for what is claimable. A report that describes ALL of what is
-    // missing is what must survive, whichever half is written first.
-    return { ok: false, message: `${lead} and added to Project ${boardNumber}, but `
-      + `its Status could not be set to "${boarding.status}" -- ${statusResult.reason}\n  `
-      + `AND ${allLabels.map((label) => `\`${label}\``).join("/")} were NOT applied, because the Status failed `
-      + `first and the label step never ran. Fixing only the Status leaves this row unlabelled and `
-      + `invisible to every label-keyed view. Apply both: ${repairLabels}` };
-  }
-  try {
-    // #883: `lane:<owner>` is a PER-DERIVATION label -- `lane:dispatcher`, `lane:any`, whatever the
-    // Region maps to -- and #749's own lesson applies identically here: `gh issue edit --add-label`
-    // refuses a label that does not already exist in the repository. `ensureLabels` (row-claim.ts's own
-    // `ensureLabelsExist`, reused rather than a second copy) creates it idempotently first.
-    ensureLabels(allLabels, { run, repo });
-    code.addLabelsToRowIn({ repo, number: issueNumber, labels: allLabels, run: asked });
-  } catch (error) {
-    return { ok: false, message: `${lead}, boarded with Status "${boarding.status}", `
-      + `but ${allLabels.map((label) => `\`${label}\``).join("/")} could not be added -- `
-      + `${(error as Error).message}` };
-  }
-
-  let bodyAfter: string | null;
-  try {
-    bodyAfter = code.bodyTextOfRowIn({ repo, number: issueNumber, run: asked });
-  } catch {
-    bodyAfter = null; // read-back failure reads as "cannot confirm the Filed-by line", not a crash
-  }
-  let milestoneAfter: string | null;
-  try {
-    milestoneAfter = code.milestoneTitleOfRow({ repo, number: issueNumber, run: asked }).trim() || null;
-  } catch {
-    milestoneAfter = null; // unreadable reads as "cannot confirm", which `unverifiedFilingFields` names
-  }
-  const after = {
-    labels: fetchLabels(issueNumber, { repo }).labels,
-    body: bodyAfter,
-    boardStatus: fetchBoardStatus(issueNumber, { run, tracker }),
-    milestone: milestoneAfter,
+  const row: BoardedRow = {
+    issueNumber, url, boarding, session, laneLabels, milestone, releaseLabel, kindLabel, lead, tracker,
+    // #1249: derived above the first step that can fail, so every refusal can name the labels it skipped.
+    allLabels: [boarding.label, ...laneLabels],
+    asked: code.argumentsRunOf(run),
   };
-  const missing = unverifiedFilingFields(after,
+  const steps = { run, fetchBoardStatus, fetchLabels, moveStatus, ensureLabels };
+  const message = addToBoardOrExplain(row) ?? setStatusOrExplain(row, steps) ?? addLabelsOrExplain(row, steps) ?? confirmByReadBack(row, steps);
+  return message === null ? { ok: true } : { ok: false, message };
+}
+
+type BoardedRow = Required<Parameters<typeof boardAndVerify>[0]> & { allLabels: string[]; asked: ReturnType<ReturnType<typeof rows>["argumentsRunOf"]> };
+type BoardingSteps = Parameters<typeof boardAndVerify>[1];
+
+function addToBoardOrExplain(row: BoardedRow): string | null {
+  const { url, boarding, tracker, allLabels, lead, asked } = row;
+  const added = attempt(() => rows().addRowToProject({ owner: tracker.board.owner, projectNumber: tracker.board.number, url, run: asked }));
+  if (added.ok) return null;
+  // #1249, SECOND RUNG: this one skips TWO steps, not one. item-add is the first of three, and the
+  // Status and the labels below both sit behind it -- so an operator who follows this message exactly
+  // gets the row onto the board with no Status and no labels, which is the partial filing this whole
+  // ladder exists to refuse, one rung up. Reported by worker-capture on #1250, whose point was that
+  // the first fix reached the rung MY filing hit and not the rung THEIRS did.
+  return boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels: repairLabelsCommand(row), lead }, added.error);
+}
+
+function repairLabelsCommand({ issueNumber, tracker, allLabels }: BoardedRow): string {
+  return `gh issue edit ${issueNumber} --repo ${tracker.repo} `
+    + `${allLabels.map((label) => `--add-label ${label}`).join(" ")}`;
+}
+
+function setStatusOrExplain(row: BoardedRow, { run, moveStatus }: BoardingSteps): string | null {
+  const { issueNumber, boarding, tracker } = row;
+  const statusResult = moveStatus(issueNumber, boarding.status, { run, tracker });
+  return statusResult.moved ? null : unmovedStatusRefusal(row, statusResult.reason);
+}
+
+/**
+ * #1249: NAME EVERY STEP A FAILED STATUS MOVE SKIPS, not only the one that failed. `row` is the row being boarded, `reason` the move's own.
+ *
+ * #1248 was filed with NO LABELS AT ALL and this message said only that the Status had not moved.
+ * The label step is after it and never runs, so an operator who follows the refusal exactly fixes the
+ * Status and stops -- and the row stays invisible to every label-keyed view, which is #623's defect
+ * arriving through a partial filing rather than through a missing label.
+ *
+ * THE ORDER IS KEPT AND THE MESSAGE CARRIES THE WEIGHT. Applying labels first would leave a labelled
+ * row on a Status failure, which is friendlier -- but it makes the Status the partial half instead,
+ * and the board is what the org reads for what is claimable. A report that describes ALL of what is
+ * missing is what must survive, whichever half is written first.
+ */
+function unmovedStatusRefusal(row: BoardedRow, reason: string | undefined): string {
+  const { lead, tracker, boarding, allLabels } = row;
+  return `${lead} and added to Project ${tracker.board.number}, but `
+    + `its Status could not be set to "${boarding.status}" -- ${reason}\n  `
+    + `AND ${quotedLabels(allLabels)} were NOT applied, because the Status failed `
+    + `first and the label step never ran. Fixing only the Status leaves this row unlabelled and `
+    + `invisible to every label-keyed view. Apply both: ${repairLabelsCommand(row)}`;
+}
+
+function quotedLabels(labels: string[]): string {
+  return labels.map((label) => `\`${label}\``).join("/");
+}
+
+function addLabelsOrExplain(row: BoardedRow, steps: BoardingSteps): string | null {
+  const added = attempt(() => addBoardLabels(row, steps));
+  if (added.ok) return null;
+  return `${row.lead}, boarded with Status "${row.boarding.status}", `
+    + `but ${quotedLabels(row.allLabels)} could not be added -- `
+    + `${(added.error as Error).message}`;
+}
+
+function addBoardLabels({ issueNumber, tracker, allLabels, asked }: BoardedRow, { run, ensureLabels }: BoardingSteps): void {
+  // #883: `lane:<owner>` is a PER-DERIVATION label -- `lane:dispatcher`, `lane:any`, whatever the
+  // Region maps to -- and #749's own lesson applies identically here: `gh issue edit --add-label`
+  // refuses a label that does not already exist in the repository. `ensureLabels` (row-claim.ts's own
+  // `ensureLabelsExist`, reused rather than a second copy) creates it idempotently first.
+  ensureLabels(allLabels, { run, repo: tracker.repo });
+  rows().addLabelsToRowIn({ repo: tracker.repo, number: issueNumber, labels: allLabels, run: asked });
+}
+
+function confirmByReadBack(row: BoardedRow, steps: BoardingSteps): string | null {
+  const { session, boarding, laneLabels, milestone, releaseLabel, kindLabel, tracker, lead } = row;
+  const missing = unverifiedFilingFields(readBackOf(row, steps),
     { session, label: boarding.label, status: boarding.status, laneLabels, milestone, releaseLabel, kindLabel,
-      projectNumber: boardNumber });
-  if (missing.length > 0) {
-    return { ok: false, message: `${lead}, but the read-back does not confirm it -- `
-      + `missing: ${missing.join(", ")}. Refusing to report success for a row it could not fully board.` };
-  }
-  return { ok: true };
+      projectNumber: tracker.board.number });
+  if (missing.length === 0) return null;
+  return `${lead}, but the read-back does not confirm it -- `
+    + `missing: ${missing.join(", ")}. Refusing to report success for a row it could not fully board.`;
+}
+
+function readBackOf({ issueNumber, tracker, asked }: BoardedRow, { run, fetchBoardStatus, fetchLabels }: BoardingSteps) {
+  const { repo } = tracker;
+  const body = attempt(() => rows().bodyTextOfRowIn({ repo, number: issueNumber, run: asked }));
+  const milestone = attempt(() => rows().milestoneTitleOfRow({ repo, number: issueNumber, run: asked }).trim() || null);
+  return {
+    labels: fetchLabels(issueNumber, { repo }).labels,
+    body: body.ok ? body.value : null, // read-back failure reads as "cannot confirm the Filed-by line", not a crash
+    boardStatus: fetchBoardStatus(issueNumber, { run, tracker }),
+    milestone: milestone.ok ? milestone.value : null, // unreadable reads as "cannot confirm", which `unverifiedFilingFields` names
+  };
 }
 
 /**
@@ -704,7 +790,7 @@ function boardAddRefusal({ url, boarding, tracker, allLabels, repairLabels, lead
   const { number: boardNumber, owner: boardOwner } = tracker.board;
   return `${lead}, but could NOT add it to Project ${boardNumber} -- refusing to `
     + `report success for a row nothing else can find. ${(error as Error).message}\n  `
-    + `AND neither the Status "${boarding.status}" nor ${allLabels.map((label) => `\`${label}\``).join("/")} `
+    + `AND neither the Status "${boarding.status}" nor ${quotedLabels(allLabels)} `
     + `were applied, because both steps sit behind the board add and neither ran. Adding it by hand `
     + `alone leaves this row on the board with no Status and no labels. Apply all three:\n`
     + `    gh project item-add ${boardNumber} --owner ${boardOwner} --url ${url}\n`
@@ -791,16 +877,26 @@ export async function promoteAndReviewRow(argv: string[], deps: Parameters<typeo
 export async function reviewPromotedSpec(issueNumber: number, deps: SpecReviewDeps = {}): Promise<ReviewVerdict | null> {
   const { enabled = readSpecLintFlag(), run = defaultRun, fetchLabels = fetchIssueLabels, ensureLabels = ensureLabelsOn } = deps;
   if (!enabled) return null;
+  return reviewWithoutThrowing(issueNumber, { run, fetchLabels, ensureLabels }, deps);
+}
+
+type SpecReviewWrites = Required<Pick<SpecReviewDeps, "run" | "fetchLabels" | "ensureLabels">>;
+
+async function reviewWithoutThrowing(issueNumber: number, writes: SpecReviewWrites, asking: Pick<SpecReviewDeps, "ask" | "decision">): Promise<ReviewVerdict | null> {
   try {
-    const [specText] = specBlocksOf(rowBodyOf(issueNumber, run));
-    if (specText === undefined) return null; // no block, nothing to read: a decomposition row
-    const verdict = await reviewSpec(specText, deps.ask ?? providerAsk(issueNumber, deps.decision));
-    if (verdict.warn) raiseSpecReview(issueNumber, verdict, { run, fetchLabels, ensureLabels });
-    return verdict;
+    return await reviewAndRaise(issueNumber, writes, asking);
   } catch (error) {
     process.stderr.write(`row-file: #${issueNumber} is promoted, and Jev's reading of its spec could not be acted on (${String((error as Error)?.message ?? error).split("\n")[0]}); no warning was raised.\n`);
     return null;
   }
+}
+
+async function reviewAndRaise(issueNumber: number, writes: SpecReviewWrites, { ask, decision }: Pick<SpecReviewDeps, "ask" | "decision">): Promise<ReviewVerdict | null> {
+  const [specText] = specBlocksOf(rowBodyOf(issueNumber, writes.run));
+  if (specText === undefined) return null; // no block, nothing to read: a decomposition row
+  const verdict = await reviewSpec(specText, ask ?? providerAsk(issueNumber, decision));
+  if (verdict.warn) raiseSpecReview(issueNumber, verdict, writes);
+  return verdict;
 }
 
 /** `rows.specLint` as `checkout`'s declaration says it. A checkout with no declaration is a project that never declared it: OFF. */
@@ -822,16 +918,17 @@ function rowBodyOf(issueNumber: number, run: typeof defaultRun): string {
 /** `decide`, bound as `reviewSpec`'s `ask`. A host with no declaration throws here, which `reviewSpec` reads as no reading. */
 function providerAsk(issueNumber: number, given?: DecisionDeps): Parameters<typeof reviewSpec>[1] {
   return async (question, specText) => {
-    let deps = given;
-    if (deps === undefined) {
-      const host = homeHostConfig();
-      const projectDir = host.projects.find((project) => project.id === host.primary)?.checkout ?? process.cwd(); // `.agent-org/decisions.json` is the primary project's
-      deps = { host, switchesPath: decisionSwitchesPath(projectDir), logPath: decisionLogPathFrom(stateEntryPath("wake-ledger")) };
-    }
+    const deps = given ?? hostDecisionDeps();
     const decision = await decide("spec-review", { spec: specText }, { spec: question }, { id: `${REPO}#${issueNumber}`, ...deps });
     const answer = decision.answers.spec;
     return answer === undefined ? null : { value: answer.value, fellBack: answer.fellBack };
   };
+}
+
+function hostDecisionDeps(): DecisionDeps {
+  const host = homeHostConfig();
+  const projectDir = host.projects.find((project) => project.id === host.primary)?.checkout ?? process.cwd(); // `.agent-org/decisions.json` is the primary project's
+  return { host, switchesPath: decisionSwitchesPath(projectDir), logPath: decisionLogPathFrom(stateEntryPath("wake-ledger")) };
 }
 
 /**
@@ -1011,14 +1108,16 @@ function verifyPromotion(issueNumber: number, session: string | null, { run, fet
         run: typeof defaultRun; fetchBoardStatus: typeof fetchIssueBoardStatus;
         fetchLabels: typeof fetchIssueLabels;
     }): { ok: true; message: string; } | { ok: false; code: number; message: string; } {
-  let after: { labels: string[]; boardStatus: string | null; };
-  try {
-    after = { labels: fetchLabels(issueNumber).labels,
-      boardStatus: fetchBoardStatus(issueNumber, { run }) };
-  } catch (error) {
+  const after = attempt(() => ({ labels: fetchLabels(issueNumber).labels,
+    boardStatus: fetchBoardStatus(issueNumber, { run }) }));
+  if (!after.ok) {
     return { ok: false, code: 2, message: `row-file: #${issueNumber}'s promotion was WRITTEN but could not `
-      + `be read back, so it is unconfirmed rather than done. ${(error as Error).message}` };
+      + `be read back, so it is unconfirmed rather than done. ${(after.error as Error).message}` };
   }
+  return promotionVerdict(issueNumber, session, after.value);
+}
+
+function promotionVerdict(issueNumber: number, session: string | null, after: Parameters<typeof unverifiedPromotionFields>[0]): ReturnType<typeof verifyPromotion> {
   const missing = unverifiedPromotionFields(after);
   if (missing.length > 0) {
     return { ok: false, code: 2, message: `row-file: #${issueNumber} was written, but the read-back does not `
@@ -1067,28 +1166,31 @@ function writePromotionLabels(issueNumber: number, deps: {
         run: typeof defaultRun; fetchLabels: typeof fetchIssueLabels;
         ensureLabels: typeof ensureLabelsOn;
     }): { ok: false; code: number; message: string; } | null {
-  const { run, ensureLabels } = deps;
   const fresh = freshLabelsForWrite(issueNumber, deps);
   if (fresh.refusal !== null) return { ok: false, code: 2, message: fresh.refusal };
   if (promotionLabelsSettled(fresh.labels)) return null;
   const wanted = labelSetForPromotion(fresh.labels);
-  try {
-    // #749's lesson, the same one `boardAndVerify` pays: a label the repository does not have is a
-    // refusal, and `--force` makes the creation idempotent. Kept ahead of the set write because it is
-    // unknown whether this endpoint mints a missing name, and that is not a question to answer live.
-    ensureLabels([READY_LABEL], { run });
-    writeLabelSet(run, issueNumber, wanted);
-  } catch (error) {
-    return { ok: false, code: 2, message: `row-file: #${issueNumber}'s Status is now "${READY_STATUS}" but `
-      + `the label write FAILED -- ${(error as Error).message}\n  The labels are UNTOUCHED: one `
-      + `PUT sets the whole list, so there is no half-applied add or remove to unpick -- the row still `
-      + `reads \`${BACKLOG_LABEL}\` and is still counted as promotable stock, exactly as before this ran. `
-      + `It is NOT in the both-labels state this row is about. What is now inconsistent is the board: `
-      + `Status "${READY_STATUS}" beside a \`${BACKLOG_LABEL}\` label.\n  The repair is this act: run `
-      + `\`pnpm run row-file --promote=${issueNumber} --session=<you>\` again. It is idempotent -- the `
-      + "Status move is a no-op and the label write is the same one request." };
-  }
-  return null;
+  const written = attempt(() => setPromotedLabels(issueNumber, wanted, deps));
+  return written.ok ? null : { ok: false, code: 2, message: failedLabelWrite(issueNumber, written.error) };
+}
+
+function setPromotedLabels(issueNumber: number, wanted: string[], { run, ensureLabels }: Parameters<typeof writePromotionLabels>[1]): void {
+  // #749's lesson, the same one `boardAndVerify` pays: a label the repository does not have is a
+  // refusal, and `--force` makes the creation idempotent. Kept ahead of the set write because it is
+  // unknown whether this endpoint mints a missing name, and that is not a question to answer live.
+  ensureLabels([READY_LABEL], { run });
+  writeLabelSet(run, issueNumber, wanted);
+}
+
+function failedLabelWrite(issueNumber: number, error: unknown): string {
+  return `row-file: #${issueNumber}'s Status is now "${READY_STATUS}" but `
+    + `the label write FAILED -- ${(error as Error).message}\n  The labels are UNTOUCHED: one `
+    + `PUT sets the whole list, so there is no half-applied add or remove to unpick -- the row still `
+    + `reads \`${BACKLOG_LABEL}\` and is still counted as promotable stock, exactly as before this ran. `
+    + `It is NOT in the both-labels state this row is about. What is now inconsistent is the board: `
+    + `Status "${READY_STATUS}" beside a \`${BACKLOG_LABEL}\` label.\n  The repair is this act: run `
+    + `\`pnpm run row-file --promote=${issueNumber} --session=<you>\` again. It is idempotent -- the `
+    + "Status move is a no-op and the label write is the same one request.";
 }
 
 /**
@@ -1109,15 +1211,9 @@ function writePromotionLabels(issueNumber: number, deps: {
  * @returns {{ refusal: string } | { refusal: null, labels: string[] }}
  */
 function freshLabelsForWrite(issueNumber: number, { fetchLabels }: { fetchLabels: typeof fetchIssueLabels; }): { refusal: string; } | { refusal: null; labels: string[]; } {
-  let labels: string[];
-  try {
-    labels = fetchLabels(issueNumber).labels;
-  } catch (error) {
-    return { refusal: `row-file: #${issueNumber}'s Status is now "${READY_STATUS}" but its labels could not `
-      + `be read, so the label write DID NOT RUN -- a set write computed from a stale read would carry `
-      + `whatever the row held a moment ago and erase anything else. ${(error as Error).message}`
-      + `\n  The labels are untouched. Run \`--promote=${issueNumber}\` again: it is idempotent.` };
-  }
+  const read = attempt(() => fetchLabels(issueNumber).labels);
+  if (!read.ok) return { refusal: unreadLabelsRefusal(issueNumber, read.error) };
+  const labels = read.value;
   if (labels.includes(CLAIM_LABEL)) {
     return { refusal: `row-file: #${issueNumber}'s Status is now "${READY_STATUS}" but the row was CLAIMED `
       + `between the gate's read and this write (\`${CLAIM_LABEL}\` is on it now). REFUSING the label `
@@ -1126,6 +1222,13 @@ function freshLabelsForWrite(issueNumber: number, { fetchLabels }: { fetchLabels
       + "is not what the board should say." };
   }
   return { refusal: null, labels };
+}
+
+function unreadLabelsRefusal(issueNumber: number, error: unknown): string {
+  return `row-file: #${issueNumber}'s Status is now "${READY_STATUS}" but its labels could not `
+    + `be read, so the label write DID NOT RUN -- a set write computed from a stale read would carry `
+    + `whatever the row held a moment ago and erase anything else. ${(error as Error).message}`
+    + `\n  The labels are untouched. Run \`--promote=${issueNumber}\` again: it is idempotent.`;
 }
 
 /**
@@ -1195,15 +1298,13 @@ function promoteGate(issueNumber: number, deps: { run: typeof defaultRun; fetchL
 
 /** #4456: the other half of `promoteGate` -- is the row's body one a session could claim? `null` is yes. */
 function claimableBodyRefusal(issueNumber: number, run: typeof defaultRun, specLint: SpecLintAtPromotion = {}): string | null {
-  let body: string;
-  try {
-    body = rowBodyOf(issueNumber, run);
-  } catch (error) {
+  const body = attempt(() => rowBodyOf(issueNumber, run));
+  if (!body.ok) {
     return `row-file: REFUSING to promote -- #${issueNumber}'s body could not be read, so the `
-      + `claimability check below could not be asked. ${(error as Error).message}`;
+      + `claimability check below could not be asked. ${(body.error as Error).message}`;
   }
   // agent-org#1017: a promotion records what the spec lint refused; a bare `promoteRefusalReason` call records nothing.
-  return promoteRefusalReason(body, issueNumber, {}, { record: recordSpecLintRefusals, ...specLint });
+  return promoteRefusalReason(body.value, issueNumber, {}, { record: recordSpecLintRefusals, ...specLint });
 }
 
 /** One ledger line per finding (row, field, rule). Never throws: `recordFailure` says an append it could not make on stderr, and the refusal is what it was. */
@@ -1234,15 +1335,18 @@ export function promoteRefusalReason(body: string | null, issueNumber: number,
   const fields = templateFieldsReason(body ?? "", issueNumber);
   if (fields) return `row-file: REFUSING to promote -- ${fields}`;
   const filing = fileRefusalReason(body);
-  if (!filing) {
-    // #877: the `--ready` filing refusal for a Region directory the repository lacks (#855), which a backlog row promoted here never met.
-    const absent = absentRegionTopDirReason(body ?? "", { ...absentDeps, act: "promote" });
-    if (absent !== null) return `row-file: ${absent}\n  Asked of #${issueNumber}'s EXISTING body at promotion time. Nothing was changed.`;
-    return specLintPromotionReason(body ?? "", issueNumber, specLint); // agent-org#1017: last, so a row that fails the cheap rules above is not also linted
-  }
+  if (!filing) return fileableBodyRefusal(body ?? "", issueNumber, { absentDeps, specLint });
   return `${filing}\n  Asked of #${issueNumber}'s EXISTING body at promotion time, in the filing rule's own `
     + "wording: a body that could not be FILED as it stands must not be made Ready either, because Ready "
     + "is where a claimant meets it. Nothing was changed.";
+}
+
+function fileableBodyRefusal(body: string, issueNumber: number,
+  { absentDeps, specLint }: { absentDeps: Parameters<typeof absentRegionTopDirReason>[1]; specLint: SpecLintAtPromotion }): string | null {
+  // #877: the `--ready` filing refusal for a Region directory the repository lacks (#855), which a backlog row promoted here never met.
+  const absent = absentRegionTopDirReason(body, { ...absentDeps, act: "promote" });
+  if (absent !== null) return `row-file: ${absent}\n  Asked of #${issueNumber}'s EXISTING body at promotion time. Nothing was changed.`;
+  return specLintPromotionReason(body, issueNumber, specLint); // agent-org#1017: last, so a row that fails the cheap rules above is not also linted
 }
 
 /** THE LINT'S VERDICT AT PROMOTION, `null` meaning proceed. Off, it is `null` without reading anything. */
@@ -1305,14 +1409,13 @@ function refusedFindings(body: string, deps: LintDeps): { field: string; rule: s
  * @returns {{ refusal: string | null, labels: string[] }}
  */
 function openUnclaimedGate(issueNumber: number, { fetchLabels }: { fetchLabels: typeof fetchIssueLabels; }): { refusal: string | null; labels: string[]; } {
-  let before: { labels: string[]; state?: string; };
-  try {
-    before = fetchLabels(issueNumber);
-  } catch (error) {
+  const read = attempt(() => fetchLabels(issueNumber));
+  if (!read.ok) {
     return { labels: [], refusal: `row-file: REFUSING to promote -- #${issueNumber}'s labels could not be read, and a `
       + `promotion that cannot see what the row already carries cannot know what to write. `
-      + `${(error as Error).message}` };
+      + `${(read.error as Error).message}` };
   }
+  const before = read.value;
   // `state` is OPTIONAL on `fetchLabels`' own contract (#752) -- absent reads as "not verified closed",
   // never as closed, so a caller's fixture that omits it behaves exactly as an open row does.
   if (before.state === "CLOSED") {
@@ -1383,17 +1486,15 @@ export function boardExisting(argv: string[], deps: {
   }
   const lane = boardLane(argv, deps.loadLanesConfig);
   if ("refusal" in lane) return { ok: false, code: 1, message: lane.refusal };
-  let status: string | null;
-  try {
-    status = deps.fetchBoardStatus(issueNumber, { run: deps.run });
-  } catch (error) {
+  const status = attempt(() => deps.fetchBoardStatus(issueNumber, { run: deps.run }));
+  if (!status.ok) {
     return { ok: false, code: 1, message: `row-file: REFUSING to board #${issueNumber} -- whether it is already `
       + `on Project ${PROJECT_NUMBER} could not be read, and boarding a row that may be in flight on a guess `
-      + `could move it. ${(error as Error).message} Nothing was changed.` };
+      + `could move it. ${(status.error as Error).message} Nothing was changed.` };
   }
-  if (status !== null) {
+  if (status.value !== null) {
     return { ok: true, message: `#${issueNumber} is already boarded on Project ${PROJECT_NUMBER} `
-      + `(Status "${status}"): left alone, nothing written.` };
+      + `(Status "${status.value}"): left alone, nothing written.` };
   }
   const state = openUnclaimedGate(issueNumber, deps);
   const isEpic = state.labels.includes(EPIC_LABEL);

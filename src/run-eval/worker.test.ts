@@ -5,9 +5,8 @@ import assert from "node:assert/strict";
 import { DEFAULT_KEYWORDS, type Ticket } from "../ticket-mode/source.ts";
 import { ticketReadOf } from "../ticket-mode/ticket-read.ts";
 import { briefText, workerFlags } from "../ticket-mode/worker-files.ts";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync, writeFileSync } from "node:fs";
+import { tmpDir } from "../lib/tmp-fixture.ts";
 import { lessonsDir, lessonsPath, writeLessons, type Lesson } from "../ticket-mode/retro/lessons-store.ts";
 import { evalBrief, evalSettings, hostLessons, tokensOfResult, workerArgs, type HostBrief, type Place } from "./worker.ts";
 
@@ -41,23 +40,19 @@ test("A11-432: the brief carries the lessons of its own repository from the host
 });
 
 test("A11-432: the host's lessons are every repository's file while tickets.lessons is on, and none while it is off", () => {
-  const stateDir = mkdtempSync(join(tmpdir(), "eval-lessons-"));
-  try {
-    writeLessons(stateDir, "agent-org", [LESSON]);
-    writeLessons(stateDir, "control", []);
-    const said: string[] = [];
-    assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [{ repo: "agent-org", lessons: [LESSON] }]);
-    assert.deepEqual(hostLessons({ on: false, stateDir, log: (line) => said.push(line) }), [], "off, the files are not read into the brief");
-    writeFileSync(lessonsPath(stateDir, "control"), "{ not json");
-    assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [{ repo: "agent-org", lessons: [LESSON] }]);
-    assert.match(said.join("\n"), /the lessons of control are left out of the brief/, "a file that cannot be read is said and left out");
-    rmSync(lessonsDir(stateDir), { recursive: true });
-    writeFileSync(lessonsDir(stateDir), "not a folder");
-    assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [], "a folder that cannot be listed carries no lessons, and stops nothing");
-    assert.match(said.join("\n"), /no lessons are carried: their folder cannot be listed/);
-  } finally {
-    rmSync(stateDir, { recursive: true, force: true });
-  }
+  const stateDir = tmpDir("eval-lessons-");
+  writeLessons(stateDir, "agent-org", [LESSON]);
+  writeLessons(stateDir, "control", []);
+  const said: string[] = [];
+  assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [{ repo: "agent-org", lessons: [LESSON] }]);
+  assert.deepEqual(hostLessons({ on: false, stateDir, log: (line) => said.push(line) }), [], "off, the files are not read into the brief");
+  writeFileSync(lessonsPath(stateDir, "control"), "{ not json");
+  assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [{ repo: "agent-org", lessons: [LESSON] }]);
+  assert.match(said.join("\n"), /the lessons of control are left out of the brief/, "a file that cannot be read is said and left out");
+  rmSync(lessonsDir(stateDir), { recursive: true });
+  writeFileSync(lessonsDir(stateDir), "not a folder");
+  assert.deepEqual(hostLessons({ on: true, stateDir, log: (line) => said.push(line) }), [], "a folder that cannot be listed carries no lessons, and stops nothing");
+  assert.match(said.join("\n"), /no lessons are carried: their folder cannot be listed/);
 });
 
 test("with tickets.localReview on, the brief asks for the review of the local diff before the pull request opens, by the eval's stand-in; off, it asks for none (A11-440)", () => {

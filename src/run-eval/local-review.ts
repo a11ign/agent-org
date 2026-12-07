@@ -9,6 +9,7 @@
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { attemptAsync } from "../lib/attempt.ts";
 import { HOST_ENV } from "../project-config.ts";
 import { type CountedReview, type ReviewAsk } from "./codex-reviewer.ts";
 
@@ -33,15 +34,10 @@ export function countingReview(record: string, review: (ask: ReviewAsk) => Promi
   const log = join(record, LOCAL_REVIEW_TOKENS_FILE);
   return async (ask) => {
     appendFileSync(log, `${STARTED}\n`);
-    let counted: CountedReview;
-    try {
-      counted = await review(ask);
-    } catch (error) {
-      appendFileSync(log, `${UNKNOWN}\n`);
-      throw error;
-    }
-    appendFileSync(log, `${counted.tokens ?? UNKNOWN}\n`);
-    return counted.text;
+    const counted = await attemptAsync(() => review(ask));
+    appendFileSync(log, `${(counted.ok ? counted.value.tokens : null) ?? UNKNOWN}\n`);
+    if (!counted.ok) throw counted.error;
+    return counted.value.text;
   };
 }
 

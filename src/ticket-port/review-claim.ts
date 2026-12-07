@@ -116,16 +116,17 @@ export async function claimHead({ instance, now, read, write, rereview = false, 
  * recent standing claim before it. A status that is neither (a verdict, or another context's) is none.
  */
 function claimsIn(entries: readonly ClaimEntry[]): Claim[] {
-  const standing: Claim[] = [];
-  for (const { description, created } of inOrder(entries)) {
-    const described = describedClaimOf(description);
-    if (described?.kind === "claim") standing.push({ instance: described.instance, created });
-    if (described?.kind === "released") {
-      const index = standing.findLastIndex((claim) => claim.instance === described.instance);
-      if (index !== -1) standing.splice(index, 1);
-    }
-  }
+  let standing: Claim[] = [];
+  for (const entry of inOrder(entries)) standing = claimsAfter(standing, entry);
   return standing;
+}
+
+function claimsAfter(standing: Claim[], { description, created }: ClaimEntry): Claim[] {
+  const described = describedClaimOf(description);
+  if (described?.kind === "claim") return [...standing, { instance: described.instance, created }];
+  if (described?.kind !== "released") return standing;
+  const released = standing.findLastIndex((claim) => claim.instance === described.instance);
+  return released === -1 ? standing : standing.toSpliced(released, 1);
 }
 
 /** Reads a claim's description, a finished one, a release, or null for any other status under the context. */

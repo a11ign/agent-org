@@ -32,22 +32,31 @@ const SPAWNERS = new Set(["exec", "execSync", "execFile", "execFileSync", "spawn
 const BARE_ONLY = new Set(["exec"]);
 const CHILD_PROCESS = /^(node:)?child_process$/;
 
+function assertNoGhAndNoAdapter(file: string): void {
+  const source = readFileSync(join(HERE, file), "utf8");
+  assert.deepEqual(ghFindings(source), [], `${file} spawns gh`);
+  assert.deepEqual(adapterImportsOf(source), [], `${file} imports an adapter`);
+}
+
 /** What in `source` is a `gh` call: the child-process module, a call to a spawner, or the string `gh` as a command. Comments are prose, and are not read. */
 function ghFindings(source: string): string[] {
   const found: string[] = [];
   for (const spec of importsOf(source)) if (CHILD_PROCESS.test(spec)) found.push(`imports ${spec}`);
   const visit = (node: ts.Node) => {
-    if (ts.isCallExpression(node)) {
-      const bare = ts.isIdentifier(node.expression) ? node.expression.text : "";
-      const member = ts.isPropertyAccessExpression(node.expression) && !BARE_ONLY.has(node.expression.name.text) ? node.expression.name.text : "";
-      const callee = bare || member;
-      if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
-    }
+    if (ts.isCallExpression(node)) found.push(...spawnerCallsOf(node));
     if ((ts.isStringLiteralLike(node) || ts.isTemplateHead(node)) && /^gh$|^gh\s/.test(node.text)) found.push(`names the command ${JSON.stringify(node.text)}`);
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
   return found;
+}
+
+/** What `call` is to a spawner, as a finding, or nothing. */
+function spawnerCallsOf(call: ts.CallExpression): string[] {
+  const bare = ts.isIdentifier(call.expression) ? call.expression.text : "";
+  const member = ts.isPropertyAccessExpression(call.expression) && !BARE_ONLY.has(call.expression.name.text) ? call.expression.name.text : "";
+  const callee = bare || member;
+  return SPAWNERS.has(callee) ? [`calls ${callee}()`] : [];
 }
 
 /** Every place `source` imports a module, as the specifier. Static, re-exported and dynamic. */
@@ -79,11 +88,7 @@ test("#484 port.ts names no `gh` call and imports no adapter", () => {
 test("#484 no file under src/ticket-port spawns `gh` or imports an adapter: the adapter is the GitHub plugin's, and the delegate that keeps its path takes it from the code host", () => {
   const files = readdirSync(HERE).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts"));
   assert.ok(files.includes("port.ts") && files.includes("github-adapter.ts"), "the walk sees port.ts and the adapter's delegate: an empty walk would pass for the wrong reason");
-  for (const file of files) {
-    const source = readFileSync(join(HERE, file), "utf8");
-    assert.deepEqual(ghFindings(source), [], `${file} spawns gh`);
-    assert.deepEqual(adapterImportsOf(source), [], `${file} imports an adapter`);
-  }
+  for (const file of files) assertNoGhAndNoAdapter(file);
 });
 
 /** The tracker's CLI, kept out of a call-shaped literal so this file is not itself charged for spawning it (the fixtures below are the only place it is named). */
@@ -107,6 +112,15 @@ test("#484 NEGATIVE CONTROL: the source test reports a port file that spawns `gh
   assert.deepEqual(ghFindings(`import { exec } from "node:child_process";\nexec("gh issue list");\n`), ["imports node:child_process", "calls exec()", 'names the command "gh issue list"'], "and the imported one is");
 });
 
+function withCodeHost(host: Parameters<typeof substituteCodeHost>[0], work: () => void): void {
+  try {
+    substituteCodeHost(host);
+    work();
+  } finally {
+    forgetActivation();
+  }
+}
+
 // --- 3. the delegates
 
 /**
@@ -115,29 +129,37 @@ test("#484 NEGATIVE CONTROL: the source test reports a port file that spawns `gh
  * every non-test file under `src/`, because an operation is as reachable from a caller as from a delegate beside the port, and (step 9) the scripts of `scripts/`, and a file that imports `rows` under another name.
  */
 function delegatedOperations(): Set<string> {
-  const found = new Set<string>();
   const sourceRoot = join(HERE, "..");
   const scriptsRoot = join(HERE, "..", "..", "scripts");
   const files = [
     ...readdirSync(sourceRoot, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.includes("node_modules") && !f.startsWith("packaging/")).map((f) => join(sourceRoot, f)),
     ...readdirSync(scriptsRoot, { encoding: "utf8" }).filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts")).map((f) => join(scriptsRoot, f)),
   ];
-  for (const file of files) {
-    const source = readFileSync(file, "utf8");
-    // The name this file imports `rows` under: `rows`, or an alias (`import { rows as hostRows }`, when the file has a `rows` of its own).
-    const imported = /import \{([^}]*)\} from "[^"]*plugins\/rows\.ts"/.exec(source)?.[1];
-    const names = imported === undefined ? [] : [...imported.matchAll(/\brows(?:\s+as\s+(\w+))?/g)].map((match) => match[1] ?? "rows");
-    const accessors = ["rows", "codeHostRows", ...names].join("|");
-    for (const alias of names.length > 0 ? source.matchAll(new RegExp(`\\bconst (\\w+) = (?:${accessors})\\(\\)(?!\\.)`, "g")) : []) {
-      for (const member of source.matchAll(new RegExp(`(?<![.\\w])${alias[1]}\\.(\\w+)`, "g"))) found.add(member[1]!);
-    }
-    for (const match of source.matchAll(new RegExp(`\\bdelegates?\\(([^)]*)\\)|\\b(?:${accessors})\\(\\)\\.(\\w+)|\\{([^{}]*)\\}\\s*=\\s*(?:${accessors})\\(\\)(?!\\.)`, "g"))) {
-      if (match[2] !== undefined) found.add(match[2]);
-      else if (match[3] !== undefined) for (const member of match[3].split(",")) found.add(member.split(":")[0]!.trim());
-      else for (const name of match[1]!.matchAll(/"(\w+)"/g)) found.add(name[1]!);
-    }
-  }
-  return found;
+  return new Set(files.flatMap((file) => operationsReachedIn(readFileSync(file, "utf8"))));
+}
+
+/** The members of the rows that one file's `source` reaches. */
+function operationsReachedIn(source: string): string[] {
+  // The name this file imports `rows` under: `rows`, or an alias (`import { rows as hostRows }`, when the file has a `rows` of its own).
+  const imported = /import \{([^}]*)\} from "[^"]*plugins\/rows\.ts"/.exec(source)?.[1];
+  const names = imported === undefined ? [] : [...imported.matchAll(/\brows(?:\s+as\s+(\w+))?/g)].map((match) => match[1] ?? "rows");
+  const accessors = ["rows", "codeHostRows", ...names].join("|");
+  const throughAliases = names.length > 0 ? membersThroughAliases(source, accessors) : [];
+  return [...throughAliases, ...membersNamedDirectly(source, accessors)];
+}
+
+function membersThroughAliases(source: string, accessors: string): string[] {
+  const aliases = [...source.matchAll(new RegExp(`\\bconst (\\w+) = (?:${accessors})\\(\\)(?!\\.)`, "g"))];
+  return aliases.flatMap((alias) => [...source.matchAll(new RegExp(`(?<![.\\w])${alias[1]}\\.(\\w+)`, "g"))].map((member) => member[1]!));
+}
+
+function membersNamedDirectly(source: string, accessors: string): string[] {
+  const reaches = source.matchAll(new RegExp(`\\bdelegates?\\(([^)]*)\\)|\\b(?:${accessors})\\(\\)\\.(\\w+)|\\{([^{}]*)\\}\\s*=\\s*(?:${accessors})\\(\\)(?!\\.)`, "g"));
+  return [...reaches].flatMap(([, delegated, member, destructured]) => {
+    if (member !== undefined) return [member];
+    if (destructured !== undefined) return destructured.split(",").map((name) => name.split(":")[0]!.trim());
+    return [...delegated!.matchAll(/"(\w+)"/g)].map((name) => name[1]!);
+  });
 }
 
 /**
@@ -162,13 +184,10 @@ test("A11-160 the delegates and the code host's `rows` cover each other: an oper
 });
 
 test("A11-160 a code host without `rows` refuses a row-mode program by name", () => {
-  try {
-    substituteCodeHost({ ...createFakeCodeHost(), rows: undefined });
+  withCodeHost({ ...createFakeCodeHost(), rows: undefined }, () => {
     assert.throws(() => rows(), /row mode needs a code host that implements rows: .+ does not/);
     assert.equal(loadedCodeHost().rows, undefined, "the host that was asked is the one with none");
-  } finally {
-    forgetActivation();
-  }
+  });
   assert.ok(rows().ticketAdapter, "CONTROL: with the substitute gone the host file's code host serves them");
 });
 
@@ -182,12 +201,11 @@ test("#484 consumer: readRowsOffBoard reads the tracker only through the port, a
   world.rows.set(2, fakeRow(world, 2, { title: "row 2", createdAt: created, onBoard: false }));
   world.rows.set(3, fakeRow(world, 3, { title: "row 3", createdAt: created, state: "CLOSED" }));
   world.budget = { account: "a11ign-ai-leads", resource: "graphql", remaining: 4000, limit: 5000, resetAt: "2026-10-10T13:00:00Z" };
-  substituteCodeHost(host);
   const run = (): string => {
     throw new Error("the fake code host acts on its own state: no gh is run");
   };
   const pools: unknown[] = [];
-  try {
+  withCodeHost(host, () => {
     const facts = readRowsOffBoard(run, pools as never);
     assert.deepEqual(facts, [
       { number: 1, title: "row 1", createdMs: Date.parse(created), onBoard: true },
@@ -198,9 +216,7 @@ test("#484 consumer: readRowsOffBoard reads the tracker only through the port, a
     pools.length = 0;
     readRowsOffBoard(run, pools as never);
     assert.deepEqual(pools, [], "CONTROL: a tracker that names none tells the tick none");
-  } finally {
-    forgetActivation();
-  }
+  });
 });
 
 test("#484 consumer: work-gate.ts no longer names the off-board query or its paging; it asks through the port", () => {

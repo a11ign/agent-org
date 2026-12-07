@@ -161,12 +161,18 @@ export function kindLabelOf(filedArgv: string[]): string | null {
  */
 export function milestoneFromArgv(argv: string[]): string | null {
   for (let argIndex = 0; argIndex < argv.length; argIndex += 1) {
-    const arg = argv[argIndex];
-    if (arg.startsWith("--milestone=")) return arg.slice("--milestone=".length) || null;
-    const isMilestoneWithValue = (arg === "--milestone" || arg === "-m") && (argv[argIndex + 1] ?? "").length > 0;
-    if (isMilestoneWithValue) return argv[argIndex + 1];
+    const value = milestoneAt(argv, argIndex);
+    if (value !== undefined) return value || null;
   }
   return null;
+}
+
+/** The milestone the argument at `argIndex` of `argv` names, empty for a bare `--milestone=`, or `undefined` when it is no milestone argument. */
+function milestoneAt(argv: string[], argIndex: number): string | undefined {
+  const arg = argv[argIndex];
+  if (arg.startsWith("--milestone=")) return arg.slice("--milestone=".length);
+  const isMilestoneWithValue = (arg === "--milestone" || arg === "-m") && (argv[argIndex + 1] ?? "").length > 0;
+  return isMilestoneWithValue ? argv[argIndex + 1] : undefined;
 }
 
 /**
@@ -186,15 +192,9 @@ export function labelsOutOfRelease(argv: string[], outOfReleaseLabel: string = O
 /** @param {string[]} argv @returns {boolean} */
 export function declaresRelease(argv: string[]): boolean {
   if (labelsOutOfRelease(argv)) return true;
-  for (let argIndex = 0; argIndex < argv.length; argIndex += 1) {
-    const arg = argv[argIndex];
-    // `--milestone=X`, `--milestone X`, `-m X`: a flag with no value declares nothing, which is why the
-    // VALUE is checked rather than the flag's presence. An empty `--milestone=` is the same as none.
-    if (arg.startsWith("--milestone=") && arg.slice("--milestone=".length).length > 0) return true;
-    const isMilestoneWithValue = (arg === "--milestone" || arg === "-m") && (argv[argIndex + 1] ?? "").length > 0;
-    if (isMilestoneWithValue) return true;
-  }
-  return false;
+  // `--milestone=X`, `--milestone X`, `-m X`: a flag with no value declares nothing, which is why the
+  // VALUE is checked rather than the flag's presence. An empty `--milestone=` is the same as none.
+  return argv.some((_arg, argIndex) => Boolean(milestoneAt(argv, argIndex)));
 }
 
 
@@ -206,12 +206,16 @@ export function declaresRelease(argv: string[]): boolean {
  */
 export function openMilestones({ run = defaultRun, repo = REPO }: { run?: typeof defaultRun; repo?: string; } = {}): string[] | null {
   try {
-    const { argumentsRunOf, milestoneTitlesOf } = rows();
-    const titles = milestoneTitlesOf({ repo, run: argumentsRunOf(run) });
+    const titles = milestoneTitlesIn(repo, run);
     return titles.length > 0 ? titles : null;
   } catch {
     return null; // CANNOT_ASK on the suggestion, never on the rule
   }
+}
+
+function milestoneTitlesIn(repo: string, run: typeof defaultRun): string[] {
+  const { argumentsRunOf, milestoneTitlesOf } = rows();
+  return milestoneTitlesOf({ repo, run: argumentsRunOf(run) });
 }
 
 /**
@@ -306,15 +310,18 @@ function labelOccurrences(argv: string[]): { start: number; span: 1 | 2; values:
 export function withoutLabels(argv: string[], drop: readonly string[]): string[] {
   const out = [];
   let next = 0;
-  for (const { start, span, values } of labelOccurrences(argv)) {
-    out.push(...argv.slice(next, start));
-    const kept = values.filter((value) => !drop.some((dropped) => sameLabel(dropped, value)));
-    if (kept.length === values.length) out.push(...argv.slice(start, start + span));
-    else if (kept.length > 0) out.push("--label", kept.join(","));
-    next = start + span;
+  for (const occurrence of labelOccurrences(argv)) {
+    out.push(...argv.slice(next, occurrence.start), ...occurrenceWithout(argv, occurrence, drop));
+    next = occurrence.start + occurrence.span;
   }
   out.push(...argv.slice(next));
   return out;
+}
+
+function occurrenceWithout(argv: string[], { start, span, values }: ReturnType<typeof labelOccurrences>[number], drop: readonly string[]): string[] {
+  const kept = values.filter((value) => !drop.some((dropped) => sameLabel(dropped, value)));
+  if (kept.length === values.length) return argv.slice(start, start + span);
+  return kept.length > 0 ? ["--label", kept.join(",")] : [];
 }
 
 /**

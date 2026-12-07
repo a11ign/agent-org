@@ -117,11 +117,6 @@ function refusal(off: StoredRun, on: StoredRun): string | null {
 
 /** The pre-PR reviews' tokens added up over `pairs`, or null when any ticket's are unknown or were not kept. PURE. */
 function reviewerTokensOf(pairs: readonly Pair[]): number | null {
-  let total = 0;
-  for (const { on } of pairs) {
-    const tokens = on.scores.localReviews?.tokens;
-    if (tokens === null || tokens === undefined) return null;
-    total += tokens;
-  }
-  return total;
+  const known = pairs.map(({ on }) => on.scores.localReviews?.tokens).filter((tokens): tokens is number => tokens !== null && tokens !== undefined);
+  return known.length === pairs.length ? known.reduce((total, tokens) => total + tokens, 0) : null;
 }

@@ -57,12 +57,14 @@ test("a miss keeps the key off and says which condition failed and by how much: 
     says: [/^first-pass verdict: 1 → 2 convinced of 4 \(\+1\): better$/m,
       /^reviewer tokens of the pre-PR reviews: 2,500,000 in 5 reviews on 2 of 4 tickets: 500,000 MORE than the 2,000,000 of the rounds saved$/m],
   }];
-  for (const { on, says } of cases) {
-    const { text, met } = barText(OFF, on, ROUND);
-    assert.equal(met, false);
-    for (const line of [...says, /^BAR MISSED: tickets\.localReview stays off$/m]) assert.match(text, line);
-  }
+  for (const { on, says } of cases) assertBarMissed(on, says);
 });
+
+function assertBarMissed(on: ReturnType<typeof runOn>, says: readonly RegExp[]): void {
+  const { text, met } = barText(OFF, on, ROUND);
+  assert.equal(met, false);
+  for (const line of [...says, /^BAR MISSED: tickets\.localReview stays off$/m]) assert.match(text, line);
+}
 
 test("an unknown reviewer total, a ticket the on run did not record, or a lost convinced ticket never helps the bar", () => {
   const unknown = runOn([row("A11-1", "convinced", { count: 1, tokens: null }), row("A11-2", "convinced", { count: 0, tokens: 0 }), row("A11-3", "convinced", { count: 0, tokens: 0 })]);

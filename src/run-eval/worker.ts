@@ -18,6 +18,7 @@ import { reposWithLessons } from "../ticket-mode/retro/lessons-store.ts";
 import { type Tokens, tokensOf } from "../trace/tokens.ts";
 import { STAND_INS } from "./sandbox.ts";
 import { withoutKeys } from "../lib/without-keys.ts";
+import { attempt } from "../lib/attempt.ts";
 
 /**
  * The switches of the host file that reach the eval's worker: the ones `HostBrief` carries into its brief or settings. `--key` may name only these (`key.ts`), since a switch the
@@ -38,12 +39,10 @@ export type HostBrief = Readonly<{ notes?: string; plugins: readonly string[]; d
  */
 export function hostLessons({ on, stateDir, log }: Readonly<{ on: boolean; stateDir: string; log: (line: string) => void }>): RepoLessons[] {
   if (!on) return [];
-  try {
-    return briefLessons({ stateDir, repos: reposWithLessons(stateDir), log });
-  } catch (error) {
-    log(`no lessons are carried: their folder cannot be listed: ${(error as Error).message}`);
-    return [];
-  }
+  const lessons = attempt(() => briefLessons({ stateDir, repos: reposWithLessons(stateDir), log }));
+  if (lessons.ok) return lessons.value;
+  log(`no lessons are carried: their folder cannot be listed: ${(lessons.error as Error).message}`);
+  return [];
 }
 
 /** Where the eval's worker works: its folder (the cwd), the ticket's directory (brief and attachments), the clones by name and the stand-ins' directory. */
