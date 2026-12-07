@@ -46,26 +46,31 @@ function deps(present: string[], over: Partial<BunDeps> = {}) {
 
 /** A zip holding `entries`, each deflated or stored, as `zip` would write it. */
 function makeZip(entries: Record<string, Buffer>, { store = false }: { store?: boolean } = {}): Buffer {
-  const locals: Buffer[] = [];
-  const centrals: Buffer[] = [];
-  let offset = 0;
+  const members: ZipMember[] = [];
   for (const [name, data] of Object.entries(entries)) {
-    const body = store ? data : deflateRawSync(data);
-    const nameBytes = Buffer.from(name);
-    const local = recordOf(30, [[0, 32, 0x04034b50], [8, 16, store ? 0 : 8], [14, 32, crc32(data)], [18, 32, body.length], [22, 32, data.length], [26, 16, nameBytes.length]]);
-    const central = recordOf(46, [[0, 32, 0x02014b50], [10, 16, store ? 0 : 8], [16, 32, crc32(data)], [20, 32, body.length], [24, 32, data.length], [28, 16, nameBytes.length], [42, 32, offset]]);
-    locals.push(local, nameBytes, body);
-    centrals.push(central, nameBytes);
-    offset += 30 + nameBytes.length + body.length;
+    const offset = members.reduce((sum, { local }) => sum + local.length, 0);
+    members.push(zipMember(name, data, { store, offset }));
   }
-  const directory = Buffer.concat(centrals);
+  const locals = Buffer.concat(members.map(({ local }) => local));
+  const directory = Buffer.concat(members.map(({ central }) => central));
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(Object.keys(entries).length, 8);
-  end.writeUInt16LE(Object.keys(entries).length, 10);
+  end.writeUInt16LE(members.length, 8);
+  end.writeUInt16LE(members.length, 10);
   end.writeUInt32LE(directory.length, 12);
-  end.writeUInt32LE(offset, 16);
-  return Buffer.concat([...locals, directory, end]);
+  end.writeUInt32LE(locals.length, 16);
+  return Buffer.concat([locals, directory, end]);
+}
+
+type ZipMember = { local: Buffer; central: Buffer };
+
+/** One entry's bytes: its local record, which starts `offset` bytes into the zip, and its directory record. `name` and `data` are the file's, and `store` leaves it uncompressed. */
+function zipMember(name: string, data: Buffer, { store, offset }: { store: boolean; offset: number }): ZipMember {
+  const body = store ? data : deflateRawSync(data);
+  const nameBytes = Buffer.from(name);
+  const local = recordOf(30, [[0, 32, 0x04034b50], [8, 16, store ? 0 : 8], [14, 32, crc32(data)], [18, 32, body.length], [22, 32, data.length], [26, 16, nameBytes.length]]);
+  const central = recordOf(46, [[0, 32, 0x02014b50], [10, 16, store ? 0 : 8], [16, 32, crc32(data)], [20, 32, body.length], [24, 32, data.length], [28, 16, nameBytes.length], [42, 32, offset]]);
+  return { local: Buffer.concat([local, nameBytes, body]), central: Buffer.concat([central, nameBytes]) };
 }
 
 /** A little-endian record of `size` bytes, with each `[offset, bits, value]` field written at its offset; `bits` is 16 or 32. */
@@ -79,13 +84,14 @@ function recordOf(size: number, fields: [offset: number, bits: 16 | 32, value: n
 }
 
 test("ensureBun downloads nothing when ~/.bun/bin/bun or a bun on PATH is there", async () => {
-  for (const present of ["/h/.bun/bin/bun", "/usr/bin/bun"]) {
-    const { deps: bunDeps, asked } = deps([present]);
-    assert.deepEqual(await ensureBun(bunDeps), { path: present, installed: false });
-    assert.deepEqual(asked, []);
-  }
+  for (const present of ["/h/.bun/bin/bun", "/usr/bin/bun"]) await assertNothingDownloaded(present, deps([present]));
   assert.equal(findBun("/h", "relative:/usr/bin", (path) => path === "relative/bun"), null, "a relative PATH entry is not looked in");
 });
+
+async function assertNothingDownloaded(present: string, { deps: bunDeps, asked }: { deps: BunDeps; asked: string[] }): Promise<void> {
+  assert.deepEqual(await ensureBun(bunDeps), { path: present, installed: false });
+  assert.deepEqual(asked, []);
+}
 
 test("ensureBun installs the release's bun into ~/.bun/bin when there is none, with no unzip and no sudo", async () => {
   const { deps: bunDeps, written, asked } = deps([]);

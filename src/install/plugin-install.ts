@@ -58,32 +58,42 @@ export function installConventions({ plugin, repo }: Readonly<{ plugin: string; 
   if (visible.status !== 0) {
     return { lines: [`could not read ${repo} as your GitHub login: ${firstLine(visible)}. The plugin is private: run \`gh auth login\`, then \`agent-org onboard\` again.`], installPath: null };
   }
-  const lines: string[] = [];
   const marketplaces = listed(deps.run);
   if (marketplaces === null) return { lines: ["could not list Claude Code's marketplaces: is `claude` on PATH?"], installPath: null };
-  const entry = marketplaces.find(({ name }) => name === marketplace);
-  if (entry === undefined) {
-    const added = deps.run("claude", ["plugin", "marketplace", "add", repo]);
-    if (added.status !== 0) return { lines: [`could not add the marketplace from ${repo}: ${firstLine(added)}`], installPath: null };
-    lines.push(`added the marketplace from ${repo}`);
-  } else if (entry.source === "github" && entry.repo === repo) {
-    lines.push(`the marketplace ${marketplace} is from ${repo} already: unchanged`);
-  } else {
-    lines.push(otherSource(entry, repo));
-  }
-  const state = deps.stateOf(plugin);
-  if (state.installs.some(({ scope }) => scope === "user")) {
-    lines.push(`${plugin} is installed for every folder already: unchanged`);
-  } else {
-    const installed = deps.run("claude", ["plugin", "install", plugin, "--scope", "user"]);
-    if (installed.status !== 0) return { lines: [...lines, `could not install ${plugin}: ${firstLine(installed)}`], installPath: null };
-    lines.push(`installed ${plugin} for every folder`);
-  }
+  const added = marketplaceStep(marketplaces.find(({ name }) => name === marketplace), repo, deps.run);
+  if (added.failed) return { lines: [added.line], installPath: null };
+  const installed = installStep(plugin, deps);
+  const lines = [added.line, installed.line];
+  if (installed.failed) return { lines, installPath: null };
   const read = deps.stateOf(plugin);
   if (read.loads !== true || read.installPath === null) {
     return { lines: [...lines, `${plugin} does not load for a worker's session: ${read.why ?? "its install record cannot be read"}`], installPath: null };
   }
   return { lines: [...lines, `${plugin} loads for a worker's session`], installPath: read.installPath };
+}
+
+/** One step of the install: the line it says, and whether the install stops there. */
+type Step = Readonly<{ line: string; failed: boolean }>;
+
+/** The marketplace step: `entry` is the listed marketplace with the plugin's marketplace name, and with none it is added from `repo` through `run`. */
+function marketplaceStep(entry: MarketplaceEntry | undefined, repo: string, run: Run): Step {
+  if (entry === undefined) return addMarketplace(repo, run);
+  const fromRepo = entry.source === "github" && entry.repo === repo;
+  return { line: fromRepo ? `the marketplace ${entry.name} is from ${repo} already: unchanged` : otherSource(entry, repo), failed: false };
+}
+
+function addMarketplace(repo: string, run: Run): Step {
+  const added = run("claude", ["plugin", "marketplace", "add", repo]);
+  if (added.status !== 0) return { line: `could not add the marketplace from ${repo}: ${firstLine(added)}`, failed: true };
+  return { line: `added the marketplace from ${repo}`, failed: false };
+}
+
+function installStep(plugin: string, deps: ConventionsDeps): Step {
+  const state = deps.stateOf(plugin);
+  if (state.installs.some(({ scope }) => scope === "user")) return { line: `${plugin} is installed for every folder already: unchanged`, failed: false };
+  const installed = deps.run("claude", ["plugin", "install", plugin, "--scope", "user"]);
+  if (installed.status !== 0) return { line: `could not install ${plugin}: ${firstLine(installed)}`, failed: true };
+  return { line: `installed ${plugin} for every folder`, failed: false };
 }
 
 /** The marketplaces listed now, or null when `claude` cannot list them. */
@@ -94,18 +104,21 @@ function listed(run: Run): MarketplaceEntry[] | null {
 
 /** The marketplaces `claude plugin marketplace list --json` printed, or null when its text is not that list. */
 export function marketplacesOf(text: string): MarketplaceEntry[] | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const parsed = jsonOrNull(text);
   if (!Array.isArray(parsed)) return null;
   return parsed.filter(isObject).map((entry) => ({
     name: String(entry.name ?? ""),
     source: String(entry.source ?? ""),
     repo: typeof entry.repo === "string" ? entry.repo : null,
   }));
+}
+
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** What updating the conventions plugins said: each line, and each step that failed (which never fails `agent-org update`). */
@@ -116,34 +129,39 @@ export type ConventionsUpdate = Readonly<{ said: readonly string[]; failed: read
  * updated here: its own refresh is not this install's to make. Says the version a plugin moved from and to; says nothing when it did not move.
  */
 export function updateConventions(plugins: readonly string[], deps: ConventionsDeps): ConventionsUpdate {
-  const said: string[] = [];
-  const failed: string[] = [];
   const marketplaces = listed(deps.run);
-  if (marketplaces === null) return { said, failed: ["could not list Claude Code's marketplaces, so the conventions plugins were not updated"] };
-  for (const plugin of plugins) {
-    const name = marketplaceOf(plugin);
-    const entry = marketplaces.find((listedEntry) => listedEntry.name === name);
-    if (entry === undefined || entry.source !== "github" || entry.repo === null) continue;
-    const refreshed = deps.run("claude", ["plugin", "marketplace", "update", name]);
-    if (refreshed.status !== 0) {
-      failed.push(`could not update the marketplace ${name}: ${firstLine(refreshed)}`);
-      continue;
-    }
-    const before = pluginVersion(deps.stateOf(plugin).installPath, deps.read);
-    const updated = deps.run("claude", ["plugin", "update", plugin]);
-    if (updated.status !== 0) {
-      failed.push(`could not update ${plugin}: ${firstLine(updated)}`);
-      continue;
-    }
-    const after = pluginVersion(deps.stateOf(plugin).installPath, deps.read);
-    if (before !== after) said.push(`updated ${plugin} from ${before ?? "an unknown version"} to ${after ?? "an unknown version"}`);
-  }
-  return { said, failed };
+  if (marketplaces === null) return { said: [], failed: ["could not list Claude Code's marketplaces, so the conventions plugins were not updated"] };
+  const updates = plugins.map((plugin) => updatePlugin(plugin, marketplaces, deps));
+  return { said: updates.flatMap(({ said }) => said ?? []), failed: updates.flatMap(({ failed }) => failed ?? []) };
+}
+
+/** What updating one plugin said: the version it moved by, the step that failed, or neither. */
+type PluginUpdate = Readonly<{ said?: string; failed?: string }>;
+
+/** Updates the marketplace of `plugin` and then the plugin, with `deps`, when `marketplaces` lists that marketplace from a repository. */
+function updatePlugin(plugin: string, marketplaces: readonly MarketplaceEntry[], deps: ConventionsDeps): PluginUpdate {
+  const name = marketplaceOf(plugin);
+  const entry = marketplaces.find((listedEntry) => listedEntry.name === name);
+  if (entry === undefined || entry.source !== "github" || entry.repo === null) return {};
+  const refreshed = deps.run("claude", ["plugin", "marketplace", "update", name]);
+  if (refreshed.status !== 0) return { failed: `could not update the marketplace ${name}: ${firstLine(refreshed)}` };
+  return updateInstall(plugin, deps);
+}
+
+function updateInstall(plugin: string, deps: ConventionsDeps): PluginUpdate {
+  const before = pluginVersion(deps.stateOf(plugin).installPath, deps.read);
+  const updated = deps.run("claude", ["plugin", "update", plugin]);
+  if (updated.status !== 0) return { failed: `could not update ${plugin}: ${firstLine(updated)}` };
+  const after = pluginVersion(deps.stateOf(plugin).installPath, deps.read);
+  return before === after ? {} : { said: `updated ${plugin} from ${before ?? "an unknown version"} to ${after ?? "an unknown version"}` };
 }
 
 /** The version a plugin's manifest declares, or null when it has none it can read. */
 export function pluginVersion(installPath: string | null, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | null {
-  if (installPath === null) return null;
+  return installPath === null ? null : manifestVersion(installPath, read);
+}
+
+function manifestVersion(installPath: string, read: (path: string) => string): string | null {
   try {
     const manifest: unknown = JSON.parse(read(join(installPath, ".claude-plugin", "plugin.json")));
     return isObject(manifest) && typeof manifest.version === "string" ? manifest.version : null;

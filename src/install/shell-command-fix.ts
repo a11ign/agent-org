@@ -101,19 +101,39 @@ function commentOut(reading: Extract<ShellReading, { defined: unknown }>, deps: 
   const backup = `${defined.file}.before-agent-org-${stampOf(now)}`;
   const marker = asBytes(`# agent-org (A11-285): replaced by the installed command ${tilde(join(deps.binDir, "agent-org"), deps.home)} on ${now.toISOString().slice(0, 10)}; was:`);
   const edited = [...lines.slice(0, start), marker, ...lines.slice(start, span.end + 1).map((line) => `# ${line}`), ...lines.slice(span.end + 1)].join("\n");
+  return applyEdit({ real, original, edited, backup, where }, deps);
+}
+
+/** A start-up file's edit: the file at `real`, its bytes before and its text after, where the copy of it is kept, and the `file:line` a person is told. */
+type Edit = Readonly<{ real: string; original: Buffer; edited: string; backup: string; where: string }>;
+
+function applyEdit(edit: Edit, deps: FixDeps): FixResult {
+  const failure = writeFailure(edit);
+  if (failure !== null) return refuse(`${edit.where} could not be edited (${failure}), so it is left as it is`);
+  if (!deps.accepts(edit.real)) return putBack(edit);
+  return { done: [`commented out ${edit.where} (the whole file is kept as ${tilde(edit.backup, deps.home)})`], refused: null };
+}
+
+/** Writes the `edit`; when that fails, removes the backup and answers why, else null. */
+function writeFailure(edit: Edit): string | null {
   try {
-    writeFileSync(backup, original, { mode: statSync(real).mode & 0o777 || FILE_MODE, flag: "wx" });
-    writeFileSync(real, Buffer.from(edited, "latin1"));
+    writeWithBackup(edit);
+    return null;
   } catch (cause) {
-    rmSync(backup, { force: true });
-    return refuse(`${where} could not be edited (${(cause as Error).message}), so it is left as it is`);
+    rmSync(edit.backup, { force: true });
+    return (cause as Error).message;
   }
-  if (!deps.accepts(real)) {
-    writeFileSync(real, original);
-    rmSync(backup, { force: true });
-    return refuse(`commenting out ${where} would leave a file your shell refuses (it is part of a larger construct), so it is left as it is; remove it yourself`);
-  }
-  return { done: [`commented out ${where} (the whole file is kept as ${tilde(backup, deps.home)})`], refused: null };
+}
+
+function writeWithBackup({ real, original, edited, backup }: Edit): void {
+  writeFileSync(backup, original, { mode: statSync(real).mode & 0o777 || FILE_MODE, flag: "wx" });
+  writeFileSync(real, Buffer.from(edited, "latin1"));
+}
+
+function putBack({ real, original, backup, where }: Edit): FixResult {
+  writeFileSync(real, original);
+  rmSync(backup, { force: true });
+  return refuse(`commenting out ${where} would leave a file your shell refuses (it is part of a larger construct), so it is left as it is; remove it yourself`);
 }
 
 /** The lines `start`..`end` commented out under the marker, or null when the definition cannot be edited safely. */

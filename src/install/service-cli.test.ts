@@ -29,9 +29,10 @@ test("agent-org start herdr --move reaches the same refusal, because the import 
 });
 
 test("stop and status of herdr run through the same entry and refuse or answer, never end silently", () => {
-  for (const verb of ["stop", "status"]) {
-    const { status, stderr } = agentOrg([verb, "herdr"]);
-    assert.doesNotMatch(stderr, /unsettled|ended before it finished/);
-    assert.ok(status === 2 || status === 3, `${verb}: exit ${status}: ${stderr}`);
-  }
+  for (const verb of ["stop", "status"]) assertRefusedOrAnswered(verb, agentOrg([verb, "herdr"]));
 });
+
+function assertRefusedOrAnswered(verb: string, { status, stderr }: { status: number | null; stderr: string }) {
+  assert.doesNotMatch(stderr, /unsettled|ended before it finished/);
+  assert.ok(status === 2 || status === 3, `${verb}: exit ${status}: ${stderr}`);
+}

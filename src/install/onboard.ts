@@ -45,9 +45,9 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path";
-import { createInterface } from "node:readline/promises";
+import { createInterface, type Interface } from "node:readline/promises";
 import { Writable } from "node:stream";
-import { parseArgs } from "node:util";
+import { parseArgs, type ParseArgsConfig } from "node:util";
 import { pathToFileURL } from "node:url";
 import { type BlockReport, DEFAULT_PROVIDER, type Providers, resolveProviders } from "../ticket-mode/providers.ts";
 import { blockOf, CONCERN_LABEL, CONCERN_OF_BLOCK, PROVIDER_BLOCKS, type ProviderBlock } from "../plugins/concerns.ts";
@@ -58,12 +58,12 @@ import { defaultCatalog } from "../plugins/registry.ts";
 import { corePolicy } from "../plugins/policy.ts";
 import { publishingHelpers } from "../plugins/publishing-helpers.ts";
 import { gateHelpers } from "../plugins/reviewing-gate.ts";
-import type { Catalog, CatalogPlugin, PluginDeps, PluginSettings, StepResult } from "../plugins/manifest.ts";
+import type { Catalog, CatalogPlugin, OnboardStep, OnboardStepDeps, PluginDeps, PluginSettings, StepResult } from "../plugins/manifest.ts";
 import { readPluginContract, type Contract } from "../ticket-mode/plugin-contract.ts";
 import { agentOrgHome, hostFilePath, hostPointerPath, readOrNull, type Env } from "./paths.ts";
 import { ensureBun, realBunDeps } from "./bun.ts";
 import { chromiumProblems, chromiumReport, lacksLibraries, PLAYWRIGHT_CLI, type ChromiumReport } from "./chromium.ts";
-import { defaultServiceDeps, ServiceRefusal, startService, TailnetRefusal, updateChannelPath, type RunResult, type ServiceName, type Started, type UpdateChannel } from "./service.ts";
+import { defaultServiceDeps, ServiceRefusal, startService, TailnetRefusal, updateChannelPath, type RunResult, type ServiceName, type Started, type ServiceDeps, type UpdateChannel } from "./service.ts";
 import { DEFAULT_TERMINAL_PORT, herdrConfigDir, pluginRoot, TERMINAL_PLUGIN, terminalAddress } from "./terminal.ts";
 import { handInstallCommand, HerdrInstallRefusal, herdrInstallDir, installHerdr, realHerdrInstallDeps, TOOL_HERDR_VERSION } from "./herdr-install.ts";
 import { HERDR_INTEGRATIONS, integrationInstallCommand, newestPluginTag, type HerdrIntegration } from "./herdr-upkeep.ts";
@@ -188,6 +188,84 @@ const REQUIRED: readonly ServiceName[] = ["instance", "ui"];
 
 /** What became of one service onboard started: whether it runs the way it should, the line that says so, and where it is served when it is. */
 export type ServiceOutcome = Readonly<{ name: ServiceName; ok: boolean; line: string; address: string | null }>;
+
+/** The command line's flags. */
+const FLAGS = {
+  repo: { type: "string", multiple: true, default: [] }, "linear-keychain": { type: "string" }, "linear-key-file": { type: "string" },
+  profile: { type: "string" }, "no-start": { type: "boolean", default: false }, "no-terminal": { type: "boolean", default: false },
+  "no-auto-update": { type: "boolean", default: false }, "update-channel": { type: "string" }, verbose: { type: "boolean", default: false },
+} satisfies ParseArgsConfig["options"];
+
+async function onboardFromCommandLine(): Promise<void> {
+  const options = commandOptions(process.argv.slice(2));
+  const services = defaultServiceDeps();
+  await onboard(options, machineDeps(homedir(), services));
+}
+
+function commandOptions(args: string[]): OnboardOptions {
+  const { values } = parseArgs({ args, strict: true, options: FLAGS });
+  const channel = values["update-channel"];
+  if (channel !== undefined && channel !== "release" && channel !== "main") throw new OnboardRefusal(`--update-channel ${channel} is not release or main`);
+  return {
+    repos: values.repo, keychain: values["linear-keychain"], keyFile: values["linear-key-file"], profile: values.profile, start: !values["no-start"],
+    terminal: !values["no-terminal"], autoUpdate: !values["no-auto-update"], updateChannel: channel, verbose: values.verbose,
+  };
+}
+
+/** This machine's wiring of onboard: `home` is the person's, and `services` starts what onboard starts. */
+function machineDeps(home: string, services: ServiceDeps): OnboardDeps {
+  return {
+    ...processDeps(home), ...diskDeps(), ...terminalDeps(), ...installDeps(home), ...programDeps(home),
+    // herdr is started the way `agent-org start herdr` starts it: a server that runs outside its unit is refused, and said, never started beside (`--move` moves it, at a quiet moment).
+    startServices: (names) => startEach(names, async (name) => (name === "herdr" ? startHerdr({ move: false }, defaultMoveDeps(services)) : startService(name, services))),
+    out: console,
+  };
+}
+
+function processDeps(home: string) {
+  return {
+    env: process.env, home, platform: process.platform, arch: process.arch, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+    ask, askHidden, exec: realExec, catalog: defaultCatalog, loadPlugins: (providers, pluginDeps) => loadEnabled(providers, defaultCatalog(), pluginDeps),
+  } satisfies Partial<OnboardDeps>;
+}
+
+function diskDeps() {
+  return {
+    readFile: (path) => readFileSync(path, "utf8"), writeFile: (path, text) => writeAtomic(path, text, 0o600),
+    exists: (path) => existsSync(path),
+    isDirectory: (path) => existsSync(path) && statSync(path).isDirectory(),
+    listDir: (path) => readdirSync(path),
+  } satisfies Partial<OnboardDeps>;
+}
+
+function terminalDeps() {
+  return {
+    cwd: process.cwd(), codeHost: () => loadedCodeHost(process.env), prompts: clackPrompts(), now: () => new Date(), fetch: (input, init) => fetch(input, init),
+    color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
+  } satisfies Partial<OnboardDeps>;
+}
+
+function installDeps(home: string) {
+  return {
+    ensureBun: () => ensureBun(realBunDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
+    installHerdr: () => installHerdr(realHerdrInstallDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
+    putOnPath: (dir) => { process.env.PATH = [process.env.PATH, dir].filter(Boolean).join(delimiter); },
+    herdrPlugins: () => readOrNull(join(herdrConfigDir(process.env, home), "plugins.json")),
+    newestPluginTag: (repo) => newestPluginTag(repo),
+  } satisfies Partial<OnboardDeps>;
+}
+
+function programDeps(home: string) {
+  return {
+    run: runProgram,
+    which: (name) => whichOn(name, process.env),
+    ghAs: (account) => asAccount(defaultGh, account),
+    shell: realShellDeps(process.env, home, toolDir(process.env, home)),
+    diagnose: () => diagnose(defaultDoctorDeps()),
+    chromium: () => chromiumReport(),
+    isRoot: () => process.getuid?.() === 0,
+  } satisfies Partial<OnboardDeps>;
+}
 
 /** Start `names`, in order. @returns one line per service */
 export async function startServices(names: readonly ServiceName[], start: (name: ServiceName) => Promise<Started>): Promise<string> {
@@ -407,27 +485,40 @@ async function runPluginSteps({ options, host, tickets, planned, answered, clone
   const chosen: Record<string, Record<string, unknown>> = {};
   // In block order, so the lines read as the host file's blocks do: the tracker first. A plugin whose `create` threw is in `unbuilt`, and is no later for that.
   const inBlockOrder = (plugin: CatalogPlugin): number => PROVIDER_BLOCKS.indexOf(blockOf(plugin.concern) as ProviderBlock);
-  for (const { plugin, module } of [...result.loaded, ...result.unbuilt].sort((a, b) => inBlockOrder(a.plugin) - inBlockOrder(b.plugin))) {
-    const block = blockOf(plugin.concern);
-    if (block === null) continue;
-    const stepDeps = { ...pluginDeps, interactive: deps.interactive, answered, ask: deps.ask, askSecret: deps.askHidden, writeFile: deps.writeFile, platform: deps.platform, home: deps.home,
-      agentOrgHome: agentOrgHome(deps.env, deps.home), flags: flagsOf(block, options, planned) };
-    let current = settingsOfBlock(providers.blocks[block]);
-    const set: Record<string, unknown> = {};
-    const answers: StepResult[] = [];
-    for (const step of module.onboardSteps) {
-      // A step that THROWS refuses onboard by its sentence: it asked for something that cannot be done (a key's path that is not absolute), and nothing is written.
-      const answer = await step.run(current, stepDeps).catch((error: unknown) => { throw new OnboardRefusal(error instanceof Error ? error.message : String(error)); });
-      answers.push(answer);
-      // A setting a step leaves `undefined` is one it has no opinion on: the block keeps what it holds.
-      const decided = Object.fromEntries(Object.entries(answer.settings ?? {}).filter(([, value]) => value !== undefined));
-      Object.assign(set, decided);
-      current = { ...current, ...decided };
-    }
-    chosen[block] = set;
-    sayPlugin({ plugin, answers, installed: installedWords(block, providers, existing) }, deps.say);
+  for (const loaded of [...result.loaded, ...result.unbuilt].sort((a, b) => inBlockOrder(a.plugin) - inBlockOrder(b.plugin))) {
+    const block = blockOf(loaded.plugin.concern);
+    if (block !== null) chosen[block] = await setUpPlugin(loaded, block, { options, planned, answered, providers, existing, pluginDeps, deps });
   }
   return chosen;
+}
+
+type PluginContext = Readonly<{ options: OnboardOptions; planned: PlannedBlocks | null; answered: boolean; providers: Providers; existing: Providers["blocks"]; pluginDeps: PluginDeps; deps: Session }>;
+
+/** Runs the steps of `plugin`'s `module` for its `block`, with what onboard knows in `context`, and says what they came to. @returns the settings the steps chose */
+async function setUpPlugin({ plugin, module }: LoadResult["unbuilt"][number], block: ProviderBlock, context: PluginContext): Promise<Record<string, unknown>> {
+  const { options, planned, answered, providers, existing, pluginDeps, deps } = context;
+  const stepDeps = { ...pluginDeps, interactive: deps.interactive, answered, ask: deps.ask, askSecret: deps.askHidden, writeFile: deps.writeFile, platform: deps.platform, home: deps.home,
+    agentOrgHome: agentOrgHome(deps.env, deps.home), flags: flagsOf(block, options, planned) };
+  const answers = await runSteps(module.onboardSteps, settingsOfBlock(providers.blocks[block]), stepDeps);
+  sayPlugin({ plugin, answers, installed: installedWords(block, providers, existing) }, deps.say);
+  return decidedBy(answers);
+}
+
+/** Runs `steps` in order through `stepDeps`, each given the block's `settings` as the steps before it left them. */
+async function runSteps(steps: readonly OnboardStep[], settings: PluginSettings, stepDeps: OnboardStepDeps): Promise<StepResult[]> {
+  const answers: StepResult[] = [];
+  for (const step of steps) {
+    // A step that THROWS refuses onboard by its sentence: it asked for something that cannot be done (a key's path that is not absolute), and nothing is written.
+    const answer = await step.run({ ...settings, ...decidedBy(answers) }, stepDeps).catch((error: unknown) => { throw new OnboardRefusal(error instanceof Error ? error.message : String(error)); });
+    answers.push(answer);
+  }
+  return answers;
+}
+
+/** The settings the `answers` decided, a later answer's over an earlier one's. */
+function decidedBy(answers: readonly StepResult[]): Record<string, unknown> {
+  // A setting a step leaves `undefined` is one it has no opinion on: the block keeps what it holds.
+  return Object.fromEntries(answers.flatMap((answer) => Object.entries(answer.settings ?? {}).filter(([, value]) => value !== undefined)));
 }
 
 /** The providers the host file will hold once onboard has written it, as far as which plugin each block names: the profile's blocks beside the file's own. */
@@ -450,11 +541,12 @@ function installedWords(block: ProviderBlock, providers: Providers, existing: Pr
 
 /** Says each plugin the host file names that is installed and switched off, which onboard leaves off. It is not loaded, so its steps do not run. */
 function sayDisabled(providers: Providers, existing: Providers["blocks"], deps: Session): void {
-  for (const block of PROVIDER_BLOCKS) {
-    const { provider } = providers.blocks[block];
-    const plugin = deps.catalog().plugins.find(({ name }) => name === provider);
-    if (plugin !== undefined && isSwitchedOff(existing[block], provider)) deps.say.note(`${setUpWords(plugin)}: switched off; onboard leaves it off`);
-  }
+  for (const block of PROVIDER_BLOCKS) sayIfSwitchedOff(providers.blocks[block].provider, existing[block], deps);
+}
+
+function sayIfSwitchedOff(provider: string, held: BlockReport, deps: Session): void {
+  const plugin = deps.catalog().plugins.find(({ name }) => name === provider);
+  if (plugin !== undefined && isSwitchedOff(held, provider)) deps.say.note(`${setUpWords(plugin)}: switched off; onboard leaves it off`);
 }
 
 /**
@@ -526,13 +618,15 @@ async function clonesOf(options: OnboardOptions, profile: Profile | null, host: 
 function repoOfProfile(repo: ProfileRepo, deps: Session): [string, string] {
   const path = resolve(expandHome(repo.path, deps.home));
   if (!isAbsolute(path)) throw new OnboardRefusal(`repos ${repo.name}: the checkout must be an absolute path, or start with ~/`);
-  if (!deps.isDirectory(path)) {
-    if (repo.remote === undefined) throw new OnboardRefusal(`repos ${repo.name}: ${path} is not a directory, and the profile names no repository to clone it from`);
-    const cloned = deps.ghAs({})(repoCloneArgs(repo.remote, path));
-    if (cloned.status !== 0) throw new OnboardRefusal(`could not clone ${repo.remote} to ${path}: ${firstLine(cloned)}. Run \`gh auth login\`, then onboard again.`);
-    deps.say.done(`${repo.remote}  ${inHome(path, deps.home)}`);
-  }
+  if (!deps.isDirectory(path)) cloneMissing(repo, path, deps);
   return [repo.name, path];
+}
+
+function cloneMissing({ name, remote }: ProfileRepo, path: string, deps: Session): void {
+  if (remote === undefined) throw new OnboardRefusal(`repos ${name}: ${path} is not a directory, and the profile names no repository to clone it from`);
+  const cloned = deps.ghAs({})(repoCloneArgs(remote, path));
+  if (cloned.status !== 0) throw new OnboardRefusal(`could not clone ${remote} to ${path}: ${firstLine(cloned)}. Run \`gh auth login\`, then onboard again.`);
+  deps.say.done(`${remote}  ${inHome(path, deps.home)}`);
 }
 
 /** `name=/path`, or a bare path named after its last directory. REFUSES a relative path and one that is not a directory. */
@@ -554,6 +648,10 @@ function parseRepo(text: string, deps: Session): [string, string] {
 async function pickedRepositories(held: Readonly<Record<string, string>>, deps: Session): Promise<PickedRepository[] | null> {
   const repositories = deps.codeHost().repositories;
   if (repositories === undefined) return null;
+  return pickOrRefuse(held, repositories, deps);
+}
+
+async function pickOrRefuse(held: Readonly<Record<string, string>>, repositories: NonNullable<CodeHost["repositories"]>, deps: Session): Promise<PickedRepository[] | null> {
   try {
     return await pickRepositories(held, { cwd: deps.cwd, home: deps.home, repositories, prompts: deps.prompts, out: deps.say, isDirectory: deps.isDirectory, exists: deps.exists, readFile: deps.readFile, listDir: deps.listDir });
   } catch (error) {
@@ -616,15 +714,9 @@ function setUpChromium(deps: Session): boolean {
   const browsers = deps.run("node", [PLAYWRIGHT_CLI, "install", "chromium"]);
   if (browsers.status !== 0) notes.push(`the Chromium browsers did not install: ${firstLine(browsers)}`);
   let report = deps.chromium();
-  if (lacksLibraries(report)) {
-    const canInstall = deps.isRoot() || deps.run("sudo", ["-n", "true"]).status === 0;
-    if (canInstall) {
-      const libraries = deps.isRoot()
-        ? deps.run("node", [PLAYWRIGHT_CLI, "install-deps", "chromium"])
-        : deps.run("sudo", ["-n", "node", PLAYWRIGHT_CLI, "install-deps", "chromium"]);
-      if (libraries.status !== 0) notes.push(`the Chromium libraries did not install: ${firstLine(libraries)}`);
-      report = deps.chromium();
-    }
+  if (lacksLibraries(report) && mayInstallLibraries(deps)) {
+    notes.push(...installLibraries(deps));
+    report = deps.chromium();
   }
   const problems = chromiumProblems(report);
   if (problems.length > 0) deps.say.failed("Browsers for page captures are not ready", [...notes, ...problems].join("\n"));
@@ -634,6 +726,16 @@ function setUpChromium(deps: Session): boolean {
     if (notes.length > 0) deps.say.warning("Installing the browsers reported a problem", notes.join("\n"));
   }
   return problems.length === 0;
+}
+
+const mayInstallLibraries = (deps: Session): boolean => deps.isRoot() || deps.run("sudo", ["-n", "true"]).status === 0;
+
+/** Installs the browsers' system libraries for `deps`, as root or through `sudo -n`. @returns the note of an install that failed, if it did */
+function installLibraries(deps: Session): string[] {
+  const libraries = deps.isRoot()
+    ? deps.run("node", [PLAYWRIGHT_CLI, "install-deps", "chromium"])
+    : deps.run("sudo", ["-n", "node", PLAYWRIGHT_CLI, "install-deps", "chromium"]);
+  return libraries.status === 0 ? [] : [`the Chromium libraries did not install: ${firstLine(libraries)}`];
 }
 
 /**
@@ -688,27 +790,33 @@ function installIntegration(name: HerdrIntegration, deps: Session): Readonly<{ d
  * and answers false: the web terminal is a convenience, and an install without it still runs tickets.
  */
 async function setUpTerminal(deps: Session): Promise<boolean> {
-  const details: string[] = [];
   try {
-    const bun = await deps.ensureBun();
-    if (bun.installed) details.push(`installed bun at ${bun.path}, for the web terminal`);
-    if (pluginRoot(deps.herdrPlugins()) === null) {
-      const bunDir = bun.path.slice(0, bun.path.lastIndexOf("/"));
-      // At the newest RELEASE tag, never the default branch (A11-184): an install with no `--ref` pinned a commit of it, which nothing then moved. A tag that cannot be read fails this step.
-      const tag = deps.newestPluginTag(TERMINAL_PLUGIN);
-      const command = `herdr plugin install ${TERMINAL_PLUGIN} --ref ${tag} --yes`;
-      // The plugin's build runs `bun install`, so bun's directory leads the PATH it runs with.
-      const installed = deps.run("herdr", ["plugin", "install", TERMINAL_PLUGIN, "--ref", tag, "--yes"], { PATH: `${bunDir}:${deps.env.PATH ?? "/usr/bin:/bin"}` });
-      if (installed.status !== 0) throw new OnboardRefusal(`\`${command}\` failed: ${firstLine(installed)}`);
-      if (pluginRoot(deps.herdrPlugins()) === null) throw new OnboardRefusal(`herdr installed ${TERMINAL_PLUGIN}, but its plugins.json does not list it`);
-      details.push(`installed the herdr plugin ${TERMINAL_PLUGIN} ${tag}, the web terminal`);
-    }
-    deps.say.done("Worker terminal installed", ...details);
+    deps.say.done("Worker terminal installed", ...await installTerminal(deps));
     return true;
   } catch (err) {
     deps.say.failed("Worker terminal not set up", `${(err as Error).message}. The board shows no terminal link until it is; fix that, then run \`agent-org onboard\` again.`);
     return false;
   }
+}
+
+/** Installs what is missing of bun and the web terminal's plugin through `deps`. @returns what it installed, for `--verbose` */
+async function installTerminal(deps: Session): Promise<string[]> {
+  const bun = await deps.ensureBun();
+  const ofBun = bun.installed ? [`installed bun at ${bun.path}, for the web terminal`] : [];
+  if (pluginRoot(deps.herdrPlugins()) !== null) return ofBun;
+  return [...ofBun, installWebTerminal(bun.path, deps)];
+}
+
+function installWebTerminal(bunPath: string, deps: Session): string {
+  const bunDir = bunPath.slice(0, bunPath.lastIndexOf("/"));
+  // At the newest RELEASE tag, never the default branch (A11-184): an install with no `--ref` pinned a commit of it, which nothing then moved. A tag that cannot be read fails this step.
+  const tag = deps.newestPluginTag(TERMINAL_PLUGIN);
+  const command = `herdr plugin install ${TERMINAL_PLUGIN} --ref ${tag} --yes`;
+  // The plugin's build runs `bun install`, so bun's directory leads the PATH it runs with.
+  const installed = deps.run("herdr", ["plugin", "install", TERMINAL_PLUGIN, "--ref", tag, "--yes"], { PATH: `${bunDir}:${deps.env.PATH ?? "/usr/bin:/bin"}` });
+  if (installed.status !== 0) throw new OnboardRefusal(`\`${command}\` failed: ${firstLine(installed)}`);
+  if (pluginRoot(deps.herdrPlugins()) === null) throw new OnboardRefusal(`herdr installed ${TERMINAL_PLUGIN}, but its plugins.json does not list it`);
+  return `installed the herdr plugin ${TERMINAL_PLUGIN} ${tag}, the web terminal`;
 }
 
 /**
@@ -717,26 +825,31 @@ async function setUpTerminal(deps: Session): Promise<boolean> {
  */
 function heldClones(hostFile: string, deps: Session): Record<string, string> {
   if (!deps.exists(hostFile)) return {};
-  let text: string;
+  const clones = parseHostText(hostFile, textOrRefuse(hostFile, deps)).clones;
+  return Object.fromEntries(Object.entries(isObject(clones) ? clones : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
+}
+
+function textOrRefuse(hostFile: string, deps: Session): string {
   try {
-    text = deps.readFile(hostFile);
+    return deps.readFile(hostFile);
   } catch (error) {
     throw new OnboardRefusal(`${hostFile} cannot be read (${(error as Error).message}), so onboard will not write over it. Fix its permissions, then run onboard again.`);
   }
-  const clones = parseHostText(hostFile, text).clones;
-  return Object.fromEntries(Object.entries(isObject(clones) ? clones : {}).filter((entry): entry is [string, string] => typeof entry[1] === "string"));
 }
 
 /** The host file's text as an object. REFUSES text that is not JSON or not an object, by name, so onboard never writes over it. */
 function parseHostText(path: string, text: string): Record<string, unknown> {
-  let parsed: unknown;
+  const parsed = jsonOrRefuse(path, text);
+  if (!isObject(parsed)) throw new OnboardRefusal(`${path} does not hold a JSON object`);
+  return parsed;
+}
+
+function jsonOrRefuse(path: string, text: string): unknown {
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch {
     throw new OnboardRefusal(`${path} is not valid JSON, so onboard will not write over it. Fix or move it, then run onboard again.`);
   }
-  if (!isObject(parsed)) throw new OnboardRefusal(`${path} does not hold a JSON object`);
-  return parsed;
 }
 
 /**
@@ -802,13 +915,18 @@ async function askHidden(question: string): Promise<string> {
   const output = new Writable({ write(chunk, _encoding, done) { if (!muted) process.stdout.write(chunk); done(); } });
   const lines = createInterface({ input: process.stdin, output, terminal: true });
   try {
-    const answer = lines.question(question);
-    muted = true;
-    return await answer;
+    return await questionThenMute(lines, question, () => { muted = true; });
   } finally {
     process.stdout.write("\n");
     lines.close();
   }
+}
+
+/** Asks `question` on `lines`, then calls `mute`: the question is echoed, and what is typed after it is not. */
+function questionThenMute(lines: Interface, question: string, mute: () => void): Promise<string> {
+  const answer = lines.question(question);
+  mute();
+  return answer;
 }
 
 async function ask(question: string): Promise<string> {
@@ -826,46 +944,7 @@ const whichOn = (name: string, env: Env): string | null => (env.PATH ?? "").spli
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   try {
-    const { values } = parseArgs({
-      args: process.argv.slice(2), strict: true,
-      options: {
-        repo: { type: "string", multiple: true, default: [] }, "linear-keychain": { type: "string" }, "linear-key-file": { type: "string" },
-        profile: { type: "string" }, "no-start": { type: "boolean", default: false }, "no-terminal": { type: "boolean", default: false },
-        "no-auto-update": { type: "boolean", default: false }, "update-channel": { type: "string" }, verbose: { type: "boolean", default: false },
-      },
-    });
-    const channel = values["update-channel"];
-    if (channel !== undefined && channel !== "release" && channel !== "main") throw new OnboardRefusal(`--update-channel ${channel} is not release or main`);
-    const services = defaultServiceDeps();
-    const home = homedir();
-    await onboard({
-      repos: values.repo, keychain: values["linear-keychain"], keyFile: values["linear-key-file"], profile: values.profile, start: !values["no-start"],
-      terminal: !values["no-terminal"], autoUpdate: !values["no-auto-update"], updateChannel: channel, verbose: values.verbose,
-    }, {
-      env: process.env, home, platform: process.platform, arch: process.arch, interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
-      ask, askHidden, exec: realExec, catalog: defaultCatalog, loadPlugins: (providers, pluginDeps) => loadEnabled(providers, defaultCatalog(), pluginDeps),
-      readFile: (path) => readFileSync(path, "utf8"), writeFile: (path, text) => writeAtomic(path, text, 0o600),
-      exists: (path) => existsSync(path),
-      isDirectory: (path) => existsSync(path) && statSync(path).isDirectory(),
-      listDir: (path) => readdirSync(path),
-      cwd: process.cwd(), codeHost: () => loadedCodeHost(process.env), prompts: clackPrompts(), now: () => new Date(), fetch: (input, init) => fetch(input, init),
-      color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
-      ensureBun: () => ensureBun(realBunDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
-      installHerdr: () => installHerdr(realHerdrInstallDeps({ home, env: process.env, platform: process.platform, arch: process.arch })),
-      putOnPath: (dir) => { process.env.PATH = [process.env.PATH, dir].filter(Boolean).join(delimiter); },
-      herdrPlugins: () => readOrNull(join(herdrConfigDir(process.env, home), "plugins.json")),
-      newestPluginTag: (repo) => newestPluginTag(repo),
-      run: runProgram,
-      which: (name) => whichOn(name, process.env),
-      ghAs: (account) => asAccount(defaultGh, account),
-      shell: realShellDeps(process.env, home, toolDir(process.env, home)),
-      diagnose: () => diagnose(defaultDoctorDeps()),
-      chromium: () => chromiumReport(),
-      isRoot: () => process.getuid?.() === 0,
-      // herdr is started the way `agent-org start herdr` starts it: a server that runs outside its unit is refused, and said, never started beside (`--move` moves it, at a quiet moment).
-      startServices: (names) => startEach(names, async (name) => (name === "herdr" ? startHerdr({ move: false }, defaultMoveDeps(services)) : startService(name, services))),
-      out: console,
-    });
+    await onboardFromCommandLine();
   } catch (err) {
     console.error(`agent-org onboard: ${(err as Error).message}`);
     process.exitCode = 2;

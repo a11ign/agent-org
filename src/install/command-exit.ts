@@ -26,6 +26,10 @@ export async function runCommand(label: string, body: () => Promise<number>, pro
     proc.stderr.write(`agent-org ${label}: ended before it finished, waiting on something nothing could finish (Node exit ${code}). This is a bug in agent-org: what it printed above was done, and nothing after it was.\n`);
   };
   proc.events.on("exit", onExit);
+  await settleThenStopListening(body, proc, onExit);
+}
+
+async function settleThenStopListening(body: () => Promise<number>, proc: CommandProcess, onExit: (code: number) => void): Promise<void> {
   try {
     proc.setExitCode(await body());
   } finally {

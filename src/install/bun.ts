@@ -77,28 +77,38 @@ export function zipEntry(zip: Buffer, name: string): Buffer {
   }
   if (end < 0) throw new BunRefusal("the download is not a zip file");
   const count = zip.readUInt16LE(end + 10);
-  let at = zip.readUInt32LE(end + 16);
+  const first = zip.readUInt32LE(end + 16);
+  let record: DirectoryRecord | undefined;
   for (let entryIndex = 0; entryIndex < count; entryIndex++) {
-    if (zip.readUInt32LE(at) !== CENTRAL) throw new BunRefusal("the zip's directory is damaged");
-    const method = zip.readUInt16LE(at + 10);
-    const crc = zip.readUInt32LE(at + 16);
-    const size = zip.readUInt32LE(at + 20);
-    const nameLength = zip.readUInt16LE(at + 28);
-    const extraLength = zip.readUInt16LE(at + 30);
-    const commentLength = zip.readUInt16LE(at + 32);
-    const local = zip.readUInt32LE(at + 42);
-    const entry = zip.toString("utf8", at + 46, at + 46 + nameLength);
-    at += 46 + nameLength + extraLength + commentLength;
-    if (entry !== name && !entry.endsWith(`/${name}`)) continue;
-    if (zip.readUInt32LE(local) !== LOCAL) throw new BunRefusal(`the zip's entry ${entry} is damaged`);
-    const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
-    const raw = zip.subarray(start, start + size);
-    if (method !== STORED && method !== DEFLATED) throw new BunRefusal(`the zip's entry ${entry} uses compression method ${method}`);
-    const data = method === STORED ? Buffer.from(raw) : inflateRawSync(raw);
-    if (crc32(data) !== crc) throw new BunRefusal(`the zip's entry ${entry} does not match its checksum: the download was cut short`);
-    return data;
+    record = directoryRecord(zip, record?.next ?? first);
+    if (record.entry === name || record.entry.endsWith(`/${name}`)) return entryData(zip, record);
   }
   throw new BunRefusal(`the zip holds no ${name}`);
+}
+
+/** What the zip's directory says of one entry, and where the directory's next record starts. */
+type DirectoryRecord = Readonly<{ entry: string; method: number; crc: number; size: number; local: number; next: number }>;
+
+function directoryRecord(zip: Buffer, at: number): DirectoryRecord {
+  if (zip.readUInt32LE(at) !== CENTRAL) throw new BunRefusal("the zip's directory is damaged");
+  return {
+    method: zip.readUInt16LE(at + 10),
+    crc: zip.readUInt32LE(at + 16),
+    size: zip.readUInt32LE(at + 20),
+    next: at + 46 + zip.readUInt16LE(at + 28) + zip.readUInt16LE(at + 30) + zip.readUInt16LE(at + 32),
+    local: zip.readUInt32LE(at + 42),
+    entry: zip.toString("utf8", at + 46, at + 46 + zip.readUInt16LE(at + 28)),
+  };
+}
+
+function entryData(zip: Buffer, { entry, method, crc, size, local }: DirectoryRecord): Buffer {
+  if (zip.readUInt32LE(local) !== LOCAL) throw new BunRefusal(`the zip's entry ${entry} is damaged`);
+  const start = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+  const raw = zip.subarray(start, start + size);
+  if (method !== STORED && method !== DEFLATED) throw new BunRefusal(`the zip's entry ${entry} uses compression method ${method}`);
+  const data = method === STORED ? Buffer.from(raw) : inflateRawSync(raw);
+  if (crc32(data) !== crc) throw new BunRefusal(`the zip's entry ${entry} does not match its checksum: the download was cut short`);
+  return data;
 }
 
 /** The `bun` the terminal service runs: `~/.bun/bin/bun`, else the first on `path`, else null. */

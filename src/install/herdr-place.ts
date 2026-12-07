@@ -80,16 +80,20 @@ export function cgroupPath(text: string): string | null {
 
 /** Every process in `/proc`, with its command line. A process that exits while it is read is skipped. */
 function linuxProcesses(): Proc[] | null {
-  let entries: string[];
-  try {
-    entries = readdirSync("/proc");
-  } catch {
-    return null;
-  }
+  const entries = procEntries();
+  if (entries === null) return null;
   return entries.filter((entry) => /^\d+$/.test(entry)).flatMap((entry) => {
     const cmdline = readOrNull(`/proc/${entry}/cmdline`);
     return cmdline === null ? [] : [{ pid: Number(entry), argv: cmdline.split("\0").filter((arg) => arg !== "") }];
   });
+}
+
+function procEntries(): string[] | null {
+  try {
+    return readdirSync("/proc");
+  } catch {
+    return null;
+  }
 }
 
 /** Every process from `ps`, whose arguments are split on spaces: a herdr path with a space in it is not one this reads. */
@@ -124,18 +128,35 @@ function inProcessGroup(servers: readonly Proc[], reads: PlaceReads): HerdrPlace
   const [herdrJob, instanceJob] = [reads.jobPid(HERDR_UNIT.launchd), reads.jobPid(INSTANCE_UNIT.launchd)];
   const groupOfJob = (job: number | null) => (job === null ? null : reads.groupOf(job));
   const [herdrGroup, instanceGroup] = [groupOfJob(herdrJob), groupOfJob(instanceJob)];
-  const places: { kind: "unit" | "elsewhere" | "instance"; where: string }[] = [];
+  return worstPlace(servers, (pid) => placeByGroup(pid, { herdrJob, herdrGroup, instanceGroup }, reads));
+}
+
+type Jobs = Readonly<{ herdrJob: number | null; herdrGroup: number | null; instanceGroup: number | null }>;
+
+function placeByGroup(pid: number, { herdrJob, herdrGroup, instanceGroup }: Jobs, reads: PlaceReads): ServerPlace {
+  const group = reads.groupOf(pid);
+  if (group === null) return { kind: "unknown", why: `the process group of pid ${pid} cannot be read` };
+  const where = `process group ${group}`;
+  if (pid === herdrJob || (herdrGroup !== null && group === herdrGroup)) return { kind: "unit", where };
+  if (instanceGroup !== null && group === instanceGroup) return { kind: "instance", where };
+  return { kind: "elsewhere", where };
+}
+
+type Found = { kind: "unit" | "elsewhere" | "instance"; where: string };
+type ServerPlace = Found | Extract<HerdrPlace, { kind: "unknown" }>;
+
+/** The worst of the places `placeOf` reads for `servers`, one by one: the first server that cannot be read ends it as `unknown`. */
+function worstPlace(servers: readonly Proc[], placeOf: (pid: number) => ServerPlace): HerdrPlace {
+  const places: Found[] = [];
   for (const { pid } of servers) {
-    const group = reads.groupOf(pid);
-    if (group === null) return { kind: "unknown", why: `the process group of pid ${pid} cannot be read` };
-    if (pid === herdrJob || (herdrGroup !== null && group === herdrGroup)) places.push({ kind: "unit", where: `process group ${group}` });
-    else if (instanceGroup !== null && group === instanceGroup) places.push({ kind: "instance", where: `process group ${group}` });
-    else places.push({ kind: "elsewhere", where: `process group ${group}` });
+    const place = placeOf(pid);
+    if (place.kind !== "unknown") places.push(place);
+    else return place;
   }
   return worst(places);
 }
 
-function worst(places: readonly { kind: "unit" | "elsewhere" | "instance"; where: string }[]): HerdrPlace {
+function worst(places: readonly Found[]): HerdrPlace {
   return places.reduce((a, b) => (SEVERITY[b.kind] > SEVERITY[a.kind] ? b : a));
 }
 
@@ -143,15 +164,15 @@ function inCgroup(servers: readonly Proc[], reads: PlaceReads): HerdrPlace {
   const herdr = reads.unitCgroup(HERDR_UNIT.systemd);
   const instance = reads.unitCgroup(INSTANCE_UNIT.systemd);
   if (herdr === null || instance === null) return { kind: "unknown", why: "systemd does not say the control groups of the herdr and instance units" };
-  const places: { kind: "unit" | "elsewhere" | "instance"; where: string }[] = [];
-  for (const { pid } of servers) {
-    const cgroup = reads.cgroupOf(pid);
-    if (cgroup === null) return { kind: "unknown", why: `/proc/${pid}/cgroup cannot be read` };
-    if (within(cgroup, herdr)) places.push({ kind: "unit", where: cgroup });
-    else if (within(cgroup, instance)) places.push({ kind: "instance", where: cgroup });
-    else places.push({ kind: "elsewhere", where: cgroup });
-  }
-  return worst(places);
+  return worstPlace(servers, (pid) => placeByCgroup(pid, { herdr, instance }, reads));
+}
+
+function placeByCgroup(pid: number, { herdr, instance }: Readonly<{ herdr: string; instance: string }>, reads: PlaceReads): ServerPlace {
+  const cgroup = reads.cgroupOf(pid);
+  if (cgroup === null) return { kind: "unknown", why: `/proc/${pid}/cgroup cannot be read` };
+  if (within(cgroup, herdr)) return { kind: "unit", where: cgroup };
+  if (within(cgroup, instance)) return { kind: "instance", where: cgroup };
+  return { kind: "elsewhere", where: cgroup };
 }
 
 /** Whether `argv` is a herdr server of `session`: `herdr`, `server`, and `--session <session>`, as `herdr --session tickets server` is started. */

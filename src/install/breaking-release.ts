@@ -23,14 +23,16 @@ export function breakingLines(changelog: string, installed: string | null, targe
   let release: string | null = null;
   for (const line of changelog.split("\n")) {
     const heading = HEADING.exec(line);
-    if (heading !== null) {
-      release = `v${heading[1]}`;
-      continue;
-    }
-    const entry = BREAKING_ENTRY.exec(line);
-    if (entry !== null && release !== null && inRange(release, installed, target)) found.push({ release, summary: entry[1] });
+    if (heading !== null) release = `v${heading[1]}`;
+    else found.push(...breakingEntry(line, release).filter((entry) => inRange(entry.release, installed, target)));
   }
   return found;
+}
+
+/** The breaking line `line` is under the heading of `release`, as a list of one, or of none. */
+function breakingEntry(line: string, release: string | null): BreakingLine[] {
+  const entry = BREAKING_ENTRY.exec(line);
+  return entry !== null && release !== null ? [{ release, summary: entry[1] }] : [];
 }
 
 function inRange(release: string, installed: string | null, target: string): boolean {

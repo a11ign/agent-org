@@ -378,18 +378,19 @@ test("a loaded unit, and any unit under launchd, has no load problem", () => {
 });
 
 test("the terminal refuses, naming the host file, one it cannot read or that is not a JSON object, and never falls back to tickets on 7318", async () => {
-  for (const [text, reason] of [[null, /cannot be read/], ["{ not json", /is not valid JSON/], ["[1]", /does not hold a JSON object/]] as const) {
-    const made = withTerminal("linux");
-    const hostFile = join(made.home, ".agent-org", "host.json");
-    if (text === null) made.files.delete(hostFile);
-    else made.files.set(hostFile, text);
-    assert.throws(() => unitFor("terminal", made.deps), (err: Error) => reason.test(err.message) && err.message.includes(hostFile));
-    const errors: string[] = [];
-    assert.equal(await main(["start", "terminal"], made.deps, { log: () => {}, error: (line: string) => errors.push(line) }), 2);
-    assert.ok(!made.files.has(join(made.home, ".config", "systemd", "user", "agent-org-terminal.service")), "no unit is written on the defaults");
-    assert.equal(serviceState("terminal", made.deps), "not-registered");
-  }
+  for (const [text, reason] of [[null, /cannot be read/], ["{ not json", /is not valid JSON/], ["[1]", /does not hold a JSON object/]] as const) await assertTerminalRefuses(withTerminal("linux"), [text, reason]);
 });
+
+async function assertTerminalRefuses(made: ReturnType<typeof deps>, [text, reason]: readonly [string | null, RegExp]) {
+  const hostFile = join(made.home, ".agent-org", "host.json");
+  if (text === null) made.files.delete(hostFile);
+  else made.files.set(hostFile, text);
+  assert.throws(() => unitFor("terminal", made.deps), (err: Error) => reason.test(err.message) && err.message.includes(hostFile));
+  const errors: string[] = [];
+  assert.equal(await main(["start", "terminal"], made.deps, { log: () => {}, error: (line: string) => errors.push(line) }), 2);
+  assert.ok(!made.files.has(join(made.home, ".config", "systemd", "user", "agent-org-terminal.service")), "no unit is written on the defaults");
+  assert.equal(serviceState("terminal", made.deps), "not-registered");
+}
 
 // THE EXPOSURE (A11-162; `tickets.serve` is its alias for tailscale): the page and the terminal are served by the Tailscale plugin with `tailscale serve`, never Funnel, and nothing else on the host is named.
 const STATUS = JSON.stringify({ BackendState: "Running", Self: { DNSName: "agents.tail1234.ts.net.", TailscaleIPs: ["100.64.0.7"] } });
@@ -572,15 +573,19 @@ test("A11-279: the service's own run refuses `tailscale` under the test runner, 
   const log = join(dir, "calls.log");
   writeFileSync(join(dir, "tailscale"), `#!/bin/sh\necho "$*" >> "${log}"\n`);
   chmodSync(join(dir, "tailscale"), 0o755);
+  withFirstOnPath(dir, () => assert.deepEqual(runWithin("tailscale", ["serve", "status", "--json"], 5_000), { status: null, stdout: "", stderr: TAILSCALE_UNDER_TESTS }));
+  assert.equal(existsSync(log) ? readFileSync(log, "utf8") : "", "", "the stand-in recorded no call");
+});
+
+function withFirstOnPath(dir: string, check: () => void) {
   const previousPath = process.env.PATH;
-  process.env.PATH = `${dir}:${previousPath ?? ""}`;
   try {
-    assert.deepEqual(runWithin("tailscale", ["serve", "status", "--json"], 5_000), { status: null, stdout: "", stderr: TAILSCALE_UNDER_TESTS });
+    process.env.PATH = `${dir}:${previousPath ?? ""}`;
+    check();
   } finally {
     process.env.PATH = previousPath;
   }
-  assert.equal(existsSync(log) ? readFileSync(log, "utf8") : "", "", "the stand-in recorded no call");
-});
+}
 
 // ---- A11-279: the serves are checked and put back after a start, not only at `agent-org start`
 
@@ -679,19 +684,23 @@ test("A11-279: a serve tailscale refuses is a refused check that says how to all
 });
 
 test("A11-478: serviceStateAsync reads what serviceState reads with its one call made asynchronously, and never calls the synchronous run", async () => {
-  for (const [platform, file, answer, interval] of [["linux", "systemctl", "active\n", false], ["darwin", "launchctl", "state = running\n", false], ["darwin", "launchctl", "", true]] as const) {
-    const made = deps(platform, { [`${file} ${file === "systemctl" ? "--user" : "print"}`]: () => done(answer) });
-    const name = interval ? "auto-update" : "instance";
-    made.files.set(unitFor(name, made.deps).path, "unit");
-    const sync = serviceState(name, made.deps);
-    made.calls.length = 0;
-    const asked: string[] = [];
-    const state = await serviceStateAsync(name, made.deps, async (called, args) => { asked.push([called, ...args].join(" ")); return done(answer); });
-    assert.deepEqual([state, sync], ["running", "running"], `${platform} ${name}`);
-    assert.deepEqual(made.calls, [], "no synchronous call");
-    assert.equal(asked.length, 1);
-    assert.ok(asked[0].startsWith(file));
-  }
+  for (const probe of [["linux", "systemctl", "active\n", false], ["darwin", "launchctl", "state = running\n", false], ["darwin", "launchctl", "", true]] as const) await assertAsyncReadMatches(probe);
   const { deps: bare } = deps("linux");
   assert.equal(await serviceStateAsync("ui", bare, async () => assert.fail("a service with no unit file is not asked about")), "not-registered");
 });
+
+type ProbeCase = readonly [platform: "linux" | "darwin", file: "systemctl" | "launchctl", answer: string, interval: boolean];
+
+async function assertAsyncReadMatches([platform, file, answer, interval]: ProbeCase) {
+  const made = deps(platform, { [`${file} ${file === "systemctl" ? "--user" : "print"}`]: () => done(answer) });
+  const name = interval ? "auto-update" : "instance";
+  made.files.set(unitFor(name, made.deps).path, "unit");
+  const sync = serviceState(name, made.deps);
+  made.calls.length = 0;
+  const asked: string[] = [];
+  const state = await serviceStateAsync(name, made.deps, async (called, args) => { asked.push([called, ...args].join(" ")); return done(answer); });
+  assert.deepEqual([state, sync], ["running", "running"], `${platform} ${name}`);
+  assert.deepEqual(made.calls, [], "no synchronous call");
+  assert.equal(asked.length, 1);
+  assert.ok(asked[0].startsWith(file));
+}

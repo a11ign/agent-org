@@ -93,16 +93,20 @@ async function hostConfigOf(text: string): Promise<string> {
 export function migrateHost(host: Host, catalog: Catalog = defaultCatalog()): Readonly<{ host: Host; moves: readonly AliasRead[] }> {
   const draft = new HostDraft(host);
   const resolved = resolveProviders(host, catalog);
-  for (const alias of resolved.aliases) {
-    if (alias.old === "tickets.connectors") {
-      draft.moveConnectors(alias, resolved.blocks.tracker.provider, catalog);
-      continue;
-    }
-    const value = draft.takeOld(alias.old);
-    if (alias.stale || value === undefined) continue;
-    draft.putNew(alias.new, value, resolved.blocks[blockOf(alias.new)].provider);
-  }
+  for (const alias of resolved.aliases) moveAlias(draft, alias, { blocks: resolved.blocks, catalog });
   return Object.freeze({ host: draft.host, moves: resolved.aliases });
+}
+
+type MoveContext = Readonly<{ blocks: ReturnType<typeof resolveProviders>["blocks"]; catalog: Catalog }>;
+
+function moveAlias(draft: HostDraft, alias: AliasRead, { blocks, catalog }: MoveContext): void {
+  if (alias.old === "tickets.connectors") {
+    draft.moveConnectors(alias, blocks.tracker.provider, catalog);
+    return;
+  }
+  const value = draft.takeOld(alias.old);
+  if (alias.stale || value === undefined) return;
+  draft.putNew(alias.new, value, blocks[blockOf(alias.new)].provider);
 }
 
 /** The host file as the move changes it: a copy of the file it was made from, which the moves take keys from and put them into. The file itself is not changed. */
@@ -131,29 +135,28 @@ class HostDraft {
 
   /** Each old key's value is removed from the file, and returned, or undefined when the file holds none. */
   takeOld(old: string): unknown {
-    if (old === "gh") {
-      const value = this.#host.gh;
-      delete this.#host.gh;
-      return value;
-    }
-    if (old === "github.identity") {
-      const github = isObject(this.#host.github) ? this.#host.github : {};
-      const value = github.identity;
-      delete github.identity;
-      if (Object.keys(github).length === 0) delete this.#host.github;
-      return value;
-    }
-    const tickets = this.#host.tickets as Host;
-    if (old === "tickets.planner.state") {
-      const planner = tickets.planner as Host;
-      const value = planner.state;
-      delete planner.state;
-      return value;
-    }
-    const key = old.slice("tickets.".length);
-    const value = tickets[key];
-    delete tickets[key];
+    if (old === "github.identity") return this.#takeIdentity();
+    const { holder, key } = this.#holderOf(old);
+    const value = holder[key];
+    delete holder[key];
     return value;
+  }
+
+  /** `github.identity` is removed and returned, and a `github` block it leaves empty goes with it. */
+  #takeIdentity(): unknown {
+    const github = isObject(this.#host.github) ? this.#host.github : {};
+    const value = github.identity;
+    delete github.identity;
+    if (Object.keys(github).length === 0) delete this.#host.github;
+    return value;
+  }
+
+  /** The object that holds the `old` key, and the key's name in it. */
+  #holderOf(old: string): { holder: Host; key: string } {
+    if (old === "gh") return { holder: this.#host, key: "gh" };
+    const tickets = this.#host.tickets as Host;
+    if (old === "tickets.planner.state") return { holder: tickets.planner as Host, key: "state" };
+    return { holder: tickets, key: old.slice("tickets.".length) };
   }
 
   /** Puts a moved value under its new place, in the block it names, or does nothing for the parts that are the provider's name alone. */

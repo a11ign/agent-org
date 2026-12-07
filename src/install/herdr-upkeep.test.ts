@@ -105,12 +105,13 @@ test("A11-184: a plugin already at the newest tag runs no install and no restart
 });
 
 test("A11-184: a terminal that is stopped or not registered is not started when the web UI moves", () => {
-  for (const terminal of ["stopped", "not-registered"] as const) {
-    const upkeep = world({ ref: null, terminal });
-    assert.deepEqual(upkeep.run().said, ["moved the herdr plugin devswha/herdr-web-ui from @35bf28fa to v0.4.13"]);
-    assert.deepEqual(upkeep.restarts, [], terminal);
-  }
+  for (const terminal of ["stopped", "not-registered"] as const) assertMovesWithoutRestart(world({ ref: null, terminal }), terminal);
 });
+
+function assertMovesWithoutRestart(upkeep: ReturnType<typeof world>, terminal: string): void {
+  assert.deepEqual(upkeep.run().said, ["moved the herdr plugin devswha/herdr-web-ui from @35bf28fa to v0.4.13"]);
+  assert.deepEqual(upkeep.restarts, [], terminal);
+}
 
 test("A11-184: a terminal that refuses to restart is a failure with the command to run; the move stands", () => {
   const upkeep = world({ ref: null });

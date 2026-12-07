@@ -120,12 +120,7 @@ export async function askProfile({ ask }: ProfileAnswers, repos: readonly Profil
  * name or path. PURE: the caller reads the file, and names it in the refusal it prints.
  */
 export function parseProfile(text: string, catalog: Catalog = defaultCatalog()): Profile {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch (err) {
-    throw new ProfileRefusal(`is not valid JSON: ${(err as Error).message}`);
-  }
+  const parsed = parsedJson(text);
   if (!isObject(parsed)) throw new ProfileRefusal("must be a JSON object");
   for (const key of Object.keys(parsed)) {
     if (!(TOP_KEYS as readonly string[]).includes(key)) throw new ProfileRefusal(`${key} is not a profile key: the keys are ${TOP_KEYS.join(", ")}`);
@@ -143,6 +138,14 @@ export function parseProfile(text: string, catalog: Catalog = defaultCatalog()):
     repos: parsed.repos.map(repoOf),
     ...(parsed.notes === undefined ? {} : { notes: notesOf(parsed.notes) }),
   };
+}
+
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    throw new ProfileRefusal(`is not valid JSON: ${(err as Error).message}`);
+  }
 }
 
 function repoOf(value: unknown, index: number): ProfileRepo {

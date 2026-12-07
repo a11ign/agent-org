@@ -18,14 +18,18 @@ export function asAccount(run: (args: string[]) => string, account: Account): Pr
   return (args) => {
     const saved = process.env.GH_CONFIG_DIR;
     if (account.GH_CONFIG_DIR !== undefined) process.env.GH_CONFIG_DIR = account.GH_CONFIG_DIR;
-    try {
-      return { status: 0, stdout: run(args), stderr: "" };
-    } catch (err) {
-      const failure = err as { status?: number | null; stderr?: string | Buffer; message?: string };
-      return { status: failure.status ?? null, stdout: "", stderr: String(failure.stderr || failure.message || "") };
-    } finally {
-      if (saved === undefined) delete process.env.GH_CONFIG_DIR;
-      else process.env.GH_CONFIG_DIR = saved;
-    }
+    return answerThenRestore(run, args, saved);
   };
+}
+
+function answerThenRestore(run: (args: string[]) => string, args: string[], saved: string | undefined): Program {
+  try {
+    return { status: 0, stdout: run(args), stderr: "" };
+  } catch (err) {
+    const failure = err as { status?: number | null; stderr?: string | Buffer; message?: string };
+    return { status: failure.status ?? null, stdout: "", stderr: String(failure.stderr || failure.message || "") };
+  } finally {
+    if (saved === undefined) delete process.env.GH_CONFIG_DIR;
+    else process.env.GH_CONFIG_DIR = saved;
+  }
 }

@@ -1,7 +1,8 @@
 // no-token: none -- every program is a stand-in that answers from a list; the install record is an in-memory file, and no `claude` or `gh` is run
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { installConventions, marketplacesOf, pluginVersion, runProgram, type Run, updateConventions } from "./plugin-install.ts";
+import { installConventions, marketplacesOf, pluginVersion, runProgram, type ConventionsDeps, type Run, updateConventions } from "./plugin-install.ts";
+import type { ProgramRunner } from "./gh-account.ts";
 import { conventionsWiring, update } from "./update.ts";
 import { updateFixture } from "./update-fixture.ts";
 import { pluginCopiesOf } from "../ticket-mode/pool-pin.ts";
@@ -73,14 +74,18 @@ test("a fresh machine adds the marketplace from its repository and installs the 
 
 test("A11-160: the install asks the code host for the arguments that read the repository, and a code host with no row mode serves it", () => {
   const { calls, deps } = world();
+  installWithRowlessCodeHost(deps, deps.gh);
+  assert.equal(calls[0], `gh fake-repo-view ${REPO}`, "the arguments are the code host's own, and a host that serves ticket mode only has them");
+});
+
+function installWithRowlessCodeHost(deps: ConventionsDeps, gh: ProgramRunner) {
   try {
     substituteCodeHost({ ...createFakeCodeHost(), rows: undefined });
-    installConventions({ plugin: PLUGIN, repo: REPO }, deps, deps.gh);
-    assert.equal(calls[0], `gh fake-repo-view ${REPO}`, "the arguments are the code host's own, and a host that serves ticket mode only has them");
+    installConventions({ plugin: PLUGIN, repo: REPO }, deps, gh);
   } finally {
     forgetActivation();
   }
-});
+}
 
 test("a second run changes nothing: the marketplace and the install are there, so no add and no install runs", () => {
   const { calls, deps } = world({

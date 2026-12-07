@@ -23,12 +23,17 @@ export async function pluginUpkeep(settings: TicketSettings | null, env: NodeJS.
     ...refusals.map(({ plugin, concern, why }): StepResult => ({ ok: false, detail: `the ${concern} plugin ${plugin} was refused: ${why}` })),
     ...modules.flatMap(({ plugin, module }): readonly StepResult[] => {
       const block = blockOf(plugin.concern);
-      if (block === null || module.keep === undefined) return [];
-      try {
-        return module.keep(settingsOfBlock(providers.blocks[block]), deps);
-      } catch (error) {
-        return [{ ok: false, detail: `the ${plugin.name} plugin could not be kept up: ${error instanceof Error ? error.message : String(error)}` }];
-      }
+      const { keep } = module;
+      if (block === null || keep === undefined) return [];
+      return keptOrSaid(plugin.name, () => keep.call(module, settingsOfBlock(providers.blocks[block]), deps));
     }),
   ];
+}
+
+function keptOrSaid(name: string, keep: () => readonly StepResult[]): readonly StepResult[] {
+  try {
+    return keep();
+  } catch (error) {
+    return [{ ok: false, detail: `the ${name} plugin could not be kept up: ${error instanceof Error ? error.message : String(error)}` }];
+  }
 }

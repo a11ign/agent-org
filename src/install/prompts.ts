@@ -83,12 +83,13 @@ function pickMany<V extends string>(question: PickQuestion<V>, streams: Streams)
     function onKey(str: string | undefined, key: Key | undefined): void {
       const action = actionOf(str, key);
       if (action === "cancel") return finish(() => reject(new PromptCancelled()), `${question.message}  cancelled`);
-      if (action === "submit") {
-        const picked = model.submit();
-        if (picked !== null) return finish(() => resolve(picked), model.summary(picked));
-        return show(model.frame(rows));
-      }
+      if (action === "submit") return answerOrRedraw();
       if (action !== null) model.press(action);
+      show(model.frame(rows));
+    }
+    function answerOrRedraw(): void {
+      const picked = model.submit();
+      if (picked !== null) return finish(() => resolve(picked), model.summary(picked));
       show(model.frame(rows));
     }
     input.on("keypress", onKey);
