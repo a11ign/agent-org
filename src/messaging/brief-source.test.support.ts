@@ -12,17 +12,19 @@ export function briefSource(repo: string, rowsOf: () => RequestRow[] | Promise<R
   return {
     name: "requests",
     async observe({ now, history }) {
-      const events: Record<string, unknown>[] = [];
-      const notes: { key: string; reason: string; }[] = [];
-      for (const row of await rowsOf()) {
-        const key = requestKey(repo, row.number);
-        const { event, options, walk, act, problem } = requestEvent({ repo, row, now, position: walkPosition(history, key) });
-        if (problem !== null) notes.push({ key, reason: problem });
-        if (event === null) continue;
-        const actions = walk === null ? requestActions(options, act) : walkActions();
-        events.push(actions.length === 0 ? event : { ...event, actions });
-      }
-      return { events, notes };
+      const briefs = (await rowsOf()).map((row) => briefOf(row, { repo, now, history }));
+      return { events: briefs.flatMap((brief) => brief.events), notes: briefs.flatMap((brief) => brief.notes) };
     },
   };
+}
+
+type Context = Pick<Parameters<Source["observe"]>[0], "now" | "history"> & { repo: string };
+
+function briefOf(row: RequestRow, { repo, now, history }: Context) {
+  const key = requestKey(repo, row.number);
+  const { event, options, walk, act, problem } = requestEvent({ repo, row, now, position: walkPosition(history, key) });
+  const notes = problem === null ? [] : [{ key, reason: problem }];
+  if (event === null) return { notes, events: [] };
+  const actions = walk === null ? requestActions(options, act) : walkActions();
+  return { notes, events: [actions.length === 0 ? event : { ...event, actions }] };
 }

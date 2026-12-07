@@ -42,8 +42,13 @@ export async function loadMessagingModule(provider: string, { catalog = defaultC
   if (plugin === undefined || plugin.concern !== "messaging" || plugin.where !== "bundled") {
     throw new MessagingPluginRefusal(`messaging.provider ${JSON.stringify(provider)} is not a messaging plugin this checkout runs: \`agent-org plugin list\` shows them`);
   }
+  return { plugin, module: await importOrRefuse(plugin, provider, importModule) };
+}
+
+/** The module of `plugin`, which the configuration names `provider`, imported with `importModule`: a loader's refusal is this one's. */
+async function importOrRefuse(plugin: CatalogPlugin, provider: string, importModule: MessagingContext["importModule"]): Promise<PluginModule> {
   try {
-    return { plugin, module: await importPlugin(plugin, importModule) };
+    return await importPlugin(plugin, importModule);
   } catch (error) {
     throw new MessagingPluginRefusal(`the messaging plugin ${provider} was refused: ${error instanceof Error ? error.message : String(error)}`);
   }

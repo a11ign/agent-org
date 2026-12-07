@@ -204,15 +204,20 @@ function recordingQueue(queue: Record<string, any> | undefined, events = /** @ty
       const original = process.stderr.write;
       words = "";
       process.stderr.write = /** @type {any} */ ((chunk: any) => { words += String(chunk); return true; });
-      try {
-        return queue.promptOrQueue(order);
-      } finally {
-        process.stderr.write = original;
-        process.stderr.write(words);
-      }
+      return thenReplayStderr(() => queue.promptOrQueue(order), original, () => words);
     },
   });
   return { port, words: () => words };
+}
+
+/** Runs `order`, then puts `original` back and writes through it what `heard` says was printed meanwhile. */
+function thenReplayStderr<T>(order: () => T, original: typeof process.stderr.write, heard: () => string): T {
+  try {
+    return order();
+  } finally {
+    process.stderr.write = original;
+    process.stderr.write(heard());
+  }
 }
 
 /** Orders that went with a caution, a dispatch that throws, and a button's order to an idle seat. */
@@ -309,11 +314,12 @@ function promptingSeats({ test, ready }: CaseKit): void {
 
 /** @param {string} path @param {number} count a queue already holding `count` orders for `session` (the liaison unless said) @param {string} [session] */
 function fillQueue(path: string, count: number, session: string = RECIPIENT) {
-  for (let index = 0; index < count; index += 1) {
-    const prompt = `earlier order ${index}`;
-    const id = `handoff/${session}/${createHash("sha256").update(prompt).digest("hex").slice(0, 8)}`;
-    appendFileSync(path, `${JSON.stringify({ id, session, prompt, queuedAt: START - 60_000, decision: false })}\n`);
-  }
+  for (let index = 0; index < count; index += 1) queueEarlierOrder(path, session, `earlier order ${index}`);
+}
+
+function queueEarlierOrder(path: string, session: string, prompt: string) {
+  const id = `handoff/${session}/${createHash("sha256").update(prompt).digest("hex").slice(0, 8)}`;
+  appendFileSync(path, `${JSON.stringify({ id, session, prompt, queuedAt: START - 60_000, decision: false })}\n`);
 }
 
 /** A button's order to the liaison when its queue refuses, and the unverified cases. */
@@ -423,12 +429,7 @@ function inboundAndPresses({ test, ready, queue }: CaseKit): void {
 /** What the chairman is told after a reroute, a double refusal, or the liaison taking it. */
 function reportedToChairman({ test, ready }: CaseKit): void {
   test("done-when 2: what he is told after \"Got it\" for a rerouted message holds none of the queue's words, a handoff, a path, an error class or a session he does not know", async () => {
-    for (const setup of [() => ready({ roster: WITHOUT_LIAISON }), () => { const run = ready(); fillQueue(run.queuePath, DEEP); return run; }]) {
-      const run = setup();
-      await run.converse.forward(run.accept(chairmanUpdate(5)));
-      assert.equal(run.provider.sent.length, 2);
-      plain(run.provider.sent[1].text);
-    }
+    for (const setup of [() => ready({ roster: WITHOUT_LIAISON }), () => { const run = ready(); fillQueue(run.queuePath, DEEP); return run; }]) await assertToldPlainly(setup());
     assert.equal(PASSED_SEAT_ABSENT, "The liaison isn't running; I've passed this to ceo.");
     assert.throws(() => plain("NOT PROMPTED, AND NOT QUEUED: no session named \"liaison\""), "the matcher notices the old refusal text (it can fail)");
     assert.throws(() => plain("sent to worker-7"), "and a session he does not know");
@@ -439,18 +440,7 @@ function reportedToChairman({ test, ready }: CaseKit): void {
     const full = ready();
     fillQueue(full.queuePath, DEEP);
     fillQueue(full.queuePath, DEEP, FALLBACK_RECIPIENT);
-    for (const run of [absent, full]) {
-      const before = run.queued().length;
-      const result = await run.converse.forward(run.accept(chairmanUpdate(5)));
-      assert.equal(result.outcome, "refused");
-      assert.equal(run.queued().length, before, "nothing was queued for anybody");
-      assert.deepEqual(run.provider.sent.map((message) => message.text), [ACKNOWLEDGEMENT, notReached()]);
-      plain(run.provider.sent[1].text);
-      assert.match(run.provider.sent[1].text, /nothing was delivered\. Please send it again\.$/);
-      const line = run.ledgerLines().find((candidate) => candidate.origin === "converse");
-      assert.ok(line, "the ledger holds the converse line");
-      assert.deepEqual([line.verdict, line.taker, line.handoff, line.refusals.length], ["refused", null, null, 2], "both refusals are kept in the ledger");
-    }
+    for (const run of [absent, full]) await assertMessageLost(run);
   });
 
   test("done-when 2, the POSITIVE CONTROL: the liaison present -- one message, one acknowledgement and no extra message, nothing for ceo", async () => {
@@ -464,6 +454,25 @@ function reportedToChairman({ test, ready }: CaseKit): void {
     assert.deepEqual([line.verdict, line.taker, line.refusals], ["queued", RECIPIENT, []]);
     assert.ok(!run.queued()[0].prompt.includes("came to you"), "no reroute line when the liaison took it");
   });
+}
+
+async function assertToldPlainly(run: ReturnType<typeof harness>) {
+  await run.converse.forward(run.accept(chairmanUpdate(5)));
+  assert.equal(run.provider.sent.length, 2);
+  plain(run.provider.sent[1].text);
+}
+
+async function assertMessageLost(run: ReturnType<typeof harness>) {
+  const before = run.queued().length;
+  const result = await run.converse.forward(run.accept(chairmanUpdate(5)));
+  assert.equal(result.outcome, "refused");
+  assert.equal(run.queued().length, before, "nothing was queued for anybody");
+  assert.deepEqual(run.provider.sent.map((message) => message.text), [ACKNOWLEDGEMENT, notReached()]);
+  plain(run.provider.sent[1].text);
+  assert.match(run.provider.sent[1].text, /nothing was delivered\. Please send it again\.$/);
+  const line = run.ledgerLines().find((candidate) => candidate.origin === "converse");
+  assert.ok(line, "the ledger holds the converse line");
+  assert.deepEqual([line.verdict, line.taker, line.handoff, line.refusals.length], ["refused", null, null, 2], "both refusals are kept in the ledger");
 }
 
 /** The liaison's queue refuses (seat absent, inbox full, or a queue that says QUEUED and holds nothing): the message goes to ceo, with the reason. */

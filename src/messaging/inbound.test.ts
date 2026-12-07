@@ -36,6 +36,56 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-inbound-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
 
+function assertPressMalformed(updateId: number, fields: Record<string, unknown>) {
+  const result = acceptUpdate(press(updateId, fields), { chairman: CHAIRMAN });
+  assert.equal(result.ok, false, JSON.stringify(fields));
+  assert.equal(!result.ok && result.reason, DROP_REASON.malformed, JSON.stringify(fields));
+  const run = harness();
+  assert.equal(run.handle(press(updateId, fields)).action, "ignore");
+  assert.equal(run.lines()[0].verdict, "drop");
+}
+
+/** Asserts that `input`, the case called `name`, is refused for `expected`, and returns the reason given. */
+function assertDroppedFor(name: string, input: unknown, expected: string) {
+  const result = acceptUpdate(input, { chairman: CHAIRMAN });
+  assert.equal(result.ok, false, `${name} was accepted`);
+  assert.equal(!result.ok && result.reason, expected, name);
+  return !result.ok && result.reason;
+}
+
+function assertIgnored(handled: ReturnType<ReturnType<typeof harness>["handle"]>, reason: string, why: string) {
+  assert.equal(handled.action, "ignore", why);
+  assert.equal(handled.action === "ignore" && handled.reason, reason, why);
+}
+
+function assertPostOnlyNoted(updateId: number, text: string) {
+  const run = harness();
+  const handled = run.handle(channelPost(updateId, { text }));
+  assert.equal(handled.action, "noted", text);
+  assert.equal(inboundLines(run).length, 0, `${text}: no verdict was reached about it`);
+  const written = JSON.stringify(run.lines());
+  assert.ok(!written.includes(text), `${text}: the ledger holds none of it`);
+  assert.ok(!written.includes("sha256"), "and no hash of it");
+}
+
+function titleRemembered(updateId: number, title: unknown) {
+  const run = harness();
+  run.handle(addedToChannel(updateId, { chat: { id: CHANNEL_ID, type: "channel", title } }));
+  return chatsSeen(run.lines())[0].title;
+}
+
+function assertMintsNothing({ name, exportName, value }: { name: string; exportName: string; value: unknown; }, brand: symbol, native: any) {
+  assert.notEqual(value, brand, `${name} exports the brand as ${exportName}`);
+  assert.ok(!(value instanceof WeakSet), `${name} exports a WeakSet (${exportName})`);
+  assert.ok(!native.isAccepted(value, CHAIRMAN), `${name} exports an accepted value (${exportName})`);
+}
+
+function assertDroppedWithHash(line: Record<string, any>) {
+  assert.equal(line.verdict, "drop");
+  assert.equal(line.reason, "unknown-callback-data");
+  assert.match(line.sha256, /^[0-9a-f]{64}$/, "logged with a hash");
+}
+
 /** @param {number} id @param {Record<string, any>} [more] */
 function update(id: number, more: Record<string, any> = {}) {
   return { update_id: id, message: message(more) };
@@ -91,25 +141,13 @@ describe("identity (done-when 1)", () => {
 
   test("a button's data and query id must be strings: an object, a number, an empty string or a missing query id is malformed", () => {
     const bad = [{ data: { evil: 1 } }, { data: 7 }, { data: ["approve:1"] }, { data: null }, { data: "" }, { id: 5 }, { id: undefined }];
-    for (const [index, fields] of bad.entries()) {
-      const result = acceptUpdate(press(40 + index, fields), { chairman: CHAIRMAN });
-      assert.equal(result.ok, false, JSON.stringify(fields));
-      assert.equal(!result.ok && result.reason, DROP_REASON.malformed, JSON.stringify(fields));
-      const run = harness();
-      assert.equal(run.handle(press(40 + index, fields)).action, "ignore");
-      assert.equal(run.lines()[0].verdict, "drop");
-    }
+    for (const [index, fields] of bad.entries()) assertPressMalformed(40 + index, fields);
     assert.equal(acceptUpdate(press(50), { chairman: CHAIRMAN }).ok, true, "control: the clean press is accepted");
   });
 
   test("the five cases each DROP, and each with a reason of its own", () => {
     const reasons = new Set();
-    for (const [name, input, expected] of FIVE) {
-      const result = acceptUpdate(input, { chairman: CHAIRMAN });
-      assert.equal(result.ok, false, `${name} was accepted`);
-      assert.equal(!result.ok && result.reason, expected, name);
-      reasons.add(!result.ok && result.reason);
-    }
+    for (const [name, input, expected] of FIVE) reasons.add(assertDroppedFor(name, input, expected));
     assert.equal(reasons.size, FIVE.length, "five distinct reasons");
   });
 });
@@ -123,8 +161,7 @@ describe("identity (done-when 1)", () => {
     const run = harness();
     for (const [name, input, expected] of DROPPED_THROUGH_HANDLE) {
       const handled = run.handle(input);
-      assert.equal(handled.action, "ignore", name);
-      assert.equal(handled.action === "ignore" && handled.reason, expected, name);
+      assertIgnored(handled, expected, name);
     }
     assert.equal(DROPPED_THROUGH_HANDLE.length, FIVE.length - 1, "the control: only the channel post was set aside");
     assert.deepEqual(run.lines().map((line) => line.reason), DROPPED_THROUGH_HANDLE.map(([, , reason]) => reason));
@@ -233,15 +270,7 @@ describe("a chat notice is recorded once and never acted on (a11ign/a11ign#4743)
 
   test("a channel_post is never routed as a command, a message or a reply, and what it says is never read", () => {
     const texts = ["/stop", "approve", "ans:A", PASSWORD_LINE, GITHUB_TOKEN];
-    for (const [index, text] of texts.entries()) {
-      const run = harness();
-      const handled = run.handle(channelPost(110 + index, { text }));
-      assert.equal(handled.action, "noted", text);
-      assert.equal(inboundLines(run).length, 0, `${text}: no verdict was reached about it`);
-      const written = JSON.stringify(run.lines());
-      assert.ok(!written.includes(text), `${text}: the ledger holds none of it`);
-      assert.ok(!written.includes("sha256"), "and no hash of it");
-    }
+    for (const [index, text] of texts.entries()) assertPostOnlyNoted(110 + index, text);
     const control = harness().handle(update(120, { text: "approve" }));
     assert.equal(control.action, "forward", "control: the same words from the chairman as a message ARE forwarded, so 'noted' is not what every update gets");
   });
@@ -293,11 +322,7 @@ describe("a chat notice is recorded once and never acted on (a11ign/a11ign#4743)
     const titles = /** @type {[unknown, string | null][]} */ ([
       ["line one\nline two\u001b[31m", "line one line two [31m"], ["x".repeat(500), "x".repeat(128)], [42, null], [{ evil: 1 }, null], ["   ", null], [undefined, null],
     ]);
-    for (const [index, [title, expected]] of titles.entries()) {
-      const run = harness();
-      run.handle(addedToChannel(160 + index, { chat: { id: CHANNEL_ID, type: "channel", title } }));
-      assert.equal(chatsSeen(run.lines())[0].title, expected, JSON.stringify(title)?.slice(0, 40));
-    }
+    for (const [index, [title, expected]] of titles.entries()) assert.equal(titleRemembered(160 + index, title), expected, JSON.stringify(title)?.slice(0, 40));
   });
 
   test("chatsSeen reads only its own lines, the first sighting of each chat, and skips a line that is not one", () => {
@@ -490,9 +515,7 @@ describe("no other module can produce the branded value (done-when 5)", () => {
     for (const name of modules) {
       const exported = await import(pathToFileURL(join(here.pathname, name)).href);
       for (const [exportName, value] of Object.entries(exported)) {
-        assert.notEqual(value, brand, `${name} exports the brand as ${exportName}`);
-        assert.ok(!(value instanceof WeakSet), `${name} exports a WeakSet (${exportName})`);
-        assert.ok(!native.isAccepted(value, CHAIRMAN), `${name} exports an accepted value (${exportName})`);
+        assertMintsNothing({ name, exportName, value }, brand, native);
         if (typeof value === "function" && value === native.createInbound) (mintersByModule[name] ??= []).push(exportName);
       }
     }
@@ -583,16 +606,11 @@ describe("a button's callback_data is a closed vocabulary", () => {
     const run = harness();
     for (const [index, data] of unknown.entries()) {
       const handled = run.handle(press(400 + index, { data }));
-      assert.equal(handled.action, "ignore", JSON.stringify(data));
-      assert.equal(/** @type {any} */ (handled).reason, DROP_REASON.unknownCallbackData, JSON.stringify(data));
+      assertIgnored(handled, DROP_REASON.unknownCallbackData, JSON.stringify(data));
     }
     const lines = run.lines();
     assert.equal(lines.length, unknown.length, "one ledger line per press");
-    for (const line of lines) {
-      assert.equal(line.verdict, "drop");
-      assert.equal(line.reason, "unknown-callback-data");
-      assert.match(line.sha256, /^[0-9a-f]{64}$/, "logged with a hash");
-    }
+    for (const line of lines) assertDroppedWithHash(line);
     assert.ok(!run.raw().includes("approve:2885") && !run.raw().includes("act:rm"), "and never with the data itself");
   });
 

@@ -28,6 +28,7 @@
 // no state word; the free-text check is a net under the placeholders, and `ceo`'s brief (row 12) states the rule they are the net for. The module is a
 // LEAF over its injected `send`, `ledger`, `readers` and `now`: nothing here reaches the network or the clock but through them.
 
+import { attemptAsync } from "../lib/attempt.ts";
 import { describeError } from "./ledger.ts";
 import type { Readers } from "./placeholders.ts";
 import { MASK, parsePlaceholders, readPlaceholders, renderSegments } from "./placeholders.ts";
@@ -109,15 +110,7 @@ export function createReply({ send, ledger, readers, now = Date.now, maxText = D
       const prepared = await prepareReply(text, { readers, now, maxText });
       if (prepared.outcome === "refused") return prepared;
       const line = { direction: "reply", replyTo: replyTo ?? null, asOf: new Date(prepared.at).toISOString(), values: prepared.values, text: prepared.text };
-      let delivery: { messageRef: string; } | { error: string; };
-      try {
-        const { messageRef } = await send({ text: prepared.text, replyTo });
-        if (typeof messageRef !== "string" || messageRef === "") throw new Error("provider returned no messageRef");
-        delivery = { messageRef };
-      } catch (error) {
-        delivery = { error: describeError(error) };
-      }
-      // Outside the try on purpose: a ledger that cannot be written throws to the caller, and must not be recorded as a send that failed.
+      const delivery = await deliver(send, { text: prepared.text, replyTo });
       if ("error" in delivery) {
         ledger.append({ ...line, status: "failed", providerMessageId: null, error: delivery.error });
         return { outcome: "failed", error: delivery.error };
@@ -126,6 +119,22 @@ export function createReply({ send, ledger, readers, now = Date.now, maxText = D
       return { outcome: "sent", messageRef: delivery.messageRef, text: prepared.text, values: prepared.values };
     },
   };
+}
+
+/**
+ * Hands `message` to `send`: its ref, or why it did not go. The ledger is not written here, on purpose: a ledger that cannot be written throws to the caller, and must not be
+ * recorded as a send that failed.
+ */
+async function deliver(send: Parameters<typeof createReply>[0]["send"], message: { text: string; replyTo?: string; }): Promise<{ messageRef: string; } | { error: string; }> {
+  const sent = await attemptAsync(() => messageRefOf(send, message));
+  return sent.ok ? { messageRef: sent.value } : { error: describeError(sent.error) };
+}
+
+/** The ref `send` gave `message`. @throws {Error} when it gave none */
+async function messageRefOf(send: Parameters<typeof createReply>[0]["send"], message: { text: string; replyTo?: string; }): Promise<string> {
+  const { messageRef } = await send(message);
+  if (typeof messageRef !== "string" || messageRef === "") throw new Error("provider returned no messageRef");
+  return messageRef;
 }
 
 /**

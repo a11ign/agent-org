@@ -61,19 +61,23 @@ export type MessagingOn = { enabled: true; provider: string; tokenFile: string; 
  */
 export function readMessagingConfig(root: string, { home, read = readFileSync }: { home?: string; read?: typeof readFileSync; } = {}): MessagingOff | MessagingOn {
   const path = join(root, PROJECT_FILE);
-  let text: string;
+  return parseMessagingConfig(parsedDeclaration(declarationText(path, read), path), { home, source: path, root });
+}
+
+function declarationText(path: string, read: typeof readFileSync): string {
   try {
-    text = String(read(path, "utf8"));
+    return String(read(path, "utf8"));
   } catch (cause) {
     throw new MessagingConfigRefusal("(file)", "the declaration cannot be read", path, { cause });
   }
-  let parsed: unknown;
+}
+
+function parsedDeclaration(text: string, path: string): unknown {
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch (cause) {
     throw new MessagingConfigRefusal("(file)", "it is not valid JSON", path, { cause });
   }
-  return parseMessagingConfig(parsed, { home, source: path, root });
 }
 
 /**
@@ -169,12 +173,16 @@ function readTimezone(timezone: unknown, source: string) {
   if (typeof timezone !== "string" || timezone === "") {
     throw new MessagingConfigRefusal("messaging.summary.timezone", `it must be a non-empty string, not ${describe(timezone)}`, source);
   }
+  refuseUnknownTimezone(timezone, source);
+  return timezone;
+}
+
+function refuseUnknownTimezone(timezone: string, source: string): void {
   try {
     new Intl.DateTimeFormat("en-GB", { timeZone: timezone });
   } catch (cause) {
     throw new MessagingConfigRefusal("messaging.summary.timezone", `\`${timezone}\` is not a timezone this runtime knows`, source, { cause });
   }
-  return timezone;
 }
 
 function readSummaryTime(at: unknown, source: string): string {

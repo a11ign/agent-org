@@ -14,11 +14,11 @@ import { withoutKeys } from "../lib/without-keys.ts";
 async function failedChecks(provider: unknown): Promise<string[]> {
   try {
     await runProviderConformance(provider);
+    return [];
   } catch (error) {
     assert.ok(error instanceof ConformanceError, `expected a ConformanceError, got ${error}`);
     return error.failures.map((failure: { check: any; }) => failure.check);
   }
-  return [];
 }
 
 /** A provider with one behaviour broken, wrapping a working fake. @param {(real: any) => {id?: string, send?: (message: {text: string, silent?: boolean}) => Promise<unknown>, poll?: unknown, capabilities?: unknown, edit?: unknown, pin?: unknown}} override */

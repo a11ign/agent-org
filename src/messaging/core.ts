@@ -125,24 +125,30 @@ export function createMessenger({ provider, ledger, now, config: overrides, refu
     async tick(events: unknown[]): Promise<Decision[]> {
       const decisions = await flushDigest(ctx);
       for (const raw of events) {
-        let event;
-        try {
-          event = normalizeEvent(raw);
-        } catch (error) {
-          // A malformed event is a watcher bug and must be loud, but it must not stop the well-formed ones behind it.
-          const rawKey = (raw as { key?: unknown } | null | undefined)?.key;
-          const key = typeof rawKey === "string" ? rawKey : null;
-          record({ key, status: STATUS.invalid, error: describeError(error) });
-          decisions.push({ key: key ?? "", action: "invalid" });
-          continue;
-        }
-        decisions.push(await observeOne(ctx, event));
+        const read = readEvent(raw);
+        decisions.push("event" in read ? await observeOne(ctx, read.event) : recordInvalid(ctx, raw, read.error));
       }
       // After every event, so the list is written ONCE for the pass and from the set the pass left (#4745).
       decisions.push(...await asks.syncList());
       return decisions;
     },
   };
+}
+
+function readEvent(raw: unknown): { event: MessagingEvent; } | { error: unknown; } {
+  try {
+    return { event: normalizeEvent(raw) };
+  } catch (error) {
+    return { error };
+  }
+}
+
+/** A malformed `raw` event is a watcher bug and must be loud (`error` says why, `record` writes it), but it must not stop the well-formed ones behind it. */
+function recordInvalid({ record }: Effects, raw: unknown, error: unknown): Decision {
+  const rawKey = (raw as { key?: unknown } | null | undefined)?.key;
+  const key = typeof rawKey === "string" ? rawKey : null;
+  record({ key, status: STATUS.invalid, error: describeError(error) });
+  return { key: key ?? "", action: "invalid" };
 }
 
 /** Returns the ONE digest line, once the hour has room for it. */
@@ -166,16 +172,20 @@ export function composeDigest(entries: { kind: string; text: string; key: string
   const head = `${entries.length} notification${entries.length === 1 ? "" : "s"} held back by the hourly cap:`;
   const lines = [head];
   for (const [index, entry] of entries.entries()) {
-    const line = `- ${entry.kind === "cleared" ? "cleared: " : ""}${fit(entry.text.split("\n")[0], DIGEST_ENTRY_LIMIT)}`;
-    const after = entries.length - index - 1;
-    const trailer = after > 0 ? [overflowLine(after)] : [];
-    if ([...lines, line, ...trailer].join("\n").length > maxText) {
-      lines.push(overflowLine(entries.length - index));
-      return fit(lines.join("\n"), maxText);
-    }
-    lines.push(line);
+    lines.push(digestEntryLine(entry));
+    if (overflows(lines, entries.length - index - 1, maxText)) return fit([...lines.slice(0, -1), overflowLine(entries.length - index)].join("\n"), maxText);
   }
   return fit(lines.join("\n"), maxText);
+}
+
+function digestEntryLine({ kind, text }: { kind: string; text: string; }): string {
+  return `- ${kind === "cleared" ? "cleared: " : ""}${fit(text.split("\n")[0], DIGEST_ENTRY_LIMIT)}`;
+}
+
+/** Whether `lines`, followed by the line saying that `after` more are left, is longer than `maxText` */
+function overflows(lines: string[], after: number, maxText: number): boolean {
+  const trailer = after > 0 ? [overflowLine(after)] : [];
+  return [...lines, ...trailer].join("\n").length > maxText;
 }
 
 function overflowLine(count: number): string {
@@ -188,23 +198,38 @@ function fit(body: string, maxText: number): string {
 
 /** Asks the rate limiter, then the provider. */
 async function attemptSend(ctx: Effects, key: string, message: Record<string, any>, extra: Record<string, unknown>): Promise<{ status: string; line: Record<string, any>; }> {
-  const { limiter, record, provider } = ctx;
-  const gate = limiter.tryAcquire();
-  if (!gate.ok) {
-    const status = gate.reason === "hourly-cap" ? STATUS.digested : STATUS.deferred;
-    return { status, line: record({ key, status, reason: gate.reason, ...extra }) };
-  }
+  const gate = ctx.limiter.tryAcquire();
+  if (!gate.ok) return recordHeldBack(ctx, gate.reason, { key, extra });
+  return sendOrRecordFailure(ctx, message, { key, extra });
+}
+
+type Attempted = { key: string; extra: Record<string, unknown>; };
+type SendResult = { status: string; line: Record<string, any>; };
+
+function recordHeldBack({ record }: Effects, reason: "rate" | "hourly-cap", { key, extra }: Attempted): SendResult {
+  const status = reason === "hourly-cap" ? STATUS.digested : STATUS.deferred;
+  return { status, line: record({ key, status, reason, ...extra }) };
+}
+
+async function sendOrRecordFailure(ctx: Effects, message: Record<string, any>, { key, extra }: Attempted): Promise<SendResult> {
   try {
-    const result = await provider.send(message);
-    if (typeof result?.messageRef !== "string" || result.messageRef === "") throw new Error("provider returned no messageRef");
-    limiter.noteDelivered();
-    // `silent` is what the provider says it APPLIED, not what was asked: a bot cannot read `disable_notification` back, so this line is
-    // the only evidence "was it silent" will ever have. A provider that returns none is `null` (unknown), never `false` (loud).
-    const silent = typeof result.silent === "boolean" ? result.silent : null;
-    return { status: STATUS.sent, line: record({ key, status: STATUS.sent, providerMessageId: result.messageRef, silent, ...extra }) };
+    return await sendAndRecord(ctx, message, { key, extra });
   } catch (error) {
-    return { status: STATUS.failed, line: record({ key, status: STATUS.failed, error: describeError(error), ...extra }) };
+    return { status: STATUS.failed, line: ctx.record({ key, status: STATUS.failed, error: describeError(error), ...extra }) };
   }
+}
+
+/**
+ * Sends `message` by `provider`, tells the `limiter`, and has `record` write the line for `key`, with `extra`. `silent` is what the provider says it APPLIED, not what was asked: a bot
+ * cannot read `disable_notification` back, so this line is the only evidence "was it silent" will ever have. A provider that returns none
+ * is `null` (unknown), never `false` (loud).
+ */
+async function sendAndRecord({ provider, limiter, record }: Effects, message: Record<string, any>, { key, extra }: Attempted): Promise<SendResult> {
+  const result = await provider.send(message);
+  if (typeof result?.messageRef !== "string" || result.messageRef === "") throw new Error("provider returned no messageRef");
+  limiter.noteDelivered();
+  const silent = typeof result.silent === "boolean" ? result.silent : null;
+  return { status: STATUS.sent, line: record({ key, status: STATUS.sent, providerMessageId: result.messageRef, silent, ...extra }) };
 }
 
 async function observeOne(ctx: Effects, event: MessagingEvent): Promise<Decision> {

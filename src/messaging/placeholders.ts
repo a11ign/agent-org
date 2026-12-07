@@ -23,6 +23,7 @@
 // THE READS ARE INJECTED. `createGhReaders` is the real set, over one `gh` and one `systemctl` the caller supplies, and the same one-line typedef
 // below is what a test's fixture implements. Reads are made ONCE per thing named, however many fields of it the text uses.
 
+import { attempt } from "../lib/attempt.ts";
 import { describeError } from "./ledger.ts";
 import type { AsyncRowsRun } from "../plugins/contracts/code-host-rows-facts.ts";
 import { rows } from "../plugins/rows.ts";
@@ -149,29 +150,32 @@ export const PLACEHOLDER_NAMES = Object.freeze(
  * Splits `text` into the words and the placeholders in them. `masked` is `text` with each placeholder replaced by `MASK`; `problems` is every
  * placeholder that is not in the vocabulary, and a stray brace.
  */
-export function parsePlaceholders(text: string): { segments: (string | Placeholder)[]; masked: string; placeholders: Placeholder[]; problems: { placeholder: string | null; reason: string; }[]; } {
-  const segments: (string | Placeholder)[] = [];
-  const placeholders: Placeholder[] = [];
-  const problems: { placeholder: string | null; reason: string; }[] = [];
-  let masked = "";
+export function parsePlaceholders(text: string): Parsed {
+  const written = /\{\{([^{}]*)\}\}/g;
+  const parsed: Omit<Parsed, "masked"> = { segments: [], placeholders: [], problems: [] };
   let cursor = 0;
-  for (const found of text.matchAll(/\{\{([^{}]*)\}\}/g)) {
-    const between = text.slice(cursor, found.index);
+  for (const found of text.matchAll(written)) {
+    addPlaceholder(parsed, text.slice(cursor, found.index), found);
     cursor = found.index + found[0].length;
-    segments.push(between);
-    masked += between + MASK;
-    try {
-      const placeholder = parseOne(found[0], found[1]);
-      placeholders.push(placeholder);
-      segments.push(placeholder);
-    } catch (error) {
-      problems.push({ placeholder: found[0], reason: (error as Error).message });
-    }
   }
-  segments.push(text.slice(cursor));
-  masked += text.slice(cursor);
-  if (/\{\{|\}\}/.test(masked)) problems.push({ placeholder: null, reason: "a '{{' or '}}' that does not open or close a placeholder" });
-  return { segments, masked, placeholders, problems };
+  parsed.segments.push(text.slice(cursor));
+  const masked = text.replace(written, () => MASK);
+  if (/\{\{|\}\}/.test(masked)) parsed.problems.push({ placeholder: null, reason: "a '{{' or '}}' that does not open or close a placeholder" });
+  return { ...parsed, masked };
+}
+
+type Parsed = { segments: (string | Placeholder)[]; masked: string; placeholders: Placeholder[]; problems: { placeholder: string | null; reason: string; }[]; };
+
+/** Adds to `parsed` the words `between` and then the placeholder `found`, or the problem with it. */
+function addPlaceholder(parsed: Omit<Parsed, "masked">, between: string, found: RegExpExecArray): void {
+  parsed.segments.push(between);
+  const read = attempt(() => parseOne(found[0], found[1]));
+  if (!read.ok) {
+    parsed.problems.push({ placeholder: found[0], reason: (read.error as Error).message });
+    return;
+  }
+  parsed.placeholders.push(read.value);
+  parsed.segments.push(read.value);
 }
 
 /** `raw` is `{{...}}` as written; `inner` is what is between the braces. @throws {TypeError} */
@@ -306,14 +310,22 @@ function parseProperties(text: string): Record<string, string> {
 
 /**
  * How many ROWS are open: the issues, never the pull requests the issues endpoint lists beside them (`repos/<repo>.open_issues_count` counts both, so it is
- * not this fact). Paged to the end, so a count over one page is the count and not the page's size.
+ * not this fact). `github` lists the issues of `repo`, paged to the end, so a count over one page is the count and not the page's size.
  */
 async function countOpenRows(github: { api: (path: string) => Promise<any>; }, repo: string): Promise<number> {
   let count = 0;
-  for (let page = 1; ; page += 1) {
-    const listed = await github.api(`repos/${repo}/issues?state=open&per_page=${ROWS_PER_PAGE}&page=${page}`);
-    if (!Array.isArray(listed)) throw new TypeError("GitHub's list of open issues was not a list");
+  let page = 1;
+  let listed: any[];
+  do {
+    listed = await openIssuesPage(github, `repos/${repo}/issues?state=open&per_page=${ROWS_PER_PAGE}&page=${page++}`);
     count += listed.filter((issue) => issue.pull_request === undefined).length;
-    if (listed.length < ROWS_PER_PAGE) return count;
-  }
+  } while (listed.length >= ROWS_PER_PAGE);
+  return count;
+}
+
+/** One page of the issues endpoint at `path`, as `github` answers it. @throws {TypeError} when that is not a list */
+async function openIssuesPage(github: { api: (path: string) => Promise<any>; }, path: string): Promise<any[]> {
+  const listed = await github.api(path);
+  if (!Array.isArray(listed)) throw new TypeError("GitHub's list of open issues was not a list");
+  return listed;
 }

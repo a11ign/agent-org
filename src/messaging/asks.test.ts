@@ -41,6 +41,12 @@ const BRIEF_LINES = [
   "Not the chairman's Claude session because: the switch is a button on a box in his house",
 ].join("\n");
 
+async function restartAnHourLaterAndTick(run: ReturnType<typeof world>) {
+  run.advance(HOUR);
+  run.restart();
+  await run.tick([3]);
+}
+
 /**
  * A world: a clock, a ledger file, a provider and a `tick(numbers)` that does what the watcher does for requests, so "removing the label" is
  * the row's number leaving the list and nothing else. `restart()` is a new process over the same ledger; `capabilities` may be changed between.
@@ -194,11 +200,7 @@ describe("the message is ticked in place when the row's state changes, and nothi
   test("it is still open while the label stays, across many ticks and a restart: no edit, no send", async () => {
     const run = world();
     await run.tick([3]);
-    for (let tick = 0; tick < 5; tick += 1) {
-      run.advance(HOUR);
-      run.restart();
-      await run.tick([3]);
-    }
+    for (let tick = 0; tick < 5; tick += 1) await restartAnHourLaterAndTick(run);
     assert.deepEqual(run.provider.edits, []);
     assert.equal(openAsks(run.asks()).length, 1);
   });

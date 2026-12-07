@@ -45,6 +45,12 @@ function added(id: number, chat: Record<string, any> = {}) {
   return { update_id: id, my_chat_member: { chat: { id: CHANNEL_ID, type: "channel", title: "announcements", ...chat }, from: { id: CHAIRMAN.userId }, date: 1, new_chat_member: { status: "administrator" } } };
 }
 
+function assertArgumentRefused(home: string, argv: string[]) {
+  const { code, out } = run(home, argv);
+  assert.equal(code, EXIT.refused, argv.join(" "));
+  assert.deepEqual(out, []);
+}
+
 /** @param {string} home @param {string[]} [argv] @returns {{ code: number, out: string[], err: string[] }} */
 function run(home: string, argv: string[] = []): { code: number; out: string[]; err: string[]; } {
   const out: string[] = [];
@@ -102,11 +108,7 @@ describe("its output holds no token", () => {
   test("an argument is refused and nothing is read: the command has no flag to point it at another file", () => {
     const home = freshHome();
     listenerSaw(home, [added(1)]);
-    for (const argv of [["--token-file=/x"], ["extra"]]) {
-      const { code, out } = run(home, argv);
-      assert.equal(code, EXIT.refused, argv.join(" "));
-      assert.deepEqual(out, []);
-    }
+    for (const argv of [["--token-file=/x"], ["extra"]]) assertArgumentRefused(home, argv);
   });
 });
 

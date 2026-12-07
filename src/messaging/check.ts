@@ -17,14 +17,15 @@ import { MilestonesRefusal, readMilestonesFile } from "./sources/milestones.ts";
 
 type Verdict = { exitCode: number; lines: string[] };
 
+function printCheck(argv: string[]): number {
+  const { exitCode, lines } = runMessagingCheck({ root: rootFrom(argv) });
+  process.stdout.write(`${lines.join("\n")}\n`);
+  return exitCode;
+}
+
 export function runMessagingCheck({ root, home, uid, exists }: { root: string; home?: string; uid?: number; exists?: (path: string) => boolean; }): Verdict {
-  let config: ReturnType<typeof readMessagingConfig>;
-  try {
-    config = readMessagingConfig(root, { home });
-  } catch (error) {
-    if (error instanceof MessagingConfigRefusal) return { exitCode: 1, lines: [`messaging: MALFORMED -- ${error.message}`] };
-    throw error;
-  }
+  const config = readConfigOrRefusal(root, home);
+  if (config instanceof MessagingConfigRefusal) return { exitCode: 1, lines: [`messaging: MALFORMED -- ${config.message}`] };
   if (!config.enabled) {
     return { exitCode: 0, lines: ["messaging: OFF (no `messaging` key in .agent-org/project.json); nothing is constructed and no unit is installed"] };
   }
@@ -37,9 +38,22 @@ export function runMessagingCheck({ root, home, uid, exists }: { root: string; h
   return { exitCode: failed ? 1 : 0, lines: [...header, ...lines, "no network call was made"] };
 }
 
+function readConfigOrRefusal(root: string, home: string | undefined): ReturnType<typeof readMessagingConfig> | MessagingConfigRefusal {
+  try {
+    return readMessagingConfig(root, { home });
+  } catch (error) {
+    if (error instanceof MessagingConfigRefusal) return error;
+    throw error;
+  }
+}
+
 /** The declared milestones, read and validated, and nothing fetched: whether a condition is true is the watcher's question and needs the network. */
 function judgeMilestones(path: string | null): { failed: boolean; lines: string[]; } {
   if (path === null) return { failed: false, lines: [] };
+  return judgeMilestonesFile(path);
+}
+
+function judgeMilestonesFile(path: string): { failed: boolean; lines: string[]; } {
   try {
     const declared = readMilestonesFile(path);
     return { failed: false, lines: [`milestones: ok (${declared.length} declared in ${path})`] };
@@ -68,7 +82,5 @@ function rootFrom(argv: string[]): string {
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const { exitCode, lines } = runMessagingCheck({ root: rootFrom(process.argv.slice(2)) });
-  process.stdout.write(`${lines.join("\n")}\n`);
-  process.exitCode = exitCode;
+  process.exitCode = printCheck(process.argv.slice(2));
 }

@@ -226,8 +226,7 @@ describe("thirteen events in an hour send 12 messages and ONE digest naming the 
     const events = [];
     for (let number = 1; number <= 13; number += 1) {
       events.push(request(100 + number, { firstSeenAt: run.clock.now() }));
-      await run.tick(events);
-      run.clock.advance(3 * MINUTE);
+      await tickThenWait(run, events);
     }
     assert.equal(run.provider.sent.length, 12, "within the hour the digest has no room either");
     run.clock.set(START + HOUR);
@@ -437,10 +436,7 @@ describe("the planner and the composers", () => {
     const whole = composeText(brief, { action: "send", kind: "first" }, 10_000, 3);
     assert.equal(whole, `${lines.join("\n")}\n${link}`, "POSITIVE CONTROL: with room, the text is the brief then the link, unchanged");
     for (const plan of [{ action: "send", kind: "first" }, { action: "send", kind: "update" }, { action: "send", kind: "reminder", reminder: 2 }]) {
-      const cut = composeText(brief, /** @type {any} */ (plan), 200, 3);
-      assert.ok(cut.length <= 200, `${plan.kind}: ${cut.length} characters`);
-      assert.equal(cut.split("\n").at(-1), link, `${plan.kind}: the link is the last line, whole`);
-      assert.ok(cut.includes("…"), `${plan.kind}: the text is what gave way`);
+      assertCutKeepsLink(composeText(brief, /** @type {any} */ (plan), 200, 3), plan.kind, link);
     }
     assert.ok(composeText(brief, { action: "send", kind: "first" }, 200, 3).startsWith("What is happening: worker 4 is off\n"));
   });
@@ -587,8 +583,7 @@ describe("the audience guard refuses an announcement that asks, before any send 
     const event = announcement({ key: "incident:power", text: "Can you power it on?" });
     const actions: string[] = [];
     for (let tick = 0; tick < 5; tick += 1) {
-      const [decision] = await run.tick([event]);
-      actions.push(decision.action);
+      actions.push(await actionOfTick(run, event));
       run.clock.advance(MINUTE);
     }
     assert.deepEqual(actions, ["invalid", "duplicate", "duplicate", "duplicate", "duplicate"]);
@@ -614,3 +609,19 @@ describe("the audience guard refuses an announcement that asks, before any send 
     assert.match(run.misuses[0].ref, /^incident:power announcement-question "Can you power it on\?"$/);
   });
 });
+
+async function tickThenWait(run: ReturnType<typeof harness>, events: unknown[]) {
+  await run.tick(events);
+  run.clock.advance(3 * MINUTE);
+}
+
+function assertCutKeepsLink(cut: string, kind: string, link: string) {
+  assert.ok(cut.length <= 200, `${kind}: ${cut.length} characters`);
+  assert.equal(cut.split("\n").at(-1), link, `${kind}: the link is the last line, whole`);
+  assert.ok(cut.includes("…"), `${kind}: the text is what gave way`);
+}
+
+async function actionOfTick(run: ReturnType<typeof harness>, event: unknown) {
+  const [decision] = await run.tick([event]);
+  return decision.action;
+}

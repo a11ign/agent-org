@@ -123,14 +123,17 @@ describe("chairman:record", () => {
     const ledger = freshLedger();
     takeIn(ledger, { ref: "46", updateId: 12 });
     ledger.append({ direction: "in", updateId: 13, verdict: "forward", kind: "message", sha256: sha256Of(WORDS) });
-    for (const ref of [REF, "13", "ack-46"]) {
-      const github = fakeGithub();
-      assert.equal((await createRecorder({ ledger, github }).record({ row: ROW, ref, text: WORDS })).outcome, "refused", ref);
-      assert.deepEqual(github.calls, []);
-    }
+    for (const ref of [REF, "13", "ack-46"]) await assertRefRefused(ledger, ref, fakeGithub());
   });
 
 });
+
+type FakeGithub = ReturnType<typeof fakeGithub>;
+
+async function assertRefRefused(ledger: import("./record.ts").Ledger, ref: string, github: FakeGithub) {
+  assert.equal((await createRecorder({ ledger, github }).record({ row: ROW, ref, text: WORDS })).outcome, "refused", ref);
+  assert.deepEqual(github.calls, []);
+}
 
 describe("chairman:record", () => {
   test("words that are not the ones the ledger hashed, or a message whose hash was withheld, are refused", async () => {
@@ -227,11 +230,7 @@ describe("chairman:record as a command", () => {
       ["--row=abc", ["--row=abc", `--message=${REF}`], none],
       ["an unknown flag", [...good, "--force"], none],
     ];
-    for (const [name, argv, options] of cases) {
-      const result = await run(/** @type {string[]} */ (argv), /** @type {any} */ (options));
-      assert.equal(result.code, EXIT.refused, String(name));
-      assert.deepEqual(result.github.calls, [], String(name));
-    }
+    for (const [name, argv, options] of cases) assertRefusedUnwritten(String(name), await run(/** @type {string[]} */ (argv), /** @type {any} */ (options)));
   });
 
   test("a GitHub write that fails exits 1, and the ledger holds the failed line", async () => {
@@ -246,3 +245,8 @@ describe("chairman:record as a command", () => {
     assert.equal(/execFile|child_process|fetch\(/.test(source), false);
   });
 });
+
+function assertRefusedUnwritten(name: string, result: { code: number; github: FakeGithub; }) {
+  assert.equal(result.code, EXIT.refused, name);
+  assert.deepEqual(result.github.calls, [], name);
+}

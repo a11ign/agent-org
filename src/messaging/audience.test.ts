@@ -30,6 +30,27 @@ let nextLedger = 0;
 /** The in-memory provider that declares one destination (the chairman's chat only) or two (a channel of its own), and the asks' record off: the pinned list is a message of its own. */
 const providerWith = (destinations: 1 | 2) => createFakeProvider({ capabilities: { destinations, edit: false, pin: false } });
 
+async function assertAnnouncementActionsRefused(destinations: 1 | 2) {
+  const provider = providerWith(destinations);
+  await assert.rejects(() => provider.send({ text: "told", audience: AUDIENCE.announcement, actions: [{ label: "Yes", data: "yes" }] }), /one-way and carries no actions/);
+  assert.equal(provider.sent.length, 0, "nothing was sent");
+  await provider.send({ text: "asked", audience: AUDIENCE.ask, actions: [{ label: "Yes", data: "yes" }] });
+  assert.equal(provider.sent.length, 1, "the positive control: the same buttons on an ask are drawn");
+  assert.equal(provider.sent[0].actions.length, 1);
+}
+
+async function assertClearFollowsItsDestination(destinations: 1 | 2) {
+  const provider = providerWith(destinations);
+  const run = messengerOver(provider, { kinds: { incident: { holdDownMs: 0 } } });
+  await run.tick([event("incident")]);
+  const [cleared] = await run.tick([event("incident", { resolved: true, firstSeenAt: START + 1 })]);
+  assert.equal(cleared.action, "cleared", "the positive control: the clear was delivered, not failed");
+  const [original, clear] = provider.sent as [Record<string, any>, Record<string, any>];
+  const expected = destinations === 2 ? "announcement" : "ask";
+  assert.deepEqual([original.destination, clear.destination], [expected, expected]);
+  assert.equal(clear.replyTo !== undefined, destinations === 1);
+}
+
 /** A messenger over `provider`, with the clock fixed at START so a kind's hold-down is the only thing that can delay a send. */
 function messengerOver(provider: any, config?: Parameters<typeof resolveConfig>[0]) {
   const path = join(scratch, `ledger-${nextLedger += 1}.jsonl`);
@@ -138,14 +159,7 @@ describe("routing: with one destination both audiences reach the same chat, with
 
 describe("an announcement is one-way", () => {
   test("an announcement with actions is refused by the provider, in either configuration, and nothing is sent", async () => {
-    for (const destinations of [1, 2] as const) {
-      const provider = providerWith(destinations);
-      await assert.rejects(() => provider.send({ text: "told", audience: AUDIENCE.announcement, actions: [{ label: "Yes", data: "yes" }] }), /one-way and carries no actions/);
-      assert.equal(provider.sent.length, 0, "nothing was sent");
-      await provider.send({ text: "asked", audience: AUDIENCE.ask, actions: [{ label: "Yes", data: "yes" }] });
-      assert.equal(provider.sent.length, 1, "the positive control: the same buttons on an ask are drawn");
-      assert.equal(provider.sent[0].actions.length, 1);
-    }
+    for (const destinations of [1, 2] as const) await assertAnnouncementActionsRefused(destinations);
   });
 
   test("through the core: an announcement that carries actions is a recorded failure, and the ask beside it is unharmed", async () => {
@@ -168,17 +182,7 @@ describe("an announcement is one-way", () => {
   });
 
   test("an incident's 'cleared' in the channel stands alone (no replyTo) and goes there; in one chat it threads as before", async () => {
-    for (const destinations of [2, 1] as const) {
-      const provider = providerWith(destinations);
-      const run = messengerOver(provider, { kinds: { incident: { holdDownMs: 0 } } });
-      await run.tick([event("incident")]);
-      const [cleared] = await run.tick([event("incident", { resolved: true, firstSeenAt: START + 1 })]);
-      assert.equal(cleared.action, "cleared", "the positive control: the clear was delivered, not failed");
-      const [original, clear] = provider.sent as [Record<string, any>, Record<string, any>];
-      const expected = destinations === 2 ? "announcement" : "ask";
-      assert.deepEqual([original.destination, clear.destination], [expected, expected]);
-      assert.equal(clear.replyTo !== undefined, destinations === 1);
-    }
+    for (const destinations of [2, 1] as const) await assertClearFollowsItsDestination(destinations);
   });
 
   test("the ledger records which audience each line was for", async () => {
@@ -203,11 +207,11 @@ describe("the contract holds a provider to the audience", () => {
     const failedChecks = async (provider: any) => {
       try {
         await runProviderConformance(provider);
+        return assert.fail("expected a ConformanceError and there was none");
       } catch (error) {
         if (error instanceof ConformanceError) return error.failures.map((failure) => failure.check).sort();
         throw error;
       }
-      return assert.fail("expected a ConformanceError and there was none");
     };
     const real = createFakeProvider({ capabilities: { destinations: 2, edit: false, pin: false } });
     const ignores = { ...real, send: async (message: any) => ({ ...(await real.send({ ...message, audience: undefined })) }) };

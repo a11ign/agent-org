@@ -88,22 +88,40 @@ export type AuditIo = { now: number; audienceOf?: AudienceOf; report?: (line: st
  * detector read 47 of them as one fault. The reading is not lost, since `AuditResult.line` carries it for a caller that wants it, and a pass that could not do its job still reports why.
  */
 export function auditMessaging({ ledgerPath, failureLogPath, cursorPath, now, audienceOf = declaredAudience, report = reportToStderr, print = printToStdout }: AuditPaths & AuditIo): AuditResult {
-  const idle = (refused: string | null): AuditResult => ({ checked: 0, flagged: 0, appended: 0, refused, line: countLine(0, 0) });
-  let lines: Line[];
-  let cursor: number | null;
+  const read = readAuditInput(ledgerPath, cursorPath);
+  if ("unreadable" in read) {
+    report(`messaging audit: NOT RUN: ${read.unreadable}`);
+    return idleResult(read.unreadable);
+  }
+  const { lines, cursor } = read;
+  if (cursor === null) return baselineAt(lines.length, cursorPath, report);
+  return auditUnseen({ lines, cursor }, { failureLogPath, cursorPath, now, audienceOf, report, print });
+}
+
+function readAuditInput(ledgerPath: string, cursorPath: string): { lines: Line[]; cursor: number | null } | { unreadable: string } {
   try {
-    lines = readLedgerLines(ledgerPath);
-    cursor = readCursor(cursorPath);
+    return { lines: readLedgerLines(ledgerPath), cursor: readCursor(cursorPath) };
   } catch (cause) {
-    const reason = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
-    report(`messaging audit: NOT RUN: ${reason}`);
-    return idle(reason);
+    return { unreadable: reasonOf(cause) };
   }
-  if (cursor === null) {
-    report(`messaging audit: first run, baseline at ${lines.length} earlier lines (not audited: asks before #4745 carry no record)`);
-    const refused = writeCursor(cursorPath, lines.length, report);
-    return idle(refused);
-  }
+}
+
+function reasonOf(cause: unknown): string {
+  return String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
+}
+
+function idleResult(refused: string | null): AuditResult {
+  return { checked: 0, flagged: 0, appended: 0, refused, line: countLine(0, 0) };
+}
+
+function baselineAt(count: number, cursorPath: string, report: (line: string) => void): AuditResult {
+  report(`messaging audit: first run, baseline at ${count} earlier lines (not audited: asks before #4745 carry no record)`);
+  return idleResult(writeCursor(cursorPath, count, report));
+}
+
+type Pass = Omit<AuditPaths, "ledgerPath"> & Required<AuditIo>;
+
+function auditUnseen({ lines, cursor }: { lines: Line[]; cursor: number }, { failureLogPath, cursorPath, now, audienceOf, report, print }: Pass): AuditResult {
   if (cursor > lines.length) report(`messaging audit: the ledger holds ${lines.length} lines and the cursor was at ${cursor}; reading it from the start`);
   const { checked, misuses } = auditLines(lines.slice(cursor > lines.length ? 0 : cursor), audienceOf);
   const recorded = recordFailures({ logPath: failureLogPath, events: misuses.map(eventOf), now, report });
@@ -116,40 +134,51 @@ export function auditMessaging({ ledgerPath, failureLogPath, cursorPath, now, au
 /** @returns the reason the cursor could not be written, or null: the pass reports it and the next one reads from the old cursor, so nothing is skipped */
 function writeCursor(path: string, count: number, report: (line: string) => void): string | null {
   try {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, `${count}\n`);
+    storeCount(path, count);
     return null;
   } catch (cause) {
-    const reason = String((cause as Error)?.message ?? cause).split("\n")[0].slice(0, 160);
-    report(`messaging audit: cursor NOT WRITTEN: ${reason}`);
-    return reason;
+    return reportCursorNotWritten(reasonOf(cause), report);
   }
+}
+
+function storeCount(path: string, count: number): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, `${count}\n`);
+}
+
+function reportCursorNotWritten(reason: string, report: (line: string) => void): string {
+  report(`messaging audit: cursor NOT WRITTEN: ${reason}`);
+  return reason;
 }
 
 /** @returns how many ledger lines were audited before, or null when no audit ever ran; a cursor that is not a count throws, so a corrupt one is never read as "start over" */
 export function readCursor(path: string): number | null {
-  let raw: string;
-  try {
-    raw = readFileSync(path, "utf8").trim();
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null;
-    throw cause;
-  }
+  const raw = readCursorText(path);
+  if (raw === null) return null;
   if (!/^\d+$/.test(raw)) throw new Error(`${path} is not a line count: ${raw.slice(0, 40)}`);
   return Number(raw);
 }
 
-/** Returns how many lines were audited (those that were delivered messages of a known audience) and what they failed. */
-export function auditLines(lines: Line[], audienceOf: AudienceOf = declaredAudience): { checked: number; misuses: { misuse: Misuse; at: number | undefined }[] } {
-  let checked = 0;
-  const misuses: { misuse: Misuse; at: number | undefined }[] = [];
-  for (const line of lines) {
-    if (audienceChecked(line, audienceOf) === undefined) continue;
-    checked += 1;
-    const at = Date.parse(line.ts);
-    for (const misuse of misuseOf(line, audienceOf)) misuses.push({ misuse, at: Number.isFinite(at) ? at : undefined });
+function readCursorText(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8").trim();
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException)?.code === "ENOENT") return null;
+    throw cause;
   }
-  return { checked, misuses };
+}
+
+/** Returns how many lines were audited (those that were delivered messages of a known audience) and what they failed. */
+export function auditLines(lines: Line[], audienceOf: AudienceOf = declaredAudience): { checked: number; misuses: DatedMisuse[] } {
+  const audited = lines.filter((line) => audienceChecked(line, audienceOf) !== undefined);
+  return { checked: audited.length, misuses: audited.flatMap((line) => datedMisusesOf(line, audienceOf)) };
+}
+
+type DatedMisuse = { misuse: Misuse; at: number | undefined };
+
+function datedMisusesOf(line: Line, audienceOf: AudienceOf): DatedMisuse[] {
+  const at = Date.parse(line.ts);
+  return misuseOf(line, audienceOf).map((misuse) => ({ misuse, at: Number.isFinite(at) ? at : undefined }));
 }
 
 /** Returns the audience of a line that is checked, or undefined: a line is audited only when it was delivered and its audience is one of the two. */

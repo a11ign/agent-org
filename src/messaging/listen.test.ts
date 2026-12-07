@@ -305,12 +305,13 @@ function telegram(/** @type {unknown[]} */ updates: unknown[]) {
   /** @type {string[]} */ const said: string[] = [];
   let polls = 0;
   const reply = (/** @type {unknown} */ result: unknown) => ({ ok: true, json: async () => ({ ok: true, result }) });
+  const nextPoll = () => {
+    polls += 1;
+    if (polls > 1) controller.abort();
+    return polls === 1 ? updates : [];
+  };
   const fetch = async (/** @type {string} */ url: string, /** @type {{ body: string }} */ init: { body: string; }) => {
-    if (url.endsWith("/getUpdates")) {
-      polls += 1;
-      if (polls > 1) controller.abort();
-      return reply(polls === 1 ? updates : []);
-    }
+    if (url.endsWith("/getUpdates")) return reply(nextPoll());
     if (url.endsWith("/sendMessage")) said.push(JSON.parse(init.body).text);
     return reply(url.endsWith("/sendMessage") ? { message_id: 700 + said.length } : true);
   };
@@ -358,24 +359,28 @@ describe("the default onForward, through main() (done-when 1 and 2, running)", (
     const control = await run([]);
     assert.ok(control.reached > 0, `a plain run never reached the fake: ${control.err.join("\n")}`);
 
-    for (const argv of [["--help"], ["-h"]]) {
-      const help = await run(argv);
-      assert.equal(help.reached, 0, `${argv.join(" ")} reached Telegram`);
-      assert.deepEqual(help.out, [USAGE]);
-      assert.deepEqual(help.err, []);
-      assert.equal(help.code, EXIT.ok);
-    }
-    for (const argv of [["--no-such-flag"], ["--root=/elsewhere"], ["stray"], ["--no-such-flag", "--help"]]) {
-      const refused = await run(argv);
-      assert.equal(refused.reached, 0, `${argv.join(" ")} reached Telegram`);
-      assert.deepEqual(refused.out, []);
-      assert.match(refused.err.join("\n"), new RegExp(argv[0].replace(/^-+/, "").replace(/=.*/, "")));
-      assert.match(refused.err.join("\n"), /usage: messaging:listen/);
-      assert.equal(refused.code, EXIT.refused, `${argv.join(" ")} did not exit with the refused code`);
-    }
+    for (const argv of [["--help"], ["-h"]]) assertHelpOnly(argv, await run(argv));
+    for (const argv of [["--no-such-flag"], ["--root=/elsewhere"], ["stray"], ["--no-such-flag", "--help"]]) assertFlagRefused(argv, await run(argv));
   });
 
 });
+
+type FlagRun = { code: number; out: string[]; err: string[]; reached: number; };
+
+function assertHelpOnly(argv: string[], help: FlagRun) {
+  assert.equal(help.reached, 0, `${argv.join(" ")} reached Telegram`);
+  assert.deepEqual(help.out, [USAGE]);
+  assert.deepEqual(help.err, []);
+  assert.equal(help.code, EXIT.ok);
+}
+
+function assertFlagRefused(argv: string[], refused: FlagRun) {
+  assert.equal(refused.reached, 0, `${argv.join(" ")} reached Telegram`);
+  assert.deepEqual(refused.out, []);
+  assert.match(refused.err.join("\n"), new RegExp(argv[0].replace(/^-+/, "").replace(/=.*/, "")));
+  assert.match(refused.err.join("\n"), /usage: messaging:listen/);
+  assert.equal(refused.code, EXIT.refused, `${argv.join(" ")} did not exit with the refused code`);
+}
 
 describe("the default onForward, through main() (done-when 1 and 2, running)", () => {
   test("a queue that will not load is told to the chairman through the running listener, and the next update is still handled", async () => {
@@ -449,22 +454,7 @@ describe("#3442: a credential reaches neither the queue, the answers path, the l
 
   test("every credential message: the queue port is never called, `answers` never sees it, the one reply carries no replyTo, and nothing is written with any part of it", async () => {
     assert.equal(CREDENTIAL_MESSAGES.length, 14, "the population is not empty");
-    for (const text of CREDENTIAL_MESSAGES) {
-      const result = await run([text]);
-      const label = text.replace(FAKE_VALUE, "<X>").slice(0, 30);
-      assert.deepEqual(result.queue, [], `the queue was called for ${label}`);
-      assert.deepEqual(result.toAnswers, [], `answers read ${label}`);
-      assert.equal(result.wire.deleted.length, 1, `${label} was not deleted from the chat`);
-      assert.equal(result.wire.sent.length, 1, `${label}: exactly one reply`);
-      assert.equal(Object.hasOwn(result.wire.sent[0], "replyTo") && result.wire.sent[0].replyTo !== undefined, false, `the reply to ${label} quotes the message`);
-      for (const fragment of FRAGMENTS) {
-        assert.ok(!result.ledgerText.includes(fragment), `the ledger holds ${fragment} after ${label}`);
-        assert.ok(!JSON.stringify(result.wire).includes(fragment), `the chat was sent ${fragment} after ${label}`);
-      }
-      const lines = result.ledgerText.trim().split("\n").map((line) => JSON.parse(line));
-      assert.equal(lines.length, 1, "one line: the verdict, and nothing from converse");
-      assert.ok(["drop", "withhold"].includes(lines[0].verdict) && lines[0].sha256 === null, `${label}: ${lines[0].verdict}, hash ${lines[0].sha256}`);
-    }
+    for (const text of CREDENTIAL_MESSAGES) assertCredentialDropped(text, await run([text]));
   });
 
   test("a withheld message is told once and the same message resent with 'not a secret' is queued", async () => {
@@ -482,6 +472,28 @@ describe("#3442: a credential reaches neither the queue, the answers path, the l
     assert.ok(!JSON.stringify(result.queue).includes(FAKE_VALUE));
   });
 });
+
+type CredentialRun = Awaited<ReturnType<typeof run>>;
+
+function assertCredentialDropped(text: string, result: CredentialRun) {
+  const label = text.replace(FAKE_VALUE, "<X>").slice(0, 30);
+  assert.deepEqual(result.queue, [], `the queue was called for ${label}`);
+  assert.deepEqual(result.toAnswers, [], `answers read ${label}`);
+  assert.equal(result.wire.deleted.length, 1, `${label} was not deleted from the chat`);
+  assert.equal(result.wire.sent.length, 1, `${label}: exactly one reply`);
+  assert.equal(Object.hasOwn(result.wire.sent[0], "replyTo") && result.wire.sent[0].replyTo !== undefined, false, `the reply to ${label} quotes the message`);
+  assertNoFragmentIn(result, label);
+  const lines = result.ledgerText.trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(lines.length, 1, "one line: the verdict, and nothing from converse");
+  assert.ok(["drop", "withhold"].includes(lines[0].verdict) && lines[0].sha256 === null, `${label}: ${lines[0].verdict}, hash ${lines[0].sha256}`);
+}
+
+function assertNoFragmentIn(result: CredentialRun, label: string) {
+  for (const fragment of FRAGMENTS) {
+    assert.ok(!result.ledgerText.includes(fragment), `the ledger holds ${fragment} after ${label}`);
+    assert.ok(!JSON.stringify(result.wire).includes(fragment), `the chat was sent ${fragment} after ${label}`);
+  }
+}
 
 describe("the unit and the source", () => {
   test("the chairman-listen unit sets AGENT_ORG_HOST to the project's host.json (done-when 3)", () => {

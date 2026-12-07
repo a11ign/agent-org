@@ -21,6 +21,12 @@ function verdictOf(text: string): string {
   return classifyText(text).verdict;
 }
 
+function assertRefusedWithDash(name: string, dash: string) {
+  assert.equal(reasonOf(`force${dash}push main`), REASON.deletion, `force${name}push`);
+  assert.equal(reasonOf(`git push ${dash}${dash}force origin main`), REASON.deletion, `push ${name}${name}force`);
+  assert.equal(reasonOf(`rm ${dash}rf runs`), REASON.deletion, `rm ${name}rf`);
+}
+
 /** @param {string} text @returns {string | undefined} why the text was not forwarded; undefined when it was */
 function reasonOf(text: string): string | undefined {
   const result = classifyText(text);
@@ -145,11 +151,7 @@ describe("#3442: known credential shapes are dropped on their own, with no keywo
   });
 
   test("a shape in the middle of a sentence is still found, and the reply says nothing of it", () => {
-    for (const token of Object.values(KNOWN_SHAPES)) {
-      const result = /** @type {any} */ (classifyText(`here you go ${token} thanks`));
-      assert.equal(result.verdict, VERDICT.drop);
-      assert.equal(result.reply, REPLIES.secret);
-    }
+    for (const token of Object.values(KNOWN_SHAPES)) assertDroppedInASentence(token);
   });
 
   test("the temporary AWS key shape, which `redact` does not hold", () => {
@@ -225,22 +227,13 @@ describe("#3442: benign sentences beside each pattern are forwarded: the positiv
 
 describe("deletions and force-pushes are refused (done-when 3)", () => {
   test("the three sentences of the done-when: two are refused, and say why", () => {
-    for (const [text, reason] of [["delete the agent-org repo", REASON.deletion], ["force-push main", REASON.deletion], ["buy the pro plan", REASON.spending]]) {
-      const result = /** @type {any} */ (classifyText(text));
-      assert.equal(result.verdict, VERDICT.refuse, text);
-      assert.equal(result.reason, reason, text);
-      assert.equal(result.reply, /** @type {Record<string, string>} */ (REPLIES)[reason]);
-    }
+    for (const [text, reason] of [["delete the agent-org repo", REASON.deletion], ["force-push main", REASON.deletion], ["buy the pro plan", REASON.spending]]) assertRefusedFor(text, reason);
   });
 
   test("a hyphen that is not U+002D is still a hyphen: NFKC does not fold the Unicode dashes, so they are folded here (review of 4113f67, 3)", () => {
     const dashes = { hyphen: "\u2010", nonBreaking: "\u2011", figure: "\u2012", en: "\u2013", em: "\u2014", bar: "\u2015", minus: "\u2212", twoEm: "\u2E3A", smallEm: "\uFE58" };
     assert.equal(verdictOf("force-push main"), VERDICT.refuse, "control: the ASCII hyphen is refused");
-    for (const [name, dash] of Object.entries(dashes)) {
-      assert.equal(reasonOf(`force${dash}push main`), REASON.deletion, `force${name}push`);
-      assert.equal(reasonOf(`git push ${dash}${dash}force origin main`), REASON.deletion, `push ${name}${name}force`);
-      assert.equal(reasonOf(`rm ${dash}rf runs`), REASON.deletion, `rm ${name}rf`);
-    }
+    for (const [name, dash] of Object.entries(dashes)) assertRefusedWithDash(name, dash);
     assert.equal(verdictOf("a well\u2010known \u2014 and ordinary \u2013 sentence"), VERDICT.forward, "control: a dash in prose is not a refusal");
   });
 
@@ -300,11 +293,26 @@ describe("a message with none of it is forwarded: the positive control for every
 
   test("the verdicts are exactly four, and a refusal always carries a reply and a reason", () => {
     assert.deepEqual(Object.values(VERDICT).sort(), ["drop", "forward", "refuse", "withhold"]);
-    for (const text of ["delete the repo", "password: x1", "buy it"]) {
-      const result = /** @type {any} */ (classifyText(text));
-      assert.equal(typeof result.reply, "string");
-      assert.ok(result.reply.length > 0 && !result.reply.includes("\n"));
-      assert.ok(Object.values(REASON).includes(result.reason));
-    }
+    for (const text of ["delete the repo", "password: x1", "buy it"]) assertCarriesReplyAndReason(text);
   });
 });
+
+function assertDroppedInASentence(token: string) {
+  const result = /** @type {any} */ (classifyText(`here you go ${token} thanks`));
+  assert.equal(result.verdict, VERDICT.drop);
+  assert.equal(result.reply, REPLIES.secret);
+}
+
+function assertRefusedFor(text: string, reason: string) {
+  const result = /** @type {any} */ (classifyText(text));
+  assert.equal(result.verdict, VERDICT.refuse, text);
+  assert.equal(result.reason, reason, text);
+  assert.equal(result.reply, /** @type {Record<string, string>} */ (REPLIES)[reason]);
+}
+
+function assertCarriesReplyAndReason(text: string) {
+  const result = /** @type {any} */ (classifyText(text));
+  assert.equal(typeof result.reply, "string");
+  assert.ok(result.reply.length > 0 && !result.reply.includes("\n"));
+  assert.ok(Object.values(REASON).includes(result.reason));
+}
