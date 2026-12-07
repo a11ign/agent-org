@@ -25772,10 +25772,10 @@
   },
   "src/trace/freshness.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 32
+      "count": 31
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 41
+      "count": 40
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -25784,7 +25784,7 @@
       "count": 6
     },
     "max-lines-per-function": {
-      "count": 6
+      "count": 5
     }
   },
   "src/trace/gh-calls.test.ts": {

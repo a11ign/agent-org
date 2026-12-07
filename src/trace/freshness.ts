@@ -30,10 +30,12 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { rolloutId } from "./codex-turns.ts";
-import { newestLineAt } from "./transcript-tail.ts";
+import { hostEffects, INCIDENT_ROW, OWNER_SEAT, SENDER } from "./freshness-effects.ts";
 import { QUIET_MS } from "./store.ts";
 import { homeProjectDeclaration } from "../project-config.ts";
 import { attempt } from "../lib/attempt.ts";
+
+export { hostEffects, INCIDENT_ROW, OWNER_SEAT, SENDER };
 
 /** The chairman's number: how old a message may be, and still be the one a `turn` is owed for, and how recent a transcript's newest message must be to count as working. */
 export const STALE_AFTER_MS = 10 * 60 * 1000;
@@ -49,20 +51,16 @@ const OWED_WINDOW_MS = STALE_AFTER_MS;
 const TAIL_FIRST_BYTES = 1024 * 1024;
 const TAIL_LAST_BYTES = 32 * 1024 * 1024;
 const TURN_KIND = "\"kind\":\"turn\"";
+/** The tail of a transcript read first for its newest message, and the most it grows to when that tail holds none (a last line of one huge tool result). */
+const TRANSCRIPT_TAIL_FIRST_BYTES = 256 * 1024;
+const TRANSCRIPT_TAIL_LAST_BYTES = 32 * 1024 * 1024;
 const INGEST_TIMEOUT_MS = 20 * MS_PER_MINUTE; // a cold start (a lost state file) re-reads every transcript, which is minutes; the unit's own limit is above this
 /** `type` of a record that is a message: Claude Code's two, and Codex's `response_item` (a Codex rollout has no bookkeeping line that rewrites itself after the last item). */
 const MESSAGE_TYPES = new Set(["assistant", "user", "response_item"]);
 const TRACE = join(dirname(fileURLToPath(import.meta.url)), "trace.ts");
 
-/** The standing row the incident is posted on (`fleet-watch`'s record, as `fleet-gated-nightly.ts` posts on its own), and the seat that owns the store. */
-export const INCIDENT_ROW = "928";
-export const OWNER_SEAT = "orchestrator";
-/** How long the comment may take: a hung GitHub must not hold the unit past its next firing. */
-const COMMENT_TIMEOUT_MS = 60_000;
 /** `prompt:session` records an order under the `Class:` line it carries; this is the chairman's class for the outage. */
 export const INCIDENT_CLASS = "metrics-outage";
-/** The name the order is attributed to: a host unit is not a session, and an order with no sender is counted as an unidentified caller (the proxy for a chairman correction). */
-export const SENDER = "a11ign-trace-ingest.service";
 
 export type TranscriptRoot = { dir: string; depth: number; optional?: boolean };
 /** A message the ingest is owed a turn for: a turn-producing line of the transcript `transcript` (the key the store's turn carries) at `at`. */
@@ -419,32 +417,55 @@ export function newestMessageAt(path: string, by: number = Infinity): number | n
   return newestLineAt(path, by, (record) => MESSAGE_TYPES.has(record?.type))?.at ?? null;
 }
 
-/**
- * The two effects against the real host: a comment through the routed `gh` (the account the unit declares), and `prompt:session`'s own delivery or queue. Everything they need is
- * imported when one runs, inside `landed`, so a declaration that cannot be read is a refused effect and the check itself has already been made and printed. Exported for its own test.
- */
-export function hostEffects(log: (line: string) => void): Effects {
-  return {
-    log,
-    comment: async (body) => {
-      const { homeProjectDeclaration } = await import("../project-config.ts");
-      const { rows } = await import("../plugins/rows.ts");
-      const repo = homeProjectDeclaration().tracker[0].repo;
-      try {
-        rows().commentOnRowByInput({ repo, number: INCIDENT_ROW, body, timeoutMs: COMMENT_TIMEOUT_MS });
-      } catch (cause) {
-        throw new Error(`comment on ${repo}#${INCIDENT_ROW}: ${String((cause as Error).message).trim()}`, { cause });
-      }
-    },
-    order: async (text) => {
-      const { EXIT, STANCE, defaultRun, promptOrQueue } = await import("../prompt-session.ts");
-      const { handoffQueuePath, ledgerPathFrom } = await import("../wake/seat-reset.ts");
-const { readAgents } = await import("../herdr-agents.ts");
-      // `STANCE.ORDER`: a real order that wakes its seat and asks for no answer. An undeclared or FYI order to a lead seat is HELD (`deliverOrQueue`), which an incident must not be.
-      const code = promptOrQueue({ run: defaultRun, label: OWNER_SEAT, text, agents: readAgents(defaultRun), path: handoffQueuePath(ledgerPathFrom(process.argv)), stance: STANCE.ORDER, sender: SENDER });
-      if (code !== EXIT.OK && code !== EXIT.QUEUED) throw new Error(`prompt:session refused the order to ${OWNER_SEAT} (exit ${code}); nothing holds it`);
-    },
-  };
+type TimedRecord = { at: number; record: any };
+type Wanted = { by: number; wanted: (record: any) => boolean };
+
+/** The newest line of a transcript that `wanted` accepts and that is at or before `by`, with its time, read from the tail of `path`; `null` when none is found. */
+function newestLineAt(path: string, by: number, wanted: Wanted["wanted"]): TimedRecord | null {
+  const fd = openSync(path, "r");
+  try {
+    return newestInGrowingTail(fd, { by, wanted });
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function newestInGrowingTail(fd: number, accept: Wanted): TimedRecord | null {
+  const size = fstatSync(fd).size;
+  for (let window = TRANSCRIPT_TAIL_FIRST_BYTES; ; window *= 2) {
+    const newest = newestOf(tailLines(fd, size, Math.min(size, window)), accept);
+    if (newest !== null || window >= size || window >= TRANSCRIPT_TAIL_LAST_BYTES) return newest;
+  }
+}
+
+/** The lines in the last `length` bytes of the `size`-byte file open at `fd`. A window that does not begin the file begins in the middle of a line, which is dropped. */
+function tailLines(fd: number, size: number, length: number): string[] {
+  const bytes = Buffer.alloc(length);
+  readSync(fd, bytes, 0, length, size - length);
+  const lines = bytes.toString("utf8").split("\n");
+  if (length < size) lines.shift();
+  return lines;
+}
+
+function newestOf(lines: string[], accept: Wanted): TimedRecord | null {
+  let newest: TimedRecord | null = null;
+  for (const line of lines) {
+    const found = line.includes("\"timestamp\"") ? acceptedLine(line, accept) : null;
+    if (found !== null && found.at > (newest?.at ?? -Infinity)) newest = found;
+  }
+  return newest;
+}
+
+/** `line` as `accept` takes it. A line that does not parse is the one a writer is in the middle of. */
+function acceptedLine(line: string, accept: Wanted): TimedRecord | null {
+  const taken = attempt(() => acceptedRecord(JSON.parse(line), accept));
+  return taken.ok ? taken.value : null;
+}
+
+function acceptedRecord(record: any, { by, wanted }: Wanted): TimedRecord | null {
+  if (!wanted(record) || typeof record.timestamp !== "string") return null;
+  const at = Date.parse(record.timestamp);
+  return !Number.isNaN(at) && at <= by ? { at, record } : null;
 }
 
 /** Where a transcript lives, as `trace.ts` reads them: Claude Code at `projects/<project>/<id>.jsonl`, Codex at `sessions/<year>/<month>/<day>/rollout-*.jsonl`; Codex may be absent. */
