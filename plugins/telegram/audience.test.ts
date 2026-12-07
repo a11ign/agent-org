@@ -30,37 +30,6 @@ let nextLedger = 0;
 
 type Wire = { url: string; body: Record<string, any> };
 
-function telegram({ announcementsChatId }: { announcementsChatId?: number } = {}) {
-  const wire = fakeTelegram();
-  const real = createTelegramProvider({ token: createSecret(TOKEN), chatId: ASK_CHAT, announcementsChatId, fetch: wire.fetch, sleep: async () => {}, log: () => {} });
-  // These tests pin where each message goes, so they run the lifecycle without the asks' record (a11ign/a11ign#4745): the pinned list is a message of its own.
-  const provider = { ...real, capabilities: { ...real.capabilities, edit: false, pin: false } };
-  return { provider, requests: wire.requests };
-}
-
-/** A fetch that records each request and answers every one with a fresh message id. */
-function fakeTelegram() {
-  const requests: Wire[] = [];
-  let nextMessageId = 100;
-  const fetchImpl = (async (url: string, init: { body: string }) => {
-    requests.push({ url, body: JSON.parse(init.body) });
-    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: nextMessageId += 1 } }), headers: { get: () => null } };
-  }) as unknown as typeof fetch;
-  return { fetch: fetchImpl, requests };
-}
-
-/** A messenger over `provider`, with the clock fixed at START so a kind's hold-down is the only thing that can delay a send. */
-function messengerOver(provider: any, config?: Parameters<typeof createMessenger>[0]["config"]) {
-  const ledger = createLedger({ path: join(scratch, `ledger-${nextLedger += 1}.jsonl`), now: () => START });
-  return createMessenger({ provider, ledger, now: () => START, config });
-}
-
-/** A request's key carries its row (`#1`): an ask with no row is refused at send (a11ign/a11ign#4745), and none of these tests is about that. */
-function event(kind: string, more: Record<string, unknown> = {}) {
-  const row = kind === "request" ? "#1" : "";
-  return { key: `${kind}:audience-test${row}`, kind, severity: "info", firstSeenAt: START, text: `a ${kind} the chairman is told`, links: [], ...more };
-}
-
 /** The chat ids the requests went to, in order. */
 const chatsOf = (requests: Wire[]) => requests.map((request) => request.body.chat_id);
 
@@ -95,14 +64,7 @@ describe("routing over the wire: with one destination both audiences reach the s
 
 describe("an announcement is one-way on the wire", () => {
   test("an announcement with actions is refused by the provider, in either configuration, and nothing is put on the wire", async () => {
-    for (const announcementsChatId of [undefined, CHANNEL_CHAT]) {
-      const { provider, requests } = telegram({ announcementsChatId });
-      await assert.rejects(() => provider.send({ text: "told", audience: AUDIENCE.announcement, actions: [{ label: "Yes", data: "yes" }] }), /one-way and carries no actions/);
-      assert.equal(requests.length, 0, "nothing was put on the wire");
-      await provider.send({ text: "asked", audience: AUDIENCE.ask, actions: [{ label: "Yes", data: "yes" }] });
-      assert.equal(requests.length, 1, "the positive control: the same buttons on an ask are drawn");
-      assert.equal(requests[0].body.reply_markup.inline_keyboard.length, 1);
-    }
+    for (const announcementsChatId of [undefined, CHANNEL_CHAT]) await assertActionsRefused(announcementsChatId);
   });
 
   test("a reply into the channel is refused; the same reply with no channel threads, as an incident's cleared always did", async () => {
@@ -115,19 +77,32 @@ describe("an announcement is one-way on the wire", () => {
   });
 
   test("an incident's 'cleared' in the channel stands alone (no reply_parameters) and goes there; in one chat it threads as before", async () => {
-    for (const announcementsChatId of [CHANNEL_CHAT, undefined]) {
-      const { provider, requests } = telegram({ announcementsChatId });
-      const run = messengerOver(provider, { kinds: { incident: { holdDownMs: 0 } } });
-      await run.tick([event("incident")]);
-      const [cleared] = await run.tick([event("incident", { resolved: true, firstSeenAt: START + 1 })]);
-      assert.equal(cleared.action, "cleared", "the positive control: the clear was delivered, not failed");
-      const [original, clear] = requests as [Wire, Wire];
-      const expected = announcementsChatId ?? ASK_CHAT;
-      assert.deepEqual([original.body.chat_id, clear.body.chat_id], [expected, expected]);
-      assert.equal(clear.body.reply_parameters !== undefined, announcementsChatId === undefined);
-    }
+    for (const announcementsChatId of [CHANNEL_CHAT, undefined]) await assertClearedGoesWhereRaised(announcementsChatId);
   });
 });
+
+/** Checks that an incident's clear goes where the incident went, threaded only without a channel of `announcementsChatId`. */
+async function assertClearedGoesWhereRaised(announcementsChatId: number | undefined): Promise<void> {
+  const { provider, requests } = telegram({ announcementsChatId });
+  const run = messengerOver(provider, { kinds: { incident: { holdDownMs: 0 } } });
+  await run.tick([event("incident")]);
+  const [cleared] = await run.tick([event("incident", { resolved: true, firstSeenAt: START + 1 })]);
+  assert.equal(cleared.action, "cleared", "the positive control: the clear was delivered, not failed");
+  const [original, clear] = requests as [Wire, Wire];
+  const expected = announcementsChatId ?? ASK_CHAT;
+  assert.deepEqual([original.body.chat_id, clear.body.chat_id], [expected, expected]);
+  assert.equal(clear.body.reply_parameters !== undefined, announcementsChatId === undefined);
+}
+
+/** Checks that a provider of `announcementsChatId` refuses an announcement with actions, and draws the same buttons on an ask. */
+async function assertActionsRefused(announcementsChatId: number | undefined): Promise<void> {
+  const { provider, requests } = telegram({ announcementsChatId });
+  await assert.rejects(() => provider.send({ text: "told", audience: AUDIENCE.announcement, actions: [{ label: "Yes", data: "yes" }] }), /one-way and carries no actions/);
+  assert.equal(requests.length, 0, "nothing was put on the wire");
+  await provider.send({ text: "asked", audience: AUDIENCE.ask, actions: [{ label: "Yes", data: "yes" }] });
+  assert.equal(requests.length, 1, "the positive control: the same buttons on an ask are drawn");
+  assert.equal(requests[0].body.reply_markup.inline_keyboard.length, 1);
+}
 
 describe("the contract holds the Telegram provider to the audience", () => {
   test("with and without a channel it passes, and the audience checks RAN", async () => {
@@ -139,3 +114,34 @@ describe("the contract holds the Telegram provider to the audience", () => {
     }
   });
 });
+
+function telegram({ announcementsChatId }: { announcementsChatId?: number } = {}) {
+  const wire = fakeTelegram();
+  const real = createTelegramProvider({ token: createSecret(TOKEN), chatId: ASK_CHAT, announcementsChatId, fetch: wire.fetch, sleep: async () => {}, log: () => {} });
+  // These tests pin where each message goes, so they run the lifecycle without the asks' record (a11ign/a11ign#4745): the pinned list is a message of its own.
+  const provider = { ...real, capabilities: { ...real.capabilities, edit: false, pin: false } };
+  return { provider, requests: wire.requests };
+}
+
+/** A messenger over `provider`, with the clock fixed at START so a kind's hold-down is the only thing that can delay a send. */
+function messengerOver(provider: any, config?: Parameters<typeof createMessenger>[0]["config"]) {
+  const ledger = createLedger({ path: join(scratch, `ledger-${nextLedger += 1}.jsonl`), now: () => START });
+  return createMessenger({ provider, ledger, now: () => START, config });
+}
+
+/** A request's key carries its row (`#1`): an ask with no row is refused at send (a11ign/a11ign#4745), and none of these tests is about that. */
+function event(kind: string, more: Record<string, unknown> = {}) {
+  const row = kind === "request" ? "#1" : "";
+  return { key: `${kind}:audience-test${row}`, kind, severity: "info", firstSeenAt: START, text: `a ${kind} the chairman is told`, links: [], ...more };
+}
+
+/** A fetch that records each request and answers every one with a fresh message id. */
+function fakeTelegram() {
+  const requests: Wire[] = [];
+  let nextMessageId = 100;
+  const fetchImpl = (async (url: string, init: { body: string }) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: nextMessageId += 1 } }), headers: { get: () => null } };
+  }) as unknown as typeof fetch;
+  return { fetch: fetchImpl, requests };
+}

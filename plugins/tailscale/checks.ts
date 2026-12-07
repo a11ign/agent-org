@@ -5,7 +5,7 @@
 // reads it (`tickets.providers.exposure.tailnetPorts.<service>`). The plugin's rows are asked only for a host that enables it, so a host on `local` is never asked about Tailscale.
 import type { PluginCheck, PluginDeps, PluginSettings, Repair } from "../../src/plugins/manifest.ts";
 import { tailnetPortsOf } from "./exposure.ts";
-import { parseServeStatus, parseStatus, portState, serveStatusArgv, statusArgv, TAILSCALE_MS, tailnetHosts, type ServeStatus } from "./tailnet.ts";
+import { parseServeStatus, parseStatus, portState, serveStatusArgv, statusArgv, TAILSCALE_MS, tailnetHosts, type Self, type ServeStatus } from "./tailnet.ts";
 
 const ok = (name: string, detail: string): PluginCheck => ({ name, ok: true, detail, fix: null });
 const failed = (name: string, detail: string, fix: string): PluginCheck => ({ name, ok: false, detail, fix });
@@ -40,20 +40,12 @@ const tailscaleAccess = (says: string): Repair => ({ item: "access", says });
  * fails is one row with its fix, and judges no entry from what it could not read.
  */
 export async function tailnetChecks(settings: PluginSettings, deps: PluginDeps): Promise<PluginCheck[]> {
-  let ports;
-  try {
-    ports = tailnetPortsOf(settings.tailnetPorts);
-  } catch (error) {
-    return [failed("tailscale ports", (error as Error).message, "set tickets.providers.exposure.tailnetPorts to two different ports, or remove it")];
-  }
+  const ports = portsOrFailure(settings);
+  if ("ok" in ports) return [ports];
   const run = (args: string[]) => deps.exec("tailscale", args, { timeoutMs: TAILSCALE_MS });
   const status = run(statusArgv());
   const self = status.status === 0 ? parseStatus(status.stdout) : null;
-  if (self === null || !self.running || self.name === null) {
-    if (status.status === null) return [withRepair(failed("tailscale", "tailscale is not on PATH", "install Tailscale, then run `tailscale up`"), tailscaleAccess("install Tailscale and log this machine in"))];
-    const detail = self === null ? "`tailscale status --json` did not answer" : self.running ? "this machine has no DNS name" : `Tailscale is ${self.state}, not Running`;
-    return [withRepair(failed("tailscale", detail, "run `sudo tailscale up`, and turn MagicDNS on in the admin console"), tailscaleAccess("log this machine in to Tailscale, and turn MagicDNS on"))];
-  }
+  if (self === null || !self.running || self.name === null) return [notOnTailnetCheck(status.status, self)];
   const serve = run(serveStatusArgv());
   const entries = serve.status === 0 ? parseServeStatus(serve.stdout) : null;
   if (entries === null) {
@@ -68,6 +60,22 @@ export async function tailnetChecks(settings: PluginSettings, deps: PluginDeps):
     ...await servedChecks({ service: "ui", port: ports.ui, local: uiPort }, tailnet, entries, deps),
     ...await servedChecks({ service: "terminal", port: ports.terminal, local: terminalPort }, tailnet, entries, deps),
   ];
+}
+
+/** The tailnet ports `settings` name, or the failed row that says what is wrong with them. */
+function portsOrFailure(settings: PluginSettings): ReturnType<typeof tailnetPortsOf> | PluginCheck {
+  try {
+    return tailnetPortsOf(settings.tailnetPorts);
+  } catch (error) {
+    return failed("tailscale ports", (error as Error).message, "set tickets.providers.exposure.tailnetPorts to two different ports, or remove it");
+  }
+}
+
+/** The row of a machine that is not on its tailnet by name, from the `exit` of `tailscale status` and the `self` it printed. */
+function notOnTailnetCheck(exit: number | null, self: Self | null): PluginCheck {
+  if (exit === null) return withRepair(failed("tailscale", "tailscale is not on PATH", "install Tailscale, then run `tailscale up`"), tailscaleAccess("install Tailscale and log this machine in"));
+  const detail = self === null ? "`tailscale status --json` did not answer" : self.running ? "this machine has no DNS name" : `Tailscale is ${self.state}, not Running`;
+  return withRepair(failed("tailscale", detail, "run `sudo tailscale up`, and turn MagicDNS on in the admin console"), tailscaleAccess("log this machine in to Tailscale, and turn MagicDNS on"));
 }
 
 /** The checks of one served port: its entry, that it is not on Funnel, and that it answers under the machine's name. */

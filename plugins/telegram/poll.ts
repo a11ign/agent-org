@@ -80,15 +80,7 @@ export function createTelegramPollingProvider(options: {
      */
     async poll(cursor: number | undefined, signal?: AbortSignal): Promise<{ updates: any[]; cursor: number | undefined; }> {
       if (signal?.aborted) return { updates: [], cursor };
-      const payload = { timeout: listenSeconds, allowed_updates: ALLOWED_UPDATES, ...(cursor === undefined ? {} : { offset: cursor }) };
-      try {
-        const updates = await call("getUpdates", payload, { signal, timeoutMs: listenSeconds * MS_PER_SECOND + REQUEST_SLACK_MS });
-        return { updates: Array.isArray(updates) ? updates : [], cursor: nextCursor(Array.isArray(updates) ? updates : [], cursor) };
-      } catch (error) {
-        // An abort rejects the fetch; that is the shutdown working, and not a failure to back off from.
-        if (signal?.aborted) return { updates: [], cursor };
-        throw error;
-      }
+      return longPoll(call, { cursor, signal }, listenSeconds);
     },
     /** Stops the spinner; no text, so a stranger learns nothing from it */
     async answerCallbackQuery(callbackQueryId: string): Promise<void> {
@@ -102,6 +94,19 @@ export function createTelegramPollingProvider(options: {
       await call("deleteMessage", { chat_id: chatId, message_id: messageId });
     },
   };
+}
+
+/** One long poll of `listenSeconds` through `call`, from the `cursor` given; aborting the `signal` ends it with nothing. */
+async function longPoll(call: ReturnType<typeof callerFor>, { cursor, signal }: { cursor: number | undefined; signal?: AbortSignal }, listenSeconds: number): Promise<{ updates: any[]; cursor: number | undefined; }> {
+  const payload = { timeout: listenSeconds, allowed_updates: ALLOWED_UPDATES, ...(cursor === undefined ? {} : { offset: cursor }) };
+  try {
+    const updates = await call("getUpdates", payload, { signal, timeoutMs: listenSeconds * MS_PER_SECOND + REQUEST_SLACK_MS });
+    return { updates: Array.isArray(updates) ? updates : [], cursor: nextCursor(Array.isArray(updates) ? updates : [], cursor) };
+  } catch (error) {
+    // An abort rejects the fetch; that is the shutdown working, and not a failure to back off from.
+    if (signal?.aborted) return { updates: [], cursor };
+    throw error;
+  }
 }
 
 /** One Telegram Bot API method, as a function. Every failure is scrubbed of the token and carries the status. */
@@ -155,23 +160,38 @@ export async function runListener({ provider, inbound, offsets, chairman, onForw
   const parts = {
     inbound, answer: answererFor({ provider, chairman, log }), perform: performerFor({ provider, chairman, onForward, log }),
   };
+  const polling: Polling = { provider, offsets, parts, signal };
   let cursor = offsets.read();
   let waited: number | null = null;
   while (signal?.aborted !== true) {
     try {
-      const batch = await provider.poll(cursor, signal);
-      await handleBatch(batch.updates, parts);
-      if (batch.cursor !== undefined && batch.cursor !== cursor) offsets.write(batch.cursor);
-      cursor = batch.cursor;
+      cursor = await pollAndHandle(polling, cursor);
       // Success is a batch HANDLED and its offset kept, not merely a poll answered: a ledger that cannot be written must keep backing off.
       waited = null;
     } catch (error) {
-      if (error instanceof PollConflictError) throw error;
-      waited = nextBackoff(waited);
-      log(`poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${waited / MS_PER_SECOND}s`);
-      await sleep(waited);
+      waited = await backOff(error, waited, { log, sleep });
     }
   }
+}
+
+/** What each turn of the listener's loop works with. */
+type Polling = { provider: PollingProvider; offsets: ListenOptions["offsets"]; parts: Parameters<typeof handleBatch>[1]; signal: ListenOptions["signal"] };
+
+/** One poll of the loop's `provider` from `cursor`, with its `signal`; the batch is handled by `parts` and its offset kept in `offsets`: returns the cursor to ask from next. */
+async function pollAndHandle({ provider, offsets, parts, signal }: Polling, cursor: ReturnType<ListenOptions["offsets"]["read"]>): Promise<ReturnType<ListenOptions["offsets"]["read"]>> {
+  const batch = await provider.poll(cursor, signal);
+  await handleBatch(batch.updates, parts);
+  if (batch.cursor !== undefined && batch.cursor !== cursor) offsets.write(batch.cursor);
+  return batch.cursor;
+}
+
+/** Waits out the `error` of a failed poll, longer after each: returns the wait it took, after `previousMs`. Says so with `log` and waits with `sleep`. A conflict is thrown on, since no wait gets past it. */
+async function backOff(error: unknown, previousMs: number | null, { log, sleep }: { log: (line: string) => void; sleep: ListenOptions["sleep"] }): Promise<number> {
+  if (error instanceof PollConflictError) throw error;
+  const waited = nextBackoff(previousMs);
+  log(`poll failed (${error instanceof Error ? error.message : String(error)}); retrying in ${waited / MS_PER_SECOND}s`);
+  await sleep(waited);
+  return waited;
 }
 
 /**
@@ -210,15 +230,15 @@ function performerFor({ provider, chairman, onForward, log }: {
       return false;
     }
   };
+  const reply = async ({ deleteMessage: doomed, text }: Extract<Handled, { action: "reply" }>): Promise<void> => {
+    // The deletion first: the longer a credential sits in the chat, the longer it is there.
+    if (doomed !== null) await bestEffort("deleteMessage", () => provider.deleteMessage(doomed));
+    await bestEffort("reply", () => provider.send({ text }));
+  };
   return async (action) => {
     const leaving = chatToLeave(action, chairman.chatId);
     if (leaving !== null) await bestEffort(`leaveChat ${leaving}`, () => provider.leaveChat(leaving));
-    if (action.action === "reply") {
-      // The deletion first: the longer a credential sits in the chat, the longer it is there.
-      const doomed = action.deleteMessage; // a local, so the null check still holds inside the closure
-      if (doomed !== null) await bestEffort("deleteMessage", () => provider.deleteMessage(doomed));
-      await bestEffort("reply", () => provider.send({ text: action.text }));
-    }
+    if (action.action === "reply") await reply(action);
     if (action.action === "forward") await bestEffort("forward", () => onForward(action.accepted));
   };
 }

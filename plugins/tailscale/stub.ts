@@ -87,16 +87,23 @@ class ServeConfig {
 }
 
 /** The stub as a command: its state is the JSON file `TAILSCALE_STUB_STATE` names (created fresh when absent), saved after every call. */
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const file = process.env.TAILSCALE_STUB_STATE;
-  if (file === undefined) {
-    process.stderr.write("tailscale-stub: TAILSCALE_STUB_STATE names the file its state is kept in\n");
-    process.exit(2);
-  }
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) runStubCommand(process.argv.slice(2));
+
+/** Runs the one `tailscale` command `args` give against the kept state, saves it, and prints and exits as the command did. */
+function runStubCommand(args: string[]): void {
+  const file = stateFileOrExit();
   const state: TailscaleState = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : freshState();
-  const result = runTailscale(state, process.argv.slice(2));
+  const result = runTailscale(state, args);
   writeFileSync(file, JSON.stringify(state, null, 2));
   process.stdout.write(result.stdout);
   process.stderr.write(result.stderr);
   process.exitCode = result.status ?? 1;
+}
+
+/** The state file `TAILSCALE_STUB_STATE` names, or the process ends with the reason. */
+function stateFileOrExit(): string {
+  const file = process.env.TAILSCALE_STUB_STATE;
+  if (file !== undefined) return file;
+  process.stderr.write("tailscale-stub: TAILSCALE_STUB_STATE names the file its state is kept in\n");
+  process.exit(2);
 }

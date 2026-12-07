@@ -35,12 +35,15 @@ function flagged(deps: OnboardStepDeps): KeySource | undefined {
   const { keychain, keyFile } = deps.flags;
   if (keychain !== undefined && keyFile !== undefined) throw new Error("give --linear-keychain or --linear-key-file, not both");
   if (typeof keychain === "string") return { keychain: keychainService(keychain) };
-  if (typeof keyFile === "string") {
-    const path = expandHome(keyFile, deps.home);
-    if (!isAbsolute(path)) throw new Error("--linear-key-file must be an absolute path");
-    return { path };
-  }
+  if (typeof keyFile === "string") return keyFileSource(keyFile, deps.home);
   return undefined;
+}
+
+/** The file `keyFile` names, with `~` read as `home`. REFUSES a path that is not absolute. */
+function keyFileSource(keyFile: string, home: string): KeySource {
+  const path = expandHome(keyFile, home);
+  if (!isAbsolute(path)) throw new Error("--linear-key-file must be an absolute path");
+  return { path };
 }
 
 /** A Keychain service name is printed in a command to paste, so it is held to characters a shell reads as they are. */
@@ -107,28 +110,45 @@ async function connect(source: KeySource, deps: OnboardStepDeps): Promise<StepRe
   for (const line of introduction(source, deps)) deps.log(line);
   const given = await askForKey(deps);
   if (given === null) return notConnected(source);
+  return failedStore(source, given.key, deps) ?? (readable(source, deps) ? connected(given.verdict, source, "stored") : notConnected(source));
+}
+
+/** Stores `key` where `source` says, through `deps`: null when it did, else the step's answer that says why not. */
+function failedStore(source: KeySource, key: string, deps: OnboardStepDeps): StepResult | null {
   try {
-    storeKey(source, given.key, deps);
+    storeKey(source, key, deps);
+    return null;
   } catch (error) {
     return { ok: false, detail: `${(error as Error).message}. ${missingLine(source)}` };
   }
-  return readable(source, deps) ? connected(given.verdict, source, "stored") : notConnected(source);
 }
 
 /** Asks for the key until Linear accepts one, the person gives none, or {@link ATTEMPTS} are used. @returns the key Linear did not refuse, with what it said, or null when none was given or all were refused */
-async function askForKey(deps: OnboardStepDeps): Promise<Readonly<{ key: string; verdict: Exclude<Verdict, { kind: "rejected" }> }> | null> {
+async function askForKey(deps: OnboardStepDeps): Promise<GivenKey | null> {
   for (let attempt = 1; attempt <= ATTEMPTS; attempt += 1) {
-    const key = (await deps.askSecret("Paste your Linear API key (it is not shown): ")).trim();
-    if (key === "") return null;
-    if (!LOOKS_LIKE_A_KEY.test(key)) {
-      deps.log("  ✗ That is not a Linear API key: it has only letters, digits and `_`. Copy it again from Linear.");
-      continue;
-    }
-    const verdict = await verdictOn(key, deps);
-    if (verdict.kind !== "rejected") return { key, verdict };
-    deps.log(`  ✗ Linear did not accept that key: ${verdict.reason}`);
+    const answer = await askOnce(deps);
+    if (answer !== "ask again") return answer;
   }
   return null;
+}
+
+/** A key Linear did not refuse, with what it said of it. */
+type GivenKey = Readonly<{ key: string; verdict: Exclude<Verdict, { kind: "rejected" }> }>;
+
+/** Asks for the key once, through `deps`. @returns the key Linear did not refuse, null when the person gave none, or "ask again" for one that is no key or that Linear refused */
+async function askOnce(deps: OnboardStepDeps): Promise<GivenKey | null | "ask again"> {
+  const key = (await deps.askSecret("Paste your Linear API key (it is not shown): ")).trim();
+  if (key === "") return null;
+  if (!LOOKS_LIKE_A_KEY.test(key)) return askAgain(deps, "  ✗ That is not a Linear API key: it has only letters, digits and `_`. Copy it again from Linear.");
+  const verdict = await verdictOn(key, deps);
+  if (verdict.kind !== "rejected") return { key, verdict };
+  return askAgain(deps, `  ✗ Linear did not accept that key: ${verdict.reason}`);
+}
+
+/** Tells the person, through `deps`, `why` the key will not do. */
+function askAgain(deps: OnboardStepDeps, why: string): "ask again" {
+  deps.log(why);
+  return "ask again";
 }
 
 /** Asks Linear whose key `key` is. Never throws, and never carries the key in what it says. */
@@ -137,10 +157,15 @@ async function verdictOn(key: string, deps: OnboardStepDeps): Promise<Verdict> {
     const withinTime: typeof fetch = (input, init) => deps.fetch(input, { ...init, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) });
     return { kind: "accepted", name: (await linearSource({ key, fetch: withinTime }).me?.())?.name ?? "this key's owner" };
   } catch (error) {
-    const status = (error as { status?: unknown }).status;
-    const reason = scrub(firstLine(error instanceof Error ? error.message : String(error), null), key);
-    return typeof status === "number" && REFUSED.has(status) ? { kind: "rejected", reason } : { kind: "unreachable", reason };
+    return failedVerdict(error, key);
   }
+}
+
+/** What an `error` of the check says of the `key`: refused, or Linear out of reach, with the key scrubbed from the reason. */
+function failedVerdict(error: unknown, key: string): Verdict {
+  const status = (error as { status?: unknown }).status;
+  const reason = scrub(firstLine(error instanceof Error ? error.message : String(error), null), key);
+  return typeof status === "number" && REFUSED.has(status) ? { kind: "rejected", reason } : { kind: "unreachable", reason };
 }
 
 /** Puts `key` where `source` says. THROWS with the reason when it cannot. The Keychain gets it on `security -i`'s standard input, so the key is no argument of a process. */

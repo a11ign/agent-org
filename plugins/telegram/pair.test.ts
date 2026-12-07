@@ -81,17 +81,22 @@ test("done-when 5: the right code from a sender writes chairmanFile, mode 0600, 
 
 test("the file is 0600 under a permissive umask, replaces an older one, and leaves no temporary file beside it", () => {
   const { directory, chairmanFile } = harness();
-  const previous = process.umask(0);
-  try {
-    writeChairmanFile(chairmanFile, { userId: 1, chatId: 2 }, { now: () => START });
-    writeChairmanFile(chairmanFile, { userId: 3, chatId: 4 }, { now: () => START });
-  } finally {
-    process.umask(previous);
-  }
+  writeTwiceUnderOpenUmask(chairmanFile);
   assert.equal(statSync(chairmanFile).mode & 0o777, OWNER_ONLY);
   assert.equal(readChairman(chairmanFile).userId, 3);
   assert.deepEqual(readdirSync(directory), ["telegram-chairman"]);
 });
+
+/** Writes the chairman file at `path` twice, with a umask that would leave a new file open to everyone. */
+function writeTwiceUnderOpenUmask(path: string): void {
+  const previous = process.umask(0);
+  try {
+    writeChairmanFile(path, { userId: 1, chatId: 2 }, { now: () => START });
+    writeChairmanFile(path, { userId: 3, chatId: 4 }, { now: () => START });
+  } finally {
+    process.umask(previous);
+  }
+}
 
 test("done-when 5: a wrong code writes nothing and says why, and does not stop the right sender from pairing afterwards", async () => {
   const wrong = harness({ batches: [[message({ id: 666, text: "/pair AAAAAAAAAA", updateId: 1 })]], ttlMs: 2 * MINUTE });
@@ -222,20 +227,29 @@ test("a11ign/agent-org#513: --help and an unknown flag print and exit before the
   assert.equal(control.code, EXIT.notPaired);
   assert.match(control.out[0], /^Send this to your bot within 10 minutes/, "the plain run printed no code: it is not the run it is meant to be the control for");
 
-  for (const argv of [["--help"], ["-h"], [`--root=${root}`, "--help"], ["--help", `--root=${root}`]]) {
-    const help = await run(argv);
-    assert.deepEqual(help.requested, [], `${argv.join(" ")} reached Telegram`);
-    assert.deepEqual(help.out, [USAGE], `${argv.join(" ")} did not print the usage`);
-    assert.deepEqual(help.err, []);
-    assert.equal(help.code, EXIT.paired, `${argv.join(" ")} did not exit 0`);
-  }
-  for (const argv of [["--no-such-flag"], [`--root=${root}`, "--no-such-flag"], ["--no-such-flag", "--help"], ["stray"]]) {
-    const refused = await run(argv);
-    assert.deepEqual(refused.requested, [], `${argv.join(" ")} reached Telegram`);
-    assert.deepEqual(refused.out, [], `${argv.join(" ")} printed a pairing code`);
-    assert.match(refused.err.join("\n"), argv.includes("--no-such-flag") ? /--no-such-flag/ : /stray/);
-    assert.match(refused.err.join("\n"), /usage: messaging:pair/);
-    assert.equal(refused.code, EXIT.refused, `${argv.join(" ")} did not exit with the refused code`);
-  }
+  for (const argv of [["--help"], ["-h"], [`--root=${root}`, "--help"], ["--help", `--root=${root}`]]) await assertUsageOnly(run, argv);
+  for (const argv of [["--no-such-flag"], [`--root=${root}`, "--no-such-flag"], ["--no-such-flag", "--help"], ["stray"]]) await assertFlagRefused(run, argv);
   assert.ok(!existsSync(join(secrets, "chairman.json")), "a flag refused or answered still wrote the chairman file");
 });
+
+/** Checks that `run` refuses `argv` by name, prints no code and reaches nothing. */
+async function assertFlagRefused(run: (argv: string[]) => Promise<MainRun>, argv: string[]): Promise<void> {
+  const refused = await run(argv);
+  assert.deepEqual(refused.requested, [], `${argv.join(" ")} reached Telegram`);
+  assert.deepEqual(refused.out, [], `${argv.join(" ")} printed a pairing code`);
+  assert.match(refused.err.join("\n"), argv.includes("--no-such-flag") ? /--no-such-flag/ : /stray/);
+  assert.match(refused.err.join("\n"), /usage: messaging:pair/);
+  assert.equal(refused.code, EXIT.refused, `${argv.join(" ")} did not exit with the refused code`);
+}
+
+/** What one run of the pairing command did: its exit code, what it asked of Telegram, and what it printed. */
+type MainRun = { code: number; requested: string[]; out: string[]; err: string[] };
+
+/** Checks that `run` with `argv` prints the usage, exits 0 and reaches nothing. */
+async function assertUsageOnly(run: (argv: string[]) => Promise<MainRun>, argv: string[]): Promise<void> {
+  const help = await run(argv);
+  assert.deepEqual(help.requested, [], `${argv.join(" ")} reached Telegram`);
+  assert.deepEqual(help.out, [USAGE], `${argv.join(" ")} did not print the usage`);
+  assert.deepEqual(help.err, []);
+  assert.equal(help.code, EXIT.paired, `${argv.join(" ")} did not exit 0`);
+}

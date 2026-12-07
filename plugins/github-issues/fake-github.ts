@@ -93,19 +93,21 @@ function answer(world: World, url: URL, request: FakeRequest): Answer {
   if (path === `${BASE}/milestones` && method === "GET") return { status: 200, body: paged([...milestones], url.searchParams) };
   if (path === `${BASE}/issues` && method === "GET") return { status: 200, body: paged(listIssues(world, url.searchParams).map(json), url.searchParams) };
   const comment = new RegExp(`^${BASE}/issues/comments/(\\d+)$`).exec(path);
-  if (comment !== null && method === "DELETE") {
-    const id = Number(comment[1]);
-    const owner = [...held.values()].find((issue) => issue.comments.some((entry) => entry.id === id));
-    if (owner === undefined) return { status: 404 };
-    owner.comments = owner.comments.filter((entry) => entry.id !== id);
-    return { status: 204 };
-  }
+  if (comment !== null && method === "DELETE") return deleteComment(world, Number(comment[1]));
   const issuePath = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)(\/.*)?$/.exec(path);
   const found = issuePath === null ? undefined : held.get(Number(issuePath[2]));
   const issue = found !== undefined && repoOf(found) === issuePath![1] ? found : undefined;
   if (issuePath !== null && issue === undefined) return { status: 404, body: { message: "Not Found" } };
   if (issue !== undefined) return answerIssue(world, issue, issuePath![3] ?? "", request);
   return { status: 501, body: { message: `the fake does not answer ${method} ${path}` } };
+}
+
+/** Takes the comment numbered `id` off whichever issue of those `held` has it. */
+function deleteComment({ held }: World, id: number): Answer {
+  const owner = [...held.values()].find((issue) => issue.comments.some((entry) => entry.id === id));
+  if (owner === undefined) return { status: 404 };
+  owner.comments = owner.comments.filter((entry) => entry.id !== id);
+  return { status: 204 };
 }
 
 /** One page of `items`, as `per_page` and `page` ask. */
@@ -118,39 +120,50 @@ function paged<T>(items: T[], query: URLSearchParams): T[] {
 function answerIssue(world: World, issue: FakeIssue, rest: string, { method, body, query }: FakeRequest): Answer {
   const { held, json } = world;
   if (rest === "" && method === "GET") return { status: 200, body: json(issue) };
-  if (rest === "" && method === "PATCH") {
-    Object.assign(issue, patchOf(body));
-    if (body.state === "closed" || body.state === "open") issue.events.push({ event: body.state === "open" ? "reopened" : "closed", commit_id: null, actor: { type: "User" } });
-    return { status: 200, body: json(issue) };
-  }
+  if (rest === "" && method === "PATCH") return patchIssue(world, issue, body);
   if (rest === "/comments" && method === "GET") return { status: 200, body: paged(issue.comments, query) };
-  if (rest === "/comments" && method === "POST") {
-    const comment = { id: world.nextCommentId(), body: String(body.body), created_at: world.tick(), user: { login: VIEWER, type: "User" } };
-    issue.comments.push(comment);
-    return { status: 201, body: comment };
-  }
+  if (rest === "/comments" && method === "POST") return postComment(world, issue, body);
   if (rest === "/labels" && method === "POST") {
     issue.labels.push(...(body.labels as string[]).filter((label) => !issue.labels.includes(label)));
     return { status: 200, body: issue.labels.map((name) => ({ name })) };
   }
-  if (rest.startsWith("/labels/") && method === "DELETE") {
-    const name = decodeURIComponent(rest.slice("/labels/".length));
-    if (!issue.labels.includes(name)) return { status: 404 };
-    Object.assign(issue, { labels: issue.labels.filter((label) => label !== name) });
-    return { status: 200, body: [] };
-  }
+  if (rest.startsWith("/labels/") && method === "DELETE") return deleteLabel(issue, decodeURIComponent(rest.slice("/labels/".length)));
   if (rest === "/sub_issues" && method === "GET") return { status: 200, body: paged([...held.values()].filter((child) => child.parent === issue.number).map(json), query) };
   if (rest === "/dependencies/blocked_by" && method === "GET") return { status: 200, body: paged(issue.blockedBy.map((number) => json(held.get(number)!)), query) };
-  if (rest === "/dependencies/blocked_by" && method === "POST") {
-    const blocker = [...held.values()].find(({ id }) => id === body.issue_id);
-    if (blocker === undefined) return { status: 404 };
-    if (issue.blockedBy.includes(blocker.number)) return { status: 422 };
-    issue.blockedBy.push(blocker.number);
-    return { status: 201, body: json(blocker) };
-  }
+  if (rest === "/dependencies/blocked_by" && method === "POST") return addBlocker(world, issue, body.issue_id);
   if (rest === "/timeline" && method === "GET") return { status: 200, body: paged(issue.crossReferences.map((pull) => ({ event: "cross-referenced", source: { issue: { ...pull, pull_request: { merged_at: pull.merged_at } } } })), query) };
   if (rest === "/events" && method === "GET") return { status: 200, body: paged(issue.events, query) };
   return { status: 501, body: { message: `the fake does not answer ${method} /repos/${repoOf(issue)}/issues/${issue.number}${rest}` } };
+}
+
+/** Changes `issue` as a PATCH with `body` does, records in its events that it was closed or reopened, and answers it as `json` writes it. */
+function patchIssue({ json }: World, issue: FakeIssue, body: Record<string, unknown>): Answer {
+  Object.assign(issue, patchOf(body));
+  if (body.state === "closed" || body.state === "open") issue.events.push({ event: body.state === "open" ? "reopened" : "closed", commit_id: null, actor: { type: "User" } });
+  return { status: 200, body: json(issue) };
+}
+
+/** Adds the comment of `body` to `issue`, numbered and timed by the `world`. */
+function postComment(world: World, issue: FakeIssue, body: Record<string, unknown>): Answer {
+  const comment = { id: world.nextCommentId(), body: String(body.body), created_at: world.tick(), user: { login: VIEWER, type: "User" } };
+  issue.comments.push(comment);
+  return { status: 201, body: comment };
+}
+
+/** Takes the label `name` off `issue`, or answers 404 when it does not carry it. */
+function deleteLabel(issue: FakeIssue, name: string): Answer {
+  if (!issue.labels.includes(name)) return { status: 404 };
+  Object.assign(issue, { labels: issue.labels.filter((label) => label !== name) });
+  return { status: 200, body: [] };
+}
+
+/** Records in `issue` that the one of the `held` issues whose id is `blockerId` blocks it, and answers the blocker as `json` writes it. */
+function addBlocker({ held, json }: World, issue: FakeIssue, blockerId: unknown): Answer {
+  const blocker = [...held.values()].find(({ id }) => id === blockerId);
+  if (blocker === undefined) return { status: 404 };
+  if (issue.blockedBy.includes(blocker.number)) return { status: 422 };
+  issue.blockedBy.push(blocker.number);
+  return { status: 201, body: json(blocker) };
 }
 
 /** The fields a PATCH of an issue with `body` changes: its title, its text, and its state with the reason GitHub gives it. */

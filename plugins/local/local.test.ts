@@ -44,12 +44,15 @@ test("the registry finds the plugin as the bundled exposure local, and the manif
 });
 
 test("a host that names no exposure, or switches it off, runs this plugin: an exposure always resolves", async () => {
-  for (const host of [{}, { tickets: { providers: { exposure: { provider: "tailscale", enabled: false, tailnetPorts: { ui: 9500, terminal: 9501 } } } } }]) {
-    const active = await loadActive(resolveProviders(host), defaultCatalog(), fakePluginDeps(), undefined, ["exposure"]);
-    assert.equal(active.exposure().ports(), null, JSON.stringify(host));
-    assert.equal(await active.exposure().machineName(), null);
-  }
+  for (const host of [{}, { tickets: { providers: { exposure: { provider: "tailscale", enabled: false, tailnetPorts: { ui: 9500, terminal: 9501 } } } } }]) await assertRunsLocal(host);
 });
+
+/** Checks that the exposure `host` resolves to is this one, which names no port and no machine. */
+async function assertRunsLocal(host: Parameters<typeof resolveProviders>[0]): Promise<void> {
+  const active = await loadActive(resolveProviders(host), defaultCatalog(), fakePluginDeps(), undefined, ["exposure"]);
+  assert.equal(active.exposure().ports(), null, JSON.stringify(host));
+  assert.equal(await active.exposure().machineName(), null);
+}
 
 /** Deps whose probe answers for the ports in `answering`, and records what it was asked. */
 function probing(answering: readonly number[]) {

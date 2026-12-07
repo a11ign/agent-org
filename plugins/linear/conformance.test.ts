@@ -59,31 +59,13 @@ function workspace(...identifiers: string[]) {
     }));
   };
   const mutate = (text: string, variables: Record<string, unknown>): unknown => {
-    if (text.includes("issueUpdate")) {
-      const entry = byId(String(variables.id))!;
-      const input = (variables.input ?? {}) as { title?: string; description?: string };
-      if (variables.stateId !== undefined) entry.state = STATES.find(({ id }) => id === variables.stateId)!.name;
-      if (input.title !== undefined) entry.title = input.title;
-      if (input.description !== undefined) entry.description = input.description;
-      return { issueUpdate: { success: true } };
-    }
+    if (text.includes("issueUpdate")) return updateIssue(variables);
     if (text.includes("commentCreate")) {
       byId(String(variables.issueId))!.comments.push({ body: String(variables.body), createdAt: new Date(Date.UTC(2026, 9, 21, 12, 0, comments += 1)).toISOString() });
       return { commentCreate: { success: true } };
     }
-    if (text.includes("issueRelationCreate")) {
-      const [from, to] = [byId(String(variables.issueId))!, byId(String(variables.relatedIssueId))!];
-      // `addBlockers` writes blocks with no type variable; `link` (A11-476) passes the type, and a relation is kept on the ticket it starts from.
-      if ((variables.type ?? "blocks") === "blocks") to.blockedBy.push(from.identifier);
-      from.relations = [...(from.relations ?? []), { type: String(variables.type ?? "blocks"), other: to.identifier }];
-      return { issueRelationCreate: { success: true } };
-    }
-    if (text.includes("issueCreate")) {
-      const input = variables.input as { teamId: string; title: string; description: string };
-      const identifier = `${input.teamId.replace(/^team-/, "")}-${held.size + 1}`;
-      held.set(identifier, { id: `uuid-${held.size + 1}`, identifier, title: input.title, description: input.description, state: "Todo", blockedBy: [], comments: [] });
-      return { issueCreate: { success: true, issue: { identifier, url: `https://linear.app/x/issue/${identifier}` } } };
-    }
+    if (text.includes("issueRelationCreate")) return createRelation(variables);
+    if (text.includes("issueCreate")) return createIssue(variables);
     const deletion = Object.keys(deletions).find((name) => text.includes(name));
     if (deletion !== undefined) return deletions[deletion](variables);
     if (text.includes("issueArchive")) {
@@ -102,6 +84,27 @@ function workspace(...identifiers: string[]) {
     from.relations = (from.relations ?? []).filter((relation) => relationId(from, relation.type, relation.other) !== id);
     held.get(other)!.blockedBy = held.get(other)!.blockedBy.filter((blocker) => type !== "blocks" || blocker !== from.identifier);
     return { issueRelationDelete: { success: true } };
+  };
+  const updateIssue = (variables: Record<string, unknown>) => {
+    const entry = byId(String(variables.id))!;
+    const input = (variables.input ?? {}) as { title?: string; description?: string };
+    if (variables.stateId !== undefined) entry.state = STATES.find(({ id }) => id === variables.stateId)!.name;
+    if (input.title !== undefined) entry.title = input.title;
+    if (input.description !== undefined) entry.description = input.description;
+    return { issueUpdate: { success: true } };
+  };
+  const createRelation = (variables: Record<string, unknown>) => {
+    const [from, to] = [byId(String(variables.issueId))!, byId(String(variables.relatedIssueId))!];
+    // `addBlockers` writes blocks with no type variable; `link` (A11-476) passes the type, and a relation is kept on the ticket it starts from.
+    if ((variables.type ?? "blocks") === "blocks") to.blockedBy.push(from.identifier);
+    from.relations = [...(from.relations ?? []), { type: String(variables.type ?? "blocks"), other: to.identifier }];
+    return { issueRelationCreate: { success: true } };
+  };
+  const createIssue = (variables: Record<string, unknown>) => {
+    const input = variables.input as { teamId: string; title: string; description: string };
+    const identifier = `${input.teamId.replace(/^team-/, "")}-${held.size + 1}`;
+    held.set(identifier, { id: `uuid-${held.size + 1}`, identifier, title: input.title, description: input.description, state: "Todo", blockedBy: [], comments: [] });
+    return { issueCreate: { success: true, issue: { identifier, url: `https://linear.app/x/issue/${identifier}` } } };
   };
   let comments = 0;
   const requests: { query: string; variables: Record<string, unknown> }[] = [];

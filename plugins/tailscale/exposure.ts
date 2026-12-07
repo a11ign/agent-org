@@ -108,14 +108,19 @@ export function createExposure(settings: PluginSettings, deps: Pick<PluginDeps, 
 function notTheCallersBecause(port: number, { path, local }: ServeOptions, stateOf: (port: number, local: number, path: string | undefined) => PortState): string | null {
   const where = `port ${port}${path ?? ""} was not removed`;
   if (local === undefined) return `${where}: unserve names no loopback port, so the entry cannot be proven the caller's`;
-  let state: PortState;
-  try {
-    state = stateOf(port, local, path);
-  } catch (error) {
-    return `${where}: ${error instanceof Error ? error.message : String(error)}`;
-  }
+  const state = stateOrReason(() => stateOf(port, local, path));
+  if (typeof state === "string") return `${where}: ${state}`;
   if (state.kind === "ours") return null;
   return `${where}: it ${state.kind === "free" ? "serves nothing" : `proxies to ${state.proxy ?? "another entry"}`}, not to 127.0.0.1:${local}`;
+}
+
+/** What `read` says the port carries, or, when it throws, why it could not say. */
+function stateOrReason(read: () => PortState): PortState | string {
+  try {
+    return read();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
 }
 
 /** Why a port cannot be taken for `service`, naming the setting to change: it is on Funnel, which makes it public, or another entry holds it. Null when it is free or this board's. */

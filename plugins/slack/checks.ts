@@ -22,9 +22,13 @@ export const isConnectors = (connectors: unknown): connectors is readonly string
 
 /** Whether a pattern is an anchored regular expression: it starts `^mcp__` and compiles. */
 function isConnectorPattern(pattern: unknown): pattern is string {
-  if (typeof pattern !== "string" || !pattern.startsWith("^mcp__")) return false;
+  return typeof pattern === "string" && pattern.startsWith("^mcp__") && isRegExpSource(pattern);
+}
+
+/** Whether `source` compiles as a regular expression. */
+function isRegExpSource(source: string): boolean {
   try {
-    new RegExp(pattern);
+    new RegExp(source);
     return true;
   } catch {
     return false;

@@ -52,22 +52,39 @@ export async function runPairing(options: {
   const session = createPairingSession({ code, now, ttlMs });
   const getUpdates = updatesFrom({ token, fetch: fetchImpl, apiBase, signal, redactingFetch });
   print(`Send this to your bot within ${Math.round(ttlMs / (MS_PER_SECOND * 60))} minutes, from your own private chat with it:\n\n  /pair ${code}\n`);
-  let offset: number | undefined;
-  while (!session.expired() && signal?.aborted !== true) {
-    const batch = await getUpdates(offset, pollSeconds(session.expiresAt, now()));
-    if (batch.length === 0) await sleep(EMPTY_BATCH_PAUSE_MS);
-    offset = nextOffset(batch, offset);
-    const paired = judgeBatch(batch, session, print);
-    if (paired === null) continue;
-    writeChairmanFile(chairmanFile, paired, { now });
-    // Confirm the batch with Telegram, so the `/pair` message is not handed again to the listener that polls this bot next.
-    await getUpdates(offset, 0);
-    print(`paired: ${chairmanFile} written (mode 0600)`);
-    return { paired: true, ...paired };
-  }
+  const attempting: Attempting = { session, getUpdates, chairmanFile, now, sleep, print };
+  let polled: Polled = { paired: null, offset: undefined };
+  while (polled.paired === null && !session.expired() && signal?.aborted !== true) polled = await pollForCode(attempting, polled.offset);
+  if (polled.paired !== null) return recordPairing(attempting, polled.paired, polled.offset);
   const reason = session.expired() ? REFUSAL.expired : "pairing was cancelled";
   print(`pairing ended: ${reason}; nothing was written`);
   return { paired: false, reason };
+}
+
+/** What a pairing's polls work with. */
+type Attempting = {
+  session: ReturnType<typeof createPairingSession>; getUpdates: ReturnType<typeof updatesFrom>; chairmanFile: string;
+  now: () => number; sleep: (ms: number) => Promise<void>; print: (line: string) => void;
+};
+
+/** What a poll found: who proved the code, if anyone did, and the offset that confirms everything seen so far. */
+type Polled = { paired: { userId: number; chatId: number; } | null; offset: number | undefined; };
+
+/** One poll from `offset` by `getUpdates`, its codes judged by the `session` and said with `print`. An empty one is waited out with `sleep`; `now` says how long to poll. */
+async function pollForCode({ session, getUpdates, now, sleep, print }: Attempting, offset: number | undefined): Promise<Polled> {
+  const batch = await getUpdates(offset, pollSeconds(session.expiresAt, now()));
+  if (batch.length === 0) await sleep(EMPTY_BATCH_PAUSE_MS);
+  const seen = nextOffset(batch, offset);
+  return { paired: judgeBatch(batch, session, print), offset: seen };
+}
+
+/** Writes who `paired` to the `chairmanFile`, confirms up to `offset` with `getUpdates`, and says so with `print`; `now` dates the file. */
+async function recordPairing({ getUpdates, chairmanFile, now, print }: Attempting, paired: { userId: number; chatId: number; }, offset: number | undefined): Promise<{ paired: true; userId: number; chatId: number; }> {
+  writeChairmanFile(chairmanFile, paired, { now });
+  // Confirm the batch with Telegram, so the `/pair` message is not handed again to the listener that polls this bot next.
+  await getUpdates(offset, 0);
+  print(`paired: ${chairmanFile} written (mode 0600)`);
+  return { paired: true, ...paired };
 }
 
 /**
@@ -118,12 +135,15 @@ function sameCode(left: string, right: string): boolean {
  */
 function judgeBatch(batch: any[], session: ReturnType<typeof createPairingSession>, print: (line: string) => void): { userId: number; chatId: number; } | null {
   let paired: { userId: number; chatId: number; } | null = null;
-  for (const update of batch) {
-    const verdict = session.attempt(update);
-    if (verdict.outcome === "refused") print(`pairing refused: ${verdict.reason}; nothing was written`);
-    if (verdict.outcome === "paired") paired = { userId: verdict.userId, chatId: verdict.chatId };
-  }
+  for (const update of batch) paired = judgeUpdate(update, session, print) ?? paired;
   return paired;
+}
+
+/** Hands one `update` to the `session`, says a refusal with `print`, and returns who it paired, if it did. */
+function judgeUpdate(update: unknown, session: ReturnType<typeof createPairingSession>, print: (line: string) => void): { userId: number; chatId: number; } | null {
+  const verdict = session.attempt(update);
+  if (verdict.outcome === "refused") print(`pairing refused: ${verdict.reason}; nothing was written`);
+  return verdict.outcome === "paired" ? { userId: verdict.userId, chatId: verdict.chatId } : null;
 }
 
 /** The offset that confirms everything seen so far. */
@@ -154,15 +174,25 @@ export function writeChairmanFile(path: string, { userId, chatId }: { userId: nu
   const temporary = `${path}.${process.pid}.tmp`;
   const content = `${JSON.stringify({ userId, chatId, pairedAt: new Date(now()).toISOString() })}\n`;
   const descriptor = openSync(temporary, "wx", CHAIRMAN_FILE_MODE);
-  try {
-    writeSync(descriptor, content);
-  } catch (error) {
-    closeSync(descriptor);
-    unlinkSync(temporary);
-    throw error;
-  }
+  writeOrDiscard({ descriptor, temporary }, content);
   closeSync(descriptor);
   renameSync(temporary, path);
+}
+
+/** Writes `content` to the open `file`. When it cannot, the file is closed and removed, and the failure is thrown on. */
+function writeOrDiscard(file: Readonly<{ descriptor: number; temporary: string }>, content: string): void {
+  try {
+    writeSync(file.descriptor, content);
+  } catch (error) {
+    discard(file);
+    throw error;
+  }
+}
+
+/** Closes the `descriptor` of a half-written file and removes it from where it is, `temporary`. */
+function discard({ descriptor, temporary }: Readonly<{ descriptor: number; temporary: string }>): void {
+  closeSync(descriptor);
+  unlinkSync(temporary);
 }
 
 /** A fresh code from the system's randomness. */

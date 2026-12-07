@@ -63,9 +63,10 @@ function writeOperations(scope: Scope): Pick<TicketSource, "comment" | "updateTi
       const held = new Set((await scope.fetchBlockedBy(issue.number)).map(({ id }) => id));
       for (const blockerKey of blockerKeys) {
         const blocker = await scope.issueOf(blockerKey);
-        if (held.has(blocker.id)) continue;
-        await scope.call("POST", `${scope.base}/issues/${issue.number}/dependencies/blocked_by`, { issue_id: blocker.id });
-        held.add(blocker.id);
+        if (!held.has(blocker.id)) {
+          await scope.call("POST", `${scope.base}/issues/${issue.number}/dependencies/blocked_by`, { issue_id: blocker.id });
+          held.add(blocker.id);
+        }
       }
     },
   };
@@ -109,11 +110,7 @@ function planOperations(scope: Scope): Pick<TicketSource, "attachPlan" | "detach
     async attachPlan(key, files, state) {
       const issue = await scope.issueOf(key);
       const attached = new Set((await fetchComments(scope.at, issue.number)).flatMap((comment) => attachmentIn(comment)?.name ?? []));
-      for (const file of files.filter((path) => !attached.has(basename(path)))) {
-        const text = scope.options.readFile(file);
-        if (text.length > MAX_PLAN_CHARS) throw new Error(`GitHub Issues: ${basename(file)} is ${text.length} characters, past the ${MAX_PLAN_CHARS} a comment keeps, so it cannot be attached to ${key}`);
-        await scope.postComment(issue.number, attachmentBody(basename(file), text));
-      }
+      for (const file of files.filter((path) => !attached.has(basename(path)))) await postPlanFile(scope, { key, number: issue.number }, file);
       return state === null ? null : (await moveIssueFrom(scope.at, issue, state, BEFORE_PLANNING)).note;
     },
     async detachPlan(key, titles) {
@@ -122,6 +119,13 @@ function planOperations(scope: Scope): Pick<TicketSource, "attachPlan" | "detach
       for (const comment of plans) await scope.call("DELETE", `${scope.base}/issues/comments/${comment.id}`);
     },
   };
+}
+
+/** Keeps `file` as a comment on the `ticket`'s issue, read through `scope`. REFUSES a file longer than a comment keeps. */
+async function postPlanFile(scope: Scope, ticket: Readonly<{ key: string; number: number }>, file: string): Promise<void> {
+  const text = scope.options.readFile(file);
+  if (text.length > MAX_PLAN_CHARS) throw new Error(`GitHub Issues: ${basename(file)} is ${text.length} characters, past the ${MAX_PLAN_CHARS} a comment keeps, so it cannot be attached to ${ticket.key}`);
+  await scope.postComment(ticket.number, attachmentBody(basename(file), text));
 }
 
 /** The reads of a ticket and of several by key, and the download of its plans. */

@@ -91,13 +91,17 @@ export async function fetchLinkedPulls(client: Client, issue: IssueJson): Promis
   const events = await fetchAllPages<TimelineEvent>(client, `${ownRepoPath(issue)}/issues/${issue.number}/timeline`);
   const pulls: Record<string, PullState> = {};
   const titles: Record<string, string> = {};
-  for (const { event, source } of events) {
-    const pull = source?.issue;
-    if (event !== "cross-referenced" || pull?.pull_request === undefined) continue;
+  for (const pull of events.flatMap(referencingPulls)) {
     pulls[pull.html_url] = pullStateOf(pull.state, pull.pull_request.merged_at);
     if (pull.title.trim() !== "") titles[pull.html_url] = pull.title.trim();
   }
   return { pulls, titles };
+}
+
+/** The pull request that is the `source` of a cross-reference `event` of a timeline, as a list of one, or of none for any other event. */
+function referencingPulls({ event, source }: TimelineEvent) {
+  const pull = source?.issue;
+  return event !== "cross-referenced" || pull?.pull_request === undefined ? [] : [{ ...pull, pull_request: pull.pull_request }];
 }
 
 /** The issues each key names, by key, for the keys of this prefix that name an issue: a key of another prefix, or one with no issue, is left out. Read a few at a time. */
@@ -107,15 +111,17 @@ export async function fetchEachIssue(at: Repository, keys: readonly string[], nu
     const number = numberOfKey(key);
     return number === null ? [] : [[key, number] as const];
   });
-  for (let start = 0; start < wanted.length; start += READ_BATCH) {
-    const batch = wanted.slice(start, start + READ_BATCH);
-    const issues = await Promise.all(batch.map(([, number]) => fetchIssue(at, number)));
-    batch.forEach(([key], index) => {
-      const issue = issues[index];
-      if (issue !== null) found.set(key, issue);
-    });
-  }
+  for (let start = 0; start < wanted.length; start += READ_BATCH) await collectIssues(at, wanted.slice(start, start + READ_BATCH), found);
   return found;
+}
+
+/** Reads the issues of `batch` from `at` together, and puts each one there is into `found` under its key. */
+async function collectIssues(at: Repository, batch: readonly (readonly [string, number])[], found: Map<string, IssueJson>): Promise<void> {
+  const issues = await Promise.all(batch.map(([, number]) => fetchIssue(at, number)));
+  batch.forEach(([key], index) => {
+    const issue = issues[index];
+    if (issue !== null) found.set(key, issue);
+  });
 }
 
 /** The issue numbered `number`, or null when the repository has none by it or it is a pull request. Throws on any other failure. */

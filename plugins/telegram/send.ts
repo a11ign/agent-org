@@ -99,7 +99,7 @@ export function createTelegramProvider({ token, chatId, announcementsChatId, fet
   const destinations = new Set(Object.values(chatFor).map(String)).size;
   const hasChannel = destinations === AUDIENCES.length;
   const guardedFetch = redactingFetch(fetchImpl, token);
-  // Every string that reaches `log` is either a number-only line or a `TelegramSendError` message, scrubbed where it is built (`attempt`).
+  // Every string that reaches `log` is either a number-only line or a `TelegramSendError` message, scrubbed where it is built (`request`, `answerOf`).
   const note = log;
   const wire: Wire = { token, guardedFetch, apiBase, deadline, sleep, note };
 
@@ -123,13 +123,7 @@ export function createTelegramProvider({ token, chatId, announcementsChatId, fet
     const messageId = messageIdOf(messageRef);
     if (typeof text !== "string" || text === "") throw new RangeError("telegram: text is empty");
     if (text.length > TELEGRAM_MAX_MESSAGE) throw new RangeError(`telegram: an edit is one message and ${text.length} characters exceeds ${TELEGRAM_MAX_MESSAGE}`);
-    try {
-      await callOnce(wire, "editMessageText", { chat_id: chat, message_id: messageId, text });
-      return { messageRef, unchanged: false };
-    } catch (error) {
-      if (isNotModified(error)) return { messageRef, unchanged: true };
-      throw error;
-    }
+    return editText(wire, { chat_id: chat, message_id: messageId, text }, messageRef);
   }
 
   /** Pins a message without notifying anybody. Returns the same `messageRef` */
@@ -168,6 +162,17 @@ export function createTelegramProvider({ token, chatId, announcementsChatId, fet
   };
 }
 
+/** Asks Telegram for the edit `payload` describes, over `wire`. A text that was already that is no failure: the answer's `unchanged` says so, with the `messageRef` given. */
+async function editText(wire: Wire, payload: Record<string, unknown>, messageRef: string): Promise<{ messageRef: string; unchanged: boolean; }> {
+  try {
+    await callOnce(wire, "editMessageText", payload);
+    return { messageRef, unchanged: false };
+  } catch (error) {
+    if (isNotModified(error)) return { messageRef, unchanged: true };
+    throw error;
+  }
+}
+
 function isNotModified(error: unknown): boolean {
   return error instanceof TelegramSendError && error.status === BAD_REQUEST && NOT_MODIFIED.test(error.message);
 }
@@ -200,23 +205,36 @@ function refused({ note }: Wire, error: TelegramSendError, { retried }: { retrie
 }
 
 /**
- * One HTTP attempt.
+ * One HTTP attempt over `wire`.
  * `method`: the Bot API method
+ * `payload`: what is posted
  */
-async function attempt({ token, guardedFetch, apiBase, deadline }: Wire, method: string, payload: Record<string, unknown>): Promise<{ ok: true; result: Record<string, any>; } | { ok: false; error: TelegramSendError; }> {
-  let response;
+async function attempt(wire: Wire, method: string, payload: Record<string, unknown>): Promise<Attempted> {
+  const sent = await request(wire, method, payload);
+  return "response" in sent ? answerOf(sent.response, wire.token, method) : sent;
+}
+
+/** What one attempt came to: Telegram's `result`, or the failure. */
+type Attempted = { ok: true; result: Record<string, any>; } | { ok: false; error: TelegramSendError; };
+
+/** The HTTP request of one attempt at `method` with `payload`, sent by `guardedFetch` to `apiBase` with the `token` and a `deadline`: the response, or the failure of a request that got none. */
+async function request({ token, guardedFetch, apiBase, deadline }: Wire, method: string, payload: Record<string, unknown>): Promise<{ response: Awaited<ReturnType<Wire["guardedFetch"]>> } | Extract<Attempted, { ok: false }>> {
   try {
-    response = await guardedFetch(`${apiBase}/bot${token.reveal()}/${method}`, {
+    return { response: await guardedFetch(`${apiBase}/bot${token.reveal()}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
       signal: deadline(REQUEST_TIMEOUT_MS),
-    });
+    }) };
   } catch (error) {
     // A request that never got an answer is a send failure like any other, so it is logged (`refused`) and annotated (`partial`).
     const reason = error instanceof Error ? error.message : String(error);
     return { ok: false, error: new TelegramSendError(token.scrub(`telegram ${method} failed: no response: ${reason}`)) };
   }
+}
+
+/** What Telegram's `response` to `method` says, with the `token` scrubbed from a failure. */
+async function answerOf(response: Awaited<ReturnType<Wire["guardedFetch"]>>, token: Secret, method: string): Promise<Attempted> {
   const body = await readBody(response);
   if (response.ok && body.ok === true) return { ok: true, result: body.result ?? {} };
   const status = Number(body.error_code ?? response.status);
@@ -294,14 +312,17 @@ function partsOf(text: unknown): string[] {
  * the separator and is not repeated at the head of the next part; a line longer than `limit` is cut at the limit.
  */
 export function splitText(text: string, limit: number = TELEGRAM_MAX_MESSAGE): string[] {
-  const parts = [];
+  const parts: string[] = [];
   let rest = text;
-  while (rest !== "") {
-    const taken = takeOne(rest, limit);
-    parts.push(taken.part);
-    rest = taken.rest;
-  }
+  while (rest !== "") rest = takeInto(parts, rest, limit);
   return parts;
+}
+
+/** Adds the first part of `text`, of at most `limit` characters, to `parts`, and returns what is left to send. */
+function takeInto(parts: string[], text: string, limit: number): string {
+  const { part, rest } = takeOne(text, limit);
+  parts.push(part);
+  return rest;
 }
 
 /** Returns the first part, and what is left to send */

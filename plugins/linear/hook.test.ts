@@ -41,13 +41,16 @@ const UPLOAD = "mcp__linear__prepare_attachment_upload";
 const ATTACH = "mcp__linear__create_attachment_from_upload";
 
 test("A11-135: a build worker is refused every filing tool by name, and the refusal names New ticket, even where its connectors allow the whole server", () => {
-  for (const tool of [CREATE, UPLOAD, ATTACH, "mcp__linear__create_attachment", "mcp__claude_ai_Linear__save_issue", "mcp__claude_ai_Linear__create_attachment_from_upload"]) {
-    const verdict = toolVerdict(tool, {}, { connectors: [/^mcp__linear__/, /^mcp__claude_ai_Linear__/] });
-    assert.equal(verdict.code, 2, tool);
-    assert.match(verdict.say[0], /workers file no tickets.*use New ticket on the board/, tool);
-  }
+  for (const tool of [CREATE, UPLOAD, ATTACH, "mcp__linear__create_attachment", "mcp__claude_ai_Linear__save_issue", "mcp__claude_ai_Linear__create_attachment_from_upload"]) assertFilingRefused(tool);
   assert.equal(toolVerdict("mcp__linear__save_comment", {}, { connectors: [/^mcp__linear__/] }).code, 0, "a comment is still a worker's to write");
 });
+
+/** Checks that a build worker's call of `tool` is refused, and told to use New ticket. */
+function assertFilingRefused(tool: string): void {
+  const verdict = toolVerdict(tool, {}, { connectors: [/^mcp__linear__/, /^mcp__claude_ai_Linear__/] });
+  assert.equal(verdict.code, 2, tool);
+  assert.match(verdict.say[0], /workers file no tickets.*use New ticket on the board/, tool);
+}
 
 const GRANTED: { writer: boolean; grants: string[]; created: string[] | null } = { writer: true, grants: [CREATE, UPLOAD, ATTACH], created: ["A11-140"] };
 

@@ -49,20 +49,25 @@ export const describeSource = (source: TokenSource): string => ("keychain" in so
 
 /** The token, from where the block says it lives, through the deps' seams: `security` prints it on stdout, which this returns and never logs. REFUSES a token that cannot be read or is empty. */
 export function readToken(source: TokenSource, deps: Pick<PluginDeps, "exec" | "readFile">): string {
-  let stored: string;
+  const token = readStored(source, deps).trim();
+  if (token === "") throw new Error(`ticket mode: the GitHub token at ${describeSource(source)} is empty`);
+  return token;
+}
+
+/** The text kept at `source`, as `deps` read it. REFUSES, by the source's name, one that cannot be read. */
+function readStored(source: TokenSource, deps: Pick<PluginDeps, "exec" | "readFile">): string {
   try {
-    if ("path" in source) stored = deps.readFile(source.path);
-    else {
-      const result = deps.exec("security", ["find-generic-password", "-s", source.keychain, "-w"]);
-      if (result.status !== 0) throw new Error(result.stderr);
-      stored = result.stdout;
-    }
+    return "path" in source ? deps.readFile(source.path) : readKeychain(source.keychain, deps);
   } catch {
     throw new Error("keychain" in source
       ? `ticket mode: no GitHub token in the Keychain under ${source.keychain}. Store one with: security add-generic-password -a "$USER" -s ${source.keychain} -w`
       : `ticket mode: the GitHub token file ${source.path} cannot be read`);
   }
-  const token = stored.trim();
-  if (token === "") throw new Error(`ticket mode: the GitHub token at ${describeSource(source)} is empty`);
-  return token;
+}
+
+/** What `security` prints for the Keychain's `service`, run through `deps`. THROWS what it printed when it fails. */
+function readKeychain(service: string, deps: Pick<PluginDeps, "exec">): string {
+  const result = deps.exec("security", ["find-generic-password", "-s", service, "-w"]);
+  if (result.status !== 0) throw new Error(result.stderr);
+  return result.stdout;
 }

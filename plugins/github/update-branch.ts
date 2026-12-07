@@ -35,6 +35,11 @@ const notAPull = (url: string): UpdateBranchResult => ({ kind: "refused", reason
 export function updateBranch(url: string, expectedHead: string, gh: Gh): UpdateBranchResult {
   const pull = pullOf(url);
   if (pull === null) return notAPull(url);
+  return askForUpdate(pull, expectedHead, gh);
+}
+
+/** Asks `gh` to update the branch of `pull` whose head is `expectedHead`, and answers what came of it. */
+function askForUpdate(pull: Parameters<typeof updateArgs>[0], expectedHead: string, gh: Gh): UpdateBranchResult {
   try {
     gh(updateArgs(pull, expectedHead));
     return { kind: "updated" };
@@ -55,6 +60,11 @@ function refusalOf(err: unknown): UpdateBranchResult {
 export async function updateBranchAsync(url: string, expectedHead: string, gh: AsyncGh): Promise<UpdateBranchResult> {
   const pull = pullOf(url);
   if (pull === null) return notAPull(url);
+  return askForUpdateAsync(pull, expectedHead, gh);
+}
+
+/** {@link askForUpdate} of `pull` and `expectedHead` without holding the process still, asked of `gh`. */
+async function askForUpdateAsync(pull: Parameters<typeof updateArgs>[0], expectedHead: string, gh: AsyncGh): Promise<UpdateBranchResult> {
   try {
     await gh(updateArgs(pull, expectedHead));
     return { kind: "updated" };
