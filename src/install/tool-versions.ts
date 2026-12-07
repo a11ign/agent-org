@@ -37,6 +37,10 @@ export const runningToolVersion = (): string | null => toolVersionAt(TOOL_ROOT);
 export function toolVersionAt(root: string, read: (path: string) => string = (path) => readFileSync(path, "utf8")): string | null {
   const named = versionNameOf(root);
   if (named !== null) return named;
+  return packagedVersionAt(root, read);
+}
+
+function packagedVersionAt(root: string, read: (path: string) => string): string | null {
   try {
     const { version } = JSON.parse(read(join(root, "package.json"))) as { version?: unknown };
     return typeof version === "string" ? `v${version}` : null;

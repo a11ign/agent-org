@@ -1,6 +1,6 @@
 // COPIED FROM `scripts/npm-cli-executable.ts` at cd4bdb7dc (#2658, child 3g of #69; ADR 0040, decision 4): the tool's own copy, so `agent-org` imports nothing outside
 // its package. The product keeps its original and the two can drift, with no cross-repository pin: `agent-org-outward-edges.test.ts` compares them.
-// CHANGED FROM THE ORIGINAL: NOTHING but this header.
+// CHANGED FROM THE ORIGINAL, 8 NAMED LINES: `pathDerivedCandidate`'s walk over `PATH`, now one chain that finds the executable instead of a loop (A11-524).
 // ==== end of copy header ====
 // @ts-check
 // #492: NEVER SPAWN `npx`/`npm` AT ALL -- resolve npm's OWN CLI SCRIPT and run it through `process.execPath`.
@@ -109,14 +109,11 @@ export function npmCliScriptCandidates(name: "npx" | "npm"): string[] {
  * @returns {string | null}
  */
 function pathDerivedCandidate(name: "npx" | "npm", script: string): string | null {
-  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-    if (dir === "") continue;
-    const executable = join(dir, name);
-    if (!existsSync(executable)) continue;
-    const real = realpathSync(executable);
-    return real.endsWith(script) ? real : join(dirname(real), script);
-  }
-  return null;
+  const executable = (process.env.PATH ?? "").split(delimiter)
+    .filter((dir) => dir !== "").map((dir) => join(dir, name)).find((path) => existsSync(path));
+  if (executable === undefined) return null;
+  const real = realpathSync(executable);
+  return real.endsWith(script) ? real : join(dirname(real), script);
 }
 
 /**

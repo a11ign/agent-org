@@ -57,7 +57,7 @@ import { gitRemoteTags, fetchHerdrNewest, herdrStatusPath, herdrUpkeep, readHerd
 import { herdrConfigDir } from "./terminal.ts";
 import { hostInstallUpkeep } from "./host-install.ts";
 import { messageOf, repairAll, type RepairableRow } from "./doctor-repair.ts";
-import { attemptAsync } from "../lib/attempt.ts";
+import { attempt, attemptAsync } from "../lib/attempt.ts";
 
 export type Channel = "release" | "main";
 
@@ -127,6 +127,13 @@ export class UpdateRefusal extends Error {}
 /** Runs `work` holding the update's lock, and THROWS without running it when another update holds it. The repairs run after it is released, since a repair may take the lock itself (the UI build's fetch). */
 export type UpdateLock = (work: () => void) => void;
 
+async function updateFromArgv(args: string[]): Promise<number> {
+  const asked = updateOptions(args);
+  const upkeep = await pluginUpkeep(hostSettings(), process.env, { hostText: readOrNull(hostFilePath(process.env)) });
+  const newestHerdr = await fetchHerdrNewest(runHerdr);
+  return await runUpdate(asked, defaultUpdateDeps(upkeep, newestHerdr), (work) => withUpdateLock(toolDir(process.env, homedir()), work));
+}
+
 /**
  * `update` under `lock`, then the doctor's repairs (A11-500), and the exit status of the run: 1 when herdr's upkeep met a plugin step that failed for the first time (A11-287), so the person or the service manager
  * sees the update fail once. The move of the tool, if any, stays applied; the same failure on a later run is held and exits 0. The repairs run after a refused or failed move too, and a repair that fails is a line
@@ -134,17 +141,22 @@ export type UpdateLock = (work: () => void) => void;
  */
 export async function runUpdate(options: Parameters<typeof update>[0], deps: UpdateDeps, lock: UpdateLock = (work) => work()): Promise<number> {
   let newFailures = 0;
+  const herdr: UpdateDeps["herdr"] = () => { const upkeep = deps.herdr(); newFailures = upkeep.newFailures; return upkeep; };
+  await moveThenRepair(deps, lock, () => update(options, { ...deps, herdr }));
+  return newFailures > 0 ? 1 : 0;
+}
+
+async function moveThenRepair(deps: UpdateDeps, lock: UpdateLock, move: () => void): Promise<void> {
   // `held` stays false when the lock is refused: another update is moving the tool now.
   const locked = { held: false, current: null as string | null };
   try {
     lock(() => {
       Object.assign(locked, { held: true, current: deps.current() });
-      update(options, { ...deps, herdr: () => { const upkeep = deps.herdr(); newFailures = upkeep.newFailures; return upkeep; } });
+      move();
     });
   } finally {
     if (locked.held) await keepRepaired(deps, locked.current);
   }
-  return newFailures > 0 ? 1 : 0;
 }
 
 /**
@@ -156,12 +168,16 @@ export function update(options: { version: string | undefined; channel: Channel;
   try {
     return moveTool(options, deps);
   } finally {
-    keepPlugins(deps);
-    keepConventions(deps);
-    keepHost(deps);
-    keepHerdr(deps);
-    sayUpkeep(deps, deps.watchdog());
+    runUpkeep(deps);
   }
+}
+
+function runUpkeep(deps: UpdateDeps): void {
+  keepPlugins(deps);
+  keepConventions(deps);
+  keepHost(deps);
+  keepHerdr(deps);
+  sayUpkeep(deps, deps.watchdog());
 }
 
 /**
@@ -241,23 +257,7 @@ function moveTool({ version, channel, force = false }: { version: string | undef
   const { target, latest, notReleased } = choose(deps, version, channel);
   const installed = installedName(deps);
   sayNotReleased(deps, notReleased, target.name === deps.current() ? target.name : null);
-  if (target.name === deps.current()) {
-    // Nothing newer. A drain record for a release already applied is over (an update that stopped between its swap and its cleanup), and a unit that still names an earlier install's
-    // checkout (install.sh ran over it, or the checkout's own timer ran the first update) is pointed at `current` now.
-    deps.drain.clear();
-    deps.out.log(`agent-org is at ${target.name}: nothing newer`);
-    const noBuild = completeCurrentUi(deps, target.name);
-    const migrated = deps.migrate();
-    sayMigrated(deps, migrated);
-    if (migrated.length > 0) {
-      waitForStarts(deps, running);
-      restartRunning(deps, running);
-    }
-    finish(deps, channel, { latest, installed });
-    // After the status file and the restarts: what the update keeps true is kept, and the update still does not report success with the build missing.
-    if (noBuild !== null) throw new UpdateRefusal(`agent-org is at ${target.name}, but it has no UI build, so the board shows "The UI build is missing": ${noBuild}`);
-    return false;
-  }
+  if (target.name === deps.current()) return stayAt(deps, { target, latest, installed, running, channel });
   const breaking = breakingTo(deps, target, installed, channel);
   const built = deps.build(target.name, target.ref);
   if (built.state === "failed") {
@@ -272,9 +272,35 @@ function moveTool({ version, channel, force = false }: { version: string | undef
   return apply(deps, { target, latest, installed, running, channel, holdForStarts: !force });
 }
 
+function stayAt(deps: UpdateDeps, { target, latest, installed, running, channel }: { target: Target; latest: string; installed: string | null; running: readonly ServiceName[]; channel: Channel }): false {
+  // Nothing newer. A drain record for a release already applied is over (an update that stopped between its swap and its cleanup), and a unit that still names an earlier install's
+  // checkout (install.sh ran over it, or the checkout's own timer ran the first update) is pointed at `current` now.
+  deps.drain.clear();
+  deps.out.log(`agent-org is at ${target.name}: nothing newer`);
+  const noBuild = completeCurrentUi(deps, target.name);
+  migrateAndRestart(deps, running);
+  finish(deps, channel, { latest, installed });
+  // After the status file and the restarts: what the update keeps true is kept, and the update still does not report success with the build missing.
+  if (noBuild !== null) throw new UpdateRefusal(`agent-org is at ${target.name}, but it has no UI build, so the board shows "The UI build is missing": ${noBuild}`);
+  return false;
+}
+
+function migrateAndRestart(deps: UpdateDeps, running: readonly ServiceName[]): void {
+  const migrated = deps.migrate();
+  sayMigrated(deps, migrated);
+  if (migrated.length > 0) {
+    waitForStarts(deps, running);
+    restartRunning(deps, running);
+  }
+}
+
 /** The breaking lines between what is installed and `target`, read from the target tag's changelog; none on the main channel or when the changelog cannot be read. */
 function breakingTo(deps: UpdateDeps, target: Target, installed: string | null, channel: Channel): ReturnType<typeof breakingLines> {
   if (channel === "main") return [];
+  return changelogBreakingLines(deps, target, installed);
+}
+
+function changelogBreakingLines(deps: UpdateDeps, target: Target, installed: string | null): ReturnType<typeof breakingLines> {
   try {
     return breakingLines(deps.git(["show", `${target.ref}:CHANGELOG.md`]), installed, target.name);
   } catch (err) {
@@ -315,13 +341,8 @@ function newestReleased(deps: UpdateDeps, newestFirst: readonly string[], instal
  * Whether the release `tag` is yet to be released (A11-284): it declares a UI build (`agentOrg.shipsUiBuild` in its `package.json`) and CI has not attached it. A manifest that cannot be read and a probe that cannot tell are not "not yet": the tag is targeted and the build reports the real failure.
  */
 function awaitsUiBuild(deps: UpdateDeps, tag: string): boolean {
-  let manifest: string;
-  try {
-    manifest = deps.git(["show", `refs/tags/${tag}:package.json`]);
-  } catch {
-    return false;
-  }
-  return declaresUiBuildIn(manifest) && deps.released(tag) === "not-yet";
+  const manifest = attempt(() => deps.git(["show", `refs/tags/${tag}:package.json`]));
+  return manifest.ok && declaresUiBuildIn(manifest.value) && deps.released(tag) === "not-yet";
 }
 
 /** Whether a breaking release waits on live runs: it is breaking, `--force` is not given, and the instance has a live run (a queue that cannot be read has none to wait for). */
@@ -346,11 +367,7 @@ function drain(deps: UpdateDeps, { target, latest, installed, channel, live, lin
 
 /** Swap `current`, point the units at it (the first update from a checkout rewrites them once), restart what ran, and clean up. */
 function apply(deps: UpdateDeps, { target, latest, installed, running, channel, holdForStarts }: { target: Target; latest: string; installed: string | null; running: readonly ServiceName[]; channel: Channel; holdForStarts: boolean }): boolean {
-  try {
-    deps.swap(target.name);
-  } catch (err) {
-    throw new UpdateRefusal(`agent-org stays at ${installed ?? "its current version"}, not moved to ${target.name}, because current could not be moved to it: ${(err as Error).message}. Run \`agent-org doctor\`, then update again.`);
-  }
+  swapTo(deps, target.name, installed);
   const migrated = deps.migrate();
   deps.out.log(`agent-org ${target.name} is current${installed !== null && installed !== target.name ? ` (it was ${installed})` : ""}`);
   sayMigrated(deps, migrated);
@@ -408,6 +425,14 @@ function restartRunning(deps: UpdateDeps, running: readonly ServiceName[]): void
   for (const name of running) {
     deps.restart(name);
     deps.out.log(`restarted the ${name} service so it runs the version above`);
+  }
+}
+
+function swapTo(deps: UpdateDeps, name: string, installed: string | null): void {
+  try {
+    deps.swap(name);
+  } catch (err) {
+    throw new UpdateRefusal(`agent-org stays at ${installed ?? "its current version"}, not moved to ${name}, because current could not be moved to it: ${(err as Error).message}. Run \`agent-org doctor\`, then update again.`);
   }
 }
 
@@ -507,13 +532,9 @@ function doctorRepairWiring(): UpdateDeps["repair"] {
 export function pinnedVersion(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const text = readOrNull(hostFilePath(env));
   if (text === null) return undefined;
-  let value: unknown;
-  try {
-    value = (JSON.parse(text) as { toolVersion?: unknown }).toolVersion;
-  } catch {
-    return undefined;
-  }
-  if (value === undefined || value === LATEST) return undefined;
+  const pinned = attempt(() => (JSON.parse(text) as { toolVersion?: unknown }).toolVersion);
+  if (!pinned.ok || pinned.value === undefined || pinned.value === LATEST) return undefined;
+  const { value } = pinned;
   if (!isToolVersion(value)) throw new UpdateRefusal(`the host file's toolVersion is ${JSON.stringify(value)}, which is neither "latest" nor a release tag such as v0.3.0: fix it, and the update will not follow the newest release meanwhile`);
   return String(value);
 }
@@ -571,16 +592,22 @@ export function herdrPluginWiring(services: ServiceDeps, seams: HerdrSeams = {})
  */
 export function watchdogWiring(services: ServiceDeps): Pick<UpdateDeps, "watchdog"> {
   return {
-    watchdog: () => {
-      try {
-        if (serviceState("instance", services) === "not-registered" || serviceState("watchdog", services) !== "not-registered") return { said: [], failed: [] };
-        registerService("watchdog", services);
-        return { said: ["registered the watchdog service, which restarts the instance when it stalls: `agent-org stop watchdog` turns it off"], failed: [] };
-      } catch (err) {
-        return { said: [], failed: [`the watchdog service could not be registered: ${String((err as Error)?.message ?? err).split("\n")[0]}. Run \`agent-org start watchdog\``] };
-      }
-    },
+    watchdog: () => keepWatchdog(services),
   };
+}
+
+function keepWatchdog(services: ServiceDeps): ConventionsUpdate {
+  try {
+    if (serviceState("instance", services) === "not-registered" || serviceState("watchdog", services) !== "not-registered") return { said: [], failed: [] };
+    return registerWatchdog(services);
+  } catch (err) {
+    return { said: [], failed: [`the watchdog service could not be registered: ${String((err as Error)?.message ?? err).split("\n")[0]}. Run \`agent-org start watchdog\``] };
+  }
+}
+
+function registerWatchdog(services: ServiceDeps): ConventionsUpdate {
+  registerService("watchdog", services);
+  return { said: ["registered the watchdog service, which restarts the instance when it stalls: `agent-org stop watchdog` turns it off"], failed: [] };
 }
 
 /**
@@ -596,15 +623,16 @@ export function conventionsWiring(settings: Pick<TicketSettings, "plugins"> | nu
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   await runCommand("update", async () => {
     try {
-      const { values } = parseArgs({ args: process.argv.slice(2), strict: true, options: { version: { type: "string" }, channel: { type: "string", default: "release" }, force: { type: "boolean", default: false } } });
-      if (values.channel !== "release" && values.channel !== "main") throw new UpdateRefusal(`--channel ${values.channel} is not release or main`);
-      const { channel } = values;
-      const upkeep = await pluginUpkeep(hostSettings(), process.env, { hostText: readOrNull(hostFilePath(process.env)) });
-      const newestHerdr = await fetchHerdrNewest(runHerdr);
-      return await runUpdate({ version: values.version, channel, force: values.force }, defaultUpdateDeps(upkeep, newestHerdr), (work) => withUpdateLock(toolDir(process.env, homedir()), work));
+      return await updateFromArgv(process.argv.slice(2));
     } catch (err) {
       console.error(`agent-org update: ${(err as Error).message}`);
       return 2;
     }
   });
+}
+
+function updateOptions(args: string[]): Parameters<typeof update>[0] {
+  const { values } = parseArgs({ args, strict: true, options: { version: { type: "string" }, channel: { type: "string", default: "release" }, force: { type: "boolean", default: false } } });
+  if (values.channel !== "release" && values.channel !== "main") throw new UpdateRefusal(`--channel ${values.channel} is not release or main`);
+  return { version: values.version, channel: values.channel, force: values.force };
 }

@@ -76,8 +76,12 @@ export function fetchMissingUiBuild(root: string, ui?: UiSource): { line: string
   if (name === null || !isReleaseTag(name)) return { line: "not a release folder, so there is no build to fetch", failed: false };
   if (!declaresUiBuild(root)) return { line: `${name} ships no UI build`, failed: false };
   if (hasUiBuild(root)) return { line: `the UI build of ${name} is in place`, failed: false };
+  return fetchUnderUpdateLock(root, name, ui);
+}
+
+function fetchUnderUpdateLock(root: string, name: string, ui: UiSource | undefined): { line: string; failed: boolean } {
+  const tool = dirname(dirname(root));
   try {
-    const tool = dirname(dirname(root));
     const done = withUpdateLock(tool, () => completeUiBuild({ tool, name, ...(ui === undefined ? {} : { ui }) }));
     return done.state === "failed" ? { line: `the UI build of ${name} could not be fetched: ${done.reason}`, failed: true } : { line: done.said ?? `the UI build of ${name} is in place`, failed: false };
   } catch (err) {
@@ -109,32 +113,52 @@ export function buildVersion({ tool, name, ref, exec = execFileSync, pnpm = pinn
   const folder = versionFolder(tool, name);
   if (existsSync(join(folder, "src", "bin.ts"))) return completeUiBuild({ tool, name, ui });
   const partial = `${folder}.partial`;
-  const archive = `${partial}.tar`;
+  return buildBeside({ tool, name, ref, exec, pnpm, ui, folder, partial, archive: `${partial}.tar` });
+}
+
+/** What one build works from, and the three places it writes: the version folder, the `.partial` beside it and the archive. */
+type FolderBuild = { tool: string; name: string; ref: string; exec: Exec; pnpm: (args: string[]) => { command: string; args: string[] }; ui: UiSource; folder: string; partial: string; archive: string };
+
+function buildBeside(build: FolderBuild): Build {
   try {
-    rmSync(partial, { recursive: true, force: true });
-    rmSync(folder, { recursive: true, force: true });
-    mkdirSync(partial, { recursive: true });
-    execFileSync("git", ["-C", mirrorPath(tool), "archive", "--format=tar", `--output=${archive}`, ref], { env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
-    execFileSync("tar", ["-xf", archive, "-C", partial], { stdio: ["ignore", "pipe", "pipe"] });
-    rmSync(archive, { force: true });
-    if (!existsSync(join(partial, "src", "bin.ts"))) throw new Error(`${ref} holds no src/bin.ts, so it is not a release of agent-org`);
-    const fetched = ensureUiBuild({ folder: partial, name, source: ui });
-    if (fetched.state === "failed") throw new Error(fetched.reason);
-    if (dependenciesIn(partial).length > 0) {
-      const invocation = pnpm(PNPM_INSTALL);
-      // pnpm's shim is `#!/usr/bin/env node`, and a unit's PATH need not hold the node this process runs on: put its directory first.
-      const env = { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", PATH: [dirname(process.execPath), process.env.PATH ?? ""].filter((dir) => dir !== "").join(delimiter) };
-      exec(invocation.command, invocation.args, { cwd: partial, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: INSTALL_TIMEOUT_MS });
-      if (!existsSync(join(partial, "node_modules"))) throw new Error(`\`pnpm ${PNPM_INSTALL.join(" ")}\` finished and left no node_modules in ${partial}`);
-    }
-    renameSync(partial, folder);
-    return { state: "built", folder, ...(fetched.said === undefined ? {} : { said: fetched.said }) };
+    return buildAndRename(build);
   } catch (err) {
-    rmSync(partial, { recursive: true, force: true });
-    rmSync(archive, { force: true });
-    const text = String((err as { stderr?: unknown })?.stderr || (err as Error)?.message || err).trim();
-    return { state: "failed", folder, reason: text.split("\n").filter((line) => line.trim() !== "").slice(-3).join(" | ") || "no output" };
+    return abandonBuild(build, err);
   }
+}
+
+function buildAndRename(build: FolderBuild): Build {
+  unpackRelease(build);
+  const fetched = ensureUiBuild({ folder: build.partial, name: build.name, source: build.ui });
+  if (fetched.state === "failed") throw new Error(fetched.reason);
+  if (dependenciesIn(build.partial).length > 0) installDependencies(build);
+  renameSync(build.partial, build.folder);
+  return { state: "built", folder: build.folder, ...(fetched.said === undefined ? {} : { said: fetched.said }) };
+}
+
+function unpackRelease({ tool, ref, folder, partial, archive }: FolderBuild): void {
+  rmSync(partial, { recursive: true, force: true });
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(partial, { recursive: true });
+  execFileSync("git", ["-C", mirrorPath(tool), "archive", "--format=tar", `--output=${archive}`, ref], { env: sandboxGitEnv(), stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync("tar", ["-xf", archive, "-C", partial], { stdio: ["ignore", "pipe", "pipe"] });
+  rmSync(archive, { force: true });
+  if (!existsSync(join(partial, "src", "bin.ts"))) throw new Error(`${ref} holds no src/bin.ts, so it is not a release of agent-org`);
+}
+
+function installDependencies({ exec, pnpm, partial }: FolderBuild): void {
+  const invocation = pnpm(PNPM_INSTALL);
+  // pnpm's shim is `#!/usr/bin/env node`, and a unit's PATH need not hold the node this process runs on: put its directory first.
+  const env = { ...process.env, COREPACK_ENABLE_DOWNLOAD_PROMPT: "0", PATH: [dirname(process.execPath), process.env.PATH ?? ""].filter((dir) => dir !== "").join(delimiter) };
+  exec(invocation.command, invocation.args, { cwd: partial, env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: INSTALL_TIMEOUT_MS });
+  if (!existsSync(join(partial, "node_modules"))) throw new Error(`\`pnpm ${PNPM_INSTALL.join(" ")}\` finished and left no node_modules in ${partial}`);
+}
+
+function abandonBuild({ folder, partial, archive }: FolderBuild, err: unknown): Build {
+  rmSync(partial, { recursive: true, force: true });
+  rmSync(archive, { force: true });
+  const text = String((err as { stderr?: unknown })?.stderr || (err as Error)?.message || err).trim();
+  return { state: "failed", folder, reason: text.split("\n").filter((line) => line.trim() !== "").slice(-3).join(" | ") || "no output" };
 }
 
 /** `dependencies` of the `package.json` in `folder`: none when there is no file or it names none. */
@@ -153,17 +177,29 @@ function dependenciesIn(folder: string): string[] {
 export function withUpdateLock<T>(tool: string, work: () => T, alive: (pid: number) => boolean = processAlive): T {
   const lock = join(tool, "update.lock");
   mkdirSync(tool, { recursive: true });
+  takeLock(lock, alive);
+  return releaseAfter(lock, work);
+}
+
+function takeLock(lock: string, alive: (pid: number) => boolean): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       writeFileSync(lock, `${process.pid}\n`, { flag: "wx" });
       break;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      const holder = Number(readFileSync(lock, "utf8").trim());
-      if (alive(holder) && attempt === 0) throw new Error(`another agent-org update is running (pid ${holder}): ${lock}`);
-      rmSync(lock, { force: true });
+      clearAbandonedLock(err, lock, { alive, attempt });
     }
   }
+}
+
+function clearAbandonedLock(err: unknown, lock: string, { alive, attempt }: { alive: (pid: number) => boolean; attempt: number }): void {
+  if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+  const holder = Number(readFileSync(lock, "utf8").trim());
+  if (alive(holder) && attempt === 0) throw new Error(`another agent-org update is running (pid ${holder}): ${lock}`);
+  rmSync(lock, { force: true });
+}
+
+function releaseAfter<T>(lock: string, work: () => T): T {
   try {
     return work();
   } finally {
@@ -196,6 +232,10 @@ export function swapCurrent(tool: string, name: string): void {
   const link = currentLink(tool);
   const next = `${link}.${randomBytes(4).toString("hex")}.new`;
   symlinkSync(join("versions", name), next, "dir");
+  renameOver(link, next);
+}
+
+function renameOver(link: string, next: string): void {
   try {
     renameSync(next, link);
   } catch (err) {
@@ -218,13 +258,11 @@ export function pruneVersions({ tool, inUse, self }: { tool: string; inUse: read
   const removed: string[] = [];
   for (const name of readdirSync(dir)) {
     const folder = join(dir, name);
-    if (name.endsWith(".partial") || name.endsWith(".partial.tar")) {
+    if (name.endsWith(".partial") || name.endsWith(".partial.tar")) rmSync(folder, { recursive: true, force: true });
+    else if (!keep.has(resolve(folder)) && !keep.has(safeRealpath(folder))) {
       rmSync(folder, { recursive: true, force: true });
-      continue;
+      removed.push(name);
     }
-    if (keep.has(resolve(folder)) || keep.has(safeRealpath(folder))) continue;
-    rmSync(folder, { recursive: true, force: true });
-    removed.push(name);
   }
   return removed;
 }

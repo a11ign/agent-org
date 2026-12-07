@@ -62,9 +62,10 @@ function boundNames(clause: string): string[] {
  * @returns {string | null}
  */
 function installedFile(from: string, specifier: string): string | null {
-  for (let dir = resolve(from); ; dir = dirname(dir)) {
-    const candidate = join(dir, "node_modules", specifier);
-    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+  const candidateIn = (dir: string) => join(dir, "node_modules", specifier);
+  let dir = resolve(from);
+  for (; !statSync(candidateIn(dir), { throwIfNoEntry: false })?.isFile(); dir = dirname(dir)) {
     if (dir === parse(dir).root) return null;
   }
+  return candidateIn(dir);
 }

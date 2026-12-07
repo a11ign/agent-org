@@ -101,39 +101,54 @@ test("A11-301 (2) BEHAVIOUR: a refusal that is not transient is thrown on the fi
 test("A11-301 (2) BEHAVIOUR: a transient refusal is run again, and a directory that comes back during the settle is removed again", () => {
   const dir = join(process.env.TMPDIR ?? "/tmp", "a11-301-settle");
   mkdirSync(dir, { recursive: true });
+  assertSettlesOnThirdRemoval(dir);
+});
+
+function assertSettlesOnThirdRemoval(dir: string): void {
   try {
-    let calls = 0;
-    removeUntilSettled(dir, {
-      remove: (target) => {
-        calls++;
-        if (calls === 1) throw Object.assign(new Error("busy"), { code: "ENOTEMPTY" });
-        rmSync(target, { recursive: true, force: true });
-        if (calls === 2) mkdirSync(target); // the writer's mkdir, between the removal and the settle check
-      },
-      attempts: 5,
-      pauseMs: 1,
-      settleMs: 1,
-    });
-    assert.equal(calls, 3);
+    assert.equal(removalsUntilSettled(dir), 3);
     assert.equal(existsSync(dir), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}
+
+function removalsUntilSettled(dir: string): number {
+  let calls = 0;
+  removeUntilSettled(dir, {
+    remove: (target) => {
+      calls++;
+      if (calls === 1) throw Object.assign(new Error("busy"), { code: "ENOTEMPTY" });
+      rmSync(target, { recursive: true, force: true });
+      if (calls === 2) mkdirSync(target); // the writer's mkdir, between the removal and the settle check
+    },
+    attempts: 5,
+    pauseMs: 1,
+    settleMs: 1,
+  });
+  return calls;
+}
 
 test("A11-301 (2) describeSurvivor names the entries, and says so when it cannot list", () => {
   const dir = join(process.env.TMPDIR ?? "/tmp", "a11-301-survivor");
   mkdirSync(join(dir, ".git/objects"), { recursive: true });
+  assertNamesWhatSurvived(dir);
+  assert.match(describeSurvivor(dir), /could not be listed after its removal \(ENOENT\)/);
+});
+
+function assertNamesWhatSurvived(dir: string): void {
   try {
     writeFileSync(join(dir, ".git/objects/maintenance.lock"), "");
-    const line = describeSurvivor(dir);
-    assert.match(line, /holds 3 entries/);
-    assert.match(line, /\.git\/objects\/maintenance\.lock/);
+    assertNamesTheLock(describeSurvivor(dir));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.match(describeSurvivor(dir), /could not be listed after its removal \(ENOENT\)/);
-});
+}
+
+function assertNamesTheLock(line: string): void {
+  assert.match(line, /holds 3 entries/);
+  assert.match(line, /\.git\/objects\/maintenance\.lock/);
+}
 
 test("A11-301 (3) BEHAVIOUR: the sandbox repository is made with automatic maintenance off", () => {
   withGitSandbox((box) => {

@@ -143,8 +143,7 @@ test("A11-294: the wait is capped at two minutes: a run still starting then does
 test("A11-294: with no run starting, or a queue that cannot be read, the update restarts at once and waits for nothing", () => {
   for (const starting of [0, null]) {
     const { rig, pausesAtRestart } = restartedWhileStarting(starting);
-    assert.deepEqual(rig.state.pauses, [], `starting ${starting}`);
-    assert.deepEqual(pausesAtRestart, [0, 0]);
+    assert.deepEqual([rig.state.pauses, pausesAtRestart], [[], [0, 0]], `starting ${starting}`);
   }
 });
 
@@ -186,16 +185,18 @@ test("the live runs are read from the queue file in the state directory the host
 });
 
 test("A11-106: update keeps what the plugins keep true, the stacking extension among it, whether `current` moved or did not, with runs live or none", () => {
-  for (const [live, moved] of [[0, true], [3, true]] as const) {
-    const rig = installed();
-    rig.state.live = live;
-    const ensured: string[] = [];
-    assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ upkeep: () => { ensured.push("ensured"); return []; } })), moved);
-    assert.deepEqual(ensured, ["ensured"], `live ${live}, moved ${moved}`);
-    assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ upkeep: () => { ensured.push("again"); return []; } })), false);
-    assert.equal(ensured.length, 2, "and when nothing moved");
-  }
+  for (const [live, moved] of [[0, true], [3, true]] as const) assertPluginsKept({ live, moved });
 });
+
+function assertPluginsKept({ live, moved }: { live: number; moved: boolean }): void {
+  const rig = installed();
+  rig.state.live = live;
+  const ensured: string[] = [];
+  assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ upkeep: () => { ensured.push("ensured"); return []; } })), moved);
+  assert.deepEqual(ensured, ["ensured"], `live ${live}, moved ${moved}`);
+  assert.equal(update({ version: undefined, channel: "release" }, rig.deps({ upkeep: () => { ensured.push("again"); return []; } })), false);
+  assert.equal(ensured.length, 2, "and when nothing moved");
+}
 
 test("A11-106: an extension that was installed is said, and one that could not be installed is said as missing, without failing the update", () => {
   const installedNow = installed();
@@ -252,10 +253,13 @@ test("A11-160: a host file that does not read as ticket settings still has the e
   runs.length = 0;
   assert.deepEqual(await keepFor(JSON.stringify({ gh: { workers: "/home/agent/workers" }, tickets: { providers: { codeHost: { provider: "github" } } } })), []);
   assert.deepEqual(runs, [{ args: ["extension", "list"], env: { GH_CONFIG_DIR: "/home/agent/workers/gh" } }], "a file with no clones, which the settings reader refuses, still names the workers' account");
-  for (const text of [null, "{ not json", JSON.stringify({ tickets: { providers: { codeHost: { provider: "gitlab" } } } })]) {
+  const runsFor = async (hostText: string | null) => {
     runs.length = 0;
-    await keepFor(text);
-    assert.deepEqual(runs, [{ args: ["extension", "list"], env: {} }], `${text}: no host file, one that is not JSON, and one the reader refuses are the person's own gh account`);
+    await keepFor(hostText);
+    return runs;
+  };
+  for (const text of [null, "{ not json", JSON.stringify({ tickets: { providers: { codeHost: { provider: "gitlab" } } } })]) {
+    assert.deepEqual(await runsFor(text), [{ args: ["extension", "list"], env: {} }], `${text}: no host file, one that is not JSON, and one the reader refuses are the person's own gh account`);
   }
 });
 
@@ -509,13 +513,17 @@ test("A11-284: a version folder that already holds its build is released whateve
 
 test("A11-284: a probe that cannot tell (HTTP 503, no server) is not 'not released': the tag is targeted and the build fails the update as before, with current unchanged", async () => {
   for (const breakServer of [({ rig, server }: Awaited<ReturnType<typeof shipping>>) => rig.fetchUiFrom(server.url, () => "503"), ({ rig }: Awaited<ReturnType<typeof shipping>>) => rig.fetchUiFrom("http://127.0.0.1:1/dl")]) {
-    const made = await shippingInstalledAt("0.1.0");
-    made.rig.release("0.2.0", "a fix", SHIPS);
-    breakServer(made);
-    assert.throws(() => update({ version: undefined, channel: "release" }, made.rig.deps()), (err: Error) => err instanceof UpdateRefusal && /^agent-org stays at v0\.1\.0, not moved to v0\.2\.0, because building it failed: UI build download failed/.test(err.message));
-    assert.equal(currentVersionName(made.rig.tool), "v0.1.0");
+    await assertBuildFailureKeepsCurrent(breakServer);
   }
 });
+
+async function assertBuildFailureKeepsCurrent(breakServer: (made: Awaited<ReturnType<typeof shipping>>) => void): Promise<void> {
+  const made = await shippingInstalledAt("0.1.0");
+  made.rig.release("0.2.0", "a fix", SHIPS);
+  breakServer(made);
+  assert.throws(() => update({ version: undefined, channel: "release" }, made.rig.deps()), (err: Error) => err instanceof UpdateRefusal && /^agent-org stays at v0\.1\.0, not moved to v0\.2\.0, because building it failed: UI build download failed/.test(err.message));
+  assert.equal(currentVersionName(made.rig.tool), "v0.1.0");
+}
 
 test("A11-284: a version named with --version is not walked: an unattached one is refused as before and current stays", async () => {
   const { rig } = await shippingInstalledAt("0.1.0");

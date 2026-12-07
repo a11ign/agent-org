@@ -2,10 +2,10 @@
 // COPIED FROM `packages/guards/src/walk-scope.ts` at 42cfb887d (#2623, child 5 of #69; ADR 0040, decision 4): the tool's own copy, and the ONE copy the tool keeps (a11ign/agent-org#522): the
 // toolchain's `walk-scope` fixes `REPO_ROOT` at its own install directory, which as installed is not the project (a11ign#4718), so every declared scope would be relative to the wrong tree.
 // The product keeps its original and the two can drift, with no cross-repository pin: `agent-org-outward-edges.test.ts` compares them.
-// CHANGED FROM THE ORIGINAL, 68 NAMED LINES:
+// CHANGED FROM THE ORIGINAL, 118 NAMED LINES:
 // - its dynamic import of ci-changed, which was `../../../scripts/ci-changed.ts` and is now `@a11ign/toolchain/lib/ci-changed`, the tool's declared dependency
 // - its REPO_ROOT computation, now the project's checkout (`HOME_CHECKOUT`) and not a count of directories up from `src` (#3074)
-// - the original's JSDoc type annotations (`@param`, `@returns`, `@type`, `@typedef`), which this copy writes as TypeScript syntax or drops (the `js-to-ts` sweep, agent-org#431). The count is the reader's own, 68 lines of the original with no counterpart here, and a ceiling.
+// - the original's JSDoc type annotations (`@param`, `@returns`, `@type`, `@typedef`), which this copy writes as TypeScript syntax or drops (the `js-to-ts` sweep, agent-org#431), the renamed locals (A11-528) and the bodies moved into functions of their own (A11-524). The count is the reader's own, 118 lines of the original with no counterpart here, and a ceiling.
 // ==== end of copy header ====
 // A TREE-WALKING GUARD DECLARES THE SUBTREE IT WALKS, AND ITS OWN RUN PROVES IT -- #929.
 //
@@ -146,11 +146,12 @@ function gitDirectoriesOf(root: string) {
 /** The real path of `absolute`, through its longest prefix that exists -- a file not yet created still has one. */
 function realOf(absolute: string) {
   const rest = [];
-  for (let head = absolute; ; head = dirname(head)) {
-    if (existsOriginal(head)) return join(realpathOriginal(head), ...rest.reverse());
+  let head = absolute;
+  for (; !existsOriginal(head); head = dirname(head)) {
     if (dirname(head) === head) return absolute;
     rest.push(basename(head));
   }
+  return join(realpathOriginal(head), ...rest.reverse());
 }
 const GIT_DIRECTORIES = gitDirectoriesOf(REPO_ROOT);
 
@@ -343,12 +344,7 @@ function* fsObservations(): Generator<Observation> {
   const read = ([target]: unknown[]) => recordRead(target);
   const list = ([target]: unknown[]) => recordListing(target);
   const glob = ([pattern, options]: unknown[]) => recordGlob(pattern, (options as any));
-  for (const owner of [fs, fs.promises]) {
-    for (const name of LISTS) { yield [owner, name, list]; yield [owner, `${name}Sync`, list]; }
-    for (const name of READS) { yield [owner, name, read]; yield [owner, `${name}Sync`, read]; }
-    yield [owner, "glob", glob];
-    yield [owner, "globSync", glob];
-  }
+  for (const owner of [fs, fs.promises]) yield* ownerObservations(owner, { read, list, glob });
   for (const name of ["createReadStream", "openAsBlob", "watchFile"]) yield [fs, name, read];
   for (const name of ["execFileSync", "spawnSync", "execFile", "spawn", "fork"]) {
     yield [childProcess, name, ([file, ...rest]) => (name === "fork" ? recordSpawn(process.execPath, rest) : recordSpawn(file, rest))];
@@ -356,6 +352,13 @@ function* fsObservations(): Generator<Observation> {
   for (const name of ["exec", "execSync"]) {
     yield [childProcess, name, ([command, options]) => recordCommandLine(command, (options as any))];
   }
+}
+
+function* ownerObservations(owner: Observation[0], { read, list, glob }: { read: Observation[2]; list: Observation[2]; glob: Observation[2] }): Generator<Observation> {
+  for (const name of LISTS) { yield [owner, name, list]; yield [owner, `${name}Sync`, list]; }
+  for (const name of READS) { yield [owner, name, read]; yield [owner, `${name}Sync`, read]; }
+  yield [owner, "glob", glob];
+  yield [owner, "globSync", glob];
 }
 
 /** A function to observe: the object that holds it, its name there, and what to record of each call (and, given `after`, of its answer). */
@@ -376,14 +379,8 @@ function observedVersionOf(original: Function, record: (args: unknown[]) => void
       // @ts-expect-error -- `this` is whatever the caller bound, passed through untouched
       return original.apply(this, args);
     }
-    let result;
-    try {
-      // @ts-expect-error -- as above
-      result = original.apply(this, args);
-    } catch (error) {
-      after(args, undefined);
-      throw error;
-    }
+    // @ts-expect-error -- as above
+    const result = applyReportingThrow(original, this, { args, after });
     after(args, result);
     return result;
   };
@@ -393,6 +390,15 @@ function observedVersionOf(original: Function, record: (args: unknown[]) => void
   }
   Object.defineProperty(observed, OBSERVED, { value: true });
   return observed;
+}
+
+function applyReportingThrow(original: Function, bound: unknown, { args, after }: { args: unknown[]; after: NonNullable<Observation[3]> }): unknown {
+  try {
+    return original.apply(bound, args);
+  } catch (error) {
+    after(args, undefined);
+    throw error;
+  }
 }
 
 /** A path the process opened, statted, copied or tested. The root itself is no population. */
@@ -479,11 +485,13 @@ function recordListing(target: unknown, base = process.cwd()) {
 
 /** A glob lists from its static prefix: `packages/{a,b}/src/**` walks `packages`. */
 function recordGlob(pattern: unknown, options: { cwd?: unknown; } | undefined) {
-  for (const each of [pattern].flat()) {
-    const segments = String(each).split("/");
-    const firstGlob = segments.findIndex((segment) => GLOB_SYNTAX.test(segment));
-    recordListing(firstGlob === -1 ? String(each) : segments.slice(0, firstGlob).join("/"), baseOf(options?.cwd));
-  }
+  for (const each of [pattern].flat()) recordListing(staticPrefixOf(String(each)), baseOf(options?.cwd));
+}
+
+function staticPrefixOf(pattern: string): string {
+  const segments = pattern.split("/");
+  const firstGlob = segments.findIndex((segment) => GLOB_SYNTAX.test(segment));
+  return firstGlob === -1 ? pattern : segments.slice(0, firstGlob).join("/");
 }
 
 function recordCommandLine(command: unknown, options: { cwd?: unknown; env?: unknown; } | undefined) {
@@ -558,19 +566,30 @@ function pointsHere(value: string, where: string) {
  * their spellings (`--git-dir <path>` and `--git-dir=<path>`).
  */
 function gitInvocation(argv: string[], base: string) {
-  let where = base;
-  const redirects: string[] = [];
-  let at = 0;
-  for (; at < argv.length && argv[at].startsWith("-"); at += 1) {
-    const equals = argv[at].indexOf("=");
-    const flag = equals === -1 ? argv[at] : argv[at].slice(0, equals);
-    const takesNext = equals === -1 && GIT_OPTION_WITH_VALUE.has(flag);
-    const value = equals === -1 ? (takesNext ? argv[at + 1] ?? "" : "") : argv[at].slice(equals + 1);
-    if (flag === "-C") where = resolve(where, value);
-    if (flag === "--git-dir" || flag === "--work-tree") redirects.push(value);
-    if (takesNext) at += 1;
+  const { options, end } = leadingGitOptions(argv);
+  const where = options.filter(({ flag }) => flag === "-C").reduce((from, { value }) => resolve(from, value), base);
+  const redirects = options.filter(({ flag }) => flag === "--git-dir" || flag === "--work-tree").map(({ value }) => value);
+  return { where, redirects, subcommand: argv[end], rest: argv.slice(end + 1) };
+}
+
+/** One of git's own options, its value, and how many words of the command line the two took. */
+type GitOption = { flag: string; value: string; width: number };
+
+function leadingGitOptions(argv: string[]): { options: GitOption[]; end: number } {
+  const options: GitOption[] = [];
+  let end = 0;
+  while (end < argv.length && argv[end].startsWith("-")) {
+    options.push(gitOptionAt(argv, end));
+    end += options[options.length - 1].width;
   }
-  return { where, redirects, subcommand: argv[at], rest: argv.slice(at + 1) };
+  return { options, end };
+}
+
+function gitOptionAt(argv: string[], at: number): GitOption {
+  const equals = argv[at].indexOf("=");
+  if (equals !== -1) return { flag: argv[at].slice(0, equals), value: argv[at].slice(equals + 1), width: 1 };
+  const flag = argv[at];
+  return GIT_OPTION_WITH_VALUE.has(flag) ? { flag, value: argv[at + 1] ?? "", width: 2 } : { flag, value: "", width: 1 };
 }
 
 /** @param rest the arguments after `file`, in whichever overload was used */
@@ -594,6 +613,10 @@ if (!STATE.installed) {
 export async function readsDuring(run: () => unknown): Promise<string[]> {
   const outer = STATE.observedReads;
   STATE.observedReads = new Set();
+  return collectThenRestore(run, outer);
+}
+
+async function collectThenRestore(run: () => unknown, outer: typeof STATE.observedReads): Promise<string[]> {
   try {
     await run();
     return [...STATE.observedReads].sort();

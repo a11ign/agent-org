@@ -111,16 +111,17 @@ function readingOf(said: Said, shell: string, deps: ShellDeps): ShellReading {
   return { kind: said.kind, said: text, launcher, copyRoot, defined, comparison: copyRoot === null ? null : deps.compare(copyRoot), noInstall: !deps.hasInstall() };
 }
 
-/** The `src/bin.ts` a launcher file runs: a symlink chain that ends in one, else the `exec node '<path>/src/bin.ts'` line of a script. */
-function binOfLauncher(path: string, deps: ShellDeps): string | null {
-  let at = path;
-  for (let step = 0; step < MAX_LINKS; step += 1) {
-    if (BIN_TS.test(at)) return at;
-    const target = deps.readlink(at);
-    if (target === null) break;
-    at = isAbsolute(target) ? target : resolve(dirname(at), target);
-  }
-  const exec = /^\s*exec\s+(?:"[^"]*"|'[^']*'|\S+)\s+(["']?)([^"'\s]+\/src\/bin\.ts)\1/m.exec(deps.read(at) ?? "");
+/** The `src/bin.ts` a launcher file runs: a symlink chain of at most `linksLeft` links that ends in one, else the `exec node '<path>/src/bin.ts'` line of a script. */
+function binOfLauncher(path: string, deps: ShellDeps, linksLeft = MAX_LINKS): string | null {
+  if (linksLeft === 0) return binOfExecLine(path, deps);
+  if (BIN_TS.test(path)) return path;
+  const target = deps.readlink(path);
+  if (target === null) return binOfExecLine(path, deps);
+  return binOfLauncher(isAbsolute(target) ? target : resolve(dirname(path), target), deps, linksLeft - 1);
+}
+
+function binOfExecLine(script: string, deps: ShellDeps): string | null {
+  const exec = /^\s*exec\s+(?:"[^"]*"|'[^']*'|\S+)\s+(["']?)([^"'\s]+\/src\/bin\.ts)\1/m.exec(deps.read(script) ?? "");
   return exec === null ? null : expandHome(exec[2], deps);
 }
 
@@ -250,13 +251,16 @@ function versionsOf(comparison: CopyComparison | null): string {
  * development), and `binDir` is `$AGENT_ORG_BIN_DIR`, else the host file's `binDir`, else `~/.local/bin`. A host file that does not parse sets neither.
  */
 export function shellContext(env: Env, home: string, hostText: string | null): ShellContext {
-  let host: Record<string, unknown> = {};
-  try {
-    const parsed: unknown = JSON.parse(hostText ?? "{}");
-    if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) host = parsed as Record<string, unknown>;
-  } catch {
-    host = {};
-  }
+  const host = hostRecordIn(hostText);
   const absolute = (value: unknown): string | null => (typeof value === "string" && isAbsolute(value) ? value : null);
   return { tool: toolDir(env, home), binDir: absolute(env.AGENT_ORG_BIN_DIR) ?? absolute(host.binDir) ?? join(home, ".local", "bin"), devTool: absolute(host.devTool), home, orgHost: Object.hasOwn(host, "primary") };
+}
+
+function hostRecordIn(hostText: string | null): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(hostText ?? "{}");
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
 }

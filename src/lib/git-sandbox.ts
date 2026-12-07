@@ -19,6 +19,7 @@
  *      after this module has printed what was in it. Nothing is swallowed.
  */
 import { existsSync, readdirSync, rmSync } from "node:fs";
+import { attempt } from "./attempt.ts";
 import { withGitSandbox as toolchainWithGitSandbox, type GitSandbox } from "@a11ign/toolchain/lib/git-sandbox";
 
 export { sandboxGitEnv } from "@a11ign/toolchain/lib/git-sandbox";
@@ -75,19 +76,34 @@ export function removeUntilSettled(dir: string, {
   settleMs = SETTLE_MS,
   report = (line: string) => console.error(line),
 }: RemovalPlan = {}): void {
-  let lastRefusal = "none";
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    let failure: unknown;
-    try { remove(dir); } catch (error) { failure = error; }
-    if (failure !== undefined && !TRANSIENT.has((failure as NodeJS.ErrnoException).code ?? "")) throw failure;
-    if (failure !== undefined) lastRefusal = (failure as NodeJS.ErrnoException).code ?? "";
-    if (!existsSync(dir)) {
-      pause(settleMs);
-      if (!existsSync(dir)) return;
-    }
-    if (attempt < attempts) pause(pauseMs);
+  const refusals: string[] = [];
+  for (let round = 1; round <= attempts; round++) {
+    if (round > 1) pause(pauseMs);
+    if (removeAndSettle(dir, { remove, settleMs, refusals })) return;
   }
-  if (existsSync(dir)) report(`git-sandbox: ${describeSurvivor(dir)} (pid ${process.pid}, ${attempts} removals ${pauseMs}ms apart, last refusal: ${lastRefusal})`);
+  if (existsSync(dir)) report(`git-sandbox: ${describeSurvivor(dir)} (pid ${process.pid}, ${attempts} removals ${pauseMs}ms apart, last refusal: ${refusals.at(-1) ?? "none"})`);
+}
+
+/** Removes `dir` once with `remove`, noting in `refusals` the code of a transient refusal, and says whether it then stays gone for `settleMs`. */
+function removeAndSettle(dir: string, { remove, settleMs, refusals }: { remove: (dir: string) => void; settleMs: number; refusals: string[] }): boolean {
+  const refusal = transientRefusal(remove, dir);
+  if (refusal !== undefined) refusals.push(refusal);
+  return staysGone(dir, settleMs);
+}
+
+/** The code of the transient error `remove` refused `dir` with, `undefined` when it did not refuse; any other error is thrown. */
+function transientRefusal(remove: (dir: string) => void, dir: string): string | undefined {
+  const removal = attempt(() => remove(dir));
+  if (removal.ok) return undefined;
+  const code = (removal.error as NodeJS.ErrnoException).code ?? "";
+  if (!TRANSIENT.has(code)) throw removal.error;
+  return code;
+}
+
+function staysGone(dir: string, settleMs: number): boolean {
+  if (existsSync(dir)) return false;
+  pause(settleMs);
+  return !existsSync(dir);
 }
 
 /** What is in a directory that would not go, so the red names its writer's work and not only the directory. */

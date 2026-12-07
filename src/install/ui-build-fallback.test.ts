@@ -84,18 +84,21 @@ async function withMissingBuild(source: () => Promise<{ ui: UiSource; stop: () =
 /** A tool directory whose `versions/` holds `names`, each declaring a UI build, those in `built` holding one, with `current` naming `current`. */
 function tool(names: readonly string[], built: readonly string[], current: string): string {
   const dir = tmpDir("ui-fallback-");
-  for (const name of names) {
-    const folder = join(dir, "versions", name);
-    mkdirSync(join(folder, "src"), { recursive: true });
-    writeFileSync(join(folder, "src", "bin.ts"), "");
-    writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", agentOrg: { shipsUiBuild: true } })}\n`);
-    if (built.includes(name)) {
-      mkdirSync(join(folder, "ui-build"));
-      writeFileSync(join(folder, "ui-build", "index.html"), `<title>${name}</title>\n`);
-    }
-  }
+  for (const name of names) addRelease(join(dir, "versions", name));
+  for (const name of names.filter((each) => built.includes(each))) addUiBuild(join(dir, "versions", name), name);
   symlinkSync(join("versions", current), join(dir, "current"), "dir");
   return dir;
+}
+
+function addRelease(folder: string): void {
+  mkdirSync(join(folder, "src"), { recursive: true });
+  writeFileSync(join(folder, "src", "bin.ts"), "");
+  writeFileSync(join(folder, "package.json"), `${JSON.stringify({ name: "agent-org", agentOrg: { shipsUiBuild: true } })}\n`);
+}
+
+function addUiBuild(folder: string, title: string): void {
+  mkdirSync(join(folder, "ui-build"));
+  writeFileSync(join(folder, "ui-build", "index.html"), `<title>${title}</title>\n`);
 }
 
 const fetchedPage = (folder: string): string => readFileSync(join(folder, "ui-build", "index.html"), "utf8");

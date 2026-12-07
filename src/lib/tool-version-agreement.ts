@@ -181,8 +181,8 @@ export function readFacts(host: { tool: string; primary?: string; projects: { id
 function ciFact(checkout: string, tool: string, memo: RunMemo | undefined): RunnerFact {
   try {
     const repo = repoOfOrigin(quietGit(checkout)(["remote", "get-url", "origin"]));
-    if (repo !== null) return readLastCiRun({ checkout, tool, repo }, { memo });
-    return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: "the checkout's origin names no GitHub repository" };
+    return repo !== null ? readLastCiRun({ checkout, tool, repo }, { memo })
+      : { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: "the checkout's origin names no GitHub repository" };
   } catch (err) {
     return { kind: "ci", runner: `last completed ci.yml run on ${checkout}`, unreadable: why(err) };
   }
@@ -198,15 +198,20 @@ function ciFact(checkout: string, tool: string, memo: RunMemo | undefined): Runn
 export function readLastCiRun({ checkout, tool, repo }: { checkout: string; tool: string; repo: string; }, { git = quietGit(checkout), toolGit = quietGit(tool), memo }: { git?: (args: string[]) => string; toolGit?: (args: string[]) => string; memo?: RunMemo; } = {}): RunnerFact {
   try {
     const run = rows().gatingCiRunOf({ repo, run: defaultGh });
-    if (run === null) return { kind: "ci", runner: `last completed ci.yml run on ${repo} main`, unreadable: "no completed run was returned" };
-    const runner = `last completed ci.yml ${run.event} run (#${run.id}, ${String(run.sha).slice(0, 7)}, ${String(run.createdAt).slice(0, 10)})`;
-    try {
-      return { kind: "ci", runner, ...ciVersion({ run, repo }, { git, toolGit, memo }) };
-    } catch (err) {
-      return { kind: "ci", runner, unreadable: why(err) };
-    }
+    return run === null ? { kind: "ci", runner: `last completed ci.yml run on ${repo} main`, unreadable: "no completed run was returned" } : factOfRun({ run, repo }, { git, toolGit, memo });
   } catch (err) {
     return { kind: "ci", runner: `last completed ci.yml run on ${repo} main`, unreadable: why(err) };
+  }
+}
+
+type GatingRun = NonNullable<ReturnType<ReturnType<typeof rows>["gatingCiRunOf"]>>;
+
+function factOfRun({ run, repo }: { run: GatingRun; repo: string }, read: Parameters<typeof ciVersion>[1]): RunnerFact {
+  const runner = `last completed ci.yml ${run.event} run (#${run.id}, ${String(run.sha).slice(0, 7)}, ${String(run.createdAt).slice(0, 10)})`;
+  try {
+    return { kind: "ci", runner, ...ciVersion({ run, repo }, read) };
+  } catch (err) {
+    return { kind: "ci", runner, unreadable: why(err) };
   }
 }
 
@@ -287,24 +292,36 @@ export function readWorktree(path: string, { declared = true, read = (file) => r
  * the GitHub Release's `published_at`.
  */
 export function readRemoteTags({ tool }: { tool: string; }, { git = quietGit(tool), repo = "a11ign/agent-org" }: { git?: (args: string[]) => string; repo?: string; } = {}): { tags: string[] | null; newestCutAt: number | null; } {
-  let tags: string[];
-  try {
-    tags = git(["ls-remote", "--tags", "--refs", "origin"]).split("\n").map((line) => line.split("\trefs/tags/")[1]).filter(Boolean);
-  } catch {
-    return { tags: null, newestCutAt: null };
-  }
+  const tags = remoteTagNames(git);
+  if (tags === null) return { tags: null, newestCutAt: null };
   const newest = chooseReleaseTag(tags, LATEST);
   return { tags, newestCutAt: newest === null ? null : tagCutAt(newest, { git, repo }) };
 }
 
+function remoteTagNames(git: (args: string[]) => string): string[] | null {
+  try {
+    return git(["ls-remote", "--tags", "--refs", "origin"]).split("\n").map((line) => line.split("\trefs/tags/")[1]).filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+
 /** When a tag was cut, epoch ms, or `null` when neither source could say. */
 function tagCutAt(tag: string, { git, repo }: { git: (args: string[]) => string; repo: string; }): number | null {
+  return localTagCutAt(tag, git) ?? releasePublishedAt(tag, repo);
+}
+
+function localTagCutAt(tag: string, git: (args: string[]) => string): number | null {
   try {
     const local = git(["for-each-ref", "--format=%(creatordate:unix)", `refs/tags/${tag}`]).trim();
-    if (local !== "") return Number(local) * MS_PER_SECOND;
+    return local === "" ? null : Number(local) * MS_PER_SECOND;
   } catch {
     // the checkout cannot say: the release below is the second source, and its own refusal is the `null`
+    return null;
   }
+}
+
+function releasePublishedAt(tag: string, repo: string): number | null {
   try {
     return rows().releasePublishedAtOf({ repo, tag, run: defaultGh });
   } catch {
@@ -371,16 +388,18 @@ function newestLine(result: Agreement, now: number): string {
  */
 export function agreement({ now, tags, newestCutAt, runners, cycleMs }: { now: number; tags: string[] | null; newestCutAt: number | null; runners: RunnerFact[]; cycleMs: number; }): Agreement {
   const newest = tags === null ? null : chooseReleaseTag(tags, LATEST);
-  if (newest === null) {
-    const why = tags === null ? "the tool's remote tag list could not be read" : "the tool's remote holds no stable release tag (`vX.Y.Z`)";
-    const readings = runners.map((fact) => ({ kind: fact.kind, runner: fact.runner, version: null, verdict: "unread", detail: `UNREAD -- ${why}, so there is nothing to compare it to` }) as RunnerReading);
-    return { newest: null, newestCutAt: null, cycleMs, unreadable: why, readings, signals: [] };
-  }
+  if (newest === null) return nothingToCompare({ tags, runners, cycleMs });
   const stale = newestCutAt === null ? null : now - newestCutAt > cycleMs;
   const readings = runners.map((fact) => readingOf(fact, { newest, stale }));
   const signals = readings.filter((r) => r.verdict === "behind" || r.verdict === "returned")
     .map((r) => ({ runner: r.runner, kind: r.kind, version: r.version, newest, detail: r.detail }));
   return { newest, newestCutAt, cycleMs, unreadable: null, readings, signals };
+}
+
+function nothingToCompare({ tags, runners, cycleMs }: { tags: string[] | null; runners: RunnerFact[]; cycleMs: number }): Agreement {
+  const unreadable = tags === null ? "the tool's remote tag list could not be read" : "the tool's remote holds no stable release tag (`vX.Y.Z`)";
+  const readings = runners.map((fact) => ({ kind: fact.kind, runner: fact.runner, version: null, verdict: "unread", detail: `UNREAD -- ${unreadable}, so there is nothing to compare it to` }) as RunnerReading);
+  return { newest: null, newestCutAt: null, cycleMs, unreadable, readings, signals: [] };
 }
 
 /**

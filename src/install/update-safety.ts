@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { agentOrgHome, type Env } from "./paths.ts";
 import { writeAtomic } from "./write-atomic.ts";
+import { attempt } from "../lib/attempt.ts";
 
 export const HOUR_MS = 3600e3;
 
@@ -33,20 +34,13 @@ export const updateStatusPath = (env: Env, home: string): string => join(agentOr
 export type StatusFile = { kind: "absent" } | { kind: "unreadable"; why: string } | { kind: "status"; status: UpdateStatus };
 
 export function readUpdateStatus(path: string, read: (path: string) => string | null = readStatusText): StatusFile {
-  let text: string | null;
-  try {
-    text = read(path);
-  } catch (err) {
-    return { kind: "unreadable", why: (err as Error).message };
-  }
+  const reading = attempt(() => read(path));
+  if (!reading.ok) return { kind: "unreadable", why: (reading.error as Error).message };
+  const text = reading.value;
   if (text === null) return { kind: "absent" };
-  let status: UpdateStatus | null;
-  try {
-    status = parseStatus(JSON.parse(text));
-  } catch {
-    return { kind: "unreadable", why: "it is not valid JSON" };
-  }
-  return status === null ? { kind: "unreadable", why: "it is not an update status" } : { kind: "status", status };
+  const parsed = attempt(() => parseStatus(JSON.parse(text)));
+  if (!parsed.ok) return { kind: "unreadable", why: "it is not valid JSON" };
+  return parsed.value === null ? { kind: "unreadable", why: "it is not an update status" } : { kind: "status", status: parsed.value };
 }
 
 /** The status file's text, or null when there is no file. Any other read failure throws: a file that cannot be read is not an absent one. */

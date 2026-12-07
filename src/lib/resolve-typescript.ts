@@ -38,17 +38,22 @@ export function resolveTypescript({ from = process.cwd() }: { from?: string; } =
     { name: "the tool's own tree", load: createRequire(import.meta.url) },
   ];
   const failures: Error[] = [];
-  for (const { name, load } of places) {
-    try {
-      const candidate = load("typescript");
-      if (exposesCompilerApi(candidate)) return candidate;
-      failures.push(new Error(`${name}: \`${load.resolve("typescript")}\` loads but has no JS compiler API (\`ScriptTarget\`, \`createSourceFile\`), as in TypeScript 7`));
-    } catch (cause) {
-      failures.push(new Error(`${name}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { cause }));
-    }
+  for (const place of places) {
+    const tried = loadFrom(place);
+    if (tried instanceof Error) failures.push(tried);
+    else return tried;
   }
   throw new Error(`\`typescript\` with the JS compiler API is a peer dependency of agent-org and none was usable: add it with \`pnpm add -D typescript\` (5 or 6). Rejected: ${failures.map((failure) => failure.message).join("; ")}`,
     { cause: new AggregateError(failures, "each place `typescript` was looked for") });
+}
+
+function loadFrom({ name, load }: { name: string; load: NodeJS.Require }): TypeScript | Error {
+  try {
+    const candidate = load("typescript");
+    return exposesCompilerApi(candidate) ? candidate : new Error(`${name}: \`${load.resolve("typescript")}\` loads but has no JS compiler API (\`ScriptTarget\`, \`createSourceFile\`), as in TypeScript 7`);
+  } catch (cause) {
+    return new Error(`${name}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`, { cause });
+  }
 }
 
 /**
