@@ -56,6 +56,7 @@ import { sandboxGitEnv } from "../lib/git-env.ts";
 import { compareReleaseTags, isReleaseTag } from "../lib/release-tag.ts";
 import { COREPACK_FIXES, pinnedPnpm, type PnpmRunner, TOOL_PNPM_VERSION } from "./pnpm.ts";
 import { defaultServiceDeps, serviceState, unitProblem, type RunResult, type ServiceName, type ServiceState } from "./service.ts";
+import { unknownToHerdr } from "./herdr-status.ts";
 import { HERDR_INTEGRATIONS, HERDR_PLUGINS, type HerdrIntegration, herdrBehind, herdrStatusPath, herdrVersionOf, integrationInstallCommand, integrationStates, isBehind, describeInstalled, describeMissing, missingBuild, pluginEntries, pluginInstallCommand, pluginUninstallCommand, readHerdrStatus, runHerdr, type HerdrStatusFile, type InstalledPlugin } from "./herdr-upkeep.ts";
 import { HOUR_MS, readUpdateStatus, updateStatusPath, type StatusFile } from "./update-safety.ts";
 import { hostHerdrPlace, type HerdrPlace } from "./herdr-place.ts";
@@ -1039,7 +1040,8 @@ const pinnedHerdrStep = (deps: DoctorDeps): string =>
 
 /**
  * herdr's side of the install (A11-184), asked only when `herdr` is on PATH. The `claude` and `codex` integrations FAIL when outdated or missing: they are how herdr knows each agent's state and
- * resumes its session. herdr itself and each plugin agent-org installed WARN when behind the newest release the last `agent-org update` recorded; the installed side is read now, so a hand fix shows
+ * resumes its session. An integration this herdr build PREDATES (herdr prints no line for it -- `unknownToHerdr`) WARNS instead, with the herdr upgrade as the fix: the install command cannot
+ * teach a herdr that does not know the name, and a failing row plus a repair every cycle is noise on a frozen fleet (PR review, 2026-12-06). herdr itself and each plugin agent-org installed WARN when behind the newest release the last `agent-org update` recorded; the installed side is read now, so a hand fix shows
  * at once, and no row makes a network call. An unreadable status file fails.
  */
 function herdrUpkeepChecks(deps: DoctorDeps): Check[] {
@@ -1057,10 +1059,15 @@ function herdrIntegrationChecks(deps: DoctorDeps): Check[] {
     const why = (read.stderr || read.stdout).trim().split("\n")[0] || `exit ${read.status}`;
     return [withRepair(failed("herdr integrations", `\`herdr integration status\` cannot be read: ${why}`, installAll), integrationsRepair(HERDR_INTEGRATIONS, deps))];
   }
-  return integrationStates(read.stdout).map(({ name, state, detail }) => {
-    const row = `herdr ${name} integration`;
-    return state === "current" ? ok(row, detail) : withRepair(failed(row, detail, `run \`${integrationInstallCommand(name)}\`, which \`agent-org update\` also runs`), integrationsRepair([name], deps));
-  });
+  return integrationStates(read.stdout).map((state) => integrationCheck(state, deps));
+}
+
+/** The doctor row for one herdr integration `state`, with the repair `deps` can run: current passes, one this herdr build predates warns with the herdr upgrade, else it fails. */
+function integrationCheck(state: ReturnType<typeof integrationStates>[number], deps: DoctorDeps): Check {
+  const row = `herdr ${state.name} integration`;
+  if (state.state === "current") return ok(row, state.detail);
+  if (unknownToHerdr(state)) return warned(row, `not listed by herdr: this herdr build predates the ${state.name} integration, so no ${state.name} worker can run on it`, pinnedHerdrStep(deps));
+  return withRepair(failed(row, state.detail, `run \`${integrationInstallCommand(state.name)}\`, which \`agent-org update\` also runs`), integrationsRepair([state.name], deps));
 }
 
 /** The herdr integrations' repair (A11-500): `herdr integration install <name>` for each, one after the other, the call the update makes. */

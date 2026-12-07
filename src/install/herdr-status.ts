@@ -97,3 +97,12 @@ function parseFailure(value: unknown): PluginFailure | undefined | null {
   return isPluginFailure(value) ? { command: value.command, tag: value.tag, output: value.output, at: value.at } : null;
 }
 
+/**
+ * Whether the integration `state` reads is one this herdr BUILD predates (PR review, 2026-12-06): herdr lists every agent it knows -- `current`, `outdated` or `not installed` -- so a
+ * build printing no `opencode:` line predates OpenCode, and `herdr integration install opencode` cannot teach it. That is `doctor`'s warning, naming the herdr upgrade (a person's
+ * step), and never `herdrUpkeep`'s reinstall: a failed retry every ten minutes on a frozen fleet is noise. claude and codex are never so: a herdr that does not list those is broken,
+ * and the idempotent install is its repair.
+ */
+export function unknownToHerdr(state: { name: string; state: string; detail: string }): boolean {
+  return state.name === "opencode" && state.state === "missing" && state.detail === "not listed by herdr";
+}

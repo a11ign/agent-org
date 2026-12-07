@@ -267,6 +267,15 @@ test("#1311 (inside): a declared author in the org's own repository is started E
   assert.deepEqual(scene.registered, [["reviewer-7102", INSIDE]]);
 });
 
+test("a codex spawn with a claimed tree is the ENGINEER: danger-full-access, the measured posture that commits and pushes; a spawn with no claim -- the reviewer -- keeps its workspace-write bytes (PR review, 2026-12-06)", () => {
+  const reviewer = spawnInvocation({ cause: "draft-awaiting-verdict" }, "reviewer-7102", "wB:p1", {});
+  const engineer = spawnInvocation({ cause: "draft-awaiting-verdict" }, "reviewer-7102", "wB:p1", {}, null, "/clone/wt");
+  assert.ok(!("refusal" in reviewer) && !("refusal" in engineer));
+  assert.ok(reviewer.args.join(" ").includes('sandbox_mode="workspace-write"'), "no claimed tree: today's bytes, byte for byte -- the reviewer reads and never commits");
+  assert.ok(engineer.args.join(" ").includes('sandbox_mode="danger-full-access"'), "the claimed tree marks the engineer: workspace-write cannot git add ANYWHERE on codex-cli 0.163.0, writable_roots included (measured 2026-12-06, see agentArgs's codex branch)");
+  assert.ok(!engineer.args.join(" ").includes('sandbox_mode="workspace-write"'), "the two postures are exclusive, not stacked");
+});
+
 test("#1311: an order that does not say its trust is refused, and no checkout or pane is made for it", () => {
   const scene = world();
   const bare = { session: "reviewer-7105", cause: "draft-awaiting-verdict", causeKey: "reviewer-7105/draft-awaiting-verdict/pr-7105/abc", prompt: "Review #7105." };

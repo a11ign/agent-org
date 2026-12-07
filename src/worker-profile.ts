@@ -27,6 +27,7 @@
 // nobody able to say who decided it.
 import { pathToFileURL, fileURLToPath } from "node:url";
 import { realpathSync, readFileSync } from "node:fs";
+import { codexArgs, modelRefusal, OPENCODE_EFFORTS, opencodeArgs } from "./agent-kinds.ts";
 import { LANE_PREFIX, NEEDS_CHAIRMAN_LABEL } from "./project-vocabulary.ts";
 import { extractRegionSection } from "./region-paths.ts";
 import { extractAcceptanceSection } from "./acceptance-commands/suite-and-checkout-commands.ts";
@@ -58,8 +59,8 @@ export const DECLARED_CLAUDE_MODELS = Object.freeze({
   sonnet: Object.freeze({ id: "claude-sonnet-5-5", effortLevel: "high" }),
 });
 
-/** Effort vocabulary per agent kind -- the two products do not share one. */
-export const EFFORTS = Object.freeze({ claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS });
+/** Effort vocabulary per agent kind -- the three products do not share one. */
+export const EFFORTS = Object.freeze({ claude: CLAUDE_EFFORTS, codex: CODEX_EFFORTS, opencode: OPENCODE_EFFORTS });
 
 // #2717's REGRESSION (2026-09-28, worker-2623). THE WINDOW PASSED TO `--autocompact` IS NOT THE TRIGGER --
 // Claude Code compacts roughly this far BELOW it. Measured directly: worker-2623's 139 auto-compactions
@@ -122,13 +123,14 @@ const ORDINARY_WORKER_CAUSE = "ready-row-unclaimed";
 /** What `--effort` a Haiku worker is started with: the Sonnet workers' own (`high` today), read from their profile, ON PURPOSE -- the #4382 trial changes the model and nothing else, so a Haiku failure is a model failure and not an effort one. Haiku output is cheap, so the thinking costs far less than one wrong PR. A `medium` arm is a later, separate step. */
 const HAIKU_EFFORT = ordinaryWorkerEffort();
 
-function ordinaryWorkerEffort(): string {
+/** The ordinary workers' effort, read from their profile; THROWS when that profile is refused, which no shipped table does. */
+export function ordinaryWorkerEffort(): string {
   const ordinary = profileFor(ORDINARY_WORKER_CAUSE);
   if ("refusal" in ordinary) throw new Error(`worker-profile: the Haiku effort is read from "${ORDINARY_WORKER_CAUSE}" and that profile is refused: ${ordinary.refusal}`);
   return ordinary.effort;
 }
 
-export type TierProfile = { kind: "claude"; model: string; effort: string; why: string; autocompactWindow: number };
+export type TierProfile = { kind: "claude" | "codex" | "opencode"; model: string; effort: string; why: string; autocompactWindow: number };
 
 // --- THE WINDOW A ROUTE SETS (a11ign/a11ign#4738, the chairman's "use 1b" on #4627) ---
 //
@@ -166,7 +168,7 @@ export function windowCeiling(model: string): number {
 export function haikuTierProfile(row: { number: number; labels: readonly string[]; body: string }, { switchPath = HAIKU_TIER_SWITCH_PATH, log = () => {} }: { switchPath?: string; log?: (line: string) => void } = {}): TierProfile | null {
   if (!row.labels.includes(HAIKU_TIER_LABEL)) return null;
   const switched = readHaikuSwitch(switchPath);
-  const reason = switched.enabled ? whyNotHaiku(row) : switched.reason;
+  const reason = switched.enabled ? whyLoweringRefused(row) : switched.reason;
   if (reason !== null) {
     log(`worker-profile: #${row.number} is ${HAIKU_TIER_LABEL} but gets the ordinary profile: ${reason}`);
     return null;
@@ -175,8 +177,13 @@ export function haikuTierProfile(row: { number: number; labels: readonly string[
     why: `${HAIKU_TIER_LABEL} trial (${homeProjectDeclaration().tracker[0].repo}#4382): a mechanical row with a command Acceptance, in about 30,000 tokens of working room` };
 }
 
-/** Why a labelled row still gets the ordinary profile, or `null` when nothing refuses it. */
-function whyNotHaiku(row: { labels: readonly string[]; body: string }): string | null {
+/**
+ * Why a labelled `row` is refused the lowering its label asks for, or `null` when nothing refuses it. THE ONE RULE, in the chairman's words for the Haiku trial: a lowering "lowers cost,
+ * never what a row is allowed to touch" -- so a label no tier may override, a Region that touches CI, and a row with no Acceptance command to verify the result with refuse it. SHARED by
+ * the Haiku trial ({@link haikuTierProfile}) and the `agent:` label (`agent-label.ts`'s `agentTierProfile`), and it matters MORE for an agent: an OpenCode worker is started with `--auto` and approves
+ * every permission itself (PR review, 2026-12-06), so a `needs-chairman` row handed to one is a rule broken by a less trusted product, not only by a cheaper one.
+ */
+export function whyLoweringRefused(row: { labels: readonly string[]; body: string }): string | null {
   const refusing = TIER_REFUSING_LABELS.find((label) => row.labels.includes(label));
   if (refusing !== undefined) return `the row carries ${refusing}`;
   if ((extractRegionSection(row.body) ?? "").includes(".github/workflows/")) return "its Region names .github/workflows/";
@@ -313,10 +320,10 @@ export { PROFILES };
  *
  * @param {string} cause
  * @param {{ model?: string, effort?: string }} [override] operator override, both fields optional
- * @returns {{ kind: "claude"|"codex", model: string, effort: string, why: string } | { refusal: string }}
+ * @returns {{ kind: "claude"|"codex"|"opencode", model: string, effort: string, why: string } | { refusal: string }}
  */
-export function profileFor(cause: string, override: { model?: string; effort?: string; } = {}): { kind: "claude" | "codex"; model: string; effort: string; why: string; } | { refusal: string; } {
-  const base = (PROFILES as Record<string, {kind: "claude"|"codex", model: string, effort: string, why: string}>)[cause];
+export function profileFor(cause: string, override: { model?: string; effort?: string; } = {}): { kind: "claude" | "codex" | "opencode"; model: string; effort: string; why: string; } | { refusal: string; } {
+  const base = (PROFILES as Record<string, {kind: "claude"|"codex"|"opencode", model: string, effort: string, why: string}>)[cause];
   if (!base) {
     return { refusal: `no profile for cause "${cause}" -- add one to PROFILES with the reason. `
       + `Known causes: ${Object.keys(PROFILES).join(", ")}` };
@@ -327,6 +334,8 @@ export function profileFor(cause: string, override: { model?: string; effort?: s
   if (kind === "claude" && !MODELS.includes(model) && !model.includes("-")) {
     return { refusal: `model "${model}" is not a known claude alias (${MODELS.join(", ")}) or a full id` };
   }
+  const badModel = modelRefusal(kind, model);
+  if (badModel !== null) return { refusal: badModel };
   const allowed = EFFORTS[kind];  // keyed by the profile's own kind
   if (!allowed.includes(effort)) {
     return { refusal: `effort "${effort}" is not one of ${allowed.join(", ")} for a ${kind} worker` };
@@ -336,6 +345,12 @@ export function profileFor(cause: string, override: { model?: string; effort?: s
 }
 
 export type HeadlessCaps = { maxTurns: number, maxBudgetUsd: number };
+
+/**
+ * What a spawn hands an agent's arguments beside the profile: the headless caps (#4075), and `claimedWorktree` -- the claimed tree a codex worker starts in, which marks it as an
+ * ENGINEER that commits and pushes rather than a reviewer that reads (`agent-kinds.ts`'s `codexArgs` says why that changes its sandbox). A claude worker ignores it.
+ */
+export type AgentLaunch = { headless?: HeadlessCaps; claimedWorktree?: string };
 
 function main() {
   refuseUnknownFlags(["--cause", "--model", "--effort"], {
@@ -361,9 +376,10 @@ function main() {
 /**
  * The agent's own arguments for this profile -- everything after herdr's `--`.
  *
- * TWO PRODUCTS, TWO SPELLINGS, and neither is guessable from the other. `claude` takes `--model` and
+ * THREE PRODUCTS, THREE SPELLINGS, and none is guessable from the others. `claude` takes `--model` and
  * `--effort` as flags; `codex` takes `-m` and sets its reasoning effort through `-c key=value`, the same
- * override mechanism its own `config.toml` uses.
+ * override mechanism its own `config.toml` uses; `opencode` takes NEITHER at the TUI level (`agent-kinds.ts`'s `opencodeArgs`)
+ * and is started with `--auto` alone.
  *
  * NOT STOPPING TO ASK IS DELIBERATE ON BOTH AND IS THE WHOLE POINT OF A SPAWNED WORKER:
  * nobody is sitting at that terminal, so a worker that stops to ask is a worker that hangs until a human
@@ -379,19 +395,10 @@ function main() {
  * @param {{ headless?: HeadlessCaps }} [launch]
  * @returns {string[]}
  */
-export function agentArgs(profile: { kind: string; model: string; effort: string; autocompactWindow?: number; }, launch: { headless?: HeadlessCaps; } = {}): string[] {
+export function agentArgs(profile: { kind: string; model: string; effort: string; autocompactWindow?: number; }, launch: AgentLaunch = {}): string[] {
   if (launch.headless) return headlessClaudeArgs(profile, launch.headless);
-  if (profile.kind === "codex") {
-    // NOT `--dangerously-bypass-approvals-and-sandbox`, which was the first spelling here and is wrong.
-    // That flag drops the SANDBOX as well as the prompts, and this host deliberately runs
-    // `sandbox_mode = "workspace-write"`. What a spawned worker needs is "never stop to ask", which is
-    // `approval_policy = "never"` -- already this box's own setting, passed explicitly so a spawned
-    // worker does not depend on a config file it did not write. The sandbox stays.
-    return ["-m", profile.model,
-      "-c", `model_reasoning_effort="${profile.effort}"`,
-      "-c", 'approval_policy="never"',
-      "-c", 'sandbox_mode="workspace-write"'];
-  }
+  if (profile.kind === "codex") return codexArgs(profile, launch);
+  if (profile.kind === "opencode") return opencodeArgs();
   // `--disallowedTools AskUserQuestion` IS THE CLAUDE HALF OF WHAT CODEX ALREADY HAS ABOVE.
   //
   // A codex worker carries `approval_policy="never"` -- "never stop to ask" -- and a Claude worker

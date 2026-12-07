@@ -910,38 +910,39 @@ test("A11-163: a host file that switched a plugin off keeps it off: onboard writ
   assert.equal(hostOf(base.home).tickets.providers.exposure.enabled, false);
 });
 
-// A11-184: herdr's claude and codex integrations are installed by every onboard, and the web UI at its newest release tag.
-test("A11-184: onboard installs herdr's claude and codex integrations, one line each, with or without the terminal", async () => {
+// A11-184: herdr's claude, codex and opencode integrations are installed by every onboard, and the web UI at its newest release tag.
+test("A11-184: onboard installs herdr's claude, codex and opencode integrations, one line each, with or without the terminal", async () => {
   const full = deps();
   await onboard(options({ repos: [full.repo], verbose: true }), full.deps);
-  assert.deepEqual(full.ran.filter((line) => line.startsWith("herdr integration")), ["herdr integration install claude", "herdr integration install codex"]);
-  assert.ok(full.printed.includes("  ✓ herdr knows Claude and Codex"), "one line for both");
-  assert.deepEqual(trimmed(full.printed.filter((line) => line.includes("integration"))), ["installed herdr's claude integration", "installed herdr's codex integration"], "and each integration under --verbose");
+  assert.deepEqual(full.ran.filter((line) => line.startsWith("herdr integration")), ["herdr integration install claude", "herdr integration install codex", "herdr integration install opencode"]);
+  assert.ok(full.printed.includes("  ✓ herdr knows Claude, Codex and OpenCode"), "one line for all three");
+  assert.deepEqual(trimmed(full.printed.filter((line) => line.includes("integration"))), ["installed herdr's claude integration", "installed herdr's codex integration", "installed herdr's opencode integration"], "and each integration under --verbose");
   const off = deps({ ensureBun: async () => { throw new Error("must not be asked"); } });
   await onboard(options({ repos: [off.repo], terminal: false, verbose: true }), off.deps);
-  assert.deepEqual(off.ran.filter((line) => line.startsWith("herdr")), ["herdr integration install claude", "herdr integration install codex"], "--no-terminal does not skip them");
-  assert.ok(off.printed.includes("  ✓ herdr knows Claude and Codex"));
+  assert.deepEqual(off.ran.filter((line) => line.startsWith("herdr")), ["herdr integration install claude", "herdr integration install codex", "herdr integration install opencode"], "--no-terminal does not skip them");
+  assert.ok(off.printed.includes("  ✓ herdr knows Claude, Codex and OpenCode"));
 });
 
 test("A11-184: an integration that does not install is said with its reason and the command to run, and onboard still finishes", async () => {
   const harness = deps({}, [], (file, args) => (file === "herdr" && args.join(" ") === "integration install codex" ? { status: 1, stdout: "", stderr: "herdr: no write access to ~/.codex\nmore" } : undefined));
   const hostFile = await onboard(options({ repos: [harness.repo] }), harness.deps);
-  assert.ok(harness.printed.includes("  ✓ herdr knows Claude"));
+  assert.ok(harness.printed.includes("  ✓ herdr knows Claude and OpenCode"));
   assert.ok(harness.printed.includes("  ✗ herdr does not know Codex yet"));
   assert.ok(harness.printed.includes("    herdr: no write access to ~/.codex. Run `herdr integration install codex`."));
   assert.ok(existsSync(hostFile), "the host file is written");
   assert.ok(harness.printed.some((line) => line.startsWith("started")) || harness.started.length > 0, "the services still start");
 });
 
-test("A11-184: with herdr gone after the first step both integration lines say so, with onboard's command and the same integration commands, and nothing is run", async () => {
+test("A11-184: with herdr gone after the first step every integration line says so, with onboard's command and the same integration commands, and nothing is run", async () => {
   let asked = 0;
   const harness = deps({ which: (name) => (name === "herdr" ? (asked++ === 0 ? "/usr/local/bin/herdr" : null) : "/usr/local/bin/tool") });
   await assert.rejects(onboard(options({ repos: [harness.repo], terminal: false }), harness.deps), OnboardRefusal);
   assert.deepEqual(harness.printed.filter((line) => line.includes("integration")), [
     "    herdr is not on PATH. Run `agent-org onboard`, which installs herdr 0.9.3, then run `herdr integration install claude`.",
     "    herdr is not on PATH. Run `agent-org onboard`, which installs herdr 0.9.3, then run `herdr integration install codex`.",
+    "    herdr is not on PATH. Run `agent-org onboard`, which installs herdr 0.9.3, then run `herdr integration install opencode`.",
   ]);
-  assert.deepEqual(harness.printed.filter((line) => line.startsWith("  ✗ herdr does not know")), ["  ✗ herdr does not know Claude yet", "  ✗ herdr does not know Codex yet"]);
+  assert.deepEqual(harness.printed.filter((line) => line.startsWith("  ✗ herdr does not know")), ["  ✗ herdr does not know Claude yet", "  ✗ herdr does not know Codex yet", "  ✗ herdr does not know OpenCode yet"]);
   assert.deepEqual(harness.ran.filter((line) => line.startsWith("herdr")), []);
 });
 

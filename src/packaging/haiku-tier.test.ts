@@ -126,6 +126,10 @@ test("the claimer's tier reads the claimed row; a row it cannot read gets the or
   assert.equal(plain.tier?.(claimed), null);
   const unreadable = spawnClaimer({ readRow: () => { throw new Error("gh: HTTP 502"); }, switchPath: ON });
   assert.equal(unreadable.tier?.(claimed), null);
+  const opencode = spawnClaimer({ readRow: () => ({ labels: ["ready", "agent:opencode/local/qwen3-coder-30b"], body: BODY }), switchPath: ON });
+  assert.deepEqual([opencode.tier?.(claimed)?.kind, opencode.tier?.(claimed)?.model], ["opencode", "local/qwen3-coder-30b"]);
+  const refusedAgent = spawnClaimer({ readRow: () => ({ labels: ["ready", "agent:opencode", HAIKU_TIER_LABEL], body: BODY }), switchPath: ON });
+  assert.equal(refusedAgent.tier?.(claimed), null, "a label with no model gets the ordinary profile -- and never the Haiku one beside it, though the row carries tier:haiku and the switch is on");
 });
 
 // --- the report

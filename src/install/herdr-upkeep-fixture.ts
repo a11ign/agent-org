@@ -3,7 +3,7 @@
  * @module
  */
 import type { RunResult, ServiceState } from "./service.ts";
-import type { HerdrNewest, HerdrStatus, HerdrStatusFile, HerdrUpkeepDeps } from "./herdr-upkeep.ts";
+import type { HerdrIntegration, HerdrNewest, HerdrStatus, HerdrStatusFile, HerdrUpkeepDeps } from "./herdr-upkeep.ts";
 import { herdrUpkeep } from "./herdr-upkeep.ts";
 
 export const REPO = "devswha/herdr-web-ui";
@@ -39,8 +39,13 @@ export const webUi = (id: string, ref: string | null, at: Readonly<{ commit?: st
 /** The text of `plugins.json` holding the web UI under its old id, asked for at `ref` and resolved to `commit`. */
 export const pluginsJson = (ref: string | null, commit = PINNED_COMMIT): string => JSON.stringify([webUi(OLD_ID, ref, { commit })]);
 
-/** `herdr integration status` as herdr 0.9.3 prints it, with `claude` and `codex` the states of the two agents. */
-export const statusText = (claude: string, codex: string): string => `pi: not installed (/h/.pi/herdr-agent-state.ts)\nclaude: ${claude} (/h/.claude/hooks/herdr-agent-state.sh)\ncodex: ${codex} (/h/.codex/herdr-agent-state.sh)\n`;
+/** `herdr integration status` as herdr 0.9.3 prints it, with `claude`, `codex` and `opencode` the states of the three agents; the opencode line's path is the one measured on the box 2026-12-06. A herdr build that PREDATES OpenCode prints no opencode line at all: `unlisted` names the agents whose line herdr omits (PR review, 2026-12-06). */
+export const statusText = (claude: string, codex: string, { opencode = "current (v13)", unlisted = [] }: { opencode?: string; unlisted?: readonly string[] } = {}): string =>
+  [["pi", "not installed (/h/.pi/herdr-agent-state.ts)"], ["claude", `${claude} (/h/.claude/hooks/herdr-agent-state.sh)`],
+    ["codex", `${codex} (/h/.codex/herdr-agent-state.sh)`], ["opencode", `${opencode} (/h/.config/opencode/plugins/herdr-agent-state.js)`]]
+    .filter(([name]) => !unlisted.includes(name))
+    .map(([name, line]) => `${name}: ${line}`)
+    .join("\n") + "\n";
 
 /** What `herdr plugin install` prints: several lines on stdout, and a warning on stderr. */
 export const INSTALL_STDOUT = ["building devswha/herdr-web-ui", "bun install", "installed devswha.ovis"];
@@ -51,12 +56,14 @@ export const INSTALL_STDOUT = ["building devswha/herdr-web-ui", "bun install", "
  * `unbuilt` names the build folders missing from the plugin's root (A11-500), which an install puts back unless `buildFails`.
  */
 export type Start = {
-  claude?: string; codex?: string; ref?: string | null; installed?: boolean; remote?: string; terminal?: ServiceState; bun?: string | null; newest?: HerdrNewest; fail?: string[]; unchanged?: boolean;
+  claude?: string; codex?: string; opencode?: string; ref?: string | null; installed?: boolean; remote?: string; terminal?: ServiceState; bun?: string | null; newest?: HerdrNewest; fail?: string[]; unchanged?: boolean;
   extraPlugins?: object[]; plugins?: object[]; rename?: boolean; lingers?: boolean; last?: HerdrStatusFile; restartFails?: boolean; unbuilt?: string[]; buildFails?: boolean;
+  /** Agents whose line `herdr integration status` does not print at all: a herdr build that predates them (PR review, 2026-12-06). */
+  unlisted?: string[];
 };
 
 /** What a world holds now: herdr's integrations, the web UI's ref, `plugins.json`'s entries, and the build folders missing from the root. */
-type State = { claude: string; codex: string; ref: string | null; plugins: object[]; unbuilt: string[] };
+type State = { claude: string; codex: string; opencode: string; ref: string | null; plugins: object[]; unbuilt: string[] };
 
 const isWebUi = (plugin: object): boolean => (plugin as { source?: { repo?: string } }).source?.repo === "herdr-web-ui";
 
@@ -71,7 +78,7 @@ class HerdrWorld {
   constructor(private readonly start: Start) {
     const ref = start.ref === undefined ? "v0.4.13" : start.ref;
     const plugins = start.plugins ?? (start.installed === false ? [] : [webUi(OLD_ID, ref)]);
-    this.state = { claude: start.claude ?? "current (v10)", codex: start.codex ?? "current (v8)", ref, plugins, unbuilt: start.unbuilt ?? [] };
+    this.state = { claude: start.claude ?? "current (v10)", codex: start.codex ?? "current (v8)", opencode: start.opencode ?? "current (v13)", ref, plugins, unbuilt: start.unbuilt ?? [] };
   }
 
   /** The upkeep's seams over this world. */
@@ -100,16 +107,16 @@ class HerdrWorld {
   /** What herdr answers `args` with, changing the world as herdr would. */
   private answer(args: readonly string[]): RunResult {
     const [noun, verb, name] = args;
-    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex), stderr: "" };
-    if (noun === "integration" && verb === "install") return this.installIntegration(name as "claude" | "codex");
+    if (noun === "integration" && verb === "status") return { status: 0, stdout: statusText(this.state.claude, this.state.codex, { opencode: this.state.opencode, unlisted: this.start.unlisted }), stderr: "" };
+    if (noun === "integration" && verb === "install") return this.installIntegration(name as HerdrIntegration);
     if (noun === "plugin" && verb === "install") return this.installPlugin(args[args.indexOf("--ref") + 1]);
     if (noun === "plugin" && verb === "uninstall") return this.uninstallPlugin(name);
     return { status: 1, stdout: "", stderr: `unexpected herdr ${args.join(" ")}` };
   }
 
-  /** `herdr integration install`: the integration of the agent `name` is current, unless the world is `unchanged`. */
-  private installIntegration(name: "claude" | "codex"): RunResult {
-    if (this.start.unchanged !== true) this.state[name] = name === "claude" ? "current (v10)" : "current (v8)";
+  /** `herdr integration install`: the integration of the agent `name` is current, unless the world is `unchanged`. The version of each is the one measured on the box 2026-12-06. */
+  private installIntegration(name: HerdrIntegration): RunResult {
+    if (this.start.unchanged !== true) this.state[name] = name === "claude" ? "current (v10)" : name === "codex" ? "current (v8)" : "current (v13)";
     return OK;
   }
 

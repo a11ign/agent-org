@@ -159,10 +159,10 @@ test("A11-163 done-when: a fresh machine's onboard enables the Linear and GitHub
 });
 
 /**
- * What a scratch run may ask of the machine: a service's state read (`systemctl --user is-active|show|cat`), herdr's reads (`herdr --version`, `herdr integration status`), and the two integration
- * installs onboard runs on every machine (A11-184), which write only under HOME: `~/.claude` and `~/.codex`. Any other call is a change or a reach beyond HOME.
+ * What a scratch run may ask of the machine: a service's state read (`systemctl --user is-active|show|cat`), herdr's reads (`herdr --version`, `herdr integration status`), and the three integration
+ * installs onboard runs on every machine (A11-184; opencode joined on 2026-12-06, `herdr-upkeep.ts`'s `HERDR_INTEGRATIONS`), which write only under HOME: `~/.claude`, `~/.codex` and `~/.config/opencode`. Any other call is a change or a reach beyond HOME.
  */
-const SCRATCH_SAFE = /^(?:systemctl --user (?:is-active|show|cat) |herdr (?:--version$|integration (?:status$|install (?:claude|codex)$)))/;
+const SCRATCH_SAFE = /^(?:systemctl --user (?:is-active|show|cat) |herdr (?:--version$|integration (?:status$|install (?:claude|codex|opencode)$)))/;
 
 function assertNothingMachineWide(calls: readonly string[]): void {
   const reach = calls.filter((call) => !SCRATCH_SAFE.test(call));
