@@ -406,8 +406,12 @@ export function runAcceptanceCommand(command: string, { env, cwd = process.cwd()
       console.log(rewrite.line);
     }
   }
+  return commandExitStatus(toRun, { cwd: tree?.worktree ?? cwd, env });
+}
+
+function commandExitStatus(command: string, { cwd, env }: { cwd: string; env?: NodeJS.ProcessEnv; }): number {
   try {
-    execSync(toRun, { stdio: "inherit", shell: "/bin/bash", cwd: tree?.worktree ?? cwd, ...(env ? { env } : {}) });
+    execSync(command, { stdio: "inherit", shell: "/bin/bash", cwd, ...(env ? { env } : {}) });
     return 0;
   } catch (error) {
     const status = (error as { status?: number }).status;
@@ -449,13 +453,17 @@ function insidePrimary(target: string, primary: string): string | null {
  */
 export function acceptanceTree(cwd: string = process.cwd()): { worktree: string; primary: string | null; } | null {
   try {
-    const [worktree, common] = execFileSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
-      { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "ignore"] }).split("\n");
-    if (!worktree) return null;
-    return { worktree, primary: basename(common ?? "") === ".git" ? dirname(common) : null };
+    return gitTreeOf(cwd);
   } catch {
     return null;
   }
+}
+
+function gitTreeOf(cwd: string): { worktree: string; primary: string | null; } | null {
+  const [worktree, common] = execFileSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
+    { cwd, encoding: "utf8", env: sandboxGitEnv(), stdio: ["ignore", "pipe", "ignore"] }).split("\n");
+  if (!worktree) return null;
+  return { worktree, primary: basename(common ?? "") === ".git" ? dirname(common) : null };
 }
 
 function absentPathsRefusal(absent: { path: string; command: string; }[], tool: string) {
@@ -543,18 +551,14 @@ export function labFetchPathHits(body: string, deps: { playbook?: string; } = {}
   const fetches = labFetchesIn(section.commands);
   if (fetches.length === 0) return [];
   const artifacts = labFetchArtifacts(deps.playbook ?? readFileSync(LAB_FETCH_PLAYBOOK, "utf8"));
-  const hits: { artifact: string; labPath: string; localPath: string; command: string; }[] = [];
-  for (const { artifact, out } of fetches) {
-    const labPath = artifacts[artifact];
-    if (!labPath) continue;
-    const pattern = labPathPattern(labPath);
-    for (const command of section.commands) {
-      for (const path of commandPathTokens(command).filter((token) => pattern.test(token))) {
-        hits.push({ artifact, labPath: path, localPath: labFetchLocalPath(artifact, out, labPath), command });
-      }
-    }
-  }
-  return hits;
+  return fetches.filter(({ artifact }) => artifacts[artifact])
+    .flatMap((fetch) => fetchedPathHits(fetch, artifacts[fetch.artifact], section.commands));
+}
+
+function fetchedPathHits({ artifact, out }: { artifact: string; out: string; }, fetched: string, commands: string[]): ReturnType<typeof labFetchPathHits> {
+  const pattern = labPathPattern(fetched);
+  return commands.flatMap((command) => commandPathTokens(command).filter((token) => pattern.test(token))
+    .map((path) => ({ artifact, labPath: path, localPath: labFetchLocalPath(artifact, out, fetched), command })));
 }
 
 /**
@@ -587,16 +591,13 @@ export function labFetchArtifacts(playbook: string): Record<string, string> {
       + "changed. Refusing to report an empty mapping, which would silently pass every row this check "
       + "exists to refuse.");
   }
-  const headerIndent = (lines[start].match(/^\s*/) as RegExpMatchArray)[0].length;
-  const map: Record<string, string> = {};
-  for (const line of lines.slice(start + 1)) {
-    if (/^\s*(#.*)?$/.test(line)) continue;
-    const indent = (line.match(/^\s*/) as RegExpMatchArray)[0].length;
-    if (indent <= headerIndent) break;
-    const entry = /^\s*([A-Za-z0-9_-]+):\s*(.+?)\s*$/.exec(line);
-    if (entry) map[entry[1]] = entry[2].replace(/^(['"])(.*)\1$/, "$2");
-  }
-  return map;
+  const indentOf = (line: string) => (line.match(/^\s*/) as RegExpMatchArray)[0].length;
+  const headerIndent = indentOf(lines[start]);
+  const after = lines.slice(start + 1).filter((line) => !/^\s*(#.*)?$/.test(line));
+  const outdented = after.findIndex((line) => indentOf(line) <= headerIndent);
+  const entries = after.slice(0, outdented < 0 ? after.length : outdented)
+    .map((line) => /^\s*([A-Za-z0-9_-]+):\s*(.+?)\s*$/.exec(line)).filter((entry) => entry !== null);
+  return Object.fromEntries(entries.map((entry) => [entry[1], entry[2].replace(/^(['"])(.*)\1$/, "$2")]));
 }
 
 /**
@@ -630,8 +631,7 @@ function labFetchLocalPath(artifact: string, out: string, labPath: string): stri
  */
 function labFetchesIn(commands: string[]): { artifact: string; out: string; command: string; }[] {
   const fetches: { artifact: string; out: string; command: string; }[] = [];
-  for (const command of commands) {
-    if (!/\blab:fetch\b/.test(command)) continue;
+  for (const command of commands.filter((candidate) => /\blab:fetch\b/.test(candidate))) {
     const out = /-e\s+out=([A-Za-z0-9._-]+)/.exec(command)?.[1] ?? "candidate";
     for (const [, artifact] of command.matchAll(/-e\s+artifact=([A-Za-z0-9._-]+)/g)) {
       fetches.push({ artifact, out, command });
@@ -710,17 +710,21 @@ const TOOL_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * `testFilesRunBy`'s own suite-script branch, not a single module this function would resolve to one file.
  */
 export function operationalScriptEntries(command: string, commands: CommandTable | null): string[] {
-  let scripts;
-  try {
-    scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
-  } catch {
-    return [];
-  }
+  const scripts = readableScripts();
+  if (scripts === null) return [];
   const names = [...command.trim().matchAll(PACKAGE_SCRIPT_RUN)].map((match) => match[1])
     .filter((name) => !SUITE_SCRIPTS.includes(name));
   return [...new Set(names)]
     .map((name) => (typeof scripts[name] === "string" ? singleNodeInvocation(scripts[name], commands) : null))
     .filter((entry) => entry !== null);
+}
+
+function readableScripts() {
+  try {
+    return JSON.parse(readFileSync("package.json", "utf8")).scripts;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -762,20 +766,26 @@ function programFile(program: unknown): string | null {
  * synchronously, since the classifier is synchronous all the way up.
  */
 export function commandTable(): CommandTable | null {
-  let loaded;
-  try {
-    loaded = createRequire(import.meta.url)("../commands.ts");
-  } catch (cause) {
-    const absent = (cause as { code?: string, message?: string }).code === "MODULE_NOT_FOUND"
-      && String((cause as Error).message).includes("commands.ts");
-    if (absent) return null;
-    throw cause;
-  }
+  const loaded = requireCommandsModule();
+  if (loaded === undefined) return null;
   if (loaded === null || typeof loaded.COMMANDS !== "object" || loaded.COMMANDS === null) {
     throw new Error("src/commands.ts exists but exports no `COMMANDS` object (command name -> program file under "
       + "src/), which is what the acceptance classifier reads `agent-org <command>` through (" + homeProjectDeclaration().tracker[0].repo + "#3063)");
   }
   return loaded.COMMANDS;
+}
+
+function requireCommandsModule() {
+  try {
+    return createRequire(import.meta.url)("../commands.ts");
+  } catch (cause) {
+    if (isCommandsModuleAbsent(cause)) return undefined;
+    throw cause;
+  }
+}
+
+function isCommandsModuleAbsent(cause: unknown): boolean {
+  return (cause as { code?: string; }).code === "MODULE_NOT_FOUND" && String((cause as Error).message).includes("commands.ts");
 }
 
 /**
@@ -803,8 +813,7 @@ const NAMED_TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
  */
 export function unmetCommandRequirements(command: string, capabilities: JobCapabilities): { requirement: string; files: string[]; }[] {
   const byRequirement: Map<string, string[]> = new Map();
-  for (const fileArg of testFilesRunBy(command)) {
-    if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) continue;
+  for (const fileArg of testFilesRunBy(command).filter((arg) => !/[*?[{]/.test(arg) && isFile(arg))) {
     const text = readFileSync(fileArg, "utf8");
     for (const req of unmetRequirements(testFileRequirements(text), capabilities)) {
       if (!byRequirement.has(req)) byRequirement.set(req, []);
@@ -910,13 +919,7 @@ function otherRunnerTestFiles(command: string): string[] {
 export function suiteTestFiles(script: string): string[] {
   const cached = suiteFilesCache.get(script);
   if (cached) return cached;
-  let scripts;
-  try {
-    scripts = JSON.parse(readFileSync("package.json", "utf8")).scripts;
-  } catch (cause) {
-    throw new Error("acceptance-commands: could not read package.json to find what `pnpm run " + script
-      + "` runs -- refusing to report a whole-suite command as needing nothing.", { cause });
-  }
+  const scripts = suiteScripts(script);
   const globs = suiteGlobsOf(scripts, script);
   if (globs.length === 0) {
     throw new Error(`acceptance-commands: \`${script}\` names no \`*.test.ts\` glob and delegates to no `
@@ -927,6 +930,15 @@ export function suiteTestFiles(script: string): string[] {
   const files = [...new Set(globs.flatMap((glob) => globSync(glob)))];
   suiteFilesCache.set(script, files);
   return files;
+}
+
+function suiteScripts(script: string) {
+  try {
+    return JSON.parse(readFileSync("package.json", "utf8")).scripts;
+  } catch (cause) {
+    throw new Error("acceptance-commands: could not read package.json to find what `pnpm run " + script
+      + "` runs -- refusing to report a whole-suite command as needing nothing.", { cause });
+  }
 }
 
 /**
@@ -1167,62 +1179,66 @@ const WORD_ENDING_METACHARACTERS = new Set(["|", "&", ";", "(", ")", "<", ">", "
  * while letting `## Acceptance` + blank + a real command through.
  */
 function commandLinesAfter(lines: string[], headerIndex: number): string[] {
-  const commands = [];
-  let inFence = false;
-  let inHtmlComment = false;
-  for (let lineIndex = headerIndex + 1; lineIndex < lines.length; lineIndex++) {
-    const trimmed = lines[lineIndex].trim();
-    if (inHtmlComment) {
-      if (trimmed.includes("-->")) inHtmlComment = false;
-      continue;
-    }
-    if (trimmed.startsWith("<!--")) {
-      if (!trimmed.includes("-->")) inHtmlComment = true;
-      continue;
-    }
-    if (trimmed.startsWith("```")) { inFence = !inFence; continue; }
-    if (inFence) {
-      if (trimmed !== "" && !trimmed.startsWith("#")) {
-        // A continuation is understood to still be part of the command that started it, whatever it looks
-        // like on its own -- the stop rules below apply only to where a command BEGINS.
-        const { command, consumed } = joinContinuations(lines, lineIndex, trimmed, fenceEndAfter(lines, lineIndex));
-        commands.push(unwrapBackticks(command));
-        lineIndex += consumed;
-      }
-      continue;
-    }
-    if (trimmed === "") {
-      if (commands.length === 0) continue; // leading blank, before any command -- not the terminator
-      break;
-    }
-    if (/^#{1,6}\s/.test(trimmed)) break;
-    // #1035: `History: full` IS A DECLARATION, NOT A COMMAND, wherever it sits. It is read from the WHOLE
-    // body by `hasFullHistoryDeclaration`, so a line inside a section is still honoured -- but this loop
-    // used to take it as a command AND, being followed by a blank line, terminate on the next one, so the
-    // fenced block below it was never reached. Measured:
-    //
-    //     INSIDE  the section:  commands = ["History: full"]     <- the prose line, and nothing else
-    //     OUTSIDE the section:  commands = ["pnpm exec tsx --test …"]
-    //
-    // The tool then reported "every command above was refused" (true, of a command the author never wrote
-    // as one) and "`History: full` is declared, but no named test file declares `// requires: history`"
-    // (the named file declares it on line 13) -- one placement, two messages, neither naming it. Skipping
-    // rather than refusing, because the declaration is position-independent by design and honouring it
-    // wherever it lands is the behaviour the author already expects.
-    // #2099: `Hand-run:` joins it, for the identical reason and against the identical measured failure --
-    // a declaration is position-independent, so a row that writes it under `## Acceptance` (the natural
-    // place, next to the command it is about) must not have it taken as a command that then terminates
-    // the scan before the real command below it. Both are asked in one call; see `isDeclarationLine`.
-    if (isDeclarationLine(trimmed)) continue;
-
-    // #438: stops on ANY of the three known section headers, not just Mutation:, so a bare (non-heading)
-    // `Refutation:` line ends an in-progress Acceptance: block instead of being read as one more command.
-    if (isSectionHeaderLine(trimmed)) break;
-    const { command, consumed } = joinContinuations(lines, lineIndex, trimmed, blockEndAfter(lines, lineIndex));
-    commands.push(unwrapBackticks(command));
-    lineIndex += consumed;
-  }
+  const commands: string[] = [];
+  let scan: BlockScan = { next: headerIndex + 1, inFence: false, inHtmlComment: false };
+  while (scan.next < lines.length) scan = readBlockLine({ lines, commands }, scan);
   return commands;
+}
+
+type CommandBlock = { lines: string[]; commands: string[]; };
+
+type BlockScan = { next: number; inFence: boolean; inHtmlComment: boolean; };
+
+function readBlockLine(block: CommandBlock, scan: BlockScan): BlockScan {
+  const trimmed = block.lines[scan.next].trim();
+  const following = { ...scan, next: scan.next + 1 };
+  if (scan.inHtmlComment || trimmed.startsWith("<!--")) return { ...following, inHtmlComment: !trimmed.includes("-->") };
+  if (trimmed.startsWith("```")) return { ...following, inFence: !scan.inFence };
+  return { ...scan, next: scan.inFence ? readFencedLine(block, scan.next) : readOpenLine(block, scan.next) };
+}
+
+function readFencedLine(block: CommandBlock, lineIndex: number): number {
+  const trimmed = block.lines[lineIndex].trim();
+  if (trimmed === "" || trimmed.startsWith("#")) return lineIndex + 1;
+  // A continuation is understood to still be part of the command that started it, whatever it looks
+  // like on its own -- the stop rules below apply only to where a command BEGINS.
+  return takeCommand(block, lineIndex, fenceEndAfter(block.lines, lineIndex));
+}
+
+function readOpenLine(block: CommandBlock, lineIndex: number): number {
+  const { lines, commands } = block;
+  const trimmed = lines[lineIndex].trim();
+  if (trimmed === "") return commands.length === 0 ? lineIndex + 1 : lines.length; // leading blank, before any command -- not the terminator
+  if (/^#{1,6}\s/.test(trimmed)) return lines.length;
+  // #1035: `History: full` IS A DECLARATION, NOT A COMMAND, wherever it sits. It is read from the WHOLE
+  // body by `hasFullHistoryDeclaration`, so a line inside a section is still honoured -- but this loop
+  // used to take it as a command AND, being followed by a blank line, terminate on the next one, so the
+  // fenced block below it was never reached. Measured:
+  //
+  //     INSIDE  the section:  commands = ["History: full"]     <- the prose line, and nothing else
+  //     OUTSIDE the section:  commands = ["pnpm exec tsx --test …"]
+  //
+  // The tool then reported "every command above was refused" (true, of a command the author never wrote
+  // as one) and "`History: full` is declared, but no named test file declares `// requires: history`"
+  // (the named file declares it on line 13) -- one placement, two messages, neither naming it. Skipping
+  // rather than refusing, because the declaration is position-independent by design and honouring it
+  // wherever it lands is the behaviour the author already expects.
+  // #2099: `Hand-run:` joins it, for the identical reason and against the identical measured failure --
+  // a declaration is position-independent, so a row that writes it under `## Acceptance` (the natural
+  // place, next to the command it is about) must not have it taken as a command that then terminates
+  // the scan before the real command below it. Both are asked in one call; see `isDeclarationLine`.
+  if (isDeclarationLine(trimmed)) return lineIndex + 1;
+
+  // #438: stops on ANY of the three known section headers, not just Mutation:, so a bare (non-heading)
+  // `Refutation:` line ends an in-progress Acceptance: block instead of being read as one more command.
+  if (isSectionHeaderLine(trimmed)) return lines.length;
+  return takeCommand(block, lineIndex, blockEndAfter(lines, lineIndex));
+}
+
+function takeCommand({ lines, commands }: CommandBlock, lineIndex: number, limit: number): number {
+  const { command, consumed } = joinContinuations(lines, lineIndex, lines[lineIndex].trim(), limit);
+  commands.push(unwrapBackticks(command));
+  return lineIndex + consumed + 1;
 }
 
 /**
@@ -1281,18 +1297,24 @@ function fenceEndAfter(lines: string[], startIndex: number): number {
 function joinContinuations(lines: string[], startIndex: number, firstLine: string, limit: number): { command: string; consumed: number; } {
   let command = firstLine;
   let consumed = 0;
-  while (startIndex + consumed + 1 < limit) {
-    const next = lines[startIndex + consumed + 1];
-    // Quote state first: a trailing `\` INSIDE a single-quoted string is a literal backslash, never a
-    // continuation, so asking about the quote before the backslash is what keeps that one intact.
-    if (endsInsideQuote(command)) command = `${command}\n${next.replace(/\s+$/, "")}`;
-    else if (/\\\s*$/.test(command)) command = `${command.replace(/\\\s*$/, "").trimEnd()} ${next.trim()}`;
-    // #2178: the operator stays -- it is part of the command -- and the two lines are joined by a space.
-    else if (endsInOperator(command)) command = `${command.trimEnd()} ${next.trim()}`;
-    else break;
+  while (startIndex + consumed + 1 < limit && isContinued(command)) {
+    command = joinedLine(command, lines[startIndex + consumed + 1]);
     consumed += 1;
   }
   return { command, consumed };
+}
+
+function isContinued(command: string): boolean {
+  return endsInsideQuote(command) || /\\\s*$/.test(command) || endsInOperator(command);
+}
+
+function joinedLine(command: string, next: string): string {
+  // Quote state first: a trailing `\` INSIDE a single-quoted string is a literal backslash, never a
+  // continuation, so asking about the quote before the backslash is what keeps that one intact.
+  if (endsInsideQuote(command)) return `${command}\n${next.replace(/\s+$/, "")}`;
+  if (/\\\s*$/.test(command)) return `${command.replace(/\\\s*$/, "").trimEnd()} ${next.trim()}`;
+  // #2178: the operator stays -- it is part of the command -- and the two lines are joined by a space.
+  return `${command.trimEnd()} ${next.trim()}`;
 }
 
 /**
@@ -1322,26 +1344,28 @@ function joinContinuations(lines: string[], startIndex: number, firstLine: strin
  * recognise is read exactly as it was before -- one line, one command -- rather than guessed at.
  */
 export function endsInsideQuote(text: string): boolean {
-  let quote: string | null = null;
   // The start of the text is the start of a word; everything else is decided as the scan passes it.
-  let atWordStart = true;
-  for (let charIndex = 0; charIndex < text.length; charIndex++) {
-    const char = text[charIndex];
-    if (quote === "'") { if (char === "'") quote = null; continue; }
-    if (quote === '"') {
-      if (char === "\\") { charIndex += 1; continue; }
-      if (char === '"') quote = null;
-      continue;
-    }
-    if (char === "\\") { charIndex += 1; atWordStart = false; continue; }
-    if (char === "'" || char === '"') { quote = char; atWordStart = false; continue; }
-    // An unquoted `#` at the start of a word is a comment: everything after it is text, so nothing in it
-    // can open a quote. Returning here rather than breaking states that an open quote BEFORE a comment is
-    // impossible by construction -- `quote` is null on this branch.
-    if (char === "#" && atWordStart) return false;
-    atWordStart = WORD_ENDING_METACHARACTERS.has(char);
-  }
-  return quote !== null;
+  let scan: ShellScan = { quote: null, atWordStart: true, next: 0 };
+  while (scan.next < text.length) scan = readShellChar(text, scan);
+  return scan.quote !== null;
+}
+
+type ShellScan = { quote: string | null; atWordStart: boolean; next: number; };
+
+function readShellChar(text: string, scan: ShellScan): ShellScan {
+  const char = text[scan.next];
+  if (scan.quote !== null) return readQuotedChar(char, scan);
+  // An unquoted `#` at the start of a word is a comment: everything after it is text, so nothing in it
+  // can open a quote. Ending the scan here keeps `quote` as it is, and an open quote BEFORE a comment is
+  // impossible by construction -- `quote` is null on this branch.
+  if (char === "#" && scan.atWordStart) return { ...scan, next: text.length };
+  const quote = char === "'" || char === '"' ? char : null;
+  return { quote, atWordStart: WORD_ENDING_METACHARACTERS.has(char), next: scan.next + (char === "\\" ? 2 : 1) };
+}
+
+function readQuotedChar(char: string, scan: ShellScan): ShellScan {
+  if (scan.quote === '"' && char === "\\") return { ...scan, next: scan.next + 2 };
+  return { ...scan, quote: char === scan.quote ? null : scan.quote, next: scan.next + 1 };
 }
 
 /**

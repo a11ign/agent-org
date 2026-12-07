@@ -83,17 +83,19 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 });
 
 test("NEGATIVE CONTROL: an item that is no longer shelved yields no action, and only `escalate` is allowed", () => {
-  for (const state of ["ready", "in-progress", "done"] as const) {
-    const question = buildQuestion(ORDER, portOf(itemWith({ state })), NOW);
-    assert.deepEqual(question.allowed, [ESCALATE], state);
-    assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], state);
-    assert.deepEqual(actionsFor({ answer: "hold", text: "x" }, ORDER), [], state);
-  }
+  for (const state of ["ready", "in-progress", "done"] as const) assertOnlyEscalate(state);
   buildQuestion(ORDER, portOf(null), NOW);
   assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], "unreadable");
   const never: DecisionOrder = { causeKey: "product-manager/unclaimed-blocker-cleared/row-agent-org#4040/1", session: "product-manager" };
   assert.deepEqual(actionsFor(PROMOTE_ANSWER, never), [], "never asked");
 });
+
+function assertOnlyEscalate(state: "ready" | "in-progress" | "done"): void {
+  const question = buildQuestion(ORDER, portOf(itemWith({ state })), NOW);
+  assert.deepEqual(question.allowed, [ESCALATE], state);
+  assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], state);
+  assert.deepEqual(actionsFor({ answer: "hold", text: "x" }, ORDER), [], state);
+}
 
 test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-check is missing, no head was given or the run re-read another head", () => {
   const cases: [string, Partial<TicketItem>, DecisionOrder, unknown][] = [
@@ -106,14 +108,16 @@ test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-
     ["another head", {}, ORDER, { ...PROMOTE_ANSWER, openCheckHead: "deadbeef" }],
     ["no head re-read", {}, ORDER, { answer: "promote", text: "x" }],
   ];
-  for (const [name, over, order, answer] of cases) {
-    const question = buildQuestion(order, portOf(itemWith(over)), NOW);
-    assert.deepEqual(actionsFor(answer, order), [], name);
-    if (name !== "another head" && name !== "no head re-read") assert.deepEqual(question.allowed, [HOLD, ESCALATE], name);
-    // A hold is still available: the row stays where it is, with the reason on it.
-    if (name !== "another head" && name !== "no head re-read") assert.equal(actionsFor({ answer: "hold", text: "why" }, order).length, 1, name);
-  }
+  for (const refused of cases) assertNotPromoted(refused);
 });
+
+function assertNotPromoted([name, over, order, answer]: [string, Partial<TicketItem>, DecisionOrder, unknown]): void {
+  const question = buildQuestion(order, portOf(itemWith(over)), NOW);
+  assert.deepEqual(actionsFor(answer, order), [], name);
+  if (name !== "another head" && name !== "no head re-read") assert.deepEqual(question.allowed, [HOLD, ESCALATE], name);
+  // A hold is still available: the row stays where it is, with the reason on it.
+  if (name !== "another head" && name !== "no head re-read") assert.equal(actionsFor({ answer: "hold", text: "why" }, order).length, 1, name);
+}
 
 test("through serveByRun: a promotion posts and sets `ready`; a hold posts and changes nothing; an escalate falls back to the seat", async () => {
   const run = async (structured: unknown) => {

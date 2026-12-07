@@ -141,22 +141,32 @@ test("NEGATIVE CONTROL: the tier is Haiku with no provider configured and Sonnet
 });
 
 test("NEGATIVE CONTROL: a project whose declaration cannot be read has no record issue, so no item and no action", () => {
-  const was = recordRepo.read;
-  recordRepo.read = () => null;
-  try {
+  withUnreadableRecordRepo(() => {
     assert.equal(recordItem(), null);
     assert.equal(itemOf(ORDER), null);
     assert.deepEqual(buildQuestion(ORDER, portOf(itemWith())).allowed, [ESCALATE]);
     assert.deepEqual(actionsFor({ answer: "posted", text: TABLE }, ORDER), []);
+  });
+  // The real reader never throws: with no host in the environment it answers `null`.
+  withoutHostInEnvironment(() => assert.doesNotThrow(() => declared()));
+});
+
+function withUnreadableRecordRepo(check: () => void): void {
+  const was = recordRepo.read;
+  try {
+    recordRepo.read = () => null;
+    check();
   } finally {
     recordRepo.read = was;
   }
-  // The real reader never throws: with no host in the environment it answers `null`.
+}
+
+function withoutHostInEnvironment(check: () => void): void {
   const host = process.env.AGENT_ORG_HOST;
-  delete process.env.AGENT_ORG_HOST;
   try {
-    assert.doesNotThrow(() => declared());
+    delete process.env.AGENT_ORG_HOST;
+    check();
   } finally {
     if (host !== undefined) process.env.AGENT_ORG_HOST = host;
   }
-});
+}

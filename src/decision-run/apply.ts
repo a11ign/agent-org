@@ -33,42 +33,59 @@ export function leaseItem(stateDir: string, ref: ItemRef, runId: string, nowMs: 
   const path = leasePath(stateDir, ref);
   mkdirSync(join(stateDir, LEASE_DIR), { recursive: true });
   const body = JSON.stringify({ runId, at: nowMs } satisfies LeaseRecord);
-  try {
-    writeFileSync(path, body, { flag: "wx" });
-    return { held: false, leaseId: runId };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-  }
+  if (createLeaseIfAbsent(path, body)) return { held: false, leaseId: runId };
   // The lease is stale, unreadable or our own. Replacing it is read-then-write, so two takers that read the same stale file could both rename and
   // both report success. The replacement is therefore made under an exclusive `.lock` file and the lease is READ AGAIN inside it: the taker that
   // comes second sees the first's fresh lease and answers `held`. The lock is held for two synchronous calls and removed in `finally`; one left
   // by a crash is broken once it is older than LEASE_MS (by its mtime), which is the only window in which the exclusion is not exact.
   const lock = `${path}.lock`;
   if (!takeLock(lock, nowMs)) return { held: true, by: readLease(path)?.runId ?? "takeover-in-progress" };
+  return underHeldLock(lock, () => replaceLease(path, { body, runId, nowMs }));
+}
+
+function createLeaseIfAbsent(path: string, body: string): boolean {
   try {
-    const current = readLease(path);
-    if (current && current.runId !== runId && Math.abs(nowMs - current.at) < LEASE_MS) return { held: true, by: current.runId };
-    const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, body);
-    renameSync(tmp, path);
-    return { held: false, leaseId: runId };
-  } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // already gone: nothing to release.
-    }
+    writeFileSync(path, body, { flag: "wx" });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
   }
+}
+
+function underHeldLock<T>(lock: string, work: () => T): T {
+  try {
+    return work();
+  } finally {
+    removeLock(lock);
+  }
+}
+
+function removeLock(lock: string): void {
+  try {
+    unlinkSync(lock);
+  } catch {
+    // already gone: nothing to release.
+  }
+}
+
+function replaceLease(path: string, { body, runId, nowMs }: { body: string; runId: string; nowMs: number }): LeaseResult {
+  const current = readLease(path);
+  if (current && current.runId !== runId && Math.abs(nowMs - current.at) < LEASE_MS) return { held: true, by: current.runId };
+  const tmp = `${path}.${process.pid}.tmp`;
+  writeFileSync(tmp, body);
+  renameSync(tmp, path);
+  return { held: false, leaseId: runId };
 }
 
 function readLease(path: string): LeaseRecord | null {
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8")) as Partial<LeaseRecord>;
-    if (typeof parsed.runId === "string" && typeof parsed.at === "number" && Number.isFinite(parsed.at)) return { runId: parsed.runId, at: parsed.at };
+    return typeof parsed.runId === "string" && typeof parsed.at === "number" && Number.isFinite(parsed.at) ? { runId: parsed.runId, at: parsed.at } : null;
   } catch {
     // missing or unreadable: handled by the caller as "no live lease" only when the file is absent; see leaseItem.
+    return null;
   }
-  return null;
 }
 
 /** One file name per item: the tracker, scope and number, with anything but a letter, digit, dot or dash replaced so a scope's `/` cannot leave the directory. */
@@ -106,19 +123,21 @@ export function releaseItem(stateDir: string, ref: ItemRef, runId: string): bool
   const lock = `${path}.lock`;
   if (readLease(path)?.runId !== runId) return false;
   if (!takeLock(lock, Date.now())) return false;
+  return releaseHeldLease(path, runId);
+}
+
+function releaseHeldLease(path: string, runId: string): boolean {
   try {
-    if (readLease(path)?.runId !== runId) return false;
-    unlinkSync(path);
-    return true;
+    return underHeldLock(`${path}.lock`, () => unlinkOwnLease(path, runId));
   } catch {
     return false;
-  } finally {
-    try {
-      unlinkSync(lock);
-    } catch {
-      // already gone: nothing to release.
-    }
   }
+}
+
+function unlinkOwnLease(path: string, runId: string): boolean {
+  if (readLease(path)?.runId !== runId) return false;
+  unlinkSync(path);
+  return true;
 }
 
 export type ApplyInput = Readonly<{

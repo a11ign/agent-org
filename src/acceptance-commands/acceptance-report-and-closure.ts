@@ -46,31 +46,12 @@ export function acceptanceReport(body: string | null | undefined, run: (command:
     return { ok: false, lines: [duplicateSectionLine("ACCEPTANCE", section)] };
   }
 
-  let ok = true;
-  const lines = [];
-  if (section.kind === "none") {
-    lines.push(`ACCEPTANCE: NONE -> ${section.reason}`);
-  } else {
-    const result = runSectionCommands(section.commands, run,
-      { prefix: "ACCEPTANCE", isPass: (code) => code === 0, ...resolvedDeps });
-    lines.push(...result.lines);
-    if (!result.ok) ok = false;
-  }
-
+  const acceptance = section.kind === "none"
+    ? { ok: true, lines: [`ACCEPTANCE: NONE -> ${section.reason}`] }
+    : runSectionCommands(section.commands, run, { prefix: "ACCEPTANCE", isPass: (code) => code === 0, ...resolvedDeps });
   const refutation = extractRefutationSection(body);
-  if (refutation.kind === "duplicate") {
-    lines.push(duplicateSectionLine("REFUTATION", refutation));
-    ok = false;
-  } else if (refutation.kind === "none") {
-    lines.push(`REFUTATION: NONE -> ${refutation.reason}`);
-  } else if (refutation.kind === "commands") {
-    const result = runSectionCommands(refutation.commands, run,
-      { prefix: "REFUTATION", isPass: (code) => code !== 0, ...resolvedDeps });
-    lines.push(...result.lines);
-    if (!result.ok) ok = false;
-  }
-  // refutation.kind === "missing" -> nothing to report; the section is optional.
-
+  const refuted = refutationReport(refutation, run, resolvedDeps);
+  const lines = [...acceptance.lines, ...refuted.lines];
   // #497's OWN STATED BOUNDARY: "a PR carrying `History: full` and no historical fixture is asking for
   // something it does not use -- worth a warning, not a refusal, since the cost is only time." So this
   // never touches `ok` -- the one thing it must not become is a flag people add to make a red check green,
@@ -86,7 +67,16 @@ export function acceptanceReport(body: string | null | undefined, run: (command:
     }
   }
 
-  return { ok, lines };
+  return { ok: acceptance.ok && refuted.ok, lines };
+}
+
+function refutationReport(refutation: ReturnType<typeof extractRefutationSection>, run: (command: string) => number,
+  deps: Omit<Parameters<typeof runSectionCommands>[2], "prefix" | "isPass">): { ok: boolean; lines: string[]; } {
+  if (refutation.kind === "duplicate") return { ok: false, lines: [duplicateSectionLine("REFUTATION", refutation)] };
+  if (refutation.kind === "none") return { ok: true, lines: [`REFUTATION: NONE -> ${refutation.reason}`] };
+  // refutation.kind === "missing" -> nothing to report; the section is optional.
+  if (refutation.kind !== "commands") return { ok: true, lines: [] };
+  return runSectionCommands(refutation.commands, run, { prefix: "REFUTATION", isPass: (code) => code !== 0, ...deps });
 }
 
 /**
@@ -100,17 +90,11 @@ function runSectionCommands(commands: string[], run: (command: string) => number
         commandExists?: (token: string) => boolean; capabilities?: JobCapabilities;
         handRun?: string | null; handRunEvidence?: string | null;
     }): { lines: string[]; ok: boolean; } {
-  let ok = true;
-  const lines = [];
-  let ran = 0;
-  let handRun = 0;
-  for (const command of commands) {
-    const result = runOneCommand(command, run, options);
-    lines.push(result.line);
-    if (result.executed) ran += 1;
-    if (result.handRun) handRun += 1;
-    if (!result.ok) ok = false;
-  }
+  const results = commands.map((command) => runOneCommand(command, run, options));
+  const lines = results.map((result) => result.line);
+  const ran = results.filter((result) => result.executed).length;
+  const handRun = results.filter((result) => result.handRun).length;
+  let ok = results.every((result) => result.ok);
   // #2099: THE ONE CASE THE BRANCH BELOW WAS WRONG ABOUT, AND ONLY IT. That comment's stated assumption --
   // "an Acceptance section has no such case: every refusal there is a capability this job lacks" -- is
   // still true of `token`; what it missed is that a row CAN now say a human holds the credential and will
@@ -129,14 +113,7 @@ function runSectionCommands(commands: string[], run: (command: string) => number
   // nothing was run, while this says a human DID run something -- and it was the only one nothing checked.
   // The trade survives intact: a declared, EVIDENCED hand-run is still green and loud and still merges.
   const isAllHandRun = options.prefix === "ACCEPTANCE" && commands.length > 0 && ran === 0 && handRun === commands.length;
-  if (isAllHandRun) {
-    lines.push(`${options.prefix}: NOTHING RAN HERE -- every command above is a declared hand-run, so `
-      + "this job verified NOTHING and is not claiming otherwise. The verdict is the output pasted into "
-      + "the PR body by whoever holds the credential, read by a human; this line is not a pass.");
-    if (options.handRunEvidence) return { lines, ok };
-    lines.push(missingHandRunOutputLine(options.prefix));
-    return { lines, ok: false };
-  }
+  if (isAllHandRun) return allHandRunReport({ lines, ok }, options);
   // A SECTION THAT EXECUTED NOTHING IS NOT A SECTION THAT PASSED. This is `evidence:check`'s
   // examined-nothing shape (`2 compared: 2 same` on a 48-case sample) in the acceptance job: every
   // command REFUSED, no command RAN, and the job concluding success.
@@ -164,6 +141,15 @@ function runSectionCommands(commands: string[], run: (command: string) => number
     ok = false;
   }
   return { lines, ok };
+}
+
+function allHandRunReport({ lines, ok }: { lines: string[]; ok: boolean; },
+  { prefix, handRunEvidence }: { prefix: "ACCEPTANCE" | "REFUTATION"; handRunEvidence?: string | null; }): { lines: string[]; ok: boolean; } {
+  const loud = [...lines, `${prefix}: NOTHING RAN HERE -- every command above is a declared hand-run, so `
+    + "this job verified NOTHING and is not claiming otherwise. The verdict is the output pasted into "
+    + "the PR body by whoever holds the credential, read by a human; this line is not a pass."];
+  if (handRunEvidence) return { lines: loud, ok };
+  return { lines: [...loud, missingHandRunOutputLine(prefix)], ok: false };
 }
 
 /**
@@ -426,8 +412,9 @@ export function classifyCommand(command: string,
  */
 export function unmetCommandClosureRequirements(command: string, capabilities: JobCapabilities, commands: CommandTable | null = commandTable()): { requirement: string; message: string; }[] {
   const out: { requirement: string; message: string; }[] = [];
-  for (const fileArg of [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]) {
-    if (/[*?[{]/.test(fileArg) || !isFile(fileArg)) continue;
+  const namedFiles = [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]
+    .filter((fileArg) => !/[*?[{]/.test(fileArg) && isFile(fileArg));
+  for (const fileArg of namedFiles) {
     out.push(...unmetClosureRequirements(fileArg, capabilities));
     // SHORT-CIRCUIT ON THE FIRST, and only for the whole-suite case: `classifyCommand` prints one
     // refusal, and walking ~700 files' import closures to collect the other 699 is time spent producing
@@ -618,23 +605,23 @@ export function extractClosesDeclaration(body: string | null | undefined): Close
   // both close for real (`close-rows-for-merged-pr.ts` reads GitHub's own `closingIssuesReferences`,
   // never this regex), so the gate was silently under-reporting a fact GitHub and this file both see.
   const listMatches = [...text.matchAll(CLOSES_LIST_PATTERN_GLOBAL)];
-  if (listMatches.length > 0) {
-    const unread = listMatches.map((match) => CLOSES_UNREAD_TAIL.exec(text.slice(match.index + match[0].length))?.[1]);
-    const first = unread.find((token) => token !== undefined);
-    if (first !== undefined) {
-      return { kind: "malformed", detail: `\`${first}\` is not a row reference: write \`#<number>\` or \`owner/repo#<number>\`` };
-    }
-    const references = listMatches.flatMap((match) =>
-      [...match[1].matchAll(CLOSES_REF_GLOBAL)].map((m) => ({ repo: m[1] ?? null, number: Number(m[2]) })));
-    const numbers = references.map((reference) => reference.number);
-    // A body that names only bare rows returns EXACTLY what it always did; `references` appears only when a repository was named.
-    return references.some((reference) => reference.repo !== null) ? { kind: "closes", numbers, references } : { kind: "closes", numbers };
-  }
+  if (listMatches.length > 0) return listedClosesDeclaration(text, listMatches);
   if (CLOSES_MENTIONED_PATTERN.test(text)) {
     return { kind: "malformed",
       detail: "mentions \"Closes\" but names no `#<number>` and no `none — <reason>` opt-out" };
   }
   return { kind: "missing" };
+}
+
+function listedClosesDeclaration(text: string, listMatches: RegExpExecArray[]): ClosesDeclaration {
+  const unread = listMatches.map((match) => CLOSES_UNREAD_TAIL.exec(text.slice(match.index + match[0].length))?.[1]);
+  const first = unread.find((token) => token !== undefined);
+  if (first !== undefined) return { kind: "malformed", detail: `\`${first}\` is not a row reference: write \`#<number>\` or \`owner/repo#<number>\`` };
+  const references = listMatches.flatMap((match) =>
+    [...match[1].matchAll(CLOSES_REF_GLOBAL)].map((m) => ({ repo: m[1] ?? null, number: Number(m[2]) })));
+  const numbers = references.map((reference) => reference.number);
+  // A body that names only bare rows returns EXACTLY what it always did; `references` appears only when a repository was named.
+  return references.some((reference) => reference.repo !== null) ? { kind: "closes", numbers, references } : { kind: "closes", numbers };
 }
 
 // #2305: A PR THAT ADDS OR CHANGES A TEST MUST CARRY A `Mutation:` RECORD, or `Mutation: none -- <reason>`.
@@ -789,12 +776,21 @@ function measuredSections(body: string): string[][] {
   let current: string[] | null = null;
   let inFence = false;
   for (const line of lines) {
-    if (!inFence && MEASURED_HEADING.test(line)) { current = []; sections.push(current); continue; }
-    if (!inFence && ANY_HEADING.test(line)) { current = null; continue; }
-    if (FENCE_LINE.test(line)) inFence = !inFence;
-    current?.push(line);
+    const isHeading = !inFence && [MEASURED_HEADING, ANY_HEADING].some((heading) => heading.test(line));
+    if (isHeading) current = openedSection(line, sections);
+    else {
+      inFence = FENCE_LINE.test(line) ? !inFence : inFence;
+      current?.push(line);
+    }
   }
   return sections;
+}
+
+function openedSection(line: string, sections: string[][]): string[] | null {
+  if (!MEASURED_HEADING.test(line)) return null;
+  const section: string[] = [];
+  sections.push(section);
+  return section;
 }
 
 /** The files a repository's merge flow starts with (A11-291): the arm bot of the public repositories' flow, and the merge bot of a private repository's, which has no ruleset to arm for. A pull request that ADDS one installs the repository's first merge flow. */
@@ -943,19 +939,23 @@ export function changedFilesOfThisPullRequest(cwd: string = process.cwd()): Diff
   const git = (...args: string[]) =>
     execFileSync("git", args, { cwd, encoding: "utf8", env: sandboxGitEnv() });
   try {
-    const parentCount = () => git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).length - 1;
-    // A depth-1 checkout has cut HEAD's parents off; ask for one more level only when they are missing, so
-    // a complete clone (`History: full`, a local run) never spends a fetch it does not need.
-    if (parentCount() < MERGE_PARENTS) git("fetch", "--deepen=1", "origin");
-    // agent-org#1524: a merge commit that has lost its parents is a SUPERSEDED one that GitHub's merge ref still names; a rerun checks it out again, so the reader says what to do.
-    if (parentCount() < MERGE_PARENTS) return { ok: false, why: "the merge commit this run checked out is not a parent-bearing merge: re-push or update the branch; a rerun reuses it" };
-    // Through the one reader of "which paths changed" (#939): with renames detected a moved test file
-    // lists only where it WENT. `--no-renames` reads a move as delete + add, and the add is what ACMR keeps.
-    const files = changedFiles(["--diff-filter=ACMR", "HEAD^1", "HEAD"], { repoRoot: cwd });
-    return { ok: true, files, added: changedFiles(["--diff-filter=A", "HEAD^1", "HEAD"], { repoRoot: cwd }) };
+    return mergeCommitDiff(git, cwd);
   } catch (error) {
     return { ok: false, why: `git said: ${(error as Error).message.split("\n")[0]}` };
   }
+}
+
+function mergeCommitDiff(git: (...args: string[]) => string, cwd: string): DiffReading {
+  const parentCount = () => git("rev-list", "--parents", "-n", "1", "HEAD").trim().split(/\s+/).length - 1;
+  // A depth-1 checkout has cut HEAD's parents off; ask for one more level only when they are missing, so
+  // a complete clone (`History: full`, a local run) never spends a fetch it does not need.
+  if (parentCount() < MERGE_PARENTS) git("fetch", "--deepen=1", "origin");
+  // agent-org#1524: a merge commit that has lost its parents is a SUPERSEDED one that GitHub's merge ref still names; a rerun checks it out again, so the reader says what to do.
+  if (parentCount() < MERGE_PARENTS) return { ok: false, why: "the merge commit this run checked out is not a parent-bearing merge: re-push or update the branch; a rerun reuses it" };
+  // Through the one reader of "which paths changed" (#939): with renames detected a moved test file
+  // lists only where it WENT. `--no-renames` reads a move as delete + add, and the add is what ACMR keeps.
+  const files = changedFiles(["--diff-filter=ACMR", "HEAD^1", "HEAD"], { repoRoot: cwd });
+  return { ok: true, files, added: changedFiles(["--diff-filter=A", "HEAD^1", "HEAD"], { repoRoot: cwd }) };
 }
 
 /**

@@ -121,18 +121,20 @@ function actionsFor(answer: unknown, order: DecisionOrder): readonly DecisionAct
   const item = rowOf(order);
   const reason = reasonOf(record);
   if (item === null || reason === "") return [];
-  if (chosen === ONE_UNIT) {
-    // The marker and `calls=N` are what the doubling guard compares; a prompt that names no count posts the reason alone, and the row signals again.
-    const calls = callsNamedIn(order);
-    const text = calls === null ? reason : formatRowCallCountAssessment({ calls, split: false, note: reason });
-    return [{ type: "post", item, kind: "decision", text }];
-  }
+  if (chosen === ONE_UNIT) return oneUnitPost(item, order, reason);
   // `split` and `escalate`: the reason is posted and the seat is owed the order. No marker: a split is not yet made.
   const owed: TicketFlag = `answer-owed:${typeof order.session === "string" && order.session !== "" ? order.session : "product-manager"}`;
   return [
     { type: "post", item, kind: "decision", text: `${chosen}: ${reason}` },
     { type: "change", item, change: { addFlags: [owed] } },
   ];
+}
+
+function oneUnitPost(item: NonNullable<ReturnType<typeof rowOf>>, order: DecisionOrder, reason: string): readonly DecisionAction[] {
+  // The marker and `calls=N` are what the doubling guard compares; a prompt that names no count posts the reason alone, and the row signals again.
+  const calls = callsNamedIn(order);
+  const text = calls === null ? reason : formatRowCallCountAssessment({ calls, split: false, note: reason });
+  return [{ type: "post", item, kind: "decision", text }];
 }
 
 const rowCallCountSignal: DecisionClass = {

@@ -56,27 +56,47 @@ export function hostIdentityInstall({ mkdir = mkdirSync, write = writeFileSync, 
     } = {}): string[] {
   const wrapper = wrapperOf(where);
   const gh = wrapper === null ? null : wrapperFile(wrapper, where).target;
+  const install: IdentityInstall = { where, wrapper, gh, onlyChanged, allowNoApps, mkdir, write, chmod, rename, out };
   const refused: string[] = [];
-  const written = ownedIdentityFiles(where).flatMap(({ label, target, mode, expected }) => {
+  const written = ownedIdentityFiles(where).flatMap((file) => {
     try {
-      if (expected === null) throw new Error(`cannot install ${label}: the shipped copy could not be read`);
-      const previous = textIfThere(target, where.read);
-      if (onlyChanged && previous === expected) return [];
-      if (wrapper !== null && target === gh) writeGhWrapper({ target, mode, text: expected, host: where.host ?? homeHostConfig(), allowNoApps, mkdir, write, chmod, rename, read: where.read, wrapper });
-      else writeOwnedFile({ target, mode, text: expected, mkdir, write, chmod, rename });
-      // KEPT AFTER THE WRITE, so a `gh` wrapper that `writeGhWrapper` refuses leaves no copy beside a file that was not replaced (A11-354).
-      keepPrevious(target, { previous, next: expected }, { read: where.read, write, mode, out: (line) => out(`${line}\n`) });
-      out(`installed ${target}\n`);
-      return [target];
+      return installOwnedFile(file, install);
     } catch (error) {
       // A person's install stops at the first refusal, as it always did. The org's own pass goes on to the next file: a `gh` wrapper that is refused must not keep the launcher from being installed.
       if (!onlyChanged) throw error;
-      refused.push(String((error as Error)?.message ?? error));
-      return [];
+      return noteRefusal(refused, error);
     }
   });
   if (refused.length > 0) throw new Error(refused.join("; "));
   return written;
+}
+
+type IdentityInstall = {
+  where: NonNullable<Parameters<typeof ownedIdentityFiles>[0]>; wrapper: CodeHostWrapper | null; gh: string | null; onlyChanged: boolean; allowNoApps: boolean;
+  mkdir: typeof mkdirSync; write: typeof writeFileSync; chmod: typeof chmodSync; rename: typeof renameSync; out: (line: string) => void;
+};
+
+function installOwnedFile({ label, target, mode, expected }: ReturnType<typeof ownedIdentityFiles>[number], install: IdentityInstall): string[] {
+  if (expected === null) throw new Error(`cannot install ${label}: the shipped copy could not be read`);
+  const { where, write, out } = install;
+  const previous = textIfThere(target, where.read);
+  if (install.onlyChanged && previous === expected) return [];
+  writeIdentityFile({ target, mode, text: expected }, install);
+  // KEPT AFTER THE WRITE, so a `gh` wrapper that `writeGhWrapper` refuses leaves no copy beside a file that was not replaced (A11-354).
+  keepPrevious(target, { previous, next: expected }, { read: where.read, write, mode, out: (line) => out(`${line}\n`) });
+  out(`installed ${target}\n`);
+  return [target];
+}
+
+function writeIdentityFile(file: { target: string; mode: number; text: string; }, { where, wrapper, gh, allowNoApps, mkdir, write, chmod, rename }: IdentityInstall): void {
+  const writers = { mkdir, write, chmod, rename };
+  if (wrapper !== null && file.target === gh) writeGhWrapper({ ...file, ...writers, host: where.host ?? homeHostConfig(), allowNoApps, read: where.read, wrapper });
+  else writeOwnedFile({ ...file, ...writers });
+}
+
+function noteRefusal(refused: string[], error: unknown): string[] {
+  refused.push(String((error as Error)?.message ?? error));
+  return [];
 }
 
 /** One file, ATOMICALLY: a temp file in the same directory, then a rename. `hostIdentityInstall` and `rerenderGhWrapper` write through this one, so there is one definition of "installed". */
@@ -126,32 +146,49 @@ export function startupGhWrapper({ err = (line) => process.stderr.write(line), .
   if (wrapper === null) return { divergence: null, rerendered: null, refused: null, mints: [] };
   const host = deps.host ?? homeHostConfig();
   const divergence = ghWrapperDivergence({ ...deps, host, wrapper });
-  let rerendered: string | null = null;
-  let refused: string | null = null;
-  if (divergence !== null) {
-    err(`ERROR gh wrapper: ${divergence}\n`);
-    const { target, mode, expected } = wrapperFile(wrapper, { ...deps, host });
-    // A start never CREATES the wrapper: a missing file is what `host:install` is for, as the tick has always said (`rerenderGhWrapper`).
-    if (textOf(target, deps.read ?? readFileSync) === null) {
-      refused = `there is no wrapper at ${target}, and a start does not create the file every agent's PATH resolves`;
-    } else {
-      try {
-        if (expected === null) throw new Error("the shipped copy could not be read");
-        writeGhWrapper({ target, mode, text: expected, host, read: deps.read, wrapper });
-        rerendered = target;
-        err(`re-rendered ${target} from host.json: ${divergence}\n`);
-      } catch (cause) {
-        refused = String((cause as Error)?.message ?? cause).split("\n")[0];
-      }
-    }
-    if (refused !== null) err(`ERROR gh wrapper NOT re-rendered: ${refused}. The instance starts anyway, and no App token is minted until \`agent-org host:install\` is run.\n`);
-  }
+  const { rerendered, refused } = divergence === null ? { rerendered: null, refused: null }
+    : rerenderAtStart(divergence, { ...deps, host, wrapper, err });
   const inputs = wrapperInputsOf(host);
   const mints = appRolesOf(host).map((role) => ({ role, failure: wrapper.mintFailure(inputs, role) }));
   for (const { role, failure } of mints) {
     if (failure !== null) err(`ERROR app role ${role}: its token mint failed: ${failure}\n`);
   }
   return { divergence, rerendered, refused, mints };
+}
+
+type StartRerender = NonNullable<Parameters<typeof ghWrapperDivergence>[0]> & { host: Readonly<HostConfig>; wrapper: CodeHostWrapper; err: (line: string) => void };
+
+type RerenderOutcome = { rerendered: string | null; refused: string | null };
+
+function rerenderAtStart(divergence: string, { err, wrapper, ...deps }: StartRerender): RerenderOutcome {
+  err(`ERROR gh wrapper: ${divergence}\n`);
+  const outcome = rewriteInstalledWrapper(wrapper, deps);
+  if (outcome.rerendered !== null) err(`re-rendered ${outcome.rerendered} from host.json: ${divergence}\n`);
+  if (outcome.refused !== null) err(`ERROR gh wrapper NOT re-rendered: ${outcome.refused}. The instance starts anyway, and no App token is minted until \`agent-org host:install\` is run.\n`);
+  return outcome;
+}
+
+function rewriteInstalledWrapper(wrapper: CodeHostWrapper, deps: Omit<StartRerender, "err" | "wrapper">): RerenderOutcome {
+  const file = wrapperFile(wrapper, deps);
+  // A start never CREATES the wrapper: a missing file is what `host:install` is for, as the tick has always said (`rerenderGhWrapper`).
+  if (textOf(file.target, deps.read ?? readFileSync) !== null) return rewriteWrapper(file, { host: deps.host, read: deps.read, wrapper });
+  return { rerendered: null, refused: `there is no wrapper at ${file.target}, and a start does not create the file every agent's PATH resolves` };
+}
+
+type WrapperWrite = Pick<Parameters<typeof writeGhWrapper>[0], "host" | "read" | "wrapper">;
+
+function rewriteWrapper(file: ReturnType<typeof wrapperFile>, written: WrapperWrite): RerenderOutcome {
+  try {
+    writeShippedWrapper(file, written);
+    return { rerendered: file.target, refused: null };
+  } catch (cause) {
+    return { rerendered: null, refused: String((cause as Error)?.message ?? cause).split("\n")[0] };
+  }
+}
+
+function writeShippedWrapper({ target, mode, expected }: ReturnType<typeof wrapperFile>, written: WrapperWrite): void {
+  if (expected === null) throw new Error("the shipped copy could not be read");
+  writeGhWrapper({ target, mode, text: expected, ...written });
 }
 
 /**
@@ -188,16 +225,19 @@ function appRolesOf(host: Readonly<HostConfig>): GithubRole[] {
  */
 export function tickRerenderGhWrapper({ err = (line) => process.stderr.write(line), ...deps }: Parameters<typeof rerenderGhWrapper>[0] & { err?: (line: string) => void; } = {}): Finding[] {
   try {
-    const target = rerenderGhWrapper(deps);
-    if (target === null) return [];
-    err(`re-rendered ${target}: its identity block was not the one host.json declares (agent-org#790)\n`);
-    return [{ unit: target, problem: "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json",
-      detail: "the installed `gh` carried a `github.identity` block other than the declared one, so this tick wrote it again from the shipped template (the same render `host:install` does "
-        + "for this file) and touched no other file. Not a failure: it is what lets a merged switch take effect without anybody re-running `host:install`." }];
+    return rerenderFindings(rerenderGhWrapper(deps), err);
   } catch (cause) {
     err(`could not re-render the gh wrapper: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
     return [];
   }
+}
+
+function rerenderFindings(target: string | null, err: (line: string) => void): Finding[] {
+  if (target === null) return [];
+  err(`re-rendered ${target}: its identity block was not the one host.json declares (agent-org#790)\n`);
+  return [{ unit: target, problem: "RE-RENDERED -- ITS IDENTITY DID NOT MATCH host.json",
+    detail: "the installed `gh` carried a `github.identity` block other than the declared one, so this tick wrote it again from the shipped template (the same render `host:install` does "
+      + "for this file) and touched no other file. Not a failure: it is what lets a merged switch take effect without anybody re-running `host:install`." }];
 }
 
 /**
@@ -280,17 +320,20 @@ export function identityProofs(file: string, read: typeof readFileSync = readFil
   const text = textOf(file, read);
   if (text === null) return {};
   const refusal = new HostConfigRefusal("identity-canary-proofs", "the proof file is present and does not parse as a map of role to readings, so it is refused rather than overwritten", file);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    throw refusal;
-  }
+  const parsed = parsedOrRefused(text, refusal);
   // A role's value must be an array of readings, and each reading must have the fields it is read by: any other shape is refused here, so nothing downstream reads a value it cannot use.
   const shaped = parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)
     && Object.values(parsed).every((readings) => Array.isArray(readings) && readings.every(isIdentityProofReading));
   if (!shaped) throw refusal;
   return parsed as Partial<Record<GithubRole, IdentityProofReading[]>>;
+}
+
+function parsedOrRefused(text: string, refusal: Error): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw refusal;
+  }
 }
 
 /** Whether a parsed value has every field of an `IdentityProofReading`, each of its type. A `null` or a partial object is not a reading. */
@@ -340,27 +383,36 @@ export function tickAppRoleSilent({ host = homeHostConfig(), now = Date.now(), r
   err = (line) => process.stderr.write(line) }: { host?: HostConfig; now?: number; read?: typeof readFileSync; logPath?: string;
     record?: typeof recordFailures; err?: (line: string) => void; } = {}): SilentRole[] {
   try {
-    const declared = GITHUB_ROLES.filter((role: GithubRole) => roleIdentity(host, role).mode === "github-apps");
-    if (declared.length === 0) return [];
-    const sources: LedgerSource[] = ([["workers", host.gh.workers], ["managers", host.gh.leads]] as const).flatMap(([role, dir]) => {
-      const path = join(dir, "gh", "gh-calls.tsv");
-      try {
-        return [{ role, lines: String(read(path, "utf8")).split("\n") }];
-      } catch (cause) {
-        if ((cause as { code?: string }).code !== "ENOENT") err(`app-role-silent: could not read ${path}: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
-        return [];
-      }
-    });
-    const silent = appRoleSilent(sources, declared, now);
-    for (const { role, calls, lastApp, mint } of silent) {
-      err(`app-role-silent: ${role} is declared github-apps and made ${calls} call(s) in 10 minutes, none as app:${role} (its last app line: ${lastApp ?? "none in the ledger"}); ${mintReport(mint)}\n`);
-    }
-    if (silent.length > 0) record({ logPath: logPath ?? stateEntryPath(FAILURE_LEDGER_FILE, { host }), events: appRoleSilentEvents(silent), now });
-    return silent;
+    return recordSilentRoles({ host, now, read, logPath, record, err });
   } catch (cause) {
     err(`app-role-silent: could not read the declaration: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
     return [];
   }
+}
+
+type SilentRoleTick = { host: HostConfig; now: number; read: typeof readFileSync; logPath?: string; record: typeof recordFailures; err: (line: string) => void };
+
+function recordSilentRoles({ host, now, read, logPath, record, err }: SilentRoleTick): SilentRole[] {
+  const declared = GITHUB_ROLES.filter((role: GithubRole) => roleIdentity(host, role).mode === "github-apps");
+  if (declared.length === 0) return [];
+  const silent = appRoleSilent(ledgerSources(host, { read, err }), declared, now);
+  for (const { role, calls, lastApp, mint } of silent) {
+    err(`app-role-silent: ${role} is declared github-apps and made ${calls} call(s) in 10 minutes, none as app:${role} (its last app line: ${lastApp ?? "none in the ledger"}); ${mintReport(mint)}\n`);
+  }
+  if (silent.length > 0) record({ logPath: logPath ?? stateEntryPath(FAILURE_LEDGER_FILE, { host }), events: appRoleSilentEvents(silent), now });
+  return silent;
+}
+
+function ledgerSources(host: HostConfig, { read, err }: Pick<SilentRoleTick, "read" | "err">): LedgerSource[] {
+  return ([["workers", host.gh.workers], ["managers", host.gh.leads]] as const).flatMap(([role, dir]) => {
+    const path = join(dir, "gh", "gh-calls.tsv");
+    try {
+      return [{ role, lines: String(read(path, "utf8")).split("\n") }];
+    } catch (cause) {
+      if ((cause as { code?: string }).code !== "ENOENT") err(`app-role-silent: could not read ${path}: ${String((cause as Error)?.message ?? cause).split("\n")[0]}\n`);
+      return [];
+    }
+  });
 }
 
 // --- #3316: THE REVIEWERS' DOOR IS A COPY ON THE HOST, SO IT IS COMPARED AND INSTALLED LIKE THE WRAPPER
@@ -495,14 +547,18 @@ export function readSessionModels({ sessions = liveClaudeSessions(), projectsDir
 function readTail(path: string): string {
   const fd = openSync(path, "r");
   try {
-    const { size } = fstatSync(fd);
-    const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, size - length);
-    return buffer.toString("utf8");
+    return tailOf(fd);
   } finally {
     closeSync(fd);
   }
+}
+
+function tailOf(fd: number): string {
+  const { size } = fstatSync(fd);
+  const length = Math.min(size, TRANSCRIPT_TAIL_BYTES);
+  const buffer = Buffer.alloc(length);
+  readSync(fd, buffer, 0, length, size - length);
+  return buffer.toString("utf8");
 }
 
 /**
@@ -532,13 +588,16 @@ export function lastModelIn(text: string): string | null {
  */
 export function liveClaudeSessions(run: (args: string[]) => string = (args) => herdrRun(args)): { name: string; cwd: string; sessionId: string; }[] | null {
   try {
-    const agents = JSON.parse(run(["--session", "org", "agent", "list"]))?.result?.agents;
-    if (!Array.isArray(agents)) return null;
-    return agents.filter((a) => a.agent === "claude" && a.agent_session?.value)
-      .map((a) => ({ name: String(a.name ?? a.pane_id), cwd: String(a.cwd ?? ""), sessionId: String(a.agent_session.value) }));
+    return claudeSessionsIn(JSON.parse(run(["--session", "org", "agent", "list"]))?.result?.agents);
   } catch {
     return null;
   }
+}
+
+function claudeSessionsIn(agents: unknown): ReturnType<typeof liveClaudeSessions> {
+  if (!Array.isArray(agents)) return null;
+  return agents.filter((a) => a.agent === "claude" && a.agent_session?.value)
+    .map((a) => ({ name: String(a.name ?? a.pane_id), cwd: String(a.cwd ?? ""), sessionId: String(a.agent_session.value) }));
 }
 
 export type SeatDeps = { seats?: string[] | null, agents?: ReturnType<typeof readAgents> };

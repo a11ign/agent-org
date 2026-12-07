@@ -220,18 +220,17 @@ function withoutScopeDisclaimer(section: string): string {
 /** The section's lines minus each block that opens at a `marker` line and runs as far as `endsLazyBlock` lets it; fences are kept whole. */
 function withoutLazyBlocks(section: string, marker: RegExp): string {
   let inFence = false;
-  let inBlock = false;
-  let afterBlank = false;
+  let block = { open: false, afterBlank: false };
   return section.split(/\r\n|\r|\n/).filter((line) => {
     const isFence = /^\s*(```|~~~)/.test(line);
     if (isFence) inFence = !inFence;
     // A fence, opening or closing, ENDS the block (#1914's review): the line after a closing fence is not the bullet's continuation.
-    if (isFence) inBlock = false;
+    if (isFence) block.open = false;
     if (inFence || isFence) return true;
-    if (marker.test(line)) { inBlock = true; afterBlank = false; return false; }
-    if (line.trim() === "") { afterBlank = inBlock; return true; }
-    if (inBlock && !endsLazyBlock(line, { afterBlank })) return false;
-    inBlock = false;
+    if (marker.test(line)) { block = { open: true, afterBlank: false }; return false; }
+    if (line.trim() === "") { block.afterBlank = block.open; return true; }
+    if (block.open && !endsLazyBlock(line, block)) return false;
+    block.open = false;
     return true;
   }).join("\n");
 }
@@ -495,21 +494,19 @@ export function handRunDeclaration(body: string | null | undefined): string | nu
  */
 export function handRunEvidence(body: string | null | undefined): string | null {
   const lines = String(body ?? "").split(/\r\n|\r|\n/);
-  const collected = [];
   let inside = false;
-  for (const line of lines) {
+  const collected = lines.flatMap((line) => {
     const trimmed = line.trim();
     const header = handRunOutputHeader(trimmed);
     if (header.matched) {
       inside = true;
-      if (header.inline !== "") collected.push(header.inline);
-      continue;
+      return header.inline === "" ? [] : [header.inline];
     }
     // #438's stop rule, unchanged: a section ends where the next one begins, whether that is a markdown
     // heading or another field's bare header.
     if (inside && (/^#{1,6}\s/.test(trimmed) || isSectionHeaderLine(trimmed))) inside = false;
-    if (inside) collected.push(line);
-  }
+    return inside ? [line] : [];
+  });
   const text = collected.join("\n");
   return pastedSomething(text) ? text.trim() : null;
 }
@@ -994,21 +991,8 @@ export function deriveClosureRequirements(entry: string, memo: ClosureMemo = cre
   let exemptCorpus = false;
   // #827: the `token` counterpart, decided ONCE before the walk starts (see `NO_TOKEN_DECLARATION`'s header for
   // why token's declaration is checked at the entry rather than incrementally like `// writes:` is).
-  let exemptToken = false;
-  if (isFile(entry)) {
-    const entryText = readFileSync(entry, "utf8");
-    const entryCodeOnly = stripComments(entryText);
-    const headers = noTokenHeaders(entryText);
-    const unreadable = headers.find((h) => h.fn === null);
-    const wrong = headers.find((h) => h.fn !== null && !noTokenDeclarationHolds(entryCodeOnly, h.fn));
-    if (unreadable) {
-      found.set("token", { requirement: "token", file: entry, line: unreadable.line, chain: [entry], malformedDeclaration: true });
-    } else if (wrong) {
-      found.set("token", { requirement: "token", file: entry, line: wrong.line, chain: [entry], wrongDeclaration: true });
-    } else if (headers.length > 0) {
-      exemptToken = true;
-    }
-  }
+  const { exemptToken, refused } = entryTokenDeclaration(entry);
+  if (refused) found.set("token", refused);
   /**
    * One match, classified and recorded -- extracted from the walk so that loop stays readable (#967: it
    * crossed the complexity budget when the top-level scope was added, which is the budget doing its job).
@@ -1068,6 +1052,18 @@ export function deriveClosureRequirements(entry: string, memo: ClosureMemo = cre
   return [...found.values()];
 }
 
+function entryTokenDeclaration(entry: string): { exemptToken: boolean; refused: ClosureHit | null; } {
+  if (!isFile(entry)) return { exemptToken: false, refused: null };
+  const entryText = readFileSync(entry, "utf8");
+  const entryCodeOnly = stripComments(entryText);
+  const headers = noTokenHeaders(entryText);
+  const unreadable = headers.find((h) => h.fn === null);
+  if (unreadable) return { exemptToken: false, refused: { requirement: "token", file: entry, line: unreadable.line, chain: [entry], malformedDeclaration: true } };
+  const wrong = headers.find((h) => h.fn !== null && !noTokenDeclarationHolds(entryCodeOnly, h.fn));
+  if (wrong) return { exemptToken: false, refused: { requirement: "token", file: entry, line: wrong.line, chain: [entry], wrongDeclaration: true } };
+  return { exemptToken: headers.length > 0, refused: null };
+}
+
 /**
  *
  * @returns the declared path (e.g. `runs/git-fixture-cache`), or null if undeclared.
@@ -1096,13 +1092,12 @@ function lineNumberOf(text: string, index: number): number {
 }
 
 function sourceOf(memo: ClosureMemo, file: string): { text: string; codeOnly: string; } {
-  let held = memo.sources.get(file);
-  if (held === undefined) {
-    const text = readFileSync(file, "utf8");
-    held = { text, codeOnly: stripComments(text) };
-    memo.sources.set(file, held);
-  }
-  return held;
+  const held = memo.sources.get(file);
+  if (held !== undefined) return held;
+  const text = readFileSync(file, "utf8");
+  const read = { text, codeOnly: stripComments(text) };
+  memo.sources.set(file, read);
+  return read;
 }
 
 function loadResolution(memo: ClosureMemo): TypescriptResolution {
@@ -1164,14 +1159,14 @@ function parsedSource(memo: ClosureMemo, ts: typeof import("typescript"), file: 
  * of it runs.
  */
 function referencedNames(ts: typeof import("typescript"), source: import("typescript").SourceFile, kept: Set<string> | null): Set<string> {
-  const names: Set<string> = new Set();
-  for (const { identifiers, isGuard, functionName, isFunction } of topLevelStatements(ts, source)) {
-    if (kept !== null && isGuard) continue;
-    const isUnreachedFunction = kept !== null && isFunction && !(functionName !== null && kept.has(functionName));
-    if (isUnreachedFunction) continue;
-    for (const identifier of identifiers) names.add(identifier);
-  }
-  return names;
+  const scanned = topLevelStatements(ts, source).filter((statement) => isScanned(statement, kept));
+  return new Set(scanned.flatMap(({ identifiers }) => [...identifiers]));
+}
+
+function isScanned({ isGuard, functionName, isFunction }: StatementFacts, kept: Set<string> | null): boolean {
+  if (kept === null) return true;
+  if (isGuard) return false;
+  return !isFunction || (functionName !== null && kept.has(functionName));
 }
 
 function topLevelStatements(ts: typeof import("typescript"), source: import("typescript").SourceFile) {
@@ -1291,10 +1286,10 @@ function blankUnkept(ts: typeof import("typescript"), source: import("typescript
     const isDeclarationWithBody = body && (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)
       || ts.isConstructorDeclaration(node) || ts.isGetAccessorDeclaration(node)
       || ts.isSetAccessorDeclaration(node));
+    // KEPT when something that runs reaches it by name (#1636): the importer's names, and what those reach.
+    const isReached = ts.isFunctionDeclaration(node) && node.name !== undefined && kept.has(node.name.text);
     if (isDeclarationWithBody) {
-      // KEPT when something that runs reaches it by name (#1636): the importer's names, and what those reach.
-      const reached = ts.isFunctionDeclaration(node) && node.name && kept.has(node.name.text);
-      if (!reached) bodies.push([node.getStart(source), node.getEnd()]);
+      if (!isReached) bodies.push([node.getStart(source), node.getEnd()]);
       return;
     }
     // An expression's BODY only: what surrounds it may be top-level code that really does run, as in

@@ -96,28 +96,28 @@ export function ghSpawnReachedFrom(entry: string, { read = readFileSync, exists 
         read?: typeof readFileSync; exists?: typeof existsSync; imports?: typeof localImports;
         repoRoot?: string; scripts?: Record<string, string>;
     } = {}): string | null {
-  const seen = new Set();
-  const pending = [entry];
-  while (pending.length > 0) {
-    const file = (pending.pop() as string);
-    if (seen.has(file) || !exists(file)) continue;
-    seen.add(file);
-    const text = String(read(file));
-    // A SHELL SCRIPT IS A LEAF. It spawns `gh` as a word rather than as a call, and this repository's
-    // shell scripts import nothing -- so reading it is the whole walk, and handing its text to the
-    // JavaScript comment stripper and the JavaScript spawn pattern would answer a question it is not.
-    if (file.endsWith(".sh")) {
-      if (shellSpawnsGh(text)) return file;
-      continue;
-    }
-    const code = stripComments(text);
-    if (SPAWNS_GH.test(code) || ASKS_CODE_HOST.test(code)) return file;
-    pending.push(...imports(file));
-    for (const [, name] of code.matchAll(RUNS_PACKAGE_SCRIPT)) {
-      pending.push(...entriesFromCommand(`pnpm run ${name}`, { repoRoot, scripts, exists }));
-    }
-  }
-  return null;
+  return firstGhSpawner(entry, { read, exists, imports, repoRoot, scripts, seen: new Set() });
+}
+
+type SpawnWalk = { read: typeof readFileSync; exists: typeof existsSync; imports: typeof localImports; repoRoot: string; scripts: Record<string, string>; seen: Set<string> };
+
+function firstGhSpawner(file: string, walk: SpawnWalk): string | null {
+  if (walk.seen.has(file) || !walk.exists(file)) return null;
+  walk.seen.add(file);
+  const text = String(walk.read(file));
+  // A SHELL SCRIPT IS A LEAF. It spawns `gh` as a word rather than as a call, and this repository's
+  // shell scripts import nothing -- so reading it is the whole walk, and handing its text to the
+  // JavaScript comment stripper and the JavaScript spawn pattern would answer a question it is not.
+  if (file.endsWith(".sh")) return shellSpawnsGh(text) ? file : null;
+  const code = stripComments(text);
+  if (SPAWNS_GH.test(code) || ASKS_CODE_HOST.test(code)) return file;
+  return leadsFrom(file, code, walk).reduceRight<string | null>((found, lead) => found ?? firstGhSpawner(lead, walk), null);
+}
+
+function leadsFrom(file: string, code: string, { imports, repoRoot, scripts, exists }: SpawnWalk): string[] {
+  const imported = imports(file);
+  const run = [...code.matchAll(RUNS_PACKAGE_SCRIPT)].flatMap(([, name]) => entriesFromCommand(`pnpm run ${name}`, { repoRoot, scripts, exists }));
+  return [...imported, ...run];
 }
 
 /**
@@ -219,25 +219,30 @@ function readGhLogins(dir: string, read: typeof readFileSync): { state: "absent"
  * @param {string} text @returns {Set<string>}
  */
 function ghLogins(text: string): Set<string> {
-  const logins = new Set<string>();
-  let usersIndent = -1;
-  let childIndent = -1;
-  for (const line of text.split("\n")) {
-    const match = /^( *)([^\s#:][^:]*?):\s*(.*?)\s*$/.exec(line);
-    if (!match) continue;
-    const [, pad, key, value] = match;
-    if (pad.length <= usersIndent) usersIndent = -1;
-    if (key === "users" && value === "") {
-      usersIndent = pad.length;
-      childIndent = -1;
-    } else if (usersIndent >= 0) {
-      if (childIndent < 0) childIndent = pad.length;
-      if (pad.length === childIndent) logins.add(key);
-    } else if (key === "user" && value !== "") {
-      logins.add(value.replace(/^(["'])(.*)\1$/, "$2"));
-    }
-  }
-  return logins;
+  let users: UsersBlock = OUTSIDE_USERS;
+  return new Set(text.split("\n").flatMap((line) => {
+    const read = readHostsLine(users, line);
+    users = read.users;
+    return read.logins;
+  }));
+}
+
+type UsersBlock = { indent: number; childIndent: number };
+
+const OUTSIDE_USERS: UsersBlock = { indent: -1, childIndent: -1 };
+
+function readHostsLine(users: UsersBlock, line: string): { users: UsersBlock; logins: string[] } {
+  const match = /^( *)([^\s#:][^:]*?):\s*(.*?)\s*$/.exec(line);
+  if (!match) return { users, logins: [] };
+  const [, pad, key, value] = match;
+  if (key === "users" && value === "") return { users: { indent: pad.length, childIndent: -1 }, logins: [] };
+  if (users.indent >= 0 && pad.length > users.indent) return readUsersEntry(users, pad.length, key);
+  return { users: OUTSIDE_USERS, logins: key === "user" && value !== "" ? [value.replace(/^(["'])(.*)\1$/, "$2")] : [] };
+}
+
+function readUsersEntry(users: UsersBlock, indent: number, key: string): { users: UsersBlock; logins: string[] } {
+  const childIndent = users.childIndent < 0 ? indent : users.childIndent;
+  return { users: { indent: users.indent, childIndent }, logins: indent === childIndent ? [key] : [] };
 }
 
 /**
@@ -258,19 +263,21 @@ export function codexTrustDrift(deps: { host?: HostConfig; readCodexConfig?: (pa
   const clones = Object.entries(host.clones ?? {});
   if (clones.length === 0) return [];
   const config = join(host.home, ".codex", "config.toml");
-  let trusted: Set<string>;
-  let unknown: string | null = null;
-  try {
-    trusted = codexTrustedProjects(readCodexConfig(config));
-  } catch (cause) {
-    trusted = new Set();
-    unknown = (cause as NodeJS.ErrnoException).code === "ENOENT" ? "it does not exist" : `it could not be read (${(cause as Error).message})`;
-  }
+  const { trusted, unknown } = codexTrustIn(config, readCodexConfig);
   return clones.filter(([, clone]) => !trusted.has(clone)).map(([key, clone]) => ({ unit: clone, problem: "CLONE NOT TRUSTED BY CODEX", manualFix: true,
     detail: `\`clones.${key}\` is declared in host.json and \`${config}\` ${unknown === null ? "has no `trust_level = \"trusted\"` table for it"
       : `could not vouch for it: ${unknown}`}, so a Codex reviewer for \`${key}\` is blocked at startup and its pull request has no reviewer (#3702). `
       + `This check edits nothing: trusting a repository is a ruling per repository. Once ruled, add \`[projects."${clone}"]\` with `
       + "`trust_level = \"trusted\"` for that exact path and nothing wider." }));
+}
+
+function codexTrustIn(config: string, readCodexConfig: (path: string) => string): { trusted: Set<string>; unknown: string | null } {
+  try {
+    return { trusted: codexTrustedProjects(readCodexConfig(config)), unknown: null };
+  } catch (cause) {
+    const unknown = (cause as NodeJS.ErrnoException).code === "ENOENT" ? "it does not exist" : `it could not be read (${(cause as Error).message})`;
+    return { trusted: new Set(), unknown };
+  }
 }
 
 /**
@@ -657,20 +664,22 @@ export function orphanedUnits(deps: ShippedDeps & {
 } = {}): Finding[] {
   const { shippedDir = SHIPPED_DIR, installedDir = INSTALLED_DIR, readDir = readdirSync, git = defaultGit } = deps;
   const shipped = new Set(shippedUnitNames(deps));
-  let installed: string[];
-  try {
-    installed = readDir(installedDir).map(String);
-  } catch {
-    // NO DIRECTORY IS NOT AN EMPTY DIRECTORY, but for this question they coincide: nothing is installed,
-    // so nothing is orphaned. The missing-unit half of the check already reports the absence.
-    return [];
-  }
-  return installed
+  return installedFileNames(installedDir, readDir)
     .filter((n) => n.startsWith(unitPrefix(deps)))
     .filter((n) => n.endsWith(".service") || n.endsWith(".timer"))
     .filter((n) => !shipped.has(n))
     .sort()
     .map((unit) => orphanFinding(unit, orphanOrigin(unit, { shippedDir, git })));
+}
+
+function installedFileNames(installedDir: string, readDir: typeof readdirSync): string[] {
+  try {
+    return readDir(installedDir).map(String);
+  } catch {
+    // NO DIRECTORY IS NOT AN EMPTY DIRECTORY, but for this question they coincide: nothing is installed,
+    // so nothing is orphaned. The missing-unit half of the check already reports the absence.
+    return [];
+  }
 }
 
 /**
@@ -894,10 +903,8 @@ function seatWrapperDirectory(deps: ShippedDeps): string {
  */
 function defaultGitConfig(path: string, key: string): string[] | null {
   try {
-    const lines = execFileSync("git", ["config", "--file", path, "--get-all", key],
-      { encoding: "utf8", env: sandboxGitEnv() }).split("\n");
-    lines.pop(); // the newline after the last value; an EMPTY value is a real line and must survive
-    return lines;
+    return execFileSync("git", ["config", "--file", path, "--get-all", key], { encoding: "utf8", env: sandboxGitEnv() })
+      .split("\n").slice(0, -1); // the newline after the last value; an EMPTY value is a real line and must survive
   } catch (cause) {
     return (cause as { status?: number }).status === 1 ? [] : null;
   }
@@ -973,17 +980,23 @@ export function hostIdentityNotes({ gitConfigPath = GLOBAL_GITCONFIG, gitConfig 
  */
 export function compileCacheNotes({ zshenvPath = GLOBAL_ZSHENV, home = process.env.HOME ?? "",
   read = readFileSync }: { zshenvPath?: string; home?: string; read?: typeof readFileSync; } = {}): Finding[] {
-  let text;
-  try { text = String(read(zshenvPath, "utf8")); } catch (cause) {
-    return [zshenvNote(zshenvPath, `it could not be read (${cause instanceof Error ? cause.message : cause})`)];
-  }
-  const value = zshenvCompileCache(text);
+  const zshenv = readZshenv(zshenvPath, read);
+  if ("unreadable" in zshenv) return [zshenvNote(zshenvPath, zshenv.unreadable)];
+  const value = zshenvCompileCache(zshenv.text);
   const spellings = ["$HOME/.cache/", "${HOME}/.cache/", ...(home === "" ? [] : [`${home}/.cache/`])];
   const underHomeCache = value !== null && spellings.some((prefix) => value.startsWith(prefix));
   if (underHomeCache) return [];
   return [zshenvNote(zshenvPath, value === null
     ? "it has no `export NODE_COMPILE_CACHE=` line"
     : `it exports \`NODE_COMPILE_CACHE=${value}\`, which is not under \`$HOME/.cache\``)];
+}
+
+function readZshenv(zshenvPath: string, read: typeof readFileSync): { text: string } | { unreadable: string } {
+  try {
+    return { text: String(read(zshenvPath, "utf8")) };
+  } catch (cause) {
+    return { unreadable: `it could not be read (${cause instanceof Error ? cause.message : cause})` };
+  }
 }
 
 /**
@@ -1108,13 +1121,16 @@ export function orphanOrigin(unit: string, { shippedDir = SHIPPED_DIR, git = def
  */
 export function addedOnSomeRef(unit: string, { shippedDir = SHIPPED_DIR, git = defaultGit }: { shippedDir?: string; git?: (args: string[]) => string; } = {}): string | null {
   try {
-    const sha = git(["log", "--all", "--diff-filter=A", "--format=%H", "-1", "--",
-      join(shippedDir, unit)]).trim();
-    if (sha !== "") return sha;
-    return git(["rev-parse", "--is-shallow-repository"]).trim() === "true" ? null : "";
+    return addingCommit(join(shippedDir, unit), git);
   } catch {
     return null;
   }
+}
+
+function addingCommit(path: string, git: (args: string[]) => string): string | null {
+  const sha = git(["log", "--all", "--diff-filter=A", "--format=%H", "-1", "--", path]).trim();
+  if (sha !== "") return sha;
+  return git(["rev-parse", "--is-shallow-repository"]).trim() === "true" ? null : "";
 }
 
 /**

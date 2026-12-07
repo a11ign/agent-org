@@ -23,6 +23,13 @@ const result = (over: Record<string, unknown> = {}): string => JSON.stringify({
   structured_output: { answer: "hold", reason: "r" }, ...over,
 });
 
+async function assertRefusedBeforeExec(caps: Record<string, number | undefined>): Promise<void> {
+  const execStub = stub({ exitCode: 0, stdout: result() });
+  const got = await runDecision({ ...INPUT, ...caps } as DecisionRunInput, execStub.deps);
+  assert.deepEqual(got, { ok: false, reason: "over-budget" }, JSON.stringify(caps));
+  assert.equal(execStub.calls.length, 0, "exec must not be called");
+}
+
 function stub(res: ExecResult | (() => Promise<ExecResult>)) {
   const calls: { argv: readonly string[]; options: ExecOptions }[] = [];
   const exec = async (argv: readonly string[], options: ExecOptions): Promise<ExecResult> => {
@@ -85,12 +92,7 @@ test("NEGATIVE CONTROL: a budget stop is over-budget", async () => {
 });
 
 test("NEGATIVE CONTROL: a missing or non-positive cap is refused before exec is called", async () => {
-  for (const caps of [{ maxTurns: 0 }, { maxTurns: -1 }, { maxTurns: undefined }, { maxBudgetUsd: 0 }, { maxBudgetUsd: Number.NaN }, { maxBudgetUsd: undefined }]) {
-    const execStub = stub({ exitCode: 0, stdout: result() });
-    const got = await runDecision({ ...INPUT, ...caps } as DecisionRunInput, execStub.deps);
-    assert.deepEqual(got, { ok: false, reason: "over-budget" }, JSON.stringify(caps));
-    assert.equal(execStub.calls.length, 0, "exec must not be called");
-  }
+  for (const caps of [{ maxTurns: 0 }, { maxTurns: -1 }, { maxTurns: undefined }, { maxBudgetUsd: 0 }, { maxBudgetUsd: Number.NaN }, { maxBudgetUsd: undefined }]) await assertRefusedBeforeExec(caps);
   assert.throws(() => decisionRunArgv({ ...INPUT, maxTurns: 0 }));
 });
 

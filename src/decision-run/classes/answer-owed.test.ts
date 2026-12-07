@@ -95,12 +95,14 @@ test("NEGATIVE CONTROL: an item that no longer carries the order's flag yields n
 });
 
 test("NEGATIVE CONTROL: a question that asks for a ruling, a rule change, an admin write or a chairman decision is `escalate` only", () => {
-  for (const asked of ["Please give a ruling on whether lanes may merge.", "Can we change the rule on rebases?", "Needs an admin write to branch protection.", "The chairman must decide this."]) {
-    const question = buildQuestion(ORDER, portOf(itemWith({ events: [{ at: "2026-10-12T09:00:00.000Z", actor: "worker-1", kind: "flag-added", detail: asked }] })));
-    assert.deepEqual(question.allowed, [ESCALATE], asked);
-    assert.deepEqual(actionsFor({ answer: "answered", text: "Granted." }, ORDER), [], asked);
-  }
+  for (const asked of ["Please give a ruling on whether lanes may merge.", "Can we change the rule on rebases?", "Needs an admin write to branch protection.", "The chairman must decide this."]) assertEscalateOnly(asked);
 });
+
+function assertEscalateOnly(asked: string): void {
+  const question = buildQuestion(ORDER, portOf(itemWith({ events: [{ at: "2026-10-12T09:00:00.000Z", actor: "worker-1", kind: "flag-added", detail: asked }] })));
+  assert.deepEqual(question.allowed, [ESCALATE], asked);
+  assert.deepEqual(actionsFor({ answer: "answered", text: "Granted." }, ORDER), [], asked);
+}
 
 test("NEGATIVE CONTROL: a relabel to a session outside the closed list, or back to the same one, yields no action", () => {
   buildQuestion(ORDER, portOf(itemWith()));

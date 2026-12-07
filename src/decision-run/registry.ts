@@ -59,31 +59,45 @@ const isClassFile = (name: string): boolean => name.endsWith(".ts") && !name.end
  * is the same on every machine. Throws {@link DecisionClassError} on the first file that cannot be a class.
  */
 export async function loadClasses(dir: string): Promise<ReadonlyMap<string, DecisionClass>> {
-  let names: string[];
+  const registry: Registry = { classes: new Map(), fileOf: new Map() };
+  for (const name of classFileNames(dir)) {
+    const cls = await importClass(dir, name);
+    register(registry, name, cls);
+  }
+  return registry.classes;
+}
+
+type Registry = { classes: Map<string, DecisionClass>; fileOf: Map<string, string> };
+
+function classFileNames(dir: string): string[] {
   try {
-    names = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && isClassFile(e.name)).map((e) => e.name).sort();
+    return readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile() && isClassFile(e.name)).map((e) => e.name).sort();
   } catch (err) {
-    if ((err as { code?: string })?.code === "ENOENT") return new Map();
+    if ((err as { code?: string })?.code === "ENOENT") return [];
     throw err;
   }
-  const classes = new Map<string, DecisionClass>();
-  const fileOf = new Map<string, string>();
-  for (const name of names) {
-    let exported: unknown;
-    try {
-      exported = (await import(pathToFileURL(join(dir, name)).href) as { default?: unknown }).default;
-    } catch (err) {
-      throw new DecisionClassError(name, `it could not be imported (${err instanceof Error ? err.message : "not an Error"})`);
-    }
-    const why = whyNotClass(exported);
-    if (why !== null) throw new DecisionClassError(name, `its default export is not a DecisionClass: ${why}`);
-    const cls = exported as DecisionClass;
-    const first = fileOf.get(cls.cause);
-    if (first !== undefined) throw new DecisionClassError(name, `the cause ${JSON.stringify(cls.cause)} is already served by ${first}`);
-    fileOf.set(cls.cause, name);
-    classes.set(cls.cause, cls);
+}
+
+async function importClass(dir: string, name: string): Promise<DecisionClass> {
+  const exported = (await importClassModule(dir, name)).default;
+  const why = whyNotClass(exported);
+  if (why !== null) throw new DecisionClassError(name, `its default export is not a DecisionClass: ${why}`);
+  return exported as DecisionClass;
+}
+
+async function importClassModule(dir: string, name: string): Promise<{ default?: unknown }> {
+  try {
+    return await import(pathToFileURL(join(dir, name)).href) as { default?: unknown };
+  } catch (err) {
+    throw new DecisionClassError(name, `it could not be imported (${err instanceof Error ? err.message : "not an Error"})`);
   }
-  return classes;
+}
+
+function register({ classes, fileOf }: Registry, name: string, cls: DecisionClass): void {
+  const first = fileOf.get(cls.cause);
+  if (first !== undefined) throw new DecisionClassError(name, `the cause ${JSON.stringify(cls.cause)} is already served by ${first}`);
+  fileOf.set(cls.cause, name);
+  classes.set(cls.cause, cls);
 }
 
 /** Why `value` is not a {@link DecisionClass}, naming the field and never its content, or `null` when it is one. */
