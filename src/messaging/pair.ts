@@ -32,23 +32,40 @@ export async function main(argv: string[], { fetch: fetchImpl, home, out = (line
     out(USAGE);
     return EXIT.paired;
   }
+  return pairOrReport(flags.root, { fetch: fetchImpl, home, out, err, importModule });
+}
+
+type PairDeps = NonNullable<Parameters<typeof main>[1]> & { out: (line: string) => void; err: (line: string) => void; };
+
+/** Pairs for the project at `root`, and turns a failure into its line on the error stream of `deps`. */
+async function pairOrReport(root: string, deps: PairDeps): Promise<number> {
   try {
-    const config = readMessagingConfig(flags.root, { home });
-    if (!config.enabled) {
-      out("messaging: OFF (no `messaging` key in .agent-org/project.json); there is nothing to pair");
-      return EXIT.notPaired;
-    }
-    const { module } = await loadMessagingModule(config.provider, { importModule });
-    if (module.pair === undefined) {
-      err(`messaging:pair: the messaging plugin ${config.provider} offers no pairing: its chairman file is written another way`);
-      return EXIT.notPaired;
-    }
-    return await module.pair({ tokenFile: config.tokenFile, chairmanFile: config.chairmanFile, print: out }, messagingPluginDeps({ fetch: fetchImpl, home, log: err })) === 0 ? EXIT.paired : EXIT.notPaired;
+    return await pairConfigured(root, deps);
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    err(`messaging:pair: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${error.message}`);
-    return EXIT.notPaired;
+    return reportFailure(error, deps.err);
   }
+}
+
+/** Runs the `pair` step of the plugin the project at `root` names, with `deps` as `main` was given them. */
+async function pairConfigured(root: string, deps: PairDeps): Promise<number> {
+  const { fetch: fetchImpl, home, out, err, importModule } = deps;
+  const config = readMessagingConfig(root, { home });
+  if (!config.enabled) return notPairedSaying(out, "messaging: OFF (no `messaging` key in .agent-org/project.json); there is nothing to pair");
+  const { module } = await loadMessagingModule(config.provider, { importModule });
+  if (module.pair === undefined) return notPairedSaying(err, `messaging:pair: the messaging plugin ${config.provider} offers no pairing: its chairman file is written another way`);
+  return await module.pair({ tokenFile: config.tokenFile, chairmanFile: config.chairmanFile, print: out }, messagingPluginDeps({ fetch: fetchImpl, home, log: err })) === 0 ? EXIT.paired : EXIT.notPaired;
+}
+
+/** Writes `line` with `say` and returns the "not paired" code. */
+function notPairedSaying(say: (line: string) => void, line: string): number {
+  say(line);
+  return EXIT.notPaired;
+}
+
+/** The line for `error` on `err`; what is not an `Error` is thrown on. */
+function reportFailure(error: unknown, err: (line: string) => void): number {
+  if (!(error instanceof Error)) throw error;
+  return notPairedSaying(err, `messaging:pair: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${error.message}`);
 }
 
 function readFlags(argv: string[]): { help: boolean; root: string; } | { refusal: string; } {

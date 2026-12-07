@@ -132,11 +132,9 @@ export function createAsks({ provider, history, now, append, noteDelivered, audi
     const base = { key: LIST_KEY, kind: ASKS_LIST_KIND, audience: AUDIENCE.ask, providerMessageId: messageRef };
     try {
       await provider.pin?.({ messageRef, audience: AUDIENCE.ask });
-      append({ ...base, status: STATUS.pinned });
-      return { key: LIST_KEY, action: "list-pinned" };
+      return recordList({ ...base, status: STATUS.pinned }, "list-pinned");
     } catch (error) {
-      append({ ...base, status: STATUS.failed, error: describeError(error) });
-      return { key: LIST_KEY, action: "list-pin-failed" };
+      return recordList({ ...base, status: STATUS.failed, error: describeError(error) }, "list-pin-failed");
     }
   }
 
@@ -145,11 +143,14 @@ export function createAsks({ provider, history, now, append, noteDelivered, audi
     const text = renderList({ open, nowMs: now(), maxText });
     const messageRef = state.list.messageRef;
     if (messageRef === null) return sendList({ text, fingerprint });
+    return editList(messageRef, { text, fingerprint });
+  }
+
+  async function editList(messageRef: string, { text, fingerprint }: { text: string; fingerprint: string; }): Promise<Decision> {
     const base = { key: LIST_KEY, kind: ASKS_LIST_KIND, audience: AUDIENCE.ask, text, fingerprint, providerMessageId: messageRef };
     try {
       await provider.edit?.({ messageRef, text, audience: AUDIENCE.ask });
-      append({ ...base, status: STATUS.edited });
-      return { key: LIST_KEY, action: "list-edited" };
+      return recordList({ ...base, status: STATUS.edited }, "list-edited");
     } catch (error) {
       append({ ...base, status: STATUS.failed, error: describeError(error) });
       return sendList({ text, fingerprint });
@@ -159,16 +160,24 @@ export function createAsks({ provider, history, now, append, noteDelivered, audi
   async function sendList({ text, fingerprint }: { text: string; fingerprint: string; }): Promise<Decision> {
     const base = { key: LIST_KEY, kind: ASKS_LIST_KIND, audience: AUDIENCE.ask, text, fingerprint };
     try {
-      // Silent: bookkeeping must not ring. Sent past the rate limiter's refusal on purpose: it is one message, and a held-back list is a list that lies.
-      const result = await provider.send({ text, silent: true, audience: AUDIENCE.ask });
-      if (typeof result?.messageRef !== "string" || result.messageRef === "") throw new Error("provider returned no messageRef");
-      noteDelivered();
-      append({ ...base, status: STATUS.sent, providerMessageId: result.messageRef });
-      return { key: LIST_KEY, action: "list-sent" };
+      const messageRef = await sendSilently(text);
+      return recordList({ ...base, status: STATUS.sent, providerMessageId: messageRef }, "list-sent");
     } catch (error) {
-      append({ ...base, status: STATUS.failed, error: describeError(error) });
-      return { key: LIST_KEY, action: "list-failed" };
+      return recordList({ ...base, status: STATUS.failed, error: describeError(error) }, "list-failed");
     }
+  }
+
+  /** Sends `text` silently, because bookkeeping must not ring, and past the rate limiter's refusal on purpose: it is one message, and a held-back list is a list that lies. */
+  async function sendSilently(text: string): Promise<string> {
+    const result = await provider.send({ text, silent: true, audience: AUDIENCE.ask });
+    if (typeof result?.messageRef !== "string" || result.messageRef === "") throw new Error("provider returned no messageRef");
+    noteDelivered();
+    return result.messageRef;
+  }
+
+  function recordList(line: Record<string, unknown>, action: string): Decision {
+    append(line);
+    return { key: LIST_KEY, action };
   }
 
   return {
@@ -180,22 +189,30 @@ export function createAsks({ provider, history, now, append, noteDelivered, audi
   };
 }
 
-async function tickResolved({ provider, state, kept, maxText, append }: AsksEffects, { key, outcome }: { key: string; outcome: string; }): Promise<boolean> {
+async function tickResolved(effects: AsksEffects, { key, outcome }: { key: string; outcome: string; }): Promise<boolean> {
+  const { state, kept, maxText, append } = effects;
   const ask = state.asks.get(key);
   const isUnusableAsk = !kept || ask === undefined || ask.state !== "open" || ask.messages.length === 0;
   if (isUnusableAsk) return false;
   const shown = (message: Message) => tickedText({ outcome, firstLine: message.firstLine, maxText });
   const record = { key, kind: "cleared", edited: true, audience: AUDIENCE.ask, askId: ask.askId, row: ask.row, outcome };
+  if (!await editEveryMessage(effects, { messages: ask.messages, shown, record })) return false;
+  // `sent` with `edited`, not a status of its own: what reads "this key was cleared" (`readEpisodeStart`, the snooze, `measure`) looks for exactly that.
+  append({ ...record, status: STATUS.sent, providerMessageId: ask.messages[0].ref, editedRefs: ask.messages.map((message) => message.ref), text: shown(ask.messages[0]) });
+  return true;
+}
+
+type Edits = { messages: Message[]; shown: (message: Message) => string; record: Record<string, unknown> };
+
+async function editEveryMessage({ provider, append }: AsksEffects, { messages, shown, record }: Edits): Promise<boolean> {
   try {
     // Every message, in order; an edit to what already reads so is a success (`unchanged`), so a retry after a partial failure is safe.
-    for (const message of ask.messages) await provider.edit?.({ messageRef: message.ref, text: shown(message), audience: AUDIENCE.ask });
+    for (const message of messages) await provider.edit?.({ messageRef: message.ref, text: shown(message), audience: AUDIENCE.ask });
+    return true;
   } catch (error) {
     append({ ...record, status: STATUS.failed, error: describeError(error) });
     return false;
   }
-  // `sent` with `edited`, not a status of its own: what reads "this key was cleared" (`readEpisodeStart`, the snooze, `measure`) looks for exactly that.
-  append({ ...record, status: STATUS.sent, providerMessageId: ask.messages[0].ref, editedRefs: ask.messages.map((message) => message.ref), text: shown(ask.messages[0]) });
-  return true;
 }
 
 /** `<TICK> <outcome> — <first line>`, cut to `maxText` at the FIRST LINE: the tick and the outcome are what the edit exists to say. */
@@ -217,17 +234,20 @@ export function renderList({ open, nowMs, maxText }: { open: Ask[]; nowMs: numbe
   if (open.length === 0) return NO_OPEN_ASKS;
   const asOf = new Date(nowMs).toISOString().slice(0, ISO_MINUTE_END).replace("T", " ");
   const lines = [`Open asks (${open.length}), as of ${asOf}Z:`];
-  for (const [index, ask] of open.entries()) {
-    const line = listLine(ask, nowMs);
-    const after = open.length - index - 1;
-    const closing = after > 0 ? [`${ELLIPSIS}and ${after} more`] : [];
-    if ([...lines, line, ...closing].join("\n").length > maxText) {
-      lines.push(`${ELLIPSIS}and ${open.length - index} more`);
-      break;
-    }
+  for (const [index, line] of open.map((ask) => listLine(ask, nowMs)).entries()) {
+    if (overflows([...lines, line], { after: open.length - index - 1, maxText })) return fit([...lines, andMore(open.length - index)].join("\n"), maxText);
     lines.push(line);
   }
   return fit(lines.join("\n"), maxText);
+}
+
+function overflows(lines: string[], { after, maxText }: { after: number; maxText: number; }): boolean {
+  const closing = after > 0 ? [andMore(after)] : [];
+  return [...lines, ...closing].join("\n").length > maxText;
+}
+
+function andMore(count: number): string {
+  return `${ELLIPSIS}and ${count} more`;
 }
 
 function listLine(ask: Ask, nowMs: number): string {

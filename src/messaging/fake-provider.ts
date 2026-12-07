@@ -97,26 +97,36 @@ export function createFakeProvider({ id = "fake", capabilities = {} }: { id?: st
   };
 }
 
+type Pollable = { poll: (cursor: number | undefined, signal?: AbortSignal) => Promise<{ updates: Record_[]; cursor: number | undefined }>; send: (message: { text: string }) => Promise<unknown> };
+type Listener = Required<Pick<ListenOptions, "inbound" | "offsets" | "onForward">> & Pick<ListenOptions, "signal"> & { provider: Pollable; deleted: Record_[] };
+type Position = { cursor: number | undefined };
+
 /**
  * Polls `provider`, hands each update to the core, and does what the core says (delete the message that held a credential, send the reply, forward what is accepted). It returns when the signal aborts
  * or when `poll` has nothing more: an in-memory inbox has no long poll to wait on, so a test that receives its updates first runs to the end.
  */
-async function listenOver(provider: { poll: (cursor: number | undefined, signal?: AbortSignal) => Promise<{ updates: Record_[]; cursor: number | undefined }>; send: (message: { text: string }) => Promise<unknown> }, deleted: Record_[], { inbound, offsets, onForward = () => {}, signal }: ListenOptions): Promise<void> {
-  let cursor = offsets.read();
-  while (signal?.aborted !== true) {
-    const batch = await provider.poll(cursor, signal);
-    if (batch.updates.length === 0) return;
-    for (const update of batch.updates) {
-      const action = inbound.handle(update);
-      if (action.action === "reply") {
-        if (action.deleteMessage !== null) deleted.push(action.deleteMessage);
-        await provider.send({ text: action.text });
-      }
-      if (action.action === "forward") await onForward(action.accepted);
-    }
-    if (batch.cursor !== undefined && batch.cursor !== cursor) offsets.write(batch.cursor);
-    cursor = batch.cursor;
+async function listenOver(provider: Pollable, deleted: Record_[], { inbound, offsets, onForward = () => {}, signal }: ListenOptions): Promise<void> {
+  const listener = { provider, deleted, inbound, offsets, onForward, signal };
+  let position: Position | null = { cursor: offsets.read() };
+  while (position !== null && signal?.aborted !== true) position = await takeNextBatch(listener, position);
+}
+
+/** Takes the batch after `cursor` and says where `listener` then is, or null when `poll` has nothing more. */
+async function takeNextBatch(listener: Listener, { cursor }: Position): Promise<Position | null> {
+  const batch = await listener.provider.poll(cursor, listener.signal);
+  if (batch.updates.length === 0) return null;
+  for (const update of batch.updates) await actOn(listener, update);
+  if (batch.cursor !== undefined && batch.cursor !== cursor) listener.offsets.write(batch.cursor);
+  return { cursor: batch.cursor };
+}
+
+async function actOn({ provider, deleted, inbound, onForward }: Listener, update: Record_): Promise<void> {
+  const action = inbound.handle(update);
+  if (action.action === "reply") {
+    if (action.deleteMessage !== null) deleted.push(action.deleteMessage);
+    await provider.send({ text: action.text });
   }
+  if (action.action === "forward") await onForward(action.accepted);
 }
 
 /** An update's id: `updateId` as a test writes it, or `update_id` as the wire's updates carry it, which is what the core's inbound reads. */

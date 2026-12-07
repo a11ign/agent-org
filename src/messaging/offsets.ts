@@ -3,6 +3,8 @@
 import { closeSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 
+import { attempt } from "../lib/attempt.ts";
+
 const OFFSET_FILE_MODE = 0o600;
 const OFFSET_DIRECTORY_MODE = 0o700;
 
@@ -13,32 +15,37 @@ const OFFSET_DIRECTORY_MODE = 0o700;
 export function createOffsetStore(path: string, { log = () => {} }: { log?: (line: string) => void; } = {}): { path: string; read: () => number | undefined; write: (offset: number) => void; } {
   return {
     path,
-    read() {
-      let stored: unknown;
-      try {
-        stored = JSON.parse(readFileSync(path, "utf8")).offset;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") log(`offset file ${path} is unreadable (${(error as Error).message}); asking from the start`);
-        return undefined;
-      }
-      if (Number.isSafeInteger(stored) && (stored as number) >= 0) return stored as number;
-      log(`offset file ${path} does not hold an offset; asking from the start`);
-      return undefined;
-    },
-    write(offset) {
-      mkdirSync(dirname(path), { recursive: true, mode: OFFSET_DIRECTORY_MODE });
-      // Created 0600 under a temporary name and renamed into place: a crash leaves the old file or the whole new one, never half of one.
-      const temporary = `${path}.${process.pid}.tmp`;
-      const descriptor = openSync(temporary, "w", OFFSET_FILE_MODE);
-      try {
-        writeSync(descriptor, `${JSON.stringify({ offset })}\n`);
-      } catch (error) {
-        closeSync(descriptor);
-        unlinkSync(temporary);
-        throw error;
-      }
-      closeSync(descriptor);
-      renameSync(temporary, path);
-    },
+    read: () => readOffset(path, log),
+    write: (offset) => writeOffset(path, offset),
   };
+}
+
+/** The offset the file at `path` holds, or undefined, said to `log` unless there is simply no file. */
+function readOffset(path: string, log: (line: string) => void): number | undefined {
+  const file = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")).offset);
+  if (!file.ok) {
+    if ((file.error as NodeJS.ErrnoException).code !== "ENOENT") log(`offset file ${path} is unreadable (${(file.error as Error).message}); asking from the start`);
+    return undefined;
+  }
+  if (Number.isSafeInteger(file.value) && (file.value as number) >= 0) return file.value as number;
+  log(`offset file ${path} does not hold an offset; asking from the start`);
+  return undefined;
+}
+
+/** Replaces the file at `path` with one holding `offset`. */
+function writeOffset(path: string, offset: number): void {
+  mkdirSync(dirname(path), { recursive: true, mode: OFFSET_DIRECTORY_MODE });
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeTemporary(temporary, { offset });
+  renameSync(temporary, path);
+}
+
+/** Writes `record` to a new file at `temporary`, created 0600 to be renamed into place: a crash leaves the old file or the whole new one, never half of one. One that cannot be written is removed. */
+function writeTemporary(temporary: string, record: { offset: number; }): void {
+  const descriptor = openSync(temporary, "w", OFFSET_FILE_MODE);
+  const written = attempt(() => writeSync(descriptor, `${JSON.stringify(record)}\n`));
+  closeSync(descriptor);
+  if (written.ok) return;
+  unlinkSync(temporary);
+  throw written.error;
 }

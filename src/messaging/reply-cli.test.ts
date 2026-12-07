@@ -286,12 +286,7 @@ describe("#3564 text that looks like a flag is refused, and `--dry-run` does eve
   });
 
   test("CONTROL: ordinary text still sends, and so do a spaced `--` and a rule of dashes, which are prose and not flags", async () => {
-    for (const text of ["as of now", "Thanks -- noted", "---", "wait -- or not"]) {
-      const { code, provider, ledger } = await run(["--", text]);
-      assert.equal(code, EXIT.ok, text);
-      assert.deepEqual(provider.sent.map((message) => message.text), [`${text}\n\n${STAMP}`]);
-      assert.equal(ledger.length, 1);
-    }
+    for (const text of ["as of now", "Thanks -- noted", "---", "wait -- or not"]) assertSentAsWritten(text, await run(["--", text]));
   });
 
   test("`--dry-run` on a sendable text prints it with what each placeholder resolved to, exits 0, calls no provider and leaves the ledger as it was", async () => {
@@ -324,6 +319,14 @@ describe("#3564 text that looks like a flag is refused, and `--dry-run` does eve
     assert.match(err, /messaging is OFF/);
   });
 });
+
+type CliRun = Awaited<ReturnType<typeof run>>;
+
+function assertSentAsWritten(text: string, { code, provider, ledger }: CliRun) {
+  assert.equal(code, EXIT.ok, text);
+  assert.deepEqual(provider.sent.map((message) => message.text), [`${text}\n\n${STAMP}`]);
+  assert.equal(ledger.length, 1);
+}
 
 describe("the real Telegram provider, built from the configured secret files, with a fake `fetch`", () => {
   /** @param {{ok?: boolean}} [options] @returns {{fetch: typeof fetch, calls: {url: string, body: any}[]}} */
@@ -381,15 +384,7 @@ describe("#3446 the fleet-watch files and the gate record reach the readers, so 
   function withHostFiles({ files = true, gate = true }: { files?: boolean; gate?: boolean; } = {}) {
     const fixture = project();
     const wakeLedger = join(fixture.root, "..", "state", "wake-ledger");
-    if (files) {
-      const wroteAt = NOW - 10 * MINUTE;
-      const stamp = { captures: 0, seenAt: wroteAt, lastRoseAt: null, rises: [] };
-      const [statePath, capturesPath] = ["fleet-watch-state.json", "fleet-captures-state.json"].map((name) => join(fixture.root, "runs", name));
-      mkdirSync(join(fixture.root, "runs"), { recursive: true });
-      writeFileSync(statePath, JSON.stringify({}));
-      writeFileSync(capturesPath, JSON.stringify({ since: 1, workers: { "worker-a": stamp } }));
-      for (const path of [statePath, capturesPath]) utimesSync(path, wroteAt / 1000, wroteAt / 1000);
-    }
+    if (files) writeFleetWatchFiles(fixture.root, NOW - 10 * MINUTE);
     if (gate) writeCompletion(completionPath(wakeLedger), { at: NOW - 4 * MINUTE, exit: 0 });
     return { root: fixture.root, home: fixture.home, wakeLedgerPath: async () => wakeLedger };
   }
@@ -425,6 +420,15 @@ describe("#3446 the fleet-watch files and the gate record reach the readers, so 
     assert.equal(fleetOnly.provider.sent[0].text, `Up: worker-a (fleet-watch poll 10m ago).\n\n${STAMP}`);
   });
 });
+
+function writeFleetWatchFiles(root: string, wroteAt: number) {
+  const stamp = { captures: 0, seenAt: wroteAt, lastRoseAt: null, rises: [] };
+  const [statePath, capturesPath] = ["fleet-watch-state.json", "fleet-captures-state.json"].map((name) => join(root, "runs", name));
+  mkdirSync(join(root, "runs"), { recursive: true });
+  writeFileSync(statePath, JSON.stringify({}));
+  writeFileSync(capturesPath, JSON.stringify({ since: 1, workers: { "worker-a": stamp } }));
+  for (const path of [statePath, capturesPath]) utimesSync(path, wroteAt / 1000, wroteAt / 1000);
+}
 
 const SHARED_HELPERS = ["defaultLedgerPath", "accountIsDeclared", "trackerRepo", "readChairman"];
 

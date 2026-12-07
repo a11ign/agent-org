@@ -200,20 +200,19 @@ function hasValueBeside(text: string, match: RegExpExecArray): boolean {
 
 /** `rest`: what follows a credential word */
 function readValue(rest: string): { explicit: boolean; value: string | null; } {
-  let remaining = rest.replace(FOR_WHAT, "");
-  let explicit = false;
-  let fillers = 0;
-  for (;;) {
-    const separator = SEPARATOR.exec(remaining);
-    const filler = separator === null && fillers < MAX_FILLERS ? FILLER.exec(remaining) : null;
-    const taken = separator ?? filler;
-    if (taken === null) break;
-    if (separator === null) fillers += 1;
-    else explicit = true;
-    remaining = remaining.slice(taken[0].length);
-  }
-  const value = /^\s*(\S+)/.exec(remaining)?.[1];
-  return { explicit, value: value === undefined ? null : value };
+  let reading: Reading = { remaining: rest.replace(FOR_WHAT, ""), explicit: false, fillers: 0 };
+  for (let next = pastConnector(reading); next !== null; next = pastConnector(next)) reading = next;
+  const value = /^\s*(\S+)/.exec(reading.remaining)?.[1];
+  return { explicit: reading.explicit, value: value === undefined ? null : value };
+}
+
+type Reading = { remaining: string; explicit: boolean; fillers: number };
+
+function pastConnector({ remaining, explicit, fillers }: Reading): Reading | null {
+  const separator = SEPARATOR.exec(remaining);
+  if (separator !== null) return { remaining: remaining.slice(separator[0].length), explicit: true, fillers };
+  const filler = fillers < MAX_FILLERS ? FILLER.exec(remaining) : null;
+  return filler === null ? null : { remaining: remaining.slice(filler[0].length), explicit, fillers: fillers + 1 };
 }
 
 /** Returns the text a pattern is matched against: compatibility-folded, no invisibles, one hyphen, one-space whitespace */

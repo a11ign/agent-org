@@ -57,20 +57,28 @@ const after = (seconds: number | null, verb: string, none: string): string => (s
  */
 export function main(argv: string[], { home = homedir(), now = Date.now, out = console.log, err = console.error }: { home?: string; now?: () => number; out?: (line: string) => void; err?: (line: string) => void; } = {}): number {
   try {
-    const { values } = parseArgs({ args: argv, options: { window: { type: "string" } } });
-    const hours = parseWindowHours(values.window);
-    if (hours === null) {
-      err(`messaging:measure: --window is a whole number of hours and an "h", such as --window=24h, not "${values.window}"`);
-      return EXIT.refused;
-    }
-    const until = now();
-    const window = { since: until - hours * MS_PER_HOUR, until };
-    for (const line of formatReport(measure(readLedgerLines(defaultLedgerPath(home)), window), window)) out(line);
-    return EXIT.ok;
+    return printReading(argv, { home, now, out, err });
   } catch (error) {
     err(`messaging:measure: ${describeError(error)}`);
     return EXIT.refused;
   }
+}
+
+/** Prints the reading of the window `argv` asks for, over the ledger under the home of `host`, and returns the exit code. */
+function printReading(argv: string[], host: { home: string; now: () => number; out: (line: string) => void; err: (line: string) => void; }): number {
+  const { values } = parseArgs({ args: argv, options: { window: { type: "string" } } });
+  const hours = parseWindowHours(values.window);
+  if (hours === null) return refuseWindow(values.window, host.err);
+  const until = host.now();
+  const window = { since: until - hours * MS_PER_HOUR, until };
+  for (const line of formatReport(measure(readLedgerLines(defaultLedgerPath(host.home)), window), window)) host.out(line);
+  return EXIT.ok;
+}
+
+/** Says on `err` why the `--window` given as `text` is not one. */
+function refuseWindow(text: string | undefined, err: (line: string) => void): number {
+  err(`messaging:measure: --window is a whole number of hours and an "h", such as --window=24h, not "${text}"`);
+  return EXIT.refused;
 }
 
 /** @param {string | undefined} text @returns {number | null} hours, or null for anything but a whole number and `h` */
@@ -99,6 +107,8 @@ export function measure(lines: Record<string, any>[], { since, until }: { since:
   };
 }
 
+type AskCount = { open: Map<string, boolean>; events: { sent: number[]; answered: number[]; withdrawn: number[]; }; };
+
 /**
  * @param {Record<string, any>[]} lines @returns {{sent: number[], answered: number[], withdrawn: number[]}} the instants of each event, over every ask cycle in the ledger
  */
@@ -106,21 +116,29 @@ function askCycles(lines: Record<string, any>[]): { sent: number[]; answered: nu
   const events = { sent: [] as number[], answered: [] as number[], withdrawn: [] as number[] };
   /** @type {Map<string, boolean>} request key -> whether its open ask has been answered */
   const open: Map<string, boolean> = new Map();
-  for (const line of lines) {
-    const key = line.key ?? line.request;
-    if (typeof key !== "string" || !key.startsWith(REQUEST_KEY)) continue;
-    if (line.direction === "answer" && line.step !== "failed" && open.get(key) === false) {
-      open.set(key, true);
-      events.answered.push(at(line.ts));
-    } else if (line.status === "sent" && line.kind === "first") {
-      open.set(key, false);
-      events.sent.push(at(line.ts));
-    } else if (line.status === "sent" && line.kind === "cleared") {
-      if (open.get(key) === false) events.withdrawn.push(at(line.ts));
-      open.delete(key);
-    }
-  }
+  for (const line of lines) countAskLine(line, { open, events });
   return events;
+}
+
+/** Adds what the ledger `line` did to the ask it names, in `cycles`: its open asks and the instants of its events. */
+function countAskLine(line: Record<string, any>, cycles: AskCount): void {
+  const key = line.key ?? line.request;
+  if (typeof key !== "string" || !key.startsWith(REQUEST_KEY)) return;
+  if (line.direction === "answer" && line.step !== "failed" && cycles.open.get(key) === false) {
+    cycles.open.set(key, true);
+    cycles.events.answered.push(at(line.ts));
+  } else if (line.status === "sent") countSentLine(line, key, cycles);
+}
+
+/** A sent `line` of the ask `key`: a first one opens its cycle in `open`, a cleared one closes it, withdrawn in `events` when nothing had answered it. */
+function countSentLine(line: Record<string, any>, key: string, { open, events }: AskCount): void {
+  if (line.kind === "first") {
+    open.set(key, false);
+    events.sent.push(at(line.ts));
+  } else if (line.kind === "cleared") {
+    if (open.get(key) === false) events.withdrawn.push(at(line.ts));
+    open.delete(key);
+  }
 }
 
 /**

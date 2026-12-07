@@ -272,12 +272,7 @@ describe("(6) a run is read by `.status` while it runs and by its conclusion onc
       [{ status: "in_progress", conclusion: null }, "in_progress"],
       [{ status: "completed", conclusion: "failure" }, "failure"],
       [{ status: "completed", conclusion: "success" }, "success"],
-    ])) {
-      const { reply, provider, calls } = readerOver(run);
-      assert.equal((await reply.send("{{run:7.status}}")).outcome, "sent", said);
-      assert.match(provider.sent[0].text, new RegExp(`^${said}\\n`));
-      assert.deepEqual(calls.map(({ op, request }) => [op, request.path]), [["restGetAsync", "repos/a11ign/a11ign/actions/runs/7"]], "the one read a run makes: a GET of the run");
-    }
+    ])) await assertRunStatusSaid(readerOver(run), said);
   });
 
   test("`.conclusion` still refuses a run that has not concluded, and says what its status is; `.status` of the same run does not refuse", async () => {
@@ -298,6 +293,12 @@ describe("(6) a run is read by `.status` while it runs and by its conclusion onc
     assert.deepEqual(provider.sent, []);
   });
 });
+
+async function assertRunStatusSaid({ reply, provider, calls }: ReturnType<typeof replyOver> & { calls: ReturnType<typeof codeHost>["calls"]; }, said: string) {
+  assert.equal((await reply.send("{{run:7.status}}")).outcome, "sent", said);
+  assert.match(provider.sent[0].text, new RegExp(`^${said}\\n`));
+  assert.deepEqual(calls.map(({ op, request }) => [op, request.path]), [["restGetAsync", "repos/a11ign/a11ign/actions/runs/7"]], "the one read a run makes: a GET of the run");
+}
 
 describe("(7) how many rows are open is a placeholder, so the figure is read and never typed (a11ign/a11ign#3909)", () => {
   /** @param {number[]} rows @param {number[]} pulls the numbers of the open rows and of the open pull requests, which the issues endpoint lists together, newest first */
@@ -330,13 +331,7 @@ describe("(7) how many rows are open is a placeholder, so the figure is read and
 
   test("a figure the reader did not return is still REFUSED, and so is the very figure it did: the filter is on free text, not on what was read", async () => {
     const readers = fixtureReaders({ open: async () => ({ count: 55 }) });
-    for (const text of ["56 rows are open", "55 rows are open"]) {
-      const { reply, provider } = replyOver(readers);
-      const refused = /** @type {any} */ (await reply.send(text));
-      assert.equal(refused.outcome, "refused", text);
-      assert.match(refused.problems[0].reason, /is a number outside a placeholder \(a count of ready rows is \{\{ready\.count\}\}, of open rows \{\{open\.count\}\}/, "the refusal names the road to the fact");
-      assert.deepEqual(provider.sent, [], text);
-    }
+    for (const text of ["56 rows are open", "55 rows are open"]) await assertFigureRefused(readers, text);
     const { reply, provider } = replyOver(readers);
     assert.equal((await reply.send("{{open.count}} rows are open")).outcome, "sent", "the control: the same sentence built from the placeholder");
     assert.match(provider.sent[0].text, /^55 rows are open\n/);
@@ -345,14 +340,8 @@ describe("(7) how many rows are open is a placeholder, so the figure is read and
   test("a page that is not a list refuses with that, and a failed read refuses and sends nothing", async () => {
     for (const refuse of [(world: any) => world.reports.messaging.rest.set("repos/a11ign/a11ign/issues?state=open&per_page=100&page=1", { message: "Bad credentials" }),
       (world: any) => world.failures.set("restGetAsync", new Error("HTTP 502"))]) {
-      const { world } = codeHost();
-      refuse(world);
-      const { result: refused, provider } = await sendOver(createGhReaders({ gh: noGh, systemctl: async () => "", repo: "a11ign/a11ign", now: () => NOW }), "{{open.count}} rows are open");
-      const [problem] = refused.problems;
-      assert.equal(refused.outcome, "refused");
-      assert.equal(problem.placeholder, "{{open.count}}");
-      assert.match(problem.reason, /not a list|HTTP 502/);
-      assert.deepEqual(provider.sent, []);
+      installBrokenCodeHost(refuse);
+      assertOpenCountRefused(await sendOver(createGhReaders({ gh: noGh, systemctl: async () => "", repo: "a11ign/a11ign", now: () => NOW }), "{{open.count}} rows are open"));
     }
   });
 
@@ -361,3 +350,26 @@ describe("(7) how many rows are open is a placeholder, so the figure is read and
     assert.deepEqual(parsePlaceholders("{{open.count}}").problems, []);
   });
 });
+
+type SentOver = Awaited<ReturnType<typeof sendOver>>;
+
+async function assertFigureRefused(readers: Parameters<typeof replyOver>[0], text: string) {
+  const { reply, provider } = replyOver(readers);
+  const refused = /** @type {any} */ (await reply.send(text));
+  assert.equal(refused.outcome, "refused", text);
+  assert.match(refused.problems[0].reason, /is a number outside a placeholder \(a count of ready rows is \{\{ready\.count\}\}, of open rows \{\{open\.count\}\}/, "the refusal names the road to the fact");
+  assert.deepEqual(provider.sent, [], text);
+}
+
+function installBrokenCodeHost(refuse: (world: any) => unknown) {
+  const { world } = codeHost();
+  refuse(world);
+}
+
+function assertOpenCountRefused({ result: refused, provider }: SentOver) {
+  const [problem] = refused.problems;
+  assert.equal(refused.outcome, "refused");
+  assert.equal(problem.placeholder, "{{open.count}}");
+  assert.match(problem.reason, /not a list|HTTP 502/);
+  assert.deepEqual(provider.sent, []);
+}

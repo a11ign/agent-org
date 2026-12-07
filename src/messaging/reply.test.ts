@@ -164,12 +164,7 @@ describe("done-when 2: a reader that fails REFUSES the send and names the placeh
   });
 
   test("a reader that answers with nothing is a failure too: a blank render would read as 'nothing to report'", async () => {
-    for (const empty of ["", "   ", null, undefined]) {
-      const { reply, provider } = harness({ pr: async (number) => /** @type {any} */ ({ number, state: empty, review: "x" }) });
-      const result = await reply.send("{{pr:1.state}}");
-      assert.equal(result.outcome, "refused", `a ${JSON.stringify(empty)} state refuses`);
-      assert.deepEqual(provider.sent, []);
-    }
+    for (const empty of ["", "   ", null, undefined]) await assertEmptyStateRefused(empty);
   });
 
   test("a reader's reason is redacted: a token in an error message does not reach the caller's refusal", async () => {
@@ -190,6 +185,13 @@ describe("done-when 2: a reader that fails REFUSES the send and names the placeh
     assert.equal(provider.sent.length, 1);
   });
 });
+
+async function assertEmptyStateRefused(empty: string | null | undefined) {
+  const { reply, provider } = harness({ pr: async (number) => /** @type {any} */ ({ number, state: empty, review: "x" }) });
+  const result = await reply.send("{{pr:1.state}}");
+  assert.equal(result.outcome, "refused", `a ${JSON.stringify(empty)} state refuses`);
+  assert.deepEqual(provider.sent, []);
+}
 
 describe("done-when 3: a claim in free text is refused, and the same sentence through placeholders passes", () => {
   test("'#2881 is merged' with no placeholder is refused, with both claims named, and nothing is sent", async () => {

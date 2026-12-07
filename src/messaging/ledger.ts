@@ -93,22 +93,25 @@ export function createLedger({ path, now }: { path: string; now: () => number; }
 }
 
 export function readLedgerLines(path: string): Record<string, any>[] {
-  let raw;
+  return ledgerText(path).split("\n").flatMap((text, index) => (text.trim() === "" ? [] : [parsedLine(text, `ledger ${path}: line ${index + 1}`)]));
+}
+
+function ledgerText(path: string): string {
   try {
-    raw = readFileSync(path, "utf8");
+    return readFileSync(path, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
     throw error;
   }
-  return raw.split("\n").flatMap((text, index) => {
-    if (text.trim() === "") return [];
-    try {
-      return [JSON.parse(text)];
-    } catch (cause) {
-      // Fail closed: skipping a line the core cannot read could send again what it already sent.
-      throw new Error(`ledger ${path}: line ${index + 1} is not JSON`, { cause });
-    }
-  });
+}
+
+/** Fail closed on the `text` of the line named `where`: skipping a line the core cannot read could send again what it already sent. */
+function parsedLine(text: string, where: string): Record<string, any> {
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new Error(`${where} is not JSON`, { cause });
+  }
 }
 
 /**
@@ -136,11 +139,7 @@ export function applyLine(state: Map<string, KeyRecord>, line: Record<string, an
   const at = Date.parse(line.ts);
   if (line.kind === ASKS_LIST_KIND) return;
   if (line.kind === "digest") {
-    if (line.status !== STATUS.sent) return;
-    for (const covered of line.covers ?? []) {
-      const coveredRecord = state.get(covered);
-      if (coveredRecord) coveredRecord.pending = null;
-    }
+    if (line.status === STATUS.sent) clearPending(state, line.covers ?? []);
     return;
   }
   const record = recordFor(state, line.key);
@@ -149,6 +148,13 @@ export function applyLine(state: Map<string, KeyRecord>, line: Record<string, an
     record.pending = line.status === STATUS.digested ? { kind: line.kind, text: line.text ?? line.key } : null;
   } else if (line.status === STATUS.withdrawn) {
     Object.assign(record, { open: false, clearedAt: at, pending: null });
+  }
+}
+
+function clearPending(state: Map<string, KeyRecord>, keys: string[]): void {
+  for (const key of keys) {
+    const record = state.get(key);
+    if (record) record.pending = null;
   }
 }
 

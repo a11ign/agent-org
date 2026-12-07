@@ -63,14 +63,18 @@ async function gateParser(): Promise<ParseWaits> {
  *   pnpm is reached through `pnpmCliInvocation` and never spawned by name (`pnpm.cmd` on Windows is refused by CVE-2024-27980; `no-npm-spawn.test.ts` holds the tree to it). The helper throws when
  *   it finds no pnpm, and that is a value here, `error`, so the outcome is `failed` and says nothing was sent.
  */
-function runPnpm({ args, input, cwd, env }: Invocation): Ran {
+function runPnpm(invocation: Invocation): Ran {
   try {
-    const pnpm = pnpmCliInvocation(args);
-    const { status, stdout, stderr, error } = spawnSync(pnpm.command, pnpm.args, { input, cwd, env, encoding: "utf8" });
-    return { status, stdout, stderr, ...(error ? { error } : {}) };
+    return spawnPnpm(invocation);
   } catch (cause) {
     return { status: null, stdout: "", stderr: "", error: cause instanceof Error ? cause : new Error(String(cause)) };
   }
+}
+
+function spawnPnpm({ args, input, cwd, env }: Invocation): Ran {
+  const pnpm = pnpmCliInvocation(args);
+  const { status, stdout, stderr, error } = spawnSync(pnpm.command, pnpm.args, { input, cwd, env, encoding: "utf8" });
+  return { status, stdout, stderr, ...(error ? { error } : {}) };
 }
 
 /**

@@ -32,6 +32,12 @@ const scratch = mkdtempSync(join(tmpdir(), "messaging-answers-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 let nextLedger = 0;
 
+async function assertAlreadyAnswered(rig: ReturnType<typeof harness>, [id, data]: (string | number)[]) {
+  const result = /** @type {any} */ (await rig.hear(press(/** @type {number} */ (id), { data: /** @type {string} */ (data) })));
+  assert.equal(result.reason, "already-answered", String(data));
+  assert.equal(result.clearKeyboard, ASK_REF);
+}
+
 /** @param {number} id @param {Record<string, any>} [more] a press under bot message `more.message_id` (default: the ask) */
 function press(id: number, { data = buttonData("A"), messageId = Number(ASK_REF), ...more }: Record<string, any> = {}) {
   const message = { message_id: messageId, chat: { id: CHAIRMAN.chatId, type: "private" } };
@@ -534,11 +540,7 @@ describe("a press on a message that can no longer be answered is told so, and it
     const orders = fixtureOrders();
     const rig = harness(openRow(), { orders });
     await rig.hear(press(1));
-    for (const [id, data] of [[2, buttonData("A")], [3, actionData("later")], [4, actionData("explain")]]) {
-      const result = /** @type {any} */ (await rig.hear(press(/** @type {number} */ (id), { data: /** @type {string} */ (data) })));
-      assert.equal(result.reason, "already-answered", String(data));
-      assert.equal(result.clearKeyboard, ASK_REF);
-    }
+    for (const [id, data] of [[2, buttonData("A")], [3, actionData("later")], [4, actionData("explain")]]) await assertAlreadyAnswered(rig, [id, data]);
     const onReminder = /** @type {any} */ (await rig.hear(press(5, { messageId: Number(REMINDER_REF), data: actionData("later") })));
     assert.equal(onReminder.reason, "no-longer-asking");
     assert.equal(onReminder.clearKeyboard, REMINDER_REF);

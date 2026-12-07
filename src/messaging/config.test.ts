@@ -247,8 +247,8 @@ describe("reading the file, and messaging:check", () => {
 
   test("check makes no network call", () => {
     const real = globalThis.fetch;
-    globalThis.fetch = (() => { throw new Error("messaging:check reached the network"); }) as typeof fetch;
     try {
+      globalThis.fetch = (() => { throw new Error("messaging:check reached the network"); }) as typeof fetch;
       assert.equal(runMessagingCheck({ root: projectRoot("check-net", documentWith(VALID)), home: HOME }).exitCode, 0);
     } finally {
       globalThis.fetch = real;

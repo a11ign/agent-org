@@ -35,6 +35,41 @@ let nextCase = 0;
 /** @param {string} text @returns {string} */
 const sha256Of = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
+async function assertRefusedUnwritten(order: Parameters<ReturnType<typeof corrector>["correct"]>[0], why: string) {
+  const { github, correct } = corrector();
+  const result = await correct(order);
+  assert.equal(result.outcome, "refused", why);
+  assert.deepEqual(github.calls, []);
+}
+
+async function assertVerbRefused(as: string) {
+  const { ledger, github, correct } = corrector();
+  const before = ledger.read().length;
+  const result = await correct({ row: ROW, ref: REF, as, reason: "stale", text: WORDS });
+  assert.equal(result.outcome, "refused", as);
+  assert.match(result.say, /is not one of withdraw, reroute, re-ask/);
+  assert.deepEqual([github.calls, ledger.read().length], [[], before]);
+}
+
+async function assertRefusedByRefAndWords(as: string, reason: string | undefined) {
+  const { github, correct } = corrector();
+  const unknownRef = await correct({ row: ROW, ref: "99", as, reason, text: as === "re-ask" ? NEW_BRIEF : WORDS });
+  assert.equal(unknownRef.outcome, "refused", `${as}: unknown ref`);
+  if (as !== "re-ask") assert.equal((await correct({ row: ROW, ref: REF, as, reason, text: "something else" })).outcome, "refused", `${as}: other words`);
+  assert.deepEqual(github.calls, [], as);
+}
+
+async function assertResumedAtSecondStep(as: string, second: string) {
+  const { ledger, github, correct } = corrector({ github: fakeGithub({ failOnce: [second] }) });
+  const ask = () => correct({ row: ROW, ref: REF, as, reason: "stale", text: WORDS });
+  assert.equal((await ask()).outcome, "failed", `${as}: first`);
+  assert.deepEqual(linesOf(ledger, as).map((line) => line.step), ["comment", "failed"]);
+  assert.equal((await ask()).outcome, "done", `${as}: second`);
+  assert.equal((await ask()).outcome, "already", `${as}: third`);
+  assert.equal(github.row.comments.length, 2, `${as}: the old brief and ONE comment of ours`);
+  assert.deepEqual(github.calls, ["comment", second, second], `${as}: the comment was not repeated`);
+}
+
 /** @param {{ledger?: import("./record.ts").Ledger, github?: ReturnType<typeof fakeGithub>}} [ports] */
 function corrector({ ledger = ledgerWithMessage(), github = fakeGithub() }: { ledger?: import("./record.ts").Ledger; github?: ReturnType<typeof fakeGithub>; } = {}) {
   return { ledger, github, correct: createCorrector({ ledger, github, now: () => NOW, rerouteLabel: REROUTE_LABEL }).correct };
@@ -100,12 +135,7 @@ describe("chairman:correct", () => {
   });
 
   test("withdraw takes only a reason from the closed three", async () => {
-    for (const reason of [undefined, "", "because", "constructor"]) {
-      const { github, correct } = corrector();
-      const result = await correct({ row: ROW, ref: REF, as: "withdraw", reason, text: WORDS });
-      assert.equal(result.outcome, "refused", String(reason));
-      assert.deepEqual(github.calls, []);
-    }
+    for (const reason of [undefined, "", "because", "constructor"]) await assertRefusedUnwritten({ row: ROW, ref: REF, as: "withdraw", reason, text: WORDS }, String(reason));
     assert.deepEqual(Object.keys(WITHDRAW_REASONS), ["stale", "wrongly-labelled", "already-done"]);
     for (const reason of Object.keys(WITHDRAW_REASONS)) assert.equal((await corrector().correct({ row: ROW, ref: REF, as: "withdraw", reason, text: WORDS })).outcome, "done", reason);
   });
@@ -139,10 +169,7 @@ describe("chairman:correct", () => {
   test("a brief the watcher would send no alert for is refused before it is written, though latestBrief would take it as the newest", async () => {
     const lacking = NEW_BRIEF.replace(/^Unblocks:.*$/m, "");
     for (const brief of [lacking, "no marker, no lines", "", `${NEW_BRIEF}\n<!-- chairman-options: A=one; A=two -->`]) {
-      const { github, correct } = corrector();
-      const result = await correct({ row: ROW, ref: REF, as: "re-ask", text: brief });
-      assert.equal(result.outcome, "refused", brief.slice(0, 30));
-      assert.deepEqual(github.calls, []);
+      await assertRefusedUnwritten({ row: ROW, ref: REF, as: "re-ask", text: brief }, brief.slice(0, 30));
     }
     const control = fakeGithub();
     control.row.comments.push({ body: lacking, createdAt: new Date(NOW + 5).toISOString(), authorAssociation: "MEMBER" });
@@ -153,39 +180,17 @@ describe("chairman:correct", () => {
 describe("chairman:correct", () => {
   test("a verb outside the three is refused, and so is no verb; nothing is written for either", async () => {
     assert.deepEqual(VERBS, ["withdraw", "reroute", "re-ask"]);
-    for (const as of ["close", "approve", "answer", "relabel", "edit", "", "undefined", "WITHDRAW", "__proto__", "toString"]) {
-      const { ledger, github, correct } = corrector();
-      const before = ledger.read().length;
-      const result = await correct({ row: ROW, ref: REF, as, reason: "stale", text: WORDS });
-      assert.equal(result.outcome, "refused", as);
-      assert.match(result.say, /is not one of withdraw, reroute, re-ask/);
-      assert.deepEqual([github.calls, ledger.read().length], [[], before]);
-    }
+    for (const as of ["close", "approve", "answer", "relabel", "edit", "", "undefined", "WITHDRAW", "__proto__", "toString"]) await assertVerbRefused(as);
   });
 
   test("a ref the ledger does not hold, or words it did not hash, are refused by every verb", async () => {
     /** @type {[string, string | undefined][]} */
     const verbs: [string, string | undefined][] = [["withdraw", "stale"], ["reroute", undefined], ["re-ask", undefined]];
-    for (const [as, reason] of verbs) {
-      const { github, correct } = corrector();
-      const unknownRef = await correct({ row: ROW, ref: "99", as: String(as), reason, text: as === "re-ask" ? NEW_BRIEF : WORDS });
-      assert.equal(unknownRef.outcome, "refused", `${as}: unknown ref`);
-      if (as !== "re-ask") assert.equal((await correct({ row: ROW, ref: REF, as, reason, text: "something else" })).outcome, "refused", `${as}: other words`);
-      assert.deepEqual(github.calls, [], String(as));
-    }
+    for (const [as, reason] of verbs) await assertRefusedByRefAndWords(as, reason);
   });
 
   test("a failure between the two steps is resumed by the next call, which does the second only; a third does nothing", async () => {
-    for (const [as, second] of [["withdraw", "remove-label"], ["reroute", "set-answer"]]) {
-      const { ledger, github, correct } = corrector({ github: fakeGithub({ failOnce: [String(second)] }) });
-      const ask = () => correct({ row: ROW, ref: REF, as: String(as), reason: "stale", text: WORDS });
-      assert.equal((await ask()).outcome, "failed", `${as}: first`);
-      assert.deepEqual(linesOf(ledger, String(as)).map((line) => line.step), ["comment", "failed"]);
-      assert.equal((await ask()).outcome, "done", `${as}: second`);
-      assert.equal((await ask()).outcome, "already", `${as}: third`);
-      assert.equal(github.row.comments.length, 2, `${as}: the old brief and ONE comment of ours`);
-      assert.deepEqual(github.calls, ["comment", second, second], `${as}: the comment was not repeated`);
-    }
+    for (const [as, second] of [["withdraw", "remove-label"], ["reroute", "set-answer"]]) await assertResumedAtSecondStep(String(as), String(second));
   });
 
   test("a withdraw that failed at the label is finished even when the label is already gone; a fresh one on a row that is not asking is refused", async () => {

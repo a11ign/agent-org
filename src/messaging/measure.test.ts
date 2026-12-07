@@ -166,22 +166,21 @@ describe("the window", () => {
   });
 
   test("anything but a whole number of hours and an `h` is refused (exit 2) and prints no reading", () => {
-    for (const bad of ["--window=24", "--window=0h", "--window=1.5h", "--window=soon"]) {
-      const { code, out, err } = measureOver(TWO_MESSAGES, [bad]);
-      assert.equal(code, EXIT.refused, bad);
-      assert.equal(out, "", bad);
-      assert.match(err, /whole number of hours/, bad);
-    }
+    for (const bad of ["--window=24", "--window=0h", "--window=1.5h", "--window=soon"]) assertWindowRefused(bad, measureOver(TWO_MESSAGES, [bad]));
   });
 });
 
+type Reading = { code: number; out: string; err: string; };
+
+function assertWindowRefused(bad: string, { code, out, err }: Reading) {
+  assert.equal(code, EXIT.refused, bad);
+  assert.equal(out, "", bad);
+  assert.match(err, /whole number of hours/, bad);
+}
+
 describe("(4) a window with no lines prints \"no messages in the window\", never a zero rate", () => {
   test("an empty ledger, and a ledger whose lines are all older than the window, say so and print no counts", () => {
-    for (const lines of [[], [line("2026-09-01T00:00:00.000Z", { direction: "in", updateId: 1, verdict: "forward", kind: "message" })]]) {
-      const { code, out } = measureOver(lines);
-      assert.equal(code, EXIT.ok);
-      assert.equal(out, "no messages in the window");
-    }
+    for (const lines of [[], [line("2026-09-01T00:00:00.000Z", { direction: "in", updateId: 1, verdict: "forward", kind: "message" })]]) assertNothingInWindow(measureOver(lines));
   });
 
   test("positive control: the same command over a window that holds lines prints counts, so the line above is not the parser failing", () => {
@@ -196,6 +195,11 @@ describe("(4) a window with no lines prints \"no messages in the window\", never
     assert.deepEqual({ code, out, err }, { code: EXIT.ok, out: ["no messages in the window"], err: [] });
   });
 });
+
+function assertNothingInWindow({ code, out }: Reading) {
+  assert.equal(code, EXIT.ok);
+  assert.equal(out, "no messages in the window");
+}
 
 describe("(5) hand-fixes by the chairman's session (a11ign/a11ign#3427): a `done --hand-fix` line counts once, in the window its own line falls in", () => {
   /** @param {string} ts @param {Record<string, unknown>} fields */

@@ -112,19 +112,34 @@ describe("the tick audits the messaging ledger", () => {
     const on = host();
     tick(on, START);
     appendToLedger(on, [announcement({ text: "Ready to ship?" })]); // only a flagged pass prints (agent-org#699), so this one has something to say
-    const realOut = process.stdout.write;
-    const realErr = process.stderr.write;
-    const out: string[] = [];
-    const err: string[] = [];
-    process.stdout.write = ((chunk: unknown) => (out.push(String(chunk)), true)) as typeof process.stdout.write;
-    process.stderr.write = ((chunk: unknown) => (err.push(String(chunk)), true)) as typeof process.stderr.write;
-    try {
+    const { out, err } = capturedStreams(() => {
       recordTickFailures({ trunkRed: null, keyedTrunkReds: [], prs: [], stateDir: on.stateDir, now: START + HOUR, ownerOf: () => ({ source: "label" }), homeRepo: "a11ign/a11ign", home: on.home });
-    } finally {
-      process.stdout.write = realOut;
-      process.stderr.write = realErr;
-    }
+    });
     assert.deepEqual(out, [], "nothing on stdout: a line there is not an order and the consumer reads every line as one");
     assert.ok(err.some((line) => line.includes("messaging audit: 1 checked, 1 flagged")), `stderr: ${err.join("")}`);
   });
 });
+
+function capturedStreams(run: () => void): { out: string[]; err: string[] } {
+  const captured = { out: [] as string[], err: [] as string[] };
+  runRedirected(run, captured);
+  return captured;
+}
+
+function runRedirected(run: () => void, { out, err }: { out: string[]; err: string[] }): void {
+  const restores = [redirect("stdout", out), redirect("stderr", err)];
+  try {
+    run();
+  } finally {
+    for (const restore of restores) restore();
+  }
+}
+
+function redirect(name: "stdout" | "stderr", into: string[]): () => void {
+  const stream: NodeJS.WriteStream = process[name];
+  const real = stream.write;
+  stream.write = ((chunk: unknown) => (into.push(String(chunk)), true)) as typeof stream.write;
+  return () => {
+    stream.write = real;
+  };
+}

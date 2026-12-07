@@ -27,20 +27,33 @@ export const NONE_SEEN = "no chat has been seen yet: add the bot to the channel 
 export function main(argv: string[], { home = homedir(), out = (line: string) => console.log(line), err = (line: string) => console.error(line) }: {
         home?: string; out?: (line: string) => void; err?: (line: string) => void;
     } = {}): number {
+  if (!takesNoArguments(argv, err)) return EXIT.refused;
+  return listChats({ home, out, err });
+}
+
+function takesNoArguments(argv: string[], err: (line: string) => void): boolean {
   try {
     parseArgs({ args: argv, allowPositionals: false, options: {} });
+    return true;
   } catch (error) {
     err(`messaging:chats: ${describeError(error)} (it takes no arguments)`);
-    return EXIT.refused;
+    return false;
   }
+}
+
+function listChats({ home, out, err }: { home: string; out: (line: string) => void; err: (line: string) => void; }): number {
   try {
-    const chats = chatsSeen(readLedgerLines(defaultLedgerPath(home)));
-    for (const line of chats.length === 0 ? [NONE_SEEN] : chats.map((chat) => `${chat.chatId}\t${chat.type}`)) out(line);
+    printChats(home, out);
     return EXIT.ok;
   } catch (error) {
     err(`messaging:chats: ${describeError(error)}`);
     return EXIT.failed;
   }
+}
+
+function printChats(home: string, out: (line: string) => void): void {
+  const chats = chatsSeen(readLedgerLines(defaultLedgerPath(home)));
+  for (const line of chats.length === 0 ? [NONE_SEEN] : chats.map((chat) => `${chat.chatId}\t${chat.type}`)) out(line);
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {

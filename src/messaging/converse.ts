@@ -206,12 +206,12 @@ function dispatch(queuePort: QueuePort, recipient: string, text: string, route: 
 function capturingStderr<T>(run: () => T): { value: T; stderr: string; } {
   const original = process.stderr.write;
   const chunks: string[] = [];
-  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
-    chunks.push(String(chunk));
-    (rest.find((part) => typeof part === "function") as (() => void) | undefined)?.();
-    return true;
-  }) as typeof process.stderr.write;
   try {
+    process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => {
+      chunks.push(String(chunk));
+      (rest.find((part) => typeof part === "function") as (() => void) | undefined)?.();
+      return true;
+    }) as typeof process.stderr.write;
     return { value: run(), stderr: chunks.join("") };
   } finally {
     process.stderr.write = original;
