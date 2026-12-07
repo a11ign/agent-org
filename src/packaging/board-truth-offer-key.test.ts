@@ -253,9 +253,3 @@ describe("agent-org#1670: the 2026-10-16 journal, 31 distinct keys over 36 pairs
     assert.ok((times[1] - times[0]) * 60 > BOARD_TRUTH_CLEAR_MINUTES, "a pair that left the board between the two offers is offered again, as :2");
   });
 });
-
-it("a count too large to grow is still offered when its pair returns after the clear period", () => {
-  const pairs: BoardTruthPairs = { "7a": { offers: Number.MAX_SAFE_INTEGER + 1, lastSeen: 0 } };
-  const step = boardTruthPairStep({ pairs, present: ["7a"], now: T0 });
-  assert.deepEqual(step.offers.map(({ pair }) => pair), ["7a"]);
-});

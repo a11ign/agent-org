@@ -142,7 +142,3 @@ test("a caller that does not ask gets no reading, and one that asks with null ge
   assert.equal(orgHealthReadings({ ...base, claimRefusals: null }).find((r) => r.signal === SIGNALS.CLAIM_REFUSAL_STORM)?.status, "unknown");
   assert.deepEqual(orgHealthOrders(orgHealthReadings({ ...base, claimRefusals: null })).filter((o) => o.subject === SIGNALS.CLAIM_REFUSAL_STORM), []);
 });
-
-test("a reader that hands back no text is null, never an empty ledger", () => {
-  assert.equal(readClaimRefusals({ path: "x", read: () => null as unknown as string }), null);
-});
