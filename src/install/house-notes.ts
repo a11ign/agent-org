@@ -77,21 +77,22 @@ export function houseNotes({ env, home, keys, exists, read, profile = {} }: Read
   env: Env; home: string; keys: Readonly<Record<string, unknown>>; exists: (path: string) => boolean; read: (path: string) => string;
   profile?: Readonly<Partial<Record<"worker" | "review", string>>>;
 }>): HouseNotes {
-  const writes: { path: string; text: string }[] = [];
-  const named: Partial<Record<NoteKey, string>> = {};
-  const lines: string[] = [];
-  for (const { key, file, shipped, profile: profileKey } of NOTES) {
-    const path = join(agentOrgHome(env, home), file);
-    if (keys[key] !== undefined) {
-      lines.push(`tickets.${key} is named already: its notes are left as they are`);
-    } else if (exists(path)) {
-      lines.push(`${path} exists, so it is kept and not overwritten, and tickets.${key} is not set`);
-    } else {
-      const from = profile[profileKey];
-      writes.push({ path, text: from === undefined ? shipped : read(from) });
-      named[key] = path;
-      lines.push(`wrote ${path}${from === undefined ? "" : `, copied from ${from}`}, and named it under tickets.${key}`);
-    }
-  }
-  return { writes, keys: named, lines };
+  const done = NOTES.map((note) => noteDone(note, join(agentOrgHome(env, home), note.file), { keys, exists, read, profile }));
+  return {
+    writes: done.flatMap(({ write }) => write ?? []),
+    keys: Object.fromEntries(done.flatMap(({ key, write }) => (write === undefined ? [] : [[key, write.path]]))),
+    lines: done.map(({ line }) => line),
+  };
+}
+
+/** What is done about one note: the line that says it, and the file to write when it is written. */
+type NoteDone = Readonly<{ key: NoteKey; line: string; write?: Readonly<{ path: string; text: string }> }>;
+
+function noteDone(note: (typeof NOTES)[number], path: string, { keys, exists, read, profile = {} }: Omit<Parameters<typeof houseNotes>[0], "env" | "home">): NoteDone {
+  const { key } = note;
+  if (keys[key] !== undefined) return { key, line: `tickets.${key} is named already: its notes are left as they are` };
+  if (exists(path)) return { key, line: `${path} exists, so it is kept and not overwritten, and tickets.${key} is not set` };
+  const from = profile[note.profile];
+  const write = { path, text: from === undefined ? note.shipped : read(from) };
+  return { key, line: `wrote ${path}${from === undefined ? "" : `, copied from ${from}`}, and named it under tickets.${key}`, write };
 }

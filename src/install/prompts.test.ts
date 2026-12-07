@@ -139,13 +139,15 @@ test("a long list scrolls with the highlight, and says how many are out of sight
 });
 
 test("yes or no answers its default on enter, and the other on the arrow", async () => {
-  for (const initial of [true, false]) {
-    const { input, prompts } = terminal();
-    const answer = prompts.confirm({ message: "Add repositories not cloned here?", initial });
-    await type(input, [ENTER]);
-    assert.equal(await answer, initial);
-  }
+  for (const initial of [true, false]) assert.equal(await confirmedByEnter({ message: "Add repositories not cloned here?", initial }), initial);
 });
+
+async function confirmedByEnter(question: { message: string; initial: boolean }): Promise<boolean> {
+  const { input, prompts } = terminal();
+  const answer = prompts.confirm(question);
+  await type(input, [ENTER]);
+  return answer;
+}
 
 test("a line starts filled in, enter accepts it, and what is typed is added to it", async () => {
   const accepted = terminal();
@@ -162,12 +164,16 @@ test("Esc cancels every kind of prompt", async () => {
   for (const ask of [(p: ReturnType<typeof terminal>["prompts"]) => p.pickMany({ message: "Pick", choices: CHOICES, ticked: [], filter: false, required: false }),
     (p: ReturnType<typeof terminal>["prompts"]) => p.pickMany({ message: "Pick", choices: CHOICES, ticked: [], filter: true, required: false }),
     (p: ReturnType<typeof terminal>["prompts"]) => p.confirm({ message: "Sure?", initial: true }), (p: ReturnType<typeof terminal>["prompts"]) => p.text({ message: "Where", initial: "x" })]) {
-    const { input, prompts } = terminal();
-    const answer = ask(prompts);
-    await type(input, [ESC]);
-    await assert.rejects(answer, PromptCancelled);
+    await assertEscCancels(ask);
   }
 });
+
+async function assertEscCancels(ask: (prompts: ReturnType<typeof terminal>["prompts"]) => Promise<unknown>): Promise<void> {
+  const { input, prompts } = terminal();
+  const answer = ask(prompts);
+  await type(input, [ESC]);
+  await assert.rejects(answer, PromptCancelled);
+}
 
 test("Ctrl-C cancels", async () => {
   const { input, prompts } = terminal();
@@ -177,16 +183,18 @@ test("Ctrl-C cancels", async () => {
 });
 
 test("Ctrl-C cancels both kinds of list, and the stream is left for the next prompt: a later yes or no is answered", async () => {
-  for (const filter of [false, true]) {
-    const { input, prompts } = terminal();
-    const answer = prompts.pickMany({ message: "Pick", choices: CHOICES, ticked: [], filter, required: false });
-    await type(input, ["\x03"]);
-    await assert.rejects(answer, PromptCancelled);
-    const next = prompts.confirm({ message: "Sure?", initial: true });
-    await type(input, [ENTER]);
-    assert.equal(await next, true, `filter ${filter}`);
-  }
+  for (const filter of [false, true]) assert.equal(await confirmedAfterCancelledList({ filter }), true, `filter ${filter}`);
 });
+
+async function confirmedAfterCancelledList(list: { filter: boolean }): Promise<boolean> {
+  const { input, prompts } = terminal();
+  const answer = prompts.pickMany({ message: "Pick", choices: CHOICES, ticked: [], required: false, ...list });
+  await type(input, ["\x03"]);
+  await assert.rejects(answer, PromptCancelled);
+  const next = prompts.confirm({ message: "Sure?", initial: true });
+  await type(input, [ENTER]);
+  return next;
+}
 
 test("the lists draw plain lines with no bar down the left, and the hint beside each choice", async () => {
   const { input, drawn, prompts } = terminal();

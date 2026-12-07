@@ -57,7 +57,10 @@ export function pluginEntries(pluginsJson: string | null, repo: string): PluginE
 
 /** The plugins `plugins.json` lists, or null when the text is not a list of them. */
 function listed(pluginsJson: string | null): unknown[] | null {
-  if (pluginsJson === null) return null;
+  return pluginsJson === null ? null : parsedList(pluginsJson);
+}
+
+function parsedList(pluginsJson: string): unknown[] | null {
   try {
     const parsed: unknown = JSON.parse(pluginsJson);
     return Array.isArray(parsed) ? parsed : null;

@@ -22,6 +22,15 @@ const no: Answer = () => false;
 const pick = (...values: string[]): Answer => () => values;
 const line = (text: string): Answer => () => text;
 
+async function cloneCommandsShown(output: { verbose: boolean }): Promise<{ cwd: string; commands: string[] }> {
+  const { cwd, home } = repos();
+  const { host, deps, printed } = pickerOver(cwd, home, [pick("a11ign/lab"), yes, pick("a11ign"), pick("a11ign/toolchain", "a11ign/plugin"), keep, accept], output);
+  host.seedOwners([{ login: "octo", kind: "account" }, { login: "a11ign", kind: "organisation" }]);
+  host.seedRepositories("a11ign", ["a11ign/lab", "a11ign/toolchain", "a11ign/plugin"]);
+  await pickRepositories({}, deps);
+  return { cwd, commands: printed.filter((text) => text.startsWith("gh repo clone")) };
+}
+
 /** A folder like `~/repos` on a laptop: three checkouts of the code host's repositories, and four things the scan must leave out. */
 function repos(): { cwd: string; home: string } {
   const home = tmpDir("onboard-repos-home-");
@@ -421,12 +430,7 @@ test("a prompt that is cancelled stops the picker", async () => {
 
 test("the clone commands are shown with --verbose, one for each repository, above the list, and not without it", async () => {
   for (const verbose of [false, true]) {
-    const { cwd, home } = repos();
-    const { host, deps, printed } = pickerOver(cwd, home, [pick("a11ign/lab"), yes, pick("a11ign"), pick("a11ign/toolchain", "a11ign/plugin"), keep, accept], { verbose });
-    host.seedOwners([{ login: "octo", kind: "account" }, { login: "a11ign", kind: "organisation" }]);
-    host.seedRepositories("a11ign", ["a11ign/lab", "a11ign/toolchain", "a11ign/plugin"]);
-    await pickRepositories({}, deps);
-    const commands = printed.filter((text) => text.startsWith("gh repo clone"));
+    const { cwd, commands } = await cloneCommandsShown({ verbose });
     assert.deepEqual(commands, verbose ? [`gh repo clone a11ign/plugin ${cwd}/plugin`, `gh repo clone a11ign/toolchain ${cwd}/toolchain`] : [], `verbose ${verbose}`);
   }
 });

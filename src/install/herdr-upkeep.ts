@@ -16,12 +16,12 @@
 // A PLUGIN MOVES ONLY TO A RELEASE TAG (`vX.Y.Z`, `release-tag.ts`), never to a branch, so a broken upstream `main` is never pulled; a remote with no release tag is a refusal, not a fall-back.
 // Only a plugin on `HERDR_PLUGINS` is touched: one a person installed into herdr by hand is theirs. A herdr UPGRADE is a person's step: restarting herdr ends every live pane (ADR 0004), so
 // this module only reports the newest version for `doctor` to warn about, and never runs `herdr update`.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { join } from "node:path";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { chooseReleaseTag, compareReleaseTags, isReleaseTag, LATEST } from "../lib/release-tag.ts";
+import { fetchHerdrNewest, firstLine, herdrBehind, herdrVersionOf, runHerdr, type HerdrNewest, type HerdrRun } from "./herdr-program.ts";
 import { installedPlugin, pluginEntries, type InstalledPlugin, type PluginEntries } from "./herdr-plugins.ts";
-import type { Env } from "./paths.ts";
 import type { RunResult, ServiceState } from "./service.ts";
 import { TERMINAL_PLUGIN } from "./terminal.ts";
 import type { HerdrStatus, HerdrStatusFile, PluginFailure, PluginRecord } from "./herdr-status.ts";
@@ -38,12 +38,6 @@ const PLUGIN_BUILD = ["node_modules", "dist"] as const;
 
 /** The command a terminal that did not restart onto a moved plugin is recorded with: what a person would run, and what the next upkeep run does again. */
 const TERMINAL_START_COMMAND = "agent-org start terminal";
-
-/** Where herdr publishes its newest version, by channel (`herdr channel show`). */
-const LATEST_URL: Readonly<Record<string, string>> = { stable: "https://herdr.dev/latest.json", preview: "https://herdr.dev/preview.json" };
-
-const firstLine = (result: RunResult): string => (result.stderr || result.stdout).trim().split("\n")[0] || `exit ${result.status}`;
-const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** The command that installs (or reinstalls) one integration: what a failure and a failing doctor row name. */
 export const integrationInstallCommand = (name: HerdrIntegration): string => `herdr integration install ${name}`;
@@ -82,51 +76,7 @@ export const gitRemoteTags = (repo: string): string =>
 
 // ---- herdr itself ----
 
-/** herdr's own newest version, as `herdr.dev` publishes it, or why it is not known. */
-export type HerdrNewest = Readonly<{ version: string }> | Readonly<{ why: string }>;
-
-const BARE_VERSION = /\d+\.\d+\.\d+/;
-
-/** The version in `herdr --version` (`herdr 0.9.3`), or null when the text holds none. */
-export const herdrVersionOf = (versionText: string): string | null => BARE_VERSION.exec(versionText)?.[0] ?? null;
-
-/** Whether herdr `installed` is behind `newest`, both bare versions (`0.9.3`). A version that is not `x.y.z` is not known, never behind. */
-export function herdrBehind(installed: string, newest: string): boolean {
-  const [have, want] = [`v${installed}`, `v${newest}`];
-  return isReleaseTag(have) && isReleaseTag(want) && compareReleaseTags(have, want) < 0;
-}
-
-export type HerdrRun = (args: string[], env?: Env) => RunResult;
-
-/**
- * herdr's newest version: its channel (`herdr channel show`: `stable` or `preview`) names the file `herdr.dev` publishes, whose `version` is a bare `0.9.5`. Never throws; a version that cannot be
- * read is `why`. Async because the read is HTTP: `update` reads it before it takes its lock and hands the answer to `herdrUpkeep`.
- */
-export async function fetchHerdrNewest(run: HerdrRun, getJson: (url: string) => Promise<unknown> = fetchJson): Promise<HerdrNewest> {
-  try {
-    const channel = run(["channel", "show"]);
-    if (channel.status === null) return { why: `herdr cannot run: ${firstLine(channel)}` };
-    const url = LATEST_URL[channel.status === 0 ? channel.stdout.trim() : "stable"] ?? LATEST_URL.stable;
-    const body = await getJson(url);
-    const version = isObject(body) && typeof body.version === "string" ? body.version : "";
-    return /^\d+\.\d+\.\d+$/.test(version) ? { version } : { why: `${url} gives no version of the form x.y.z` };
-  } catch (err) {
-    return { why: String((err as Error).message).split("\n")[0] };
-  }
-}
-
-async function fetchJson(url: string): Promise<unknown> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-  if (!response.ok) throw new Error(`${url} answered ${response.status}`);
-  return response.json();
-}
-
-/** `herdr` run as the person, with `env` added to this process's: a program that cannot start is a result with no status and the reason in its stderr. */
-export const runHerdr: HerdrRun = (args, env) => {
-  const result = spawnSync("herdr", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 600_000, ...(env === undefined ? {} : { env: { ...process.env, ...env } }) });
-  if (result.error) return { status: null, stdout: "", stderr: result.error.message };
-  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
-};
+export { fetchHerdrNewest, herdrBehind, herdrVersionOf, runHerdr, type HerdrNewest, type HerdrRun };
 
 // ---- the status file doctor reads ----
 
@@ -178,16 +128,23 @@ const upkeepOf = (lines: Lines): HerdrUpkeep => ({ said: lines.said, failed: lin
  */
 export function herdrUpkeep(deps: HerdrUpkeepDeps): HerdrUpkeep {
   const lines: Lines = { said: [], failed: [], newlyFailed: [] };
+  keepUnlessStopped(deps, lines);
+  return upkeepOf(lines);
+}
+
+function keepUnlessStopped(deps: HerdrUpkeepDeps, lines: Lines): void {
   try {
     // A machine whose herdr cannot start (it is not installed here) has nothing to keep current: `doctor` fails its `herdr` row, and a line in the log every ten minutes would add nothing.
-    if (deps.herdr(["--version"]).status === null) return upkeepOf(lines);
-    keepIntegrations(deps, lines);
-    const plugins = keepPlugins(deps, lines);
-    recordStatus(deps, lines, plugins);
+    if (deps.herdr(["--version"]).status !== null) keepCurrent(deps, lines);
   } catch (err) {
     lines.failed.push(`herdr upkeep stopped: ${String((err as Error).message).split("\n")[0]}`);
   }
-  return upkeepOf(lines);
+}
+
+function keepCurrent(deps: HerdrUpkeepDeps, lines: Lines): void {
+  keepIntegrations(deps, lines);
+  const plugins = keepPlugins(deps, lines);
+  recordStatus(deps, lines, plugins);
 }
 
 function keepIntegrations(deps: HerdrUpkeepDeps, lines: Lines): void {
@@ -247,12 +204,13 @@ function keepPlugins(deps: HerdrUpkeepDeps, lines: Lines): PluginRecord[] {
   const records: PluginRecord[] = [];
   for (const repo of HERDR_PLUGINS) {
     const found = pluginEntries(deps.pluginsJson(), repo);
-    if (found === null) continue;
-    const earlier = last.kind === "status" ? last.status.plugins.find((entry) => entry.repo === repo)?.failed : undefined;
-    records.push(keepPlugin(deps, lines, { repo, found, earlier }));
+    if (found !== null) records.push(keepPlugin(deps, lines, { repo, found, earlier: earlierFailure(last, repo) }));
   }
   return records;
 }
+
+/** What the `last` run recorded as failing for `repo`, if anything. */
+const earlierFailure = (last: HerdrStatusFile, repo: string): PluginFailure | undefined => (last.kind === "status" ? last.status.plugins.find((entry) => entry.repo === repo)?.failed : undefined);
 
 /** A record that keeps `failed` when there is one. */
 const recordOf = (repo: string, known: { newest: string } | { why: string }, failed: PluginFailure | undefined): PluginRecord => ({ repo, ...known, ...(failed === undefined ? {} : { failed }) });
@@ -326,15 +284,17 @@ export function reinstallPlugin(deps: PluginReinstallDeps, repo: string): string
 
 /** The newest release tag of `repo`, as onboard and update read it. THROWS with the reason: git failed, or the repository has no release tag. */
 export function newestPluginTag(repo: string, remoteTags: (repo: string) => string = gitRemoteTags): string {
-  let listing: string;
+  const tag = newestReleaseTag(tagListing(repo, remoteTags));
+  if (tag === null) throw new Error(`${repo} has no release tag, and agent-org installs a plugin only at a release tag, never a branch`);
+  return tag;
+}
+
+function tagListing(repo: string, remoteTags: (repo: string) => string): string {
   try {
-    listing = remoteTags(repo);
+    return remoteTags(repo);
   } catch (err) {
     throw new Error(`could not list the release tags of ${repo}: ${String((err as Error).message).trim().split("\n")[0]}`);
   }
-  const tag = newestReleaseTag(listing);
-  if (tag === null) throw new Error(`${repo} has no release tag, and agent-org installs a plugin only at a release tag, never a branch`);
-  return tag;
 }
 
 /** Where an installed plugin is, as a person reads it: its release tag, else the commit it was pinned to (`@35bf28fa`). */
@@ -456,20 +416,31 @@ function terminalRunsCurrent(deps: PluginReinstallDeps, lines: Lines, step: Step
  * @returns the failure of the first uninstall that did not take
  */
 function removeStale(deps: PluginReinstallDeps, lines: Lines, step: Step, stale: readonly InstalledPlugin[]): PluginFailure | undefined {
-  const { repo, tag, earlier } = step;
   for (const old of stale) {
-    const command = pluginUninstallCommand(old.pluginId);
-    const removed = deps.herdr(["plugin", "uninstall", old.pluginId]);
-    const stillListed = pluginEntries(deps.pluginsJson(), repo)?.stale.some((entry) => entry.pluginId === old.pluginId) ?? false;
-    if (removed.status === 0 && !stillListed) {
-      lines.said.push(`removed the stale herdr plugin ${old.pluginId}, which ${tag} replaced`);
-      continue;
-    }
-    const what = removed.status === 0 ? `\`${command}\` ran, but herdr's plugins.json still lists ${old.pluginId}` : `\`${command}\` failed (exit ${removed.status})`;
-    const line = `the herdr plugin ${repo} is at ${tag}, but its stale copy ${old.pluginId} stays: ${what}; ${herdrSaid(removed)}`;
-    return recordFailure(deps, lines, { command, tag, output: herdrOutput(removed) }, { line, earlier });
+    const failure = removeCopy(deps, lines, { ...step, old });
+    if (failure !== undefined) return failure;
   }
   return undefined;
+}
+
+/** A stale copy `old` of a plugin step's plugin. */
+type StaleCopy = Step & Readonly<{ old: InstalledPlugin }>;
+
+function removeCopy(deps: PluginReinstallDeps, lines: Lines, copy: StaleCopy): PluginFailure | undefined {
+  const { repo, tag, old } = copy;
+  const removed = deps.herdr(["plugin", "uninstall", old.pluginId]);
+  const stillListed = pluginEntries(deps.pluginsJson(), repo)?.stale.some((entry) => entry.pluginId === old.pluginId) ?? false;
+  if (removed.status !== 0 || stillListed) return recordStaleLeft(deps, lines, { ...copy, removed });
+  lines.said.push(`removed the stale herdr plugin ${old.pluginId}, which ${tag} replaced`);
+  return undefined;
+}
+
+function recordStaleLeft(deps: PluginReinstallDeps, lines: Lines, left: StaleCopy & Readonly<{ removed: RunResult }>): PluginFailure {
+  const { repo, tag, earlier, old, removed } = left;
+  const command = pluginUninstallCommand(old.pluginId);
+  const what = removed.status === 0 ? `\`${command}\` ran, but herdr's plugins.json still lists ${old.pluginId}` : `\`${command}\` failed (exit ${removed.status})`;
+  const line = `the herdr plugin ${repo} is at ${tag}, but its stale copy ${old.pluginId} stays: ${what}; ${herdrSaid(removed)}`;
+  return recordFailure(deps, lines, { command, tag, output: herdrOutput(removed) }, { line, earlier });
 }
 
 /**
@@ -477,9 +448,14 @@ function removeStale(deps: PluginReinstallDeps, lines: Lines, step: Step, stale:
  * @returns why the service manager refused, or null when it restarted
  */
 function restartTerminal(deps: PluginReinstallDeps, lines: Lines, tag: string): string | null {
+  const refused = restartOrWhy(deps);
+  if (refused === null) lines.said.push(`restarted the terminal service so it runs herdr web ui ${tag}`);
+  return refused;
+}
+
+function restartOrWhy(deps: PluginReinstallDeps): string | null {
   try {
     deps.restartTerminal();
-    lines.said.push(`restarted the terminal service so it runs herdr web ui ${tag}`);
     return null;
   } catch (err) {
     return String((err as Error).message).split("\n")[0];
@@ -490,8 +466,12 @@ function restartTerminal(deps: PluginReinstallDeps, lines: Lines, tag: string): 
 function recordStatus(deps: HerdrUpkeepDeps, lines: Lines, plugins: readonly PluginRecord[]): void {
   const herdr = "version" in deps.newestHerdr ? { newest: deps.newestHerdr.version } : { why: deps.newestHerdr.why };
   if ("why" in herdr) lines.failed.push(`could not read herdr's newest version: ${herdr.why}`);
+  writeStatusOrSay(deps, lines, { herdr, plugins });
+}
+
+function writeStatusOrSay(deps: HerdrUpkeepDeps, lines: Lines, seen: Pick<HerdrStatus, "herdr" | "plugins">): void {
   try {
-    deps.writeStatus({ checkedAt: new Date(deps.now()).toISOString(), herdr, plugins });
+    deps.writeStatus({ checkedAt: new Date(deps.now()).toISOString(), ...seen });
   } catch (err) {
     lines.failed.push(`could not write herdr-status.json: ${String((err as Error).message).split("\n")[0]}`);
   }

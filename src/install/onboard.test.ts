@@ -74,17 +74,19 @@ function pluginWorld(homeOf: () => string) {
       marketplaces.push({ name: "example-marketplace", source: "github", repo: REPO });
       return OK;
     }
-    if (line === `claude plugin install ${PLUGIN} --scope user`) {
-      const home = homeOf();
-      const installPath = join(home, ".claude", "plugins", "cache", "example", "1.0.0");
-      mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
-      writeFileSync(join(installPath, ".claude-plugin", "plugin.json"), JSON.stringify(MANIFEST));
-      mkdirSync(join(home, ".claude", "plugins"), { recursive: true });
-      writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [PLUGIN]: [{ scope: "user", installPath }] } }));
-    }
+    if (line === `claude plugin install ${PLUGIN} --scope user`) recordInstall(homeOf());
     return OK;
   };
   return { calls, runOver };
+}
+
+/** Writes the example plugin and its install record into `home`, as Claude Code's install does. */
+function recordInstall(home: string): void {
+  const installPath = join(home, ".claude", "plugins", "cache", "example", "1.0.0");
+  mkdirSync(join(installPath, ".claude-plugin"), { recursive: true });
+  writeFileSync(join(installPath, ".claude-plugin", "plugin.json"), JSON.stringify(MANIFEST));
+  mkdirSync(join(home, ".claude", "plugins"), { recursive: true });
+  writeFileSync(join(home, ".claude", "plugins", "installed_plugins.json"), JSON.stringify({ version: 2, plugins: { [PLUGIN]: [{ scope: "user", installPath }] } }));
 }
 
 /** Both Chromium builds start, which is what onboard finds on a machine that can capture: the default of these tests. */
@@ -179,16 +181,19 @@ test("a Linear key flag replaces the key the host file holds, as it always has; 
 });
 
 test("onboard ends with a clear line that this machine is set up and the commands to run next, whether or not services start", async () => {
-  for (const start of [true, false]) {
-    const { deps: onboardDeps, repo, stored, printed } = deps();
-    stored.set("keychain:agent-org-linear", KEY);
-    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", start }), onboardDeps);
-    const end = printed.slice(printed.indexOf("agent-org is set up on this machine."));
-    assert.deepEqual(end, ["agent-org is set up on this machine.", "\nNext:", ...(start ? ["  open the board        http://127.0.0.1:4748/"] : []),
-      "  agent-org ticket:pair pair a browser with the board (add --terminal for the worker terminal)", "  agent-org doctor      check everything works"], `start ${start}`);
-    assert.ok(!printed.some((line) => line.includes("to pair a new device")), "the old sentence is replaced by the Next: block");
-  }
+  await assertEndsWithNext({ start: true }, ["  open the board        http://127.0.0.1:4748/"]);
+  await assertEndsWithNext({ start: false }, []);
 });
+
+async function assertEndsWithNext(services: { start: boolean }, boardRows: readonly string[]): Promise<void> {
+  const { deps: onboardDeps, repo, stored, printed } = deps();
+  stored.set("keychain:agent-org-linear", KEY);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", ...services }), onboardDeps);
+  const end = printed.slice(printed.indexOf("agent-org is set up on this machine."));
+  assert.deepEqual(end, ["agent-org is set up on this machine.", "\nNext:", ...boardRows,
+    "  agent-org ticket:pair pair a browser with the board (add --terminal for the worker terminal)", "  agent-org doctor      check everything works"], `start ${services.start}`);
+  assert.ok(!printed.some((line) => line.includes("to pair a new device")), "the old sentence is replaced by the Next: block");
+}
 
 test("a doctor check that only warns is drawn as a ! line with its fix, and does not make the machine incomplete", async () => {
   const warned: Check[] = [{ name: "ui build", ok: true, detail: "no build is installed", fix: "run `pnpm ui:build`", warning: true }];
@@ -219,27 +224,35 @@ test("an unattended onboard whose profile names a reviewer App with no key says 
 });
 
 test("a doctor check that fails ends onboard with its ✗ line and fix, and says the machine is not fully set up; the full report is for --verbose", async () => {
-  const failing: Check[] = [{ name: "instance", ok: true, detail: "running", fix: null }, { name: "board key", ok: false, detail: "no key is set", fix: "run `agent-org ticket:pair`" }];
   for (const verbose of [false, true]) {
-    const { deps: onboardDeps, repo, stored, printed } = deps({ diagnose: async () => failing });
-    stored.set("keychain:agent-org-linear", KEY);
-    await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", verbose }), onboardDeps);
-    assert.ok(printed.includes("  ✗ board key: no key is set") && printed.includes("    run `agent-org ticket:pair`"), printed.join("\n"));
-    assert.ok(printed.includes("agent-org is not fully set up: 1 step above needs fixing."));
-    assert.ok(!printed.includes("agent-org is set up on this machine."));
+    const printed = await assertFailedCheckSaid({ verbose });
     assert.equal(printed.some((line) => line.includes("instance: running") || line.startsWith("instance")), verbose, "the whole report only with --verbose");
   }
 });
 
+/** Onboards a machine with one failing check, printing as `output` says, and asserts how the failure is said. @returns everything printed */
+async function assertFailedCheckSaid(output: { verbose: boolean }): Promise<string[]> {
+  const failing: Check[] = [{ name: "instance", ok: true, detail: "running", fix: null }, { name: "board key", ok: false, detail: "no key is set", fix: "run `agent-org ticket:pair`" }];
+  const { deps: onboardDeps, repo, stored, printed } = deps({ diagnose: async () => failing });
+  stored.set("keychain:agent-org-linear", KEY);
+  await onboard(options({ repos: [`netbox=${repo}`], keychain: "agent-org-linear", ...output }), onboardDeps);
+  assert.ok(printed.includes("  ✗ board key: no key is set") && printed.includes("    run `agent-org ticket:pair`"), printed.join("\n"));
+  assert.ok(printed.includes("agent-org is not fully set up: 1 step above needs fixing."));
+  assert.ok(!printed.includes("agent-org is set up on this machine."));
+  return printed;
+}
+
 test("onboard never prints the key: not when it reads one, and not when it stores one from a hidden prompt", async () => {
-  for (const source of [{ keychain: undefined, keyFile: undefined }, { keychain: undefined, keyFile: "~/.agent-org/linear.key" }]) {
-    const { deps: onboardDeps, repo, printed, stored } = deps({ interactive: true });
-    await onboard(options({ repos: [repo], ...source }), onboardDeps);
-    assert.equal(stored.size, 1, "a key was stored");
-    assert.ok(printed.length > 0);
-    for (const line of printed) assert.ok(!line.includes(KEY), `printed the key: ${line}`);
-  }
+  for (const source of [{ keychain: undefined, keyFile: undefined }, { keychain: undefined, keyFile: "~/.agent-org/linear.key" }]) await assertKeyNeverPrinted(source);
 });
+
+async function assertKeyNeverPrinted(source: { keychain: string | undefined; keyFile: string | undefined }): Promise<void> {
+  const { deps: onboardDeps, repo, printed, stored } = deps({ interactive: true });
+  await onboard(options({ repos: [repo], ...source }), onboardDeps);
+  assert.equal(stored.size, 1, "a key was stored");
+  assert.ok(printed.length > 0);
+  for (const line of printed) assert.ok(!line.includes(KEY), `printed the key: ${line}`);
+}
 
 test("onboard asks for repositories at a terminal, names a bare path after its directory, and does not start with --no-start", async () => {
   const answers: string[] = [];
@@ -944,6 +957,17 @@ test("A11-184: a web UI release tag that cannot be read fails the terminal step,
 
 // A11-186: at a terminal, with no --repo, the repositories are picked from the folder onboard runs in and from the code host.
 
+async function assertRefusedBeforeAsking(text: string, said: RegExp): Promise<void> {
+  const answers = ["ZZ", "none", "none", "none", "local"];
+  const { deps: onboardDeps, home, asked, written } = laptop({}, answers);
+  mkdirSync(join(home, ".agent-org"), { recursive: true });
+  writeFileSync(join(home, ".agent-org", "host.json"), text);
+  await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && said.test(error.message));
+  assert.deepEqual(asked, [], "no profile question was asked");
+  assert.deepEqual(written, []);
+  assert.ok(!existsSync(join(home, ".agent-org", "profiles", "new-laptop.json")));
+}
+
 /** The folder onboard runs in, with two checkouts the code host knows. */
 function laptop(over: Partial<OnboardDeps> = {}, answers: string[] = []) {
   const world = deps({ interactive: true, platform: "linux", prompts: pressEnter(), ...over }, answers);
@@ -1107,14 +1131,7 @@ test("A11-186: with --repo at a terminal the picker is not used", async () => {
 
 test("A11-186: a host file that is not JSON, or cannot be read, refuses an absent profile before anything is asked or written", async () => {
   for (const [text, said] of [["{ not json", /is not valid JSON, so onboard will not write over it/], ["[1]", /does not hold a JSON object/]] as const) {
-    const answers = ["ZZ", "none", "none", "none", "local"];
-    const { deps: onboardDeps, home, asked, written } = laptop({}, answers);
-    mkdirSync(join(home, ".agent-org"), { recursive: true });
-    writeFileSync(join(home, ".agent-org", "host.json"), text);
-    await assert.rejects(onboard(options({ profile: "new-laptop", start: false }), onboardDeps), (error: unknown) => error instanceof OnboardRefusal && said.test(error.message));
-    assert.deepEqual(asked, [], "no profile question was asked");
-    assert.deepEqual(written, []);
-    assert.ok(!existsSync(join(home, ".agent-org", "profiles", "new-laptop.json")));
+    await assertRefusedBeforeAsking(text, said);
   }
   const { deps: onboardDeps, home, written } = laptop({ readFile: (path) => { if (path.endsWith("host.json")) throw new Error("EACCES: permission denied"); return readFileSync(path, "utf8"); } });
   mkdirSync(join(home, ".agent-org"), { recursive: true });

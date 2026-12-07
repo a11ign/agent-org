@@ -38,15 +38,19 @@ const shellWord = (word: string): string => (SAFE_WORD.test(word) ? word : `'${w
  * without "text file busy". On a platform with no asset it is herdr's install page.
  */
 export function handInstallCommand(platform: NodeJS.Platform, arch: string, env: Env): string {
-  let asset: string;
-  try {
-    asset = herdrAsset(platform, arch);
-  } catch {
-    return `see ${HERDR_INSTALL_PAGE}`;
-  }
+  const asset = assetOrNull(platform, arch);
+  if (asset === null) return `see ${HERDR_INSTALL_PAGE}`;
   const dir = env.HERDR_INSTALL_DIR ? shellWord(env.HERDR_INSTALL_DIR) : "~/.local/bin";
   const side = `${dir}/herdr.download`;
   return `mkdir -p ${dir} && curl -fsSL ${RELEASE_BASE}/v${TOOL_HERDR_VERSION}/herdr-${asset} -o ${side} && chmod +x ${side} && mv ${side} ${dir}/herdr`;
+}
+
+function assetOrNull(platform: NodeJS.Platform, arch: string): string | null {
+  try {
+    return herdrAsset(platform, arch);
+  } catch {
+    return null;
+  }
 }
 
 /** The asset for this machine, named as herdr names them: `macos-aarch64`, `linux-x86_64`. REFUSES any other platform. */
@@ -118,18 +122,21 @@ export async function installHerdr(deps: HerdrInstallDeps): Promise<{ path: stri
 
 /** The pinned release's asset URL and SHA-256 for `asset`, from herdr's manifest. REFUSES a manifest with no entry for the pin: the top-level entry is the newest version, never used. */
 function pinnedEntry(manifestText: string, asset: string): { url: string; sha256: string } {
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(manifestText);
-  } catch {
-    throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} is not JSON`);
-  }
+  const manifest = parsedManifest(manifestText);
   const release = isObject(manifest) && isObject(manifest.releases) ? manifest.releases[TOOL_HERDR_VERSION] : undefined;
   if (!isObject(release)) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no herdr ${TOOL_HERDR_VERSION}`);
   const url = stringAt(release.assets, asset);
   const sha256 = stringAt(release.sha256, asset);
   if (url === null || sha256 === null) throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} lists no ${asset} build of herdr ${TOOL_HERDR_VERSION}`);
   return { url, sha256 };
+}
+
+function parsedManifest(manifestText: string): unknown {
+  try {
+    return JSON.parse(manifestText);
+  } catch {
+    throw new HerdrInstallRefusal(`${HERDR_MANIFEST_URL} is not JSON`);
+  }
 }
 
 /**
@@ -139,15 +146,23 @@ function pinnedEntry(manifestText: string, asset: string): { url: string; sha256
 function placeVerified(binary: Buffer, path: string, deps: HerdrInstallDeps): void {
   const side = `${path}.download`;
   try {
-    deps.writeExecutable(side, binary);
-    const printed = deps.versionOf(side);
-    if (printed === null || herdrVersionOf(printed) !== TOOL_HERDR_VERSION) {
-      throw new HerdrInstallRefusal(`the download prints ${printed === null ? "nothing, so it cannot run here" : `"${printed.trim()}"`}, not herdr ${TOOL_HERDR_VERSION}`);
-    }
+    writePinned(binary, side, deps);
     deps.place(side, path);
   } catch (err) {
     deps.remove(side);
-    if (err instanceof HerdrInstallRefusal) throw err;
-    throw new HerdrInstallRefusal(`${path} could not be written: ${(err as Error).message.split("\n")[0]}`);
+    throw asRefusal(err, path);
   }
+}
+
+function writePinned(binary: Buffer, side: string, deps: HerdrInstallDeps): void {
+  deps.writeExecutable(side, binary);
+  const printed = deps.versionOf(side);
+  if (printed === null || herdrVersionOf(printed) !== TOOL_HERDR_VERSION) {
+    throw new HerdrInstallRefusal(`the download prints ${printed === null ? "nothing, so it cannot run here" : `"${printed.trim()}"`}, not herdr ${TOOL_HERDR_VERSION}`);
+  }
+}
+
+function asRefusal(err: unknown, path: string): HerdrInstallRefusal {
+  if (err instanceof HerdrInstallRefusal) return err;
+  return new HerdrInstallRefusal(`${path} could not be written: ${(err as Error).message.split("\n")[0]}`);
 }

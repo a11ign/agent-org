@@ -6,24 +6,31 @@
 //   node release-server.ts <root> <log>      prints `listening <port>` on its first line
 import { spawn, execFileSync } from "node:child_process";
 import { appendFileSync, createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
 import { join, normalize } from "node:path";
 import { afterEach } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [root = "", log = ""] = process.argv.slice(2);
+  serveReleases(root, log);
+}
+
+function serveReleases(root: string, log: string): void {
   const server = createServer((request, response) => {
     appendFileSync(log, `${request.url}\n`);
-    const file = join(root, normalize(String(request.url)));
-    if (!file.startsWith(root) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
-      response.writeHead(404).end("not found\n");
-      return;
-    }
-    response.writeHead(200, { "Content-Type": "application/octet-stream" });
-    createReadStream(file).pipe(response);
+    answerWithFile(response, root, join(root, normalize(String(request.url))));
   });
   server.listen(0, "127.0.0.1", () => console.log(`listening ${(server.address() as { port: number }).port}`));
+}
+
+function answerWithFile(response: ServerResponse, root: string, file: string): void {
+  if (!file.startsWith(root) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    response.writeHead(404).end("not found\n");
+    return;
+  }
+  response.writeHead(200, { "Content-Type": "application/octet-stream" });
+  createReadStream(file).pipe(response);
 }
 
 /** A running stand-in: where it answers, what it was asked, and how to stop it. */

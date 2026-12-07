@@ -129,19 +129,24 @@ export async function repairAll(rows: readonly RepairableRow[], options: RepairO
   let live: boolean | undefined;
   const asked: RepairOptions = { ...options, runsLive: () => (live ??= options.runsLive()) };
   for (const row of rows) {
-    const { repair } = row;
-    if (repair === undefined || !needsFix(row)) continue;
-    const held = decided.has(repair.says) ? decided.get(repair.says)! : heldBack(repair, asked);
-    if (held !== null) {
-      lines.push(`${held}: ${row.name}: ${repair.says}`);
-      decided.set(repair.says, held);
-      continue;
-    }
-    if (repair.item !== undefined || decided.has(repair.says)) continue;
-    decided.set(repair.says, null);
-    lines.push(options.dryRun ? await previewed(row.name, repair) : await attempted(row.name, repair));
+    const line = await repairLine(row, decided, asked);
+    if (line !== null) lines.push(line);
   }
   return lines;
+}
+
+/** The line for `row`, or null when it has none: `decided` holds why each fix before it was held back, and `options` say who is running them. */
+function repairLine(row: RepairableRow, decided: Map<string, string | null>, options: RepairOptions): string | Promise<string> | null {
+  const { repair } = row;
+  if (repair === undefined || !needsFix(row)) return null;
+  const held = decided.has(repair.says) ? decided.get(repair.says)! : heldBack(repair, options);
+  if (held !== null) {
+    decided.set(repair.says, held);
+    return `${held}: ${row.name}: ${repair.says}`;
+  }
+  if (repair.item !== undefined || decided.has(repair.says)) return null;
+  decided.set(repair.says, null);
+  return options.dryRun ? previewed(row.name, repair) : attempted(row.name, repair);
 }
 
 /** Runs `repair` and answers its line; a repair that throws is a failed line. */

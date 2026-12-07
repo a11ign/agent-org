@@ -26,7 +26,10 @@ export function readLiveRuns(env: NodeJS.ProcessEnv = process.env): number | nul
 /** The instance's queue, from the state directory the host file names, or null when that cannot be read. */
 export function readQueue(env: NodeJS.ProcessEnv = process.env): Queue | null {
   const settings = hostSettings(env);
-  if (settings === null) return null;
+  return settings === null ? null : loadedQueue(settings);
+}
+
+function loadedQueue(settings: TicketSettings): Queue | null {
   try {
     return loadQueue(queueFileOf(settings), settings.max);
   } catch {

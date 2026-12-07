@@ -12,7 +12,7 @@
 // NOTHING IS STARTED HERE. The binaries are found on disk, by the revisions `playwright-core` names in its own `browsers.json`, so this module loads no
 // browser and imports nothing from `playwright-core`. A test injects the probe.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { TOOL_ROOT, type Env } from "./paths.ts";
@@ -111,34 +111,41 @@ export function browsersPath(env: Env, home: string, platform: NodeJS.Platform):
 function findBinary(dir: string, names: readonly string[], depth = SEARCH_DEPTH): string | null {
   if (!existsSync(dir)) return null;
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isFile() && names.includes(entry.name)) return path;
-    if (entry.isDirectory() && depth > 0) {
-      const found = findBinary(path, names, depth - 1);
-      if (found !== null) return found;
-    }
+    const found = binaryAt(entry, { dir, names, depth });
+    if (found !== null) return found;
   }
   return null;
+}
+
+/** The binary named as one of `names` that `entry` of `dir` is, or holds when it is a folder and `depth` allows, or null. */
+function binaryAt(entry: Dirent, { dir, names, depth }: { dir: string; names: readonly string[]; depth: number }): string | null {
+  const path = join(dir, entry.name);
+  if (entry.isFile() && names.includes(entry.name)) return path;
+  return entry.isDirectory() && depth > 0 ? findBinary(path, names, depth - 1) : null;
 }
 
 /** Each build's report from the probe. PURE over the probe. */
 export function checkBuilds(probe: ChromiumProbe): ChromiumReport {
   const json = probe.browsersJson();
   if (json === null) return { builds: [], unchecked: "playwright-core is not installed in this checkout" };
-  // A check that cannot finish is unchecked, never passed: a missing `ldd` or a damaged browsers file must not read as a working build.
+  return reportsOrUnchecked(probe, json);
+}
+
+/** The reports `probe` gives for the builds `json` names. A check that cannot finish is unchecked, never passed: a missing `ldd` or a damaged browsers file must not read as a working build. */
+function reportsOrUnchecked(probe: ChromiumProbe, json: string): ChromiumReport {
   try {
     const revisions = browserRevisions(json);
-    const builds = BUILDS.map((build): BuildReport => {
-      const revision = revisions[build];
-      const binary = revision === undefined ? null : probe.binary(build, revision);
-      if (binary === null) return { build, binary, missing: [] };
-      const ldd = probe.ldd(binary);
-      return { build, binary, missing: ldd === null ? [] : missingLibraries(ldd) };
-    });
-    return { builds, unchecked: null };
+    return { builds: BUILDS.map((build) => buildReport(probe, build, revisions[build])), unchecked: null };
   } catch (err) {
     return { builds: [], unchecked: `the check could not finish: ${(err as Error).message}` };
   }
+}
+
+function buildReport(probe: ChromiumProbe, build: Build, revision: string | undefined): BuildReport {
+  const binary = revision === undefined ? null : probe.binary(build, revision);
+  if (binary === null) return { build, binary, missing: [] };
+  const ldd = probe.ldd(binary);
+  return { build, binary, missing: ldd === null ? [] : missingLibraries(ldd) };
 }
 
 /** The revision of each build in a `browsers.json` text, by build name. PURE. */

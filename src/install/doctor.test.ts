@@ -50,21 +50,25 @@ const GH_LISTING = "gh stack  github/gh-stack  v0.2.1\n";
 const ORGANISATION = ["a11ign/nbl-ui-netbox"];
 type Answer = { status: number | null; stdout: string; stderr: string };
 /** The GitHub CLI as the doctor tests see it: the extension is `listing`, and a repository's stacks answer `stacks` (a function of the repository). */
-const ghFake = (listing = GH_LISTING, stacks: (repo: string) => Answer = () => ({ status: 0, stdout: "[]", stderr: "" }), mergeFlow: (repo: string) => { autoMerge: boolean; workflow: boolean } | null = () => ({ autoMerge: true, workflow: true })) =>
+const ghFake = (listing = GH_LISTING, stacks: (repo: string) => Answer = () => ({ status: 0, stdout: "[]", stderr: "" }), mergeFlow: MergeFlow = () => ({ autoMerge: true, workflow: true })) =>
   (args: readonly string[]): Answer => {
     if (args[0] === "extension") return { status: 0, stdout: listing, stderr: "" };
-    // A11-291, A11-274: the merge flow's one read, of the organisation's repositories: the setting, the default branch, the arm workflow's file and, with it, the merge queue ruleset requiring `gate`.
-    if (args[1] === "graphql") {
-      const owner = /organization\(login: "([^"]+)"\)/.exec(args.find((arg) => arg.startsWith("query=")) ?? "")?.[1];
-      const nodes = ORGANISATION.filter((repo) => repo.startsWith(`${owner}/`)).map((repo) => {
-        const flow = mergeFlow(repo);
-        return flow === null ? { name: repo.split("/")[1] } : { name: repo.split("/")[1], isArchived: false, autoMergeAllowed: flow.autoMerge, isPrivate: false, defaultBranchRef: { name: "main" }, object: flow.workflow ? { __typename: "Blob" } : null, bot: null,
-          rulesets: { nodes: flow.workflow ? [{ enforcement: "ACTIVE", rules: { nodes: [{ type: "MERGE_QUEUE" }, { type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "gate" }] } }] } }] : [] } };
-      });
-      return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes } } } }), stderr: "" };
-    }
+    if (args[1] === "graphql") return mergeFlowAnswer(args, mergeFlow);
     return stacks(args[1].split("/").slice(1, 3).join("/"));
   };
+
+type MergeFlow = (repo: string) => { autoMerge: boolean; workflow: boolean } | null;
+
+/** A11-291, A11-274: the merge flow's one read, of the organisation `args` names: the setting, the default branch, the arm workflow's file and, with it, the merge queue ruleset requiring `gate`, each as `mergeFlow` says. */
+function mergeFlowAnswer(args: readonly string[], mergeFlow: MergeFlow): Answer {
+  const owner = /organization\(login: "([^"]+)"\)/.exec(args.find((arg) => arg.startsWith("query=")) ?? "")?.[1];
+  const nodes = ORGANISATION.filter((repo) => repo.startsWith(`${owner}/`)).map((repo) => {
+    const flow = mergeFlow(repo);
+    return flow === null ? { name: repo.split("/")[1] } : { name: repo.split("/")[1], isArchived: false, autoMergeAllowed: flow.autoMerge, isPrivate: false, defaultBranchRef: { name: "main" }, object: flow.workflow ? { __typename: "Blob" } : null, bot: null,
+      rulesets: { nodes: flow.workflow ? [{ enforcement: "ACTIVE", rules: { nodes: [{ type: "MERGE_QUEUE" }, { type: "REQUIRED_STATUS_CHECKS", parameters: { requiredStatusChecks: [{ context: "gate" }] } }] } }] : [] } };
+  });
+  return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false }, nodes } } } }), stderr: "" };
+}
 
 /** The reviewer's helpers as a doctor test sees them: the gate loads (or refuses with `refusal`), and no module is read. */
 const gateLoads = (refusal: string | null = null): ReviewerHelpers => ({ ...gateHelpers(), loadGate: async () => undefined, gateRefusal: () => refusal });
@@ -620,13 +624,15 @@ test("doctor passes the gh wrapper check as not applicable on a host that declar
 });
 
 test("doctor does not skip the gh wrapper check on a host file that is not accepted, and says the host file is wrong", async () => {
-  for (const unaccepted of ["{}", "not json"]) {
-    let asked = false;
-    const checks = byName(await diagnose(deps({ readFile: () => unaccepted, hostPlace: async () => { asked = true; return { kind: "unreadable", reason: "x" }; } })));
-    assert.equal(checks["host file"].ok, false, unaccepted);
-    assert.equal(asked, true, `${unaccepted}: the place is still asked`);
-  }
+  for (const unaccepted of ["{}", "not json"]) await assertPlaceStillAsked(unaccepted);
 });
+
+async function assertPlaceStillAsked(unaccepted: string): Promise<void> {
+  let asked = false;
+  const checks = byName(await diagnose(deps({ readFile: () => unaccepted, hostPlace: async () => { asked = true; return { kind: "unreadable", reason: "x" }; } })));
+  assert.equal(checks["host file"].ok, false, unaccepted);
+  assert.equal(asked, true, `${unaccepted}: the place is still asked`);
+}
 
 test("doctor says a gh wrapper is not a pass when reading the host's place throws, and still prints the rest of the report", async () => {
   const checks = await diagnose(deps({ readFile: () => HOST_WITH_PROJECT, hostPlace: async () => { throw new Error("field `primary` REFUSED: it is missing\nsecond line"); } }));
@@ -1032,63 +1038,74 @@ test("A11-162: a messaging key the reader or the loader refuses is one failing r
 test("A11-162 done-when: `agent-org plugin enable local` takes a served board off the tailnet through the real plugin, and doctor is green before and after, asking Tailscale nothing after", async () => {
   const dir = mkdtempSync(join(tmpdir(), "switch-"));
   try {
-    // A `tailscale` on PATH that holds its serve config in a file, so the command (a process of its own, for the real loader) and this test see one machine.
-    const bin = join(dir, "bin");
-    mkdirSync(bin);
-    writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nexec "${process.execPath}" "${fileURLToPath(new URL("../../plugins/tailscale/stub.ts", import.meta.url))}" "$@"\n`, { mode: 0o755 });
-    const stateFile = join(dir, "tailscale.json");
-    // The real loader's `exec` refuses `tailscale` under the test runner (A11-279): this test opts in on purpose, for the stand-in first on PATH.
-    const environment = { PATH: `${bin}:${process.env.PATH ?? ""}`, TAILSCALE_STUB_STATE: stateFile, [TAILSCALE_OPT_IN_ENV]: "1" };
-    const tailscale = (...args: string[]) => spawnSync("tailscale", args, { env: { ...process.env, ...environment }, encoding: "utf8" });
-    const held = () => Object.keys(JSON.parse(readFileSync(stateFile, "utf8")).web as Record<string, unknown>);
-    // The host: its exposure block names tailscale, over the ports and terminal the doctor tests use; the board is served as `agent-org start ui` and `start terminal` serve it.
-    const hostPath = join(dir, "host.json");
-    const served = JSON.parse(HOST);
-    served.tickets.providers.exposure = { ...served.tickets.providers.exposure, provider: "tailscale" };
-    writeFileSync(hostPath, JSON.stringify(served));
-    assert.equal(tailscale("serve", "--bg", "--https=9443", "http://127.0.0.1:4801").status, 0);
-    assert.equal(tailscale("serve", "--bg", "--https=9444", "http://127.0.0.1:7318").status, 0);
-    const doctorOver = async (hostText: string, state: ReturnType<typeof freshState>, over: Partial<DoctorDeps> = {}) => {
-      const programs = execOf();
-      const stub = createTailscale(state);
-      return diagnose(deps({ readFile: () => hostText, exec: (file, args) => (file === "tailscale" ? stub(file, args) : programs(file, args)), ...over }));
-    };
-    const before = await doctorOver(readFileSync(hostPath, "utf8"), JSON.parse(readFileSync(stateFile, "utf8")), { probe: async () => 200 });
-    assert.deepEqual(before.filter((check) => !check.ok), [], "POSITIVE CONTROL: doctor is green while the board is served on the tailnet, so the green after is not an inert harness");
-    assert.equal(byName(before)["exposure (tailscale)"].ok, true);
-    assert.deepEqual(held().sort(), ["agents.tail1234.ts.net:9443", "agents.tail1234.ts.net:9444"]);
-
-    const lines: string[] = [];
-    const saved = { PATH: process.env.PATH, TAILSCALE_STUB_STATE: process.env.TAILSCALE_STUB_STATE, [TAILSCALE_OPT_IN_ENV]: process.env[TAILSCALE_OPT_IN_ENV] };
-    Object.assign(process.env, environment);
-    let status: number;
-    try {
-      status = await runPlugin(["enable", "local"], { hostPath, catalog: defaultCatalog(), log: (line) => lines.push(line), error: (line) => lines.push(line) });
-    } finally {
-      process.env.PATH = saved.PATH;
-      for (const name of ["TAILSCALE_STUB_STATE", TAILSCALE_OPT_IN_ENV] as const) {
-        if (saved[name] === undefined) delete process.env[name];
-        else process.env[name] = saved[name];
-      }
-    }
-    assert.equal(status, 0, lines.join("\n"));
-    assert.match(lines.join("\n"), /took this board's tailscale serve entries off the tailnet: ui \(port 9443\), terminal \(port 9444\)/);
-    assert.deepEqual(held(), [], "both of this board's entries are gone from the tailnet");
-    assert.equal(JSON.parse(readFileSync(hostPath, "utf8")).tickets.providers.exposure.provider, "local");
-    assert.match(lines.join("\n"), /run `agent-org start instance`, `agent-org start ui` and `agent-org start terminal`/, "the restart it names");
-
-    // The restart and the doctor ask Tailscale nothing: it is not the exposure now.
-    const after = JSON.parse(readFileSync(stateFile, "utf8"));
-    const calls = after.calls.length;
-    const green = await doctorOver(readFileSync(hostPath, "utf8"), freshState(after));
-    assert.deepEqual(green.filter((check) => !check.ok), [], "doctor is green once the exposure is local");
-    assert.equal(byName(green)["exposure (local)"].ok, true);
-    assert.equal(byName(green).tailscale, undefined, "and says nothing of the tailnet");
-    assert.equal(after.calls.length, calls);
+    await assertSwitchToLocalIsGreen(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function assertSwitchToLocalIsGreen(dir: string): Promise<void> {
+  // A `tailscale` on PATH that holds its serve config in a file, so the command (a process of its own, for the real loader) and this test see one machine.
+  const bin = join(dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "tailscale"), `#!/bin/sh\nexec "${process.execPath}" "${fileURLToPath(new URL("../../plugins/tailscale/stub.ts", import.meta.url))}" "$@"\n`, { mode: 0o755 });
+  const stateFile = join(dir, "tailscale.json");
+  // The real loader's `exec` refuses `tailscale` under the test runner (A11-279): this test opts in on purpose, for the stand-in first on PATH.
+  const environment = { PATH: `${bin}:${process.env.PATH ?? ""}`, TAILSCALE_STUB_STATE: stateFile, [TAILSCALE_OPT_IN_ENV]: "1" };
+  const tailscale = (...args: string[]) => spawnSync("tailscale", args, { env: { ...process.env, ...environment }, encoding: "utf8" });
+  const held = () => Object.keys(JSON.parse(readFileSync(stateFile, "utf8")).web as Record<string, unknown>);
+  // The host: its exposure block names tailscale, over the ports and terminal the doctor tests use; the board is served as `agent-org start ui` and `start terminal` serve it.
+  const hostPath = join(dir, "host.json");
+  const served = JSON.parse(HOST);
+  served.tickets.providers.exposure = { ...served.tickets.providers.exposure, provider: "tailscale" };
+  writeFileSync(hostPath, JSON.stringify(served));
+  assert.equal(tailscale("serve", "--bg", "--https=9443", "http://127.0.0.1:4801").status, 0);
+  assert.equal(tailscale("serve", "--bg", "--https=9444", "http://127.0.0.1:7318").status, 0);
+  const doctorOver = async (hostText: string, state: ReturnType<typeof freshState>, over: Partial<DoctorDeps> = {}) => {
+    const programs = execOf();
+    const stub = createTailscale(state);
+    return diagnose(deps({ readFile: () => hostText, exec: (file, args) => (file === "tailscale" ? stub(file, args) : programs(file, args)), ...over }));
+  };
+  const before = await doctorOver(readFileSync(hostPath, "utf8"), JSON.parse(readFileSync(stateFile, "utf8")), { probe: async () => 200 });
+  assert.deepEqual(before.filter((check) => !check.ok), [], "POSITIVE CONTROL: doctor is green while the board is served on the tailnet, so the green after is not an inert harness");
+  assert.equal(byName(before)["exposure (tailscale)"].ok, true);
+  assert.deepEqual(held().sort(), ["agents.tail1234.ts.net:9443", "agents.tail1234.ts.net:9444"]);
+
+  const lines: string[] = [];
+  const status = await withProcessEnv(environment, () => runPlugin(["enable", "local"], { hostPath, catalog: defaultCatalog(), log: (line) => lines.push(line), error: (line) => lines.push(line) }));
+  assert.equal(status, 0, lines.join("\n"));
+  assert.match(lines.join("\n"), /took this board's tailscale serve entries off the tailnet: ui \(port 9443\), terminal \(port 9444\)/);
+  assert.deepEqual(held(), [], "both of this board's entries are gone from the tailnet");
+  assert.equal(JSON.parse(readFileSync(hostPath, "utf8")).tickets.providers.exposure.provider, "local");
+  assert.match(lines.join("\n"), /run `agent-org start instance`, `agent-org start ui` and `agent-org start terminal`/, "the restart it names");
+
+  // The restart and the doctor ask Tailscale nothing: it is not the exposure now.
+  const after = JSON.parse(readFileSync(stateFile, "utf8"));
+  const calls = after.calls.length;
+  const green = await doctorOver(readFileSync(hostPath, "utf8"), freshState(after));
+  assert.deepEqual(green.filter((check) => !check.ok), [], "doctor is green once the exposure is local");
+  assert.equal(byName(green)["exposure (local)"].ok, true);
+  assert.equal(byName(green).tailscale, undefined, "and says nothing of the tailnet");
+  assert.equal(after.calls.length, calls);
+}
+
+function withProcessEnv(environment: Record<string, string>, work: () => Promise<number>): Promise<number> {
+  const saved = { PATH: process.env.PATH, TAILSCALE_STUB_STATE: process.env.TAILSCALE_STUB_STATE, [TAILSCALE_OPT_IN_ENV]: process.env[TAILSCALE_OPT_IN_ENV] };
+  Object.assign(process.env, environment);
+  return restoringProcessEnv(saved, work);
+}
+
+async function restoringProcessEnv(saved: Record<string, string | undefined>, work: () => Promise<number>): Promise<number> {
+  try {
+    return await work();
+  } finally {
+    process.env.PATH = saved.PATH;
+    for (const name of ["TAILSCALE_STUB_STATE", TAILSCALE_OPT_IN_ENV] as const) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  }
+}
 
 // ---- A11-163: one section per plugin
 
@@ -1275,16 +1292,18 @@ test("A11-223: doctor reports herdr's version against the one this release pins:
 });
 
 test("A11-223: a herdr newer or older than the pin is a warning with the pinned step, never `herdr update`, and the exit code is unchanged", async () => {
-  for (const [printed, detail] of [["herdr 0.9.5", "herdr 0.9.5, this release pins 0.9.3"], ["herdr 0.9.1", "herdr 0.9.1, this release pins 0.9.3"]] as const) {
-    const checks = await diagnose(deps({ herdrStatus: () => SEEN, herdrVersion: () => printed }));
-    const row = byName(checks)["herdr version"];
-    assert.deepEqual([row.ok, row.warning, row.detail], [true, true, detail]);
-    assert.equal(row.fix, PINNED_STEP(LINUX_HAND));
-    assert.ok(!(row.fix ?? "").includes("herdr update"));
-    assert.ok(checks.every((check) => check.ok), "nothing else fails, so doctor exits 0");
-    assert.match(report(checks), new RegExp(`^WARN {2}herdr version: ${detail.replaceAll(".", "\\.")}\\n {6}fix: at a quiet moment`, "m"));
-  }
+  for (const [printed, detail] of [["herdr 0.9.5", "herdr 0.9.5, this release pins 0.9.3"], ["herdr 0.9.1", "herdr 0.9.1, this release pins 0.9.3"]] as const) await assertPinWarning(printed, detail);
 });
+
+async function assertPinWarning(printed: string, detail: string): Promise<void> {
+  const checks = await diagnose(deps({ herdrStatus: () => SEEN, herdrVersion: () => printed }));
+  const row = byName(checks)["herdr version"];
+  assert.deepEqual([row.ok, row.warning, row.detail], [true, true, detail]);
+  assert.equal(row.fix, PINNED_STEP(LINUX_HAND));
+  assert.ok(!(row.fix ?? "").includes("herdr update"));
+  assert.ok(checks.every((check) => check.ok), "nothing else fails, so doctor exits 0");
+  assert.match(report(checks), new RegExp(`^WARN {2}herdr version: ${detail.replaceAll(".", "\\.")}\\n {6}fix: at a quiet moment`, "m"));
+}
 
 test("A11-223: the pinned step names the build of the machine doctor runs on", async () => {
   const mac = byName(await diagnose(deps({ herdrVersion: () => "herdr 0.9.5", platform: "darwin", arch: "arm64" })))["herdr version"];
@@ -1559,12 +1578,14 @@ test("A11-292: doctor fails a declared key that does not round-trip through a re
   const keys: DoctorDeps["declaredRepositories"] = async () => [{ key: ".github", repo: "a11ign/.github" }, { key: "lab-2", repo: "a11ign/lab" }, { key: "Lab", repo: "a11ign/Lab" }];
   const rows = cloneRows(await diagnose(deps({ readFile: () => withClones({ ".github": "/c/github", "lab-2": "/c/lab", Lab: "/c/Lab" }), declaredRepositories: keys })));
   assert.equal(rows.length, 3);
-  for (const row of rows) {
-    assert.equal(row.ok, false, row.name);
-    assert.match(row.detail, /does not survive a reviewer's label: `reviewer-.+-1` reads back as no reviewer, so no pull request of a11ign\/.+ is reviewed$/);
-    assert.match(row.fix ?? "", /^give a11ign\/.+ a key of lower-case letters, digits and hyphens that does not end in `-<digits>`, in `code` of project.json$/);
-  }
+  for (const row of rows) assertKeyRefused(row);
 });
+
+function assertKeyRefused(row: Awaited<ReturnType<typeof diagnose>>[number]): void {
+  assert.equal(row.ok, false, row.name);
+  assert.match(row.detail, /does not survive a reviewer's label: `reviewer-.+-1` reads back as no reviewer, so no pull request of a11ign\/.+ is reviewed$/);
+  assert.match(row.fix ?? "", /^give a11ign\/.+ a key of lower-case letters, digits and hyphens that does not end in `-<digits>`, in `code` of project.json$/);
+}
 
 test("A11-292: doctor asks the project's repositories only of a host that has a project, and says when the declaration cannot be read", async () => {
   assert.deepEqual(cloneRows(await diagnose(deps({ readFile: () => HOST, declaredRepositories: DECLARED }))), [], "a ticket-only host declares no repository");
@@ -1573,13 +1594,15 @@ test("A11-292: doctor asks the project's repositories only of a host that has a 
 });
 
 test("A11-292: the doctor and onboard import on a machine where no project resolves, so the doctor can still say so", () => {
-  for (const file of ["doctor.ts", "onboard.ts"]) {
-    const url = new URL(`./${file}`, import.meta.url).href;
-    const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`],
-      { env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", AGENT_ORG_HOST: "/nonexistent/host.json" }, encoding: "utf8", cwd: "/" });
-    assert.equal(imported.status, 0, `${file}: ${imported.stderr.split("\n").find((line) => /Error|REFUSED/.test(line)) ?? imported.stderr}`);
-  }
+  for (const file of ["doctor.ts", "onboard.ts"]) assertImportsWithNoProject(file);
 });
+
+function assertImportsWithNoProject(file: string): void {
+  const url = new URL(`./${file}`, import.meta.url).href;
+  const imported = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)});`],
+    { env: { PATH: process.env.PATH ?? "", HOME: "/nonexistent", AGENT_ORG_HOST: "/nonexistent/host.json" }, encoding: "utf8", cwd: "/" });
+  assert.equal(imported.status, 0, `${file}: ${imported.stderr.split("\n").find((line) => /Error|REFUSED/.test(line)) ?? imported.stderr}`);
+}
 
 // A11-298: a queued run that has waited more than two hours on the same ticket is listed, with what it waits on and whether that ticket can move.
 const longWait = (key: string, on: string, { moves, kind = "files" }: { moves: boolean; kind?: "blocker" | "files" }) => ({ key, on, kind, since: Date.UTC(2026, 9, 25, 13, 0, 0), holder: { moves, words: `${on} is ${moves ? "In progress" : "Blocked"}, so it ${moves ? "can" : "cannot"} move by itself` } });

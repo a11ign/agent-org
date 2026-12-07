@@ -24,6 +24,17 @@ const MAX_PASSES = 3;
 const ANSWERED_NO = /^\s*n/i;
 const PROMPT = "Replace it with the installed command? A backup is kept. [Y/n] ";
 
+/** Checks this machine as the command line asks, prints the outcome, and answers the exit code. */
+async function checkFromCommandLine(): Promise<number> {
+  const { values } = parseArgs({ args: process.argv.slice(2), strict: true, options: { fix: { type: "boolean" }, ask: { type: "boolean" } } });
+  const home = homedir();
+  const context = shellContext(process.env, home, readOrNull(hostFilePath(process.env, home, readOrNull)));
+  const io: CheckIo = { shell: realShellDeps(process.env, home, context.tool), context, fix: fixDepsFor(context, process.env, () => new Date()), confirm: confirmOnTerminal };
+  const outcome = await checkCommand({ fix: values.fix === true, ask: values.ask === true }, io);
+  console.log(outcomeLines(outcome).join("\n"));
+  return outcome.after.ok ? OK : NOT_OK;
+}
+
 /** What the fix needs of this machine: the context's folders, the clock, and the person's shell to accept an edited start-up file. */
 export const fixDepsFor = (context: ShellContext, env: Env, now: () => Date): FixDeps => ({
   home: context.home, binDir: context.binDir, tool: context.tool, now, orgHost: context.orgHost, accepts: (file) => syntaxOk(env.SHELL ?? "", file),
@@ -53,20 +64,31 @@ export type CheckOutcome = Readonly<{
 
 /** Asks on the terminal itself (not stdin, which `curl | bash` has taken). Null when there is no terminal. */
 export function confirmOnTerminal(): boolean | null {
-  let tty: number;
+  const tty = openTerminal();
+  return tty === null ? null : askOn(tty);
+}
+
+function openTerminal(): number | null {
   try {
-    tty = openSync("/dev/tty", "r+");
+    return openSync("/dev/tty", "r+");
   } catch {
     return null;
   }
+}
+
+/** Prompts on the open terminal `tty` and closes it; anything but an answer that starts with `n` is a yes. */
+function askOn(tty: number): boolean {
   try {
     writeSync(tty, PROMPT);
-    const buffer = Buffer.alloc(64);
-    const answer = buffer.toString("utf8", 0, readSync(tty, buffer, 0, buffer.length, null));
-    return !ANSWERED_NO.test(answer);
+    return !ANSWERED_NO.test(readAnswer(tty));
   } finally {
     closeSync(tty);
   }
+}
+
+function readAnswer(tty: number): string {
+  const buffer = Buffer.alloc(64);
+  return buffer.toString("utf8", 0, readSync(tty, buffer, 0, buffer.length, null));
 }
 
 const judged = (io: CheckIo): CommandCheck => judgeShellCommand(readShellCommand(io.shell), io.context);
@@ -84,16 +106,22 @@ export async function checkCommand({ fix, ask }: Readonly<{ fix: boolean; ask: b
 }
 
 /** Fixes until the row is ok, a pass refuses, or the passes run out: an alias first, then the file on PATH it was hiding. */
-function fixUntilOk(io: CheckIo, first: CommandCheck): Pick<CheckOutcome, "after" | "fixed" | "refused"> {
-  const fixed: string[] = [];
-  let row = first;
-  for (let pass = 0; pass < MAX_PASSES && !row.ok; pass += 1) {
-    const result = fixShellCommand(readShellCommand(io.shell), io.fix);
-    fixed.push(...result.done);
-    if (result.refused !== null) return { after: row, fixed, refused: result.refused };
-    row = judged(io);
+function fixUntilOk(io: CheckIo, first: CommandCheck): FixProgress {
+  let progress: FixProgress = { after: first, fixed: [], refused: null };
+  for (let pass = 0; pass < MAX_PASSES && !progress.after.ok; pass += 1) {
+    progress = fixPass(io, progress);
+    if (progress.refused !== null) break;
   }
-  return { after: row, fixed, refused: null };
+  return progress;
+}
+
+type FixProgress = Pick<CheckOutcome, "after" | "fixed" | "refused">;
+
+/** One fix of what the shell runs now, added to `progress`; the row is read again through `io` unless the fix was refused. */
+function fixPass(io: CheckIo, progress: FixProgress): FixProgress {
+  const result = fixShellCommand(readShellCommand(io.shell), io.fix);
+  const fixed = [...progress.fixed, ...result.done];
+  return { after: result.refused === null ? judged(io) : progress.after, fixed, refused: result.refused };
 }
 
 /** The lines the command prints for an outcome. */
@@ -116,13 +144,7 @@ function rowLines(row: CommandCheck): string[] {
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
   try {
-    const { values } = parseArgs({ args: process.argv.slice(2), strict: true, options: { fix: { type: "boolean" }, ask: { type: "boolean" } } });
-    const home = homedir();
-    const context = shellContext(process.env, home, readOrNull(hostFilePath(process.env, home, readOrNull)));
-    const io: CheckIo = { shell: realShellDeps(process.env, home, context.tool), context, fix: fixDepsFor(context, process.env, () => new Date()), confirm: confirmOnTerminal };
-    const outcome = await checkCommand({ fix: values.fix === true, ask: values.ask === true }, io);
-    console.log(outcomeLines(outcome).join("\n"));
-    process.exitCode = outcome.after.ok ? OK : NOT_OK;
+    process.exitCode = await checkFromCommandLine();
   } catch (cause) {
     console.error(`command:check: ${(cause as Error).message}`);
     process.exitCode = REFUSED;

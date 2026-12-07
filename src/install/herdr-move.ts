@@ -120,11 +120,18 @@ async function goneOrRefuse(session: string, deps: MoveDeps): Promise<void> {
 /** Where the server runs once it reads as in the unit. agent-org has no call that asks herdr itself, so "answering" is the place check naming the unit's own process group or cgroup. */
 async function answeringInUnit(session: string, deps: MoveDeps): Promise<string> {
   for (let attempt = 0; attempt < STOP_TRIES; attempt += 1) {
-    const place = deps.placeOf(session);
-    if (place.kind === "unit") return place.where;
-    await deps.wait(STOP_WAIT_MS);
+    const where = await unitPlaceOrWait(session, deps);
+    if (where !== null) return where;
   }
   throw new ServiceRefusal(`the herdr server for session ${session} is not running in the unit ${STOP_TRIES * STOP_WAIT_MS / MS_PER_SECOND}s after it started`);
+}
+
+/** Where the server of `session` runs when `deps` reads it as in the unit now; else null, after the wait before the next look. */
+async function unitPlaceOrWait(session: string, deps: MoveDeps): Promise<string | null> {
+  const place = deps.placeOf(session);
+  if (place.kind === "unit") return place.where;
+  await deps.wait(STOP_WAIT_MS);
+  return null;
 }
 
 /** The wiring of this machine: its services, its queue and its processes. */

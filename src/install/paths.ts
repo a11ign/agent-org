@@ -61,11 +61,15 @@ export function hostFilePath(env: Env = process.env, home: string = homedir(), r
   const recorded = read(hostPointerPath(env, home))?.trim();
   if (recorded && isAbsolute(recorded)) return recorded;
   for (const unit of instanceUnitPaths(home)) {
-    const text = read(unit);
-    const fromUnit = text === null ? null : unitHostFile(text);
+    const fromUnit = unitHostFileAt(unit, read);
     if (fromUnit && isAbsolute(fromUnit)) return fromUnit;
   }
   return join(agentOrgHome(env, home), "host.json");
+}
+
+function unitHostFileAt(unit: string, read: ReadOrNull): string | null {
+  const text = read(unit);
+  return text === null ? null : unitHostFile(text);
 }
 
 /** The `AGENT_ORG_HOST` a unit `service.ts` wrote carries, or null. It reads both spellings: systemd's quoted `Environment=` and a plist's key. */
@@ -83,7 +87,10 @@ export function unitHostFile(text: string): string | null {
  * the pull request). A laptop's host file declares no `gh`, and its `gh` is the person's own.
  */
 export function hostGhConfigDir(hostText: string | null): string | null {
-  if (hostText === null) return null;
+  return hostText === null ? null : declaredGhConfigDir(hostText);
+}
+
+function declaredGhConfigDir(hostText: string): string | null {
   try {
     // `gh` is read where it now lives, the code host's block, or where it lived before (A11-144): the same account either way.
     const workers = (resolveProviders(JSON.parse(hostText)).blocks.codeHost.settings.gh?.value as { workers?: unknown } | undefined)?.workers;

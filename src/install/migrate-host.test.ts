@@ -140,6 +140,18 @@ test("a line the move removes and adds is named, so the dry run shows the change
   assert.ok(fix.lines.some((line) => line.startsWith("- ") && line.includes("linearKey")), "the old key's line is removed");
 });
 
+function assertFixLeavesNoAlias(doctor: string, name: string, file: object): void {
+  const host = join(tmpDir("doctor-copy-"), "host.json");
+  writeFileSync(host, JSON.stringify(file, null, 2));
+  const env = plainDoctorEnv(host);
+  const fix = spawnSync(process.execPath, [doctor, "--fix"], { env, encoding: "utf8", timeout: 120_000 });
+  assert.match(fix.stdout, /moved, and the old file is kept at/, `${name}: ${fix.stdout}${fix.stderr}`);
+  const plain = spawnSync(process.execPath, [doctor], { env, encoding: "utf8", timeout: 120_000 });
+  assert.doesNotMatch(plain.stderr, /REFUSED|ProjectDeclarationRefusal/, name);
+  assert.doesNotMatch(plain.stdout, /^FAIL {2}alias /m, `${name}: an alias row remains`);
+  assert.match(plain.stdout, /tracker \(linear\)/, `${name}: the tracker's provider row is there`);
+}
+
 /** The environment a `doctor` child runs with: the host file it names, and no ticket run (`AGENT_ORG_TICKET` unset), as a plain shell has it. */
 function plainDoctorEnv(host: string): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env, AGENT_ORG_HOST: host };
@@ -173,17 +185,7 @@ test("A11-144: doctor and doctor --fix run on a ticket-only host with no primary
 test("A11-144: doctor --fix, then doctor, on a copy of each host shape leaves no alias row, on this branch's own code", () => {
   // The chairman's live check runs this same pair on the real host files; this runs it on a copy of each shape, so the branch carries the evidence.
   const doctor = fileURLToPath(new URL("./doctor.ts", import.meta.url));
-  for (const [name, file] of [["ticket-only", TICKET_ONLY_FILE], ["agents", AGENTS_HOST]] as const) {
-    const host = join(tmpDir("doctor-copy-"), "host.json");
-    writeFileSync(host, JSON.stringify(file, null, 2));
-    const env = plainDoctorEnv(host);
-    const fix = spawnSync(process.execPath, [doctor, "--fix"], { env, encoding: "utf8", timeout: 120_000 });
-    assert.match(fix.stdout, /moved, and the old file is kept at/, `${name}: ${fix.stdout}${fix.stderr}`);
-    const plain = spawnSync(process.execPath, [doctor], { env, encoding: "utf8", timeout: 120_000 });
-    assert.doesNotMatch(plain.stderr, /REFUSED|ProjectDeclarationRefusal/, name);
-    assert.doesNotMatch(plain.stdout, /^FAIL {2}alias /m, `${name}: an alias row remains`);
-    assert.match(plain.stdout, /tracker \(linear\)/, `${name}: the tracker's provider row is there`);
-  }
+  for (const [name, file] of [["ticket-only", TICKET_ONLY_FILE], ["agents", AGENTS_HOST]] as const) assertFixLeavesNoAlias(doctor, name, file);
 });
 
 test("A11-447: doctor --fix on a GitHub Issues host that still holds tickets.linearKey has nothing to move, where it used to plan a move into a block that refuses it", async () => {

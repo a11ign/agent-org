@@ -59,12 +59,15 @@ test("A11-223: herdr goes where herdr's own installer puts it: HERDR_INSTALL_DIR
 
 test("A11-223: the install takes the pinned release's asset and checksum, never the newest at the manifest's top level", async () => {
   for (const [platform, arch, asset] of [["darwin", "arm64", "macos-aarch64"], ["linux", "x64", "linux-x86_64"]] as const) {
-    const run = setup(platform, arch);
-    assert.deepEqual(await installHerdr(run.deps), { path: "/h/.local/bin/herdr", version: "0.9.3" });
-    assert.deepEqual(run.downloaded, [HERDR_MANIFEST_URL, PINNED_URL(asset)]);
-    assert.ok(!run.downloaded.includes(NEWEST_URL(asset)), "the newest asset is never downloaded");
+    await assertInstallsPinned(setup(platform, arch), asset);
   }
 });
+
+async function assertInstallsPinned(run: Readonly<{ deps: HerdrInstallDeps; downloaded: string[] }>, asset: string): Promise<void> {
+  assert.deepEqual(await installHerdr(run.deps), { path: "/h/.local/bin/herdr", version: "0.9.3" });
+  assert.deepEqual(run.downloaded, [HERDR_MANIFEST_URL, PINNED_URL(asset)]);
+  assert.ok(!run.downloaded.includes(NEWEST_URL(asset)), "the newest asset is never downloaded");
+}
 
 test("A11-223: the binary is written executable beside herdr, checked to print the pinned version, and only then moved into place", async () => {
   const checked: string[] = [];

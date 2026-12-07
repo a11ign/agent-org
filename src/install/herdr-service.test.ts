@@ -42,11 +42,7 @@ test("the herdr unit is refused, naming the fix, when herdr is not on PATH", () 
 test("the instance and the terminal Want= and start After= herdr, and no unit names it in Requires=, BindsTo= or PartOf=", () => {
   const { services, files } = setup();
   files.set(join(services.home, ".config", "herdr", "plugins.json"), JSON.stringify([{ plugin_id: "devswha.herdr-web-ui", plugin_root: "/opt/plugin" }]));
-  for (const name of ["instance", "terminal"] as const) {
-    const text = unitFor(name, services).text;
-    assert.match(text, /^Wants=agent-org-herdr\.service$/m, `${name} starts herdr`);
-    assert.match(text, /^After=network-online\.target agent-org-herdr\.service$/m, `${name} starts after herdr`);
-  }
+  for (const name of ["instance", "terminal"] as const) assertStartsAfterHerdr(name, unitFor(name, services).text);
   for (const name of SERVICE_NAMES) {
     const unit = unitFor(name, services);
     for (const text of [unit.text, unit.companion?.text ?? ""]) {
@@ -56,6 +52,11 @@ test("the instance and the terminal Want= and start After= herdr, and no unit na
   }
   assert.doesNotMatch(unitFor("ui", services).text, /agent-org-herdr/, "the ui does not need herdr");
 });
+
+function assertStartsAfterHerdr(name: string, text: string): void {
+  assert.match(text, /^Wants=agent-org-herdr\.service$/m, `${name} starts herdr`);
+  assert.match(text, /^After=network-online\.target agent-org-herdr\.service$/m, `${name} starts after herdr`);
+}
 
 test("herdr is not a service an update restarts", () => {
   assert.equal((TOOL_SERVICES as readonly string[]).includes("herdr"), false);
