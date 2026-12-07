@@ -29,6 +29,11 @@ const searchArgs = (key: string, repositories: readonly string[]): string[] =>
  */
 export function pullsNaming(key: string, repositories: readonly string[], gh: Gh): readonly NamingPull[] | null {
   if (repositories.length === 0) return [];
+  return searchNaming(key, repositories, gh);
+}
+
+/** The search for the pull requests that name `key` in `repositories`, asked of `gh`: null when it will not answer. */
+function searchNaming(key: string, repositories: readonly string[], gh: Gh): readonly NamingPull[] | null {
   try {
     return namingIn(gh(searchArgs(key, repositories)), key);
   } catch (error) {
@@ -57,6 +62,11 @@ function pullOf(found: any): NamingPull | null {
 /** {@link pullsNaming} without holding the process still (A11-395). */
 export async function pullsNamingAsync(key: string, repositories: readonly string[], gh: AsyncGh): Promise<readonly NamingPull[] | null> {
   if (repositories.length === 0) return [];
+  return searchNamingAsync(key, repositories, gh);
+}
+
+/** {@link searchNaming} of `key` in `repositories` without holding the process still, asked of `gh`. */
+async function searchNamingAsync(key: string, repositories: readonly string[], gh: AsyncGh): Promise<readonly NamingPull[] | null> {
   try {
     return namingIn(await gh(searchArgs(key, repositories)), key);
   } catch (error) {

@@ -39,15 +39,18 @@ export const placeOf = (source: KeySource): string => ("keychain" in source ? `t
 /** The key, from where the host file says it lives. `security` prints the secret on stdout, which this returns and never logs. */
 export function readLinearKey(source: KeySource, security: (args: string[]) => string = (args) => execFileSync("security", args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
   read: (path: string) => string = (path) => readFileSync(path, "utf8")): string {
-  let stored: string;
+  const key = readStoredKey(source, security, read).trim();
+  if (key === "") throw new Error(`ticket mode: the Linear key at ${"keychain" in source ? `Keychain service ${source.keychain}` : source.path} is empty`);
+  return key;
+}
+
+/** The text kept at `source`: asked of `security` for the Keychain, and `read` from a file. REFUSES, by the source's name, one that cannot be read. */
+function readStoredKey(source: KeySource, security: (args: string[]) => string, read: (path: string) => string): string {
   try {
-    stored = "keychain" in source ? security(["find-generic-password", "-s", source.keychain, "-w"]) : read(source.path);
+    return "keychain" in source ? security(["find-generic-password", "-s", source.keychain, "-w"]) : read(source.path);
   } catch {
     throw new Error("keychain" in source
       ? `ticket mode: no Linear key in the Keychain under ${source.keychain}. Store one with: security add-generic-password -a "$USER" -s ${source.keychain} -w`
       : `ticket mode: the Linear key file ${source.path} cannot be read`);
   }
-  const key = stored.trim();
-  if (key === "") throw new Error(`ticket mode: the Linear key at ${"keychain" in source ? `Keychain service ${source.keychain}` : source.path} is empty`);
-  return key;
 }

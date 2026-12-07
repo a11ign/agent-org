@@ -35,18 +35,22 @@ export function readTailnetName(run: TailscaleRun): string | null {
 
 /** `tailscale status --json`'s `Self`: its DNS name without the trailing dot, lower-cased; its first address; and whether it is Running. Null for text that is not JSON. */
 export function parseStatus(text: string): Self | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const parsed = jsonOrNull(text);
   if (!isObject(parsed)) return null;
   const state = typeof parsed.BackendState === "string" ? parsed.BackendState : "unknown";
   const self = isObject(parsed.Self) ? parsed.Self : {};
   const dns = typeof self.DNSName === "string" ? self.DNSName.replace(/\.$/, "").toLowerCase() : "";
   const ips = Array.isArray(self.TailscaleIPs) ? self.TailscaleIPs : [];
   return Object.freeze({ running: state === "Running", state, name: NAME.test(dns) ? dns : null, ip: typeof ips[0] === "string" ? ips[0] : null });
+}
+
+/** `text` parsed as JSON, or null for text that is not JSON. */
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -102,12 +106,7 @@ export type ServeStatus = Readonly<{ web: Readonly<Record<string, unknown>>; fun
 /** `tailscale serve status --json`, or null for text that is not JSON. Empty output is an empty config. */
 export function parseServeStatus(text: string): ServeStatus | null {
   if (text.trim() === "") return { web: {}, funnel: {} };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const parsed = jsonOrNull(text);
   if (!isObject(parsed)) return null;
   // A field that is present but not an object is not an empty config: it is unknown, so the caller refuses rather than reads it as free.
   const web = parsed.Web ?? {};

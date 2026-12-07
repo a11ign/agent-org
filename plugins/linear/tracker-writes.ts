@@ -39,14 +39,17 @@ export async function filingLabels(calls: LinearCalls, pick: PickScope): Promise
 
 /** The team `pick` names, or the workspace's only team; THROWS a sentence naming `tickets.pick.team` when neither is there. */
 async function teamOfWorkspace(calls: LinearCalls, pick: PickScope): Promise<Team> {
-  if (typeof pick === "object" && "team" in pick) {
-    const { teams }: { teams: { nodes: Team[] } } = await calls.query("query($key: String!) { teams(first: 1, filter: { key: { eq: $key } }) { nodes { id key } } }", { key: pick.team });
-    if (teams.nodes.length === 0) throw new Error(`Linear has no team with the key ${pick.team} (tickets.pick.team): nothing was filed`);
-    return teams.nodes[0];
-  }
+  if (typeof pick === "object" && "team" in pick) return teamKeyed(calls, pick.team);
   const { teams }: { teams: { nodes: Team[] } } = await calls.query("query { teams(first: 2) { nodes { id key } } }", {});
   if (teams.nodes.length === 1) return teams.nodes[0];
   throw new Error(`the ticket has no parent, tickets.pick names no team, and the workspace has ${teams.nodes.length === 0 ? "no team" : "more than one team"}: give a parent, or set tickets.pick.team`);
+}
+
+/** The team whose key is `key`, asked through `calls`; THROWS when Linear has none by it. */
+async function teamKeyed(calls: LinearCalls, key: string): Promise<Team> {
+  const { teams }: { teams: { nodes: Team[] } } = await calls.query("query($key: String!) { teams(first: 1, filter: { key: { eq: $key } }) { nodes { id key } } }", { key });
+  if (teams.nodes.length === 0) throw new Error(`Linear has no team with the key ${key} (tickets.pick.team): nothing was filed`);
+  return teams.nodes[0];
 }
 
 type Stateful = { id: string; state: { name: string }; team: { states: { nodes: { id: string; name: string }[] } } };

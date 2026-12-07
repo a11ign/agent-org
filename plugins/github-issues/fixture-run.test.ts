@@ -33,6 +33,48 @@ function readTokenFile(path: string): string {
   return "ghp_fixture\n";
 }
 
+test("a GitHub Issues ticket queued, worked and merged on fakes ends closed, as a Linear ticket ends Done", async () => {
+  const github = fakeGitHub([fakeIssue(1, { labels: ["state: Todo"] })]);
+  const fixture = fixtureInstance({ keys: ["GH-1"], tracker: githubIssuesTracker(github) });
+  try {
+    await assertEndsClosed(github, fixture);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+/** Queues GH-1 on `fixture`, works and merges it, and checks that the issue in `github` ends closed as the board reads Done. */
+async function assertEndsClosed(github: ReturnType<typeof fakeGitHub>, fixture: FixtureInstance): Promise<void> {
+  assert.equal(fixture.settings.providers.blocks.tracker.provider, "github-issues", "the host file read back names GitHub Issues as the tracker");
+  const ticket = await fixture.source.read("GH-1");
+  assert.equal(ticket?.status, "Todo");
+  fixture.queueTickets([ticket!]);
+  await workAndMerge(fixture, "GH-1", () => github.held.get(1)?.state === "closed");
+  const issue = github.held.get(1)!;
+  assert.equal(fixture.pulls.allMerged(), true, "the pull request merged");
+  assert.equal(issue.state, "closed", "the issue is closed");
+  assert.equal(issue.state_reason, "completed", "closed as completed, which the plugin reads as Done");
+  assert.equal((await fixture.source.read("GH-1"))?.statusType, "completed", "the board reads the ticket back as Done");
+  assert.equal(fixture.entry("GH-1")?.closedByBoard, true, "the board's own sweep completed it: GitHub does not read a closing word followed by GH-1");
+  assert.ok(issue.comments.some(({ body }) => body.includes("merged") && body.includes("GH-1")), "the board said on the issue why it closed it");
+}
+
+test("the same run on the contract's in-memory fake, Linear's shape, ends Done the same way", async () => {
+  const fixture = fixtureInstance({ keys: ["FIX-1"] });
+  try {
+    await assertEndsDone(fixture);
+  } finally {
+    fixture.dispose();
+  }
+});
+
+/** Works and merges FIX-1 on `fixture`, and checks that the board completed it. */
+async function assertEndsDone(fixture: FixtureInstance): Promise<void> {
+  await workAndMerge(fixture, "FIX-1", () => fixture.entry("FIX-1")?.closedByBoard === true);
+  assert.equal(fixture.entry("FIX-1")?.closedByBoard, true);
+  assert.equal((await fixture.source.read("FIX-1"))?.statusType, "completed");
+}
+
 /** The scripted worker of `key` starts, opens its pull request, and ends with `ready-pr`; then the board passes until `done` holds or the fixture's settle time is over. */
 async function workAndMerge(fixture: FixtureInstance, key: string, done: () => boolean): Promise<void> {
   await fixture.pass();
@@ -43,35 +85,3 @@ async function workAndMerge(fixture: FixtureInstance, key: string, done: () => b
   const until = fixture.now() + SETTLE_MS;
   while (!done() && fixture.now() < until) await fixture.pass(PASS_MS);
 }
-
-test("a GitHub Issues ticket queued, worked and merged on fakes ends closed, as a Linear ticket ends Done", async () => {
-  const github = fakeGitHub([fakeIssue(1, { labels: ["state: Todo"] })]);
-  const fixture = fixtureInstance({ keys: ["GH-1"], tracker: githubIssuesTracker(github) });
-  try {
-    assert.equal(fixture.settings.providers.blocks.tracker.provider, "github-issues", "the host file read back names GitHub Issues as the tracker");
-    const ticket = await fixture.source.read("GH-1");
-    assert.equal(ticket?.status, "Todo");
-    fixture.queueTickets([ticket!]);
-    await workAndMerge(fixture, "GH-1", () => github.held.get(1)?.state === "closed");
-    const issue = github.held.get(1)!;
-    assert.equal(fixture.pulls.allMerged(), true, "the pull request merged");
-    assert.equal(issue.state, "closed", "the issue is closed");
-    assert.equal(issue.state_reason, "completed", "closed as completed, which the plugin reads as Done");
-    assert.equal((await fixture.source.read("GH-1"))?.statusType, "completed", "the board reads the ticket back as Done");
-    assert.equal(fixture.entry("GH-1")?.closedByBoard, true, "the board's own sweep completed it: GitHub does not read a closing word followed by GH-1");
-    assert.ok(issue.comments.some(({ body }) => body.includes("merged") && body.includes("GH-1")), "the board said on the issue why it closed it");
-  } finally {
-    fixture.dispose();
-  }
-});
-
-test("the same run on the contract's in-memory fake, Linear's shape, ends Done the same way", async () => {
-  const fixture = fixtureInstance({ keys: ["FIX-1"] });
-  try {
-    await workAndMerge(fixture, "FIX-1", () => fixture.entry("FIX-1")?.closedByBoard === true);
-    assert.equal(fixture.entry("FIX-1")?.closedByBoard, true);
-    assert.equal((await fixture.source.read("FIX-1"))?.statusType, "completed");
-  } finally {
-    fixture.dispose();
-  }
-});

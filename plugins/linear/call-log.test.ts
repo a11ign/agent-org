@@ -78,15 +78,18 @@ test("doctor's linear calls row passes where there is nothing to flag: no file, 
 });
 
 test("doctor's linear calls row fails when the count is there but unknown: not JSON, the wrong shape, or unreadable", () => {
-  for (const file of ["{", "not json", JSON.stringify({ at: NOW, windowMs: HOUR, calls: "x", failures: 0 })]) {
-    const row = callsCheck(depsWith(file), NOW);
-    assert.deepEqual([row.ok, /unknown/.test(row.detail)], [false, true], file);
-    assert.match(row.fix ?? "", /writes .* afresh/);
-  }
+  for (const file of ["{", "not json", JSON.stringify({ at: NOW, windowMs: HOUR, calls: "x", failures: 0 })]) assertUnknownCount(file);
   const unreadable = fakePluginDeps({ stateDir: "/state", readFile: () => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); } });
   const row = callsCheck(unreadable, NOW);
   assert.deepEqual([row.ok, /could not be read .*EACCES/.test(row.detail)], [false, true]);
 });
+
+/** Checks that the calls row of a count written as `file` fails as unknown, with the fix that writes it afresh. */
+function assertUnknownCount(file: string): void {
+  const row = callsCheck(depsWith(file), NOW);
+  assert.deepEqual([row.ok, /unknown/.test(row.detail)], [false, true], file);
+  assert.match(row.fix ?? "", /writes .* afresh/);
+}
 
 test("the plugin's doctor rows include the calls row", async () => {
   assert.deepEqual((await doctorChecks({}, depsWith(undefined))).map(({ name }) => name).includes("linear calls"), true);

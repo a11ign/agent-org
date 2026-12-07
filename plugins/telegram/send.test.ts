@@ -24,56 +24,10 @@ const MS = 1000;
 
 const NOT_MODIFIED_BODY = { ok: false, error_code: 400, description: "Bad Request: message is not modified: specified new message content and reply markup are exactly the same" };
 
-/** @typedef {{ url: string, body: Record<string, any> }} Request */
-/** @typedef {{ status?: number, body?: Record<string, any>, headers?: Record<string, string> } | Error | "hang"} Reply `"hang"` never answers, and rejects only when the request's own signal aborts, as a real fetch does */
-
-/** @param {{ script?: Reply[], token?: string }} [options] */
-function harness({ script, token = TOKEN }: { script?: Reply[]; token?: string; } = {}) {
-  const telegram = fakeTelegram(script);
-  /** @type {number[]} */
-  const sleeps: number[] = [];
-  /** @type {string[]} */
-  const logged: string[] = [];
-  /** The injected request clock: one controller per request, each aborted by the test when it wants that request's time to be up. @type {{ ms: number, controller: AbortController }[]} */
-  const deadlines: { ms: number; controller: AbortController; }[] = [];
-  const provider = createTelegramProvider({
-    token: createSecret(token), chatId: CHAT_ID, fetch: telegram.fetch,
-    sleep: async (ms) => { sleeps.push(ms); }, log: (line) => { logged.push(line); },
-    deadline: (ms) => { const controller = new AbortController(); deadlines.push({ ms, controller }); return controller.signal; },
-  });
-  return { provider, requests: telegram.requests, sleeps, logged, deadlines };
-}
-
-/**
- * A fetch that answers from a script, then with success. `requests` is what was sent; each success carries a fresh message id.
- * @param {Reply[]} [script]
- */
-function fakeTelegram(script: Reply[] = []) {
-  /** @type {Request[]} */
-  const requests: Request[] = [];
-  let nextMessageId = 100;
-  const fetchImpl = /** @type {typeof fetch} */ (/** @type {unknown} */ (async (/** @type {string} */ url: string, /** @type {{ body: string, signal: AbortSignal }} */ init: { body: string; signal: AbortSignal; }) => {
-    requests.push({ url, body: JSON.parse(init.body) });
-    const reply = script.shift();
-    if (reply instanceof Error) throw reply;
-    if (reply === "hang") return new Promise((_, reject) => { init.signal.addEventListener("abort", () => reject(init.signal.reason)); });
-    const status = reply?.status ?? 200;
-    const body = reply?.body ?? { ok: true, result: { message_id: nextMessageId += 1 } };
-    const headers = reply?.headers ?? {};
-    return { ok: status >= 200 && status < 300, status, json: async () => body, headers: { get: (/** @type {string} */ name: string) => headers[name.toLowerCase()] ?? null } };
-  }));
-  return { fetch: fetchImpl, requests };
-}
-
-/** @param {() => Promise<unknown>} action @returns {Promise<any>} what it rejected with, failing if it did not */
-async function rejection(action: () => Promise<unknown>): Promise<any> {
-  try {
-    await action();
-  } catch (error) {
-    return error;
-  }
-  return assert.fail("expected a rejection and there was none");
-}
+test("rejection() answers with what the action threw, one thrown before it made a promise included", async () => {
+  const thrown = new Error("at once");
+  assert.equal(await rejection(() => { throw thrown; }), thrown);
+});
 
 test("done-when 1: the provider passes runProviderConformance, and the checks it names actually RAN", async () => {
   const { provider } = harness();
@@ -238,17 +192,20 @@ test("retry_after may arrive as a Retry-After header when the body has none", as
 });
 
 test("done-when 4: a 400 is logged and NOT retried (nor is a 403, or a 500)", async () => {
-  for (const status of [400, 403, 500]) {
-    const { provider, requests, sleeps, logged } = harness({ script: [{ status, body: { ok: false, error_code: status, description: `Telegram says ${status}` } }] });
-    const error = await rejection(() => provider.send({ text: "hello" }));
-    assert.equal(error.status, status);
-    assert.equal(requests.length, 1, `a ${status} was retried`);
-    assert.deepEqual(sleeps, []);
-    assert.equal(logged.length, 1);
-    assert.match(logged[0], new RegExp(`${status} Telegram says ${status}`));
-    assert.match(logged[0], /not retried/);
-  }
+  for (const status of [400, 403, 500]) await assertNotRetried(status);
 });
+
+/** Checks that a send answered with `status` is tried once, rejected with it and logged as not retried. */
+async function assertNotRetried(status: number): Promise<void> {
+  const { provider, requests, sleeps, logged } = harness({ script: [{ status, body: { ok: false, error_code: status, description: `Telegram says ${status}` } }] });
+  const error = await rejection(() => provider.send({ text: "hello" }));
+  assert.equal(error.status, status);
+  assert.equal(requests.length, 1, `a ${status} was retried`);
+  assert.deepEqual(sleeps, []);
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], new RegExp(`${status} Telegram says ${status}`));
+  assert.match(logged[0], /not retried/);
+}
 
 test("a reply that is not Telegram's JSON is a failure with its status, not a crash", async () => {
   const fetchImpl = /** @type {typeof fetch} */ (/** @type {unknown} */ (async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError("<html>"); }, headers: { get: () => null } })));
@@ -435,3 +392,59 @@ test("edit and pin go to the chat the message is in: the ask chat unless the ann
   await provider.pin({ messageRef: "7", audience: "announcement" });
   assert.deepEqual(requests.map((request) => request.body.chat_id), [CHAT_ID, CHANNEL_CHAT_ID, CHAT_ID, CHANNEL_CHAT_ID]);
 });
+
+/** @typedef {{ url: string, body: Record<string, any> }} Request */
+/** @typedef {{ status?: number, body?: Record<string, any>, headers?: Record<string, string> } | Error | "hang"} Reply `"hang"` never answers, and rejects only when the request's own signal aborts, as a real fetch does */
+/** @param {{ script?: Reply[], token?: string }} [options] */
+function harness({ script, token = TOKEN }: { script?: Reply[]; token?: string; } = {}) {
+  const telegram = fakeTelegram(script);
+  /** @type {number[]} */
+  const sleeps: number[] = [];
+  /** @type {string[]} */
+  const logged: string[] = [];
+  /** The injected request clock: one controller per request, each aborted by the test when it wants that request's time to be up. @type {{ ms: number, controller: AbortController }[]} */
+  const deadlines: { ms: number; controller: AbortController; }[] = [];
+  const provider = createTelegramProvider({
+    token: createSecret(token), chatId: CHAT_ID, fetch: telegram.fetch,
+    sleep: async (ms) => { sleeps.push(ms); }, log: (line) => { logged.push(line); },
+    deadline: (ms) => { const controller = new AbortController(); deadlines.push({ ms, controller }); return controller.signal; },
+  });
+  return { provider, requests: telegram.requests, sleeps, logged, deadlines };
+}
+
+/** @param {() => Promise<unknown>} action @returns {Promise<any>} what it rejected with, failing if it did not */
+async function rejection(action: () => Promise<unknown>): Promise<any> {
+  const thrown = await thrownBy(action);
+  return thrown === null ? assert.fail("expected a rejection and there was none") : thrown.error;
+}
+
+/** What `action` threw, wrapped so that a thrown null is still a throw, or null when it threw nothing. */
+async function thrownBy(action: () => Promise<unknown>): Promise<{ error: unknown } | null> {
+  try {
+    await action();
+    return null;
+  } catch (error) {
+    return { error };
+  }
+}
+
+/**
+ * A fetch that answers from a script, then with success. `requests` is what was sent; each success carries a fresh message id.
+ * @param {Reply[]} [script]
+ */
+function fakeTelegram(script: Reply[] = []) {
+  /** @type {Request[]} */
+  const requests: Request[] = [];
+  let nextMessageId = 100;
+  const fetchImpl = /** @type {typeof fetch} */ (/** @type {unknown} */ (async (/** @type {string} */ url: string, /** @type {{ body: string, signal: AbortSignal }} */ init: { body: string; signal: AbortSignal; }) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    const reply = script.shift();
+    if (reply instanceof Error) throw reply;
+    if (reply === "hang") return new Promise((_, reject) => { init.signal.addEventListener("abort", () => reject(init.signal.reason)); });
+    const status = reply?.status ?? 200;
+    const body = reply?.body ?? { ok: true, result: { message_id: nextMessageId += 1 } };
+    const headers = reply?.headers ?? {};
+    return { ok: status >= 200 && status < 300, status, json: async () => body, headers: { get: (/** @type {string} */ name: string) => headers[name.toLowerCase()] ?? null } };
+  }));
+  return { fetch: fetchImpl, requests };
+}

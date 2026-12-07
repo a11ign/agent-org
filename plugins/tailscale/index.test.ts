@@ -21,12 +21,14 @@ test("the registry finds the plugin as the bundled exposure tailscale, from its 
 
 test("the tailnet ports' entries name the services that read them: the page and the terminal, and not the instance", () => {
   const plugin = pluginNamed(defaultCatalog(), "tailscale")!;
-  for (const name of ["tailnetPorts", "tailnetPorts.ui", "tailnetPorts.terminal"]) {
-    const { edit } = plugin.settings[name];
-    assert.ok(edit.editable);
-    assert.equal(edit.unit, "agent-org-ui.service and agent-org-terminal.service", name);
-  }
+  for (const name of ["tailnetPorts", "tailnetPorts.ui", "tailnetPorts.terminal"]) assertReadByBothServices(plugin.settings[name].edit, name);
 });
+
+/** Checks that the `edit` rule of the setting `name` names the page and the terminal as what reads it. */
+function assertReadByBothServices(edit: NonNullable<ReturnType<typeof pluginNamed>>["settings"][string]["edit"], name: string): void {
+  assert.ok(edit.editable);
+  assert.equal(edit.unit, "agent-org-ui.service and agent-org-terminal.service", name);
+}
 
 test("the plugin has no dependencies and its entry exports what the loader needs, and release", () => {
   assert.equal(typeof create, "function");

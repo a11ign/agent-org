@@ -71,15 +71,28 @@ export type InstallationPermissions = Readonly<{ permissions: Readonly<Record<st
 export function probePermissions(deps: Pick<PluginDeps, "exec" | "env">, script: string, role: string, app: Extract<RoleIdentity, { mode: "github-apps" }>): InstallationPermissions | Readonly<{ failure: string }> {
   const result = deps.exec(deps.env.A11Y_APP_NODE ?? "node", [script, "permissions", role], { timeoutMs: MINT_PROBE_MS,
     env: { A11Y_APP_ID: app.appId, A11Y_APP_KEY_PATH: app.keyPath, A11Y_APP_INSTALLATION_ID: app.installationId ?? "" } });
-  const unreadable = (why: string) => ({ failure: why });
-  if (result.status !== 0) return unreadable(result.stderr.split("\n").find((line) => line.trim() !== "") ?? `the minter exited ${result.status}`);
+  if (result.status !== 0) return { failure: minterReason(result) };
+  return printedPermissions(result.stdout);
+}
+
+/** Why the minter that answered `result` failed: the first line it printed, or its exit status. */
+function minterReason(result: ReturnType<PluginDeps["exec"]>): string {
+  return result.stderr.split("\n").find((line) => line.trim() !== "") ?? `the minter exited ${result.status}`;
+}
+
+/** The permissions the minter printed on `stdout`, or why they cannot be read from it. */
+function printedPermissions(stdout: string): InstallationPermissions | Readonly<{ failure: string }> {
   try {
-    const read = JSON.parse(result.stdout) as { permissions?: unknown; appSlug?: unknown; htmlUrl?: unknown };
-    if (typeof read.permissions !== "object" || read.permissions === null) return unreadable("the minter printed no permissions");
-    return { permissions: read.permissions as Record<string, string>, appSlug: typeof read.appSlug === "string" ? read.appSlug : null, htmlUrl: typeof read.htmlUrl === "string" ? read.htmlUrl : null };
+    return permissionsIn(JSON.parse(stdout));
   } catch {
-    return unreadable("the minter printed something that is not JSON");
+    return { failure: "the minter printed something that is not JSON" };
   }
+}
+
+/** The installation's permissions, slug and page in what the minter printed, `read`, or why it holds none. */
+function permissionsIn(read: { permissions?: unknown; appSlug?: unknown; htmlUrl?: unknown }): InstallationPermissions | Readonly<{ failure: string }> {
+  if (typeof read.permissions !== "object" || read.permissions === null) return { failure: "the minter printed no permissions" };
+  return { permissions: read.permissions as Record<string, string>, appSlug: typeof read.appSlug === "string" ? read.appSlug : null, htmlUrl: typeof read.htmlUrl === "string" ? read.htmlUrl : null };
 }
 
 /** The minter the installed wrapper would run for `inputs`, as it names it, or undefined when the wrapper names none. */
@@ -91,12 +104,7 @@ export const renderWrapper = (inputs: WrapperInputs): string | null => createWra
 /** The wrapper's operations, over the seams a test injects: `readFile` reads the template, and `exec` runs the minter for a probe. */
 export function createWrapper(deps: Pick<PluginDeps, "exec" | "readFile" | "env">): CodeHostWrapper {
   const file = (inputs: WrapperInputs): WrapperFile => {
-    let template: string | null;
-    try {
-      template = deps.readFile(WRAPPER_TEMPLATE);
-    } catch {
-      template = null;
-    }
+    const template = readTemplate(deps);
     return { target: join(inputs.place.binDir, "gh"), mode: 0o755, expected: template === null ? null : render(template, valuesOf(inputs)) };
   };
   const appRoles = (inputs: WrapperInputs): readonly string[] => appRolesOf(inputs);
@@ -138,6 +146,15 @@ export function createWrapper(deps: Pick<PluginDeps, "exec" | "readFile" | "env"
   };
 }
 
+/** The wrapper's template as `deps` read it, or null when it cannot be read. */
+function readTemplate(deps: Pick<PluginDeps, "readFile">): string | null {
+  try {
+    return deps.readFile(WRAPPER_TEMPLATE);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Why `role`'s token cannot be minted for `app` by `script`, or null when it can. It runs the minter the INSTALLED wrapper would run, with the declared app, into a token directory of its own,
  * so the probe never reads or writes the cache the wrapper reads. The reason is the first line the minter printed, so a key that moved or an App that was removed is the one thing to fix.
@@ -145,14 +162,18 @@ export function createWrapper(deps: Pick<PluginDeps, "exec" | "readFile" | "env"
 export function probeMint(deps: Pick<PluginDeps, "exec" | "env">, script: string, role: string, app: Extract<RoleIdentity, { mode: "github-apps" }>): string | null {
   const dir = mkdtempSync(join(tmpdir(), "gh-mint-probe-"));
   try {
-    const result = deps.exec(deps.env.A11Y_APP_NODE ?? "node", [script, role], { timeoutMs: MINT_PROBE_MS,
-      env: { A11Y_APP_ID: app.appId, A11Y_APP_KEY_PATH: app.keyPath, A11Y_APP_INSTALLATION_ID: app.installationId ?? "", A11Y_APP_TOKEN_DIR: dir } });
-    const token = result.stdout.trim();
-    if (result.status === 0 && token !== "" && !/\s/.test(token)) return null;
-    return result.stderr.split("\n").find((line) => line.trim() !== "") ?? `the minter exited ${result.status}`;
+    return mintRefusal(deps, [script, role], { A11Y_APP_ID: app.appId, A11Y_APP_KEY_PATH: app.keyPath, A11Y_APP_INSTALLATION_ID: app.installationId ?? "", A11Y_APP_TOKEN_DIR: dir });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** Runs the minter with `args` and the App's `env` through `deps`: null when it printed one token, else why it did not. */
+function mintRefusal(deps: Pick<PluginDeps, "exec" | "env">, args: string[], env: Record<string, string>): string | null {
+  const result = deps.exec(deps.env.A11Y_APP_NODE ?? "node", args, { timeoutMs: MINT_PROBE_MS, env });
+  const token = result.stdout.trim();
+  if (result.status === 0 && token !== "" && !/\s/.test(token)) return null;
+  return minterReason(result);
 }
 
 /**

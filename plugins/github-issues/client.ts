@@ -38,10 +38,16 @@ export const PAGE_SIZE = 100;
 export async function fetchAllPages<T>(client: Client, path: string): Promise<T[]> {
   const all: T[] = [];
   for (let page = 1; ; page += 1) {
-    const items = await callGitHub<T[]>(client, "GET", `${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE_SIZE}&page=${page}`);
-    all.push(...items);
-    if (items.length < PAGE_SIZE) return all;
+    const added = await collectPage(client, `${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE_SIZE}&page=${page}`, all);
+    if (added < PAGE_SIZE) return all;
   }
+}
+
+/** Reads the one page at `path` with `client`, adds its items to `all`, and answers how many it held. */
+async function collectPage<T>(client: Client, path: string, all: T[]): Promise<number> {
+  const items = await callGitHub<T[]>(client, "GET", path);
+  all.push(...items);
+  return items.length;
 }
 
 /**

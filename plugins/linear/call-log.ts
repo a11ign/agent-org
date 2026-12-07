@@ -35,12 +35,16 @@ export const describeCounts = ({ calls, failures }: Pick<CallCounts, "calls" | "
 /** The snapshot as written, or null when `text` is none. PURE. */
 export function readCounts(text: string): CallCounts | null {
   try {
-    const found = JSON.parse(text) as Partial<CallCounts> | null;
-    const numbers = [found?.at, found?.windowMs, found?.calls, found?.failures];
-    return numbers.every((n) => typeof n === "number" && Number.isFinite(n)) ? found as CallCounts : null;
+    return countsIn(JSON.parse(text) as Partial<CallCounts> | null);
   } catch {
     return null;
   }
+}
+
+/** `found` as a snapshot when all four of its figures are finite numbers, else null. PURE. */
+function countsIn(found: Partial<CallCounts> | null): CallCounts | null {
+  const numbers = [found?.at, found?.windowMs, found?.calls, found?.failures];
+  return numbers.every((n) => typeof n === "number" && Number.isFinite(n)) ? found as CallCounts : null;
 }
 
 /**
@@ -59,9 +63,7 @@ export function callLog({ stateDir, now = Date.now, write = writeFileSync }: Rea
       if (stateDir !== "" && at - wrote >= (failed ? WRITE_AFTER_FAILURE_MS : WRITE_EVERY_MS)) {
         wrote = at;
         try {
-          const file = join(stateDir, CALLS_FILE);
-          mkdirSync(dirname(file), { recursive: true });
-          write(file, `${JSON.stringify(counts)}\n`);
+          writeCounts(join(stateDir, CALLS_FILE), counts, write);
         } catch {
           // the count is for a person to read: a state folder that cannot be written does not fail a call
         }
@@ -69,4 +71,10 @@ export function callLog({ stateDir, now = Date.now, write = writeFileSync }: Rea
       return counts;
     },
   };
+}
+
+/** Writes `counts` to `file` with `write`, making its folder first. THROWS when it cannot. */
+function writeCounts(file: string, counts: CallCounts, write: typeof writeFileSync): void {
+  mkdirSync(dirname(file), { recursive: true });
+  write(file, `${JSON.stringify(counts)}\n`);
 }

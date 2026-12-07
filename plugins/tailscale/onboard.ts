@@ -76,18 +76,22 @@ export function release(settings: PluginSettings, deps: PluginDeps): StepResult 
       return { ok: false, detail: `cannot take the ${service} entry on tailnet port ${port} off: ${error instanceof Error ? error.message : String(error)}` };
     }
   }
-  const removed: Held[] = [];
-  for (const entry of held) {
+  for (const [index, entry] of held.entries()) {
     const result = exposure.unserve(entry.port, { local: entry.local });
-    if (result.status !== 0) {
-      // A second entry that will not go must not leave the first off while the file still names this plugin: the first is put back.
-      const back = restoreEntries(exposure, removed);
-      return { ok: false, detail: `cannot take the ${entry.service} entry on tailnet port ${entry.port} off: ${result.refusal ?? result.stderr}${removed.length === 0 ? "" : back.ok ? "; the entries already removed were put back" : `; ${back.detail}`}` };
-    }
-    removed.push(entry);
+    if (result.status !== 0) return refusedRemoval(exposure, { entry, why: result.refusal ?? result.stderr }, held.slice(0, index));
   }
-  if (removed.length === 0) return { ok: true, detail: "" };
-  return { ok: true, detail: `took this board's tailscale serve entries off the tailnet: ${removed.map(({ service, port }) => `${service} (port ${port})`).join(", ")}`, settings: { released: removed } };
+  if (held.length === 0) return { ok: true, detail: "" };
+  return { ok: true, detail: `took this board's tailscale serve entries off the tailnet: ${held.map(({ service, port }) => `${service} (port ${port})`).join(", ")}`, settings: { released: held } };
+}
+
+/**
+ * The answer when the `refusal`'s entry will not come off. An entry that will not go must not leave the ones `removed` before it off while the file still names this plugin, so they are
+ * put back through `exposure`.
+ */
+function refusedRemoval(exposure: ReturnType<typeof createExposure>, refusal: Readonly<{ entry: Held; why: string }>, removed: readonly Held[]): StepResult {
+  const { entry, why } = refusal;
+  const back = restoreEntries(exposure, removed);
+  return { ok: false, detail: `cannot take the ${entry.service} entry on tailnet port ${entry.port} off: ${why}${removed.length === 0 ? "" : back.ok ? "; the entries already removed were put back" : `; ${back.detail}`}` };
 }
 
 /** The loopback ports the board's page and the terminal listen on, which `tailscale serve` proxies to. */
