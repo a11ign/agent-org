@@ -94,8 +94,8 @@ export const DEFAULT_NEVER_SCHEDULED_THRESHOLD_MS = 5 * 60 * 1000;
 export function behindByCount(base: string, headSha: string, runGit: (args: string[]) => { status: number; stdout: string; }): number {
   const { status, stdout } = runGit(["rev-list", "--count", `${headSha}..${base}`]);
   if (status !== 0) return 0;
-  const n = Number.parseInt(stdout.trim(), 10);
-  return Number.isFinite(n) ? n : 0;
+  const commitsBehind = Number.parseInt(stdout.trim(), 10);
+  return Number.isFinite(commitsBehind) ? commitsBehind : 0;
 }
 
 /** The code host's own runner (A11-160, step 9): `gh` as this process's account, its stderr let through and its answer trimmed, as `execFileSync` gave it. */

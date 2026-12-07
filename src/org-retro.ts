@@ -412,11 +412,11 @@ export function renderReport(report: ReturnType<typeof buildReport>): string {
 /** @param {ReturnType<typeof buildReport>} report @returns {string[]} */
 function trendLines({ numbers, previous, dora, pause }: ReturnType<typeof buildReport>): string[] {
   const against = previous.status === "read" ? `the previous reading, ${previous.date}` : previous.status === "none" ? "the previous reading (none yet)" : `the previous reading (${UNKNOWN}: ${READINGS_FILE} could not be read)`;
-  const lines = compareReadings(numbers, previous, doraDeclarations(dora), pause).map((c) => {
-    if (c.verdict === "undefined") return `- ${c.label}: undefined (nothing to measure today; not 0)`;
-    if (c.verdict === "undeclared") return `- ${c.label}: NO DIRECTION DECLARED -- a defect in org-retro.ts's NUMBERS table, not a reading (now ${shown(c.current)})`;
-    const was = c.previous === null || previous.status !== "read" ? "" : `, previous ${shown(c.previous)} on ${previous.date}${c.delta === null ? "" : `, delta ${c.delta > 0 ? "+" : ""}${grouped(c.delta)}`}`;
-    return `- ${c.label}: ${c.verdict} (now ${shown(c.current)}${was})`;
+  const lines = compareReadings(numbers, previous, doraDeclarations(dora), pause).map((comparison) => {
+    if (comparison.verdict === "undefined") return `- ${comparison.label}: undefined (nothing to measure today; not 0)`;
+    if (comparison.verdict === "undeclared") return `- ${comparison.label}: NO DIRECTION DECLARED -- a defect in org-retro.ts's NUMBERS table, not a reading (now ${shown(comparison.current)})`;
+    const was = comparison.previous === null || previous.status !== "read" ? "" : `, previous ${shown(comparison.previous)} on ${previous.date}${comparison.delta === null ? "" : `, delta ${comparison.delta > 0 ? "+" : ""}${grouped(comparison.delta)}`}`;
+    return `- ${comparison.label}: ${comparison.verdict} (now ${shown(comparison.current)}${was})`;
   });
   return ["", `Against ${against}:`, ...lines];
 }

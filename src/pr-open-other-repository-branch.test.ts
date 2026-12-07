@@ -80,13 +80,13 @@ function drive({ region, head = LOCAL, rest = [], wired = true, git = gitFor() }
 const OTHER_REGION = ["agent-org:src/row-file.ts"];
 
 test("agent-org#753 positive: a Region naming another repository, which holds the branch at the tested commit, opens the PR THERE", () => {
-  const r = drive({ region: OTHER_REGION });
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.asked, [[OTHER, BRANCH]], "the branch was read from the Region's repository, once");
-  assert.equal(r.acceptance, 1, "the Acceptance ran");
-  assert.equal(r.sent.length, 1, "the create went out");
-  assert.deepEqual(r.sent[0].slice(0, 2), ["fake-pull-write", "create"]);
-  assert.equal(r.sent[0][r.sent[0].indexOf("--repo") + 1], OTHER, "aimed at the repository that holds the branch");
+  const outcome = drive({ region: OTHER_REGION });
+  assert.equal(outcome.code, 0, outcome.err);
+  assert.deepEqual(outcome.asked, [[OTHER, BRANCH]], "the branch was read from the Region's repository, once");
+  assert.equal(outcome.acceptance, 1, "the Acceptance ran");
+  assert.equal(outcome.sent.length, 1, "the create went out");
+  assert.deepEqual(outcome.sent[0].slice(0, 2), ["fake-pull-write", "create"]);
+  assert.equal(outcome.sent[0][outcome.sent[0].indexOf("--repo") + 1], OTHER, "aimed at the repository that holds the branch");
 });
 
 test("agent-org#753 positive: a bare path of a row that STATES the other repository is that repository's too", () => {
@@ -105,37 +105,37 @@ test("agent-org#753 positive: a bare path of a row that STATES the other reposit
 });
 
 test("agent-org#753 positive: an explicit `--repo` is not doubled, and still names the repository asked", () => {
-  const r = drive({ region: OTHER_REGION, rest: ["--repo", OTHER] });
-  assert.equal(r.code, 0, r.err);
-  assert.equal(r.sent[0].filter((a) => a === "--repo").length, 1);
-  assert.deepEqual(r.asked, [[OTHER, BRANCH]]);
+  const outcome = drive({ region: OTHER_REGION, rest: ["--repo", OTHER] });
+  assert.equal(outcome.code, 0, outcome.err);
+  assert.equal(outcome.sent[0].filter((a) => a === "--repo").length, 1);
+  assert.deepEqual(outcome.asked, [[OTHER, BRANCH]]);
 });
 
 test("agent-org#753 negative: a repository that holds NO such branch refuses, naming the repository and the branch -- nothing runs, nothing is sent", () => {
-  const r = drive({ region: OTHER_REGION, head: null });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, []);
-  assert.equal(r.acceptance, 0, "refused BEFORE the Acceptance ran");
-  assert.ok(r.err.includes(OTHER) && r.err.includes(BRANCH), r.err);
-  assert.match(r.err, /holds no branch/);
+  const outcome = drive({ region: OTHER_REGION, head: null });
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(outcome.sent, []);
+  assert.equal(outcome.acceptance, 0, "refused BEFORE the Acceptance ran");
+  assert.ok(outcome.err.includes(OTHER) && outcome.err.includes(BRANCH), outcome.err);
+  assert.match(outcome.err, /holds no branch/);
 });
 
 test("agent-org#753 negative: a repository that holds the branch at ANOTHER commit refuses, naming both commits", () => {
-  const r = drive({ region: OTHER_REGION, head: ELSEWHERE });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, []);
-  assert.equal(r.acceptance, 0);
-  assert.ok(r.err.includes(LOCAL) && r.err.includes(ELSEWHERE) && r.err.includes(OTHER), r.err);
+  const outcome = drive({ region: OTHER_REGION, head: ELSEWHERE });
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(outcome.sent, []);
+  assert.equal(outcome.acceptance, 0);
+  assert.ok(outcome.err.includes(LOCAL) && outcome.err.includes(ELSEWHERE) && outcome.err.includes(OTHER), outcome.err);
 });
 
 test("agent-org#753 negative: a read that FAILS is a refusal, never a match", () => {
-  const r = drive({ region: OTHER_REGION, head: new Error("HTTP 502: Bad Gateway\nsecond line") });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, []);
-  assert.equal(r.acceptance, 0);
-  assert.match(r.err, /could not read branch/);
-  assert.match(r.err, /HTTP 502/);
-  assert.doesNotMatch(r.err, /second line/);
+  const outcome = drive({ region: OTHER_REGION, head: new Error("HTTP 502: Bad Gateway\nsecond line") });
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(outcome.sent, []);
+  assert.equal(outcome.acceptance, 0);
+  assert.match(outcome.err, /could not read branch/);
+  assert.match(outcome.err, /HTTP 502/);
+  assert.doesNotMatch(outcome.err, /second line/);
 });
 
 test("agent-org#753 control: a Region of the TREE's own repository reads `origin/<head>` and never asks GitHub", () => {
@@ -151,23 +151,23 @@ test("agent-org#753 control: a Region of the TREE's own repository reads `origin
 
 test("agent-org#753 control: a tree whose `origin` IS the Region's repository reads its own `origin/<head>`, as before", () => {
   // `--repo` is still the caller's to say (#3149), so the tree is read as that repository's; the head is the tree's own either way.
-  const r = drive({ region: OTHER_REGION, rest: ["--repo", OTHER], git: gitFor(`git@github.com:${OTHER}.git`, LOCAL) });
-  assert.equal(r.code, 0, r.err);
-  assert.deepEqual(r.asked, []);
+  const outcome = drive({ region: OTHER_REGION, rest: ["--repo", OTHER], git: gitFor(`git@github.com:${OTHER}.git`, LOCAL) });
+  assert.equal(outcome.code, 0, outcome.err);
+  assert.deepEqual(outcome.asked, []);
   const stale = drive({ region: OTHER_REGION, rest: ["--repo", OTHER], git: gitFor(`git@github.com:${OTHER}.git`) });
   assert.equal(stale.code, EXIT_NOTHING_SENT);
   assert.match(stale.err, /unreadable -- push the branch first/);
 });
 
 test("agent-org#753 control: a Region spread over two repositories names none, so the tree's own head is read", () => {
-  const r = drive({ region: [...OTHER_REGION, "src/x.ts"] });
-  assert.deepEqual(r.asked, []);
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.match(r.err, /unreadable -- push the branch first/);
+  const outcome = drive({ region: [...OTHER_REGION, "src/x.ts"] });
+  assert.deepEqual(outcome.asked, []);
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.match(outcome.err, /unreadable -- push the branch first/);
 });
 
 test("agent-org#753 control: with no `branchHead` wired (every direct caller of `main`) the tree's own head is read, as before", () => {
-  const r = drive({ region: OTHER_REGION, wired: false });
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.match(r.err, /unreadable -- push the branch first/);
+  const outcome = drive({ region: OTHER_REGION, wired: false });
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.match(outcome.err, /unreadable -- push the branch first/);
 });

@@ -210,7 +210,7 @@ function mutexViolations(issues: LabelledIssue[]): Array<{ number: number; title
   const violations = [];
   for (const { number, title, labels } of issues) {
     if (!labels.includes(READY_LABEL)) continue;
-    const conflicting = MUTEX_LABELS.filter((l) => labels.includes(l));
+    const conflicting = MUTEX_LABELS.filter((label) => labels.includes(label));
     if (conflicting.length > 0) violations.push({ number, title, conflicting });
   }
   return violations;
@@ -297,9 +297,9 @@ function fetchIssues({ state, limit = FIRST_ASK }: { state: "open" | "all"; limi
   // the behaviour reaches three is this repository's most expensive recurring shape. `limit` survives as
   // a parameter only because `fetchOpenIssues` starts its walk lower.
   const listed = listUntilShort({ first: limit, what: `${state} issues`, list: issuePages({ state, fields: ["number", "title", "labels", "state"] }) });
-  return listed.map((obj: ListedIssue, i: number) => {
+  return listed.map((obj: ListedIssue, index: number) => {
     if (typeof obj.number !== "number" || typeof obj.title !== "string" || !Array.isArray(obj.labels)) {
-      throw new Error(`ready-label-audit: entry ${i} is missing number/title/labels -- refusing to guess. `
+      throw new Error(`ready-label-audit: entry ${index} is missing number/title/labels -- refusing to guess. `
         + `Got: ${JSON.stringify(obj).slice(0, 300)}`);
     }
     // `state` is READ, not REQUIRED: `fetchOpenIssues` never asked `gh` for it before #378 and every
@@ -501,7 +501,7 @@ function handClaims(issues: LabelledIssue[]): Array<{ number: number; title: str
   const claims = [];
   for (const { number, title, labels } of issues) {
     if (!labels.includes(READY_LABEL) || !labels.includes(CLAIM_LABEL)) continue;
-    const sessions = labels.filter((l) => l.startsWith(SESSION_PREFIX));
+    const sessions = labels.filter((label) => label.startsWith(SESSION_PREFIX));
     claims.push({ number, title, sessions });
   }
   return claims;
@@ -572,7 +572,7 @@ function reportBothBoardLabels() {
 function bothBoardLabels(issues: LabelledIssue[]): Array<{ number: number; title: string; labels: string[]; }> {
   return (issues ?? [])
     .map((i) => ({ number: Number(i.number), title: String(i.title ?? ""),
-      labels: (i.labels ?? []).map((l) => String(l)) }))
+      labels: (i.labels ?? []).map((label) => String(label)) }))
     .filter((r) => r.labels.includes(BACKLOG_LABEL) && r.labels.includes(READY_LABEL));
 }
 
@@ -666,7 +666,7 @@ function statusLabelDisagreements(issues: LabelledIssue[], boardItems: Array<{ n
   for (const { number, status } of boardItems ?? []) {
     const issue = number === null ? undefined : openByNumber.get(number);
     if (issue === undefined || status === null) continue;
-    const labels = (issue.labels ?? []).map((l) => String(l));
+    const labels = (issue.labels ?? []).map((label) => String(label));
     const kind = statusLabelKind(status, labels);
     if (kind === null) continue;
     found.push({ number: Number(issue.number), title: String(issue.title ?? ""), status, labels, kind });
@@ -733,19 +733,19 @@ function reportUnclaimableReadyRows() {
 export function fetchReadyRowsWithBodies(): ReadyRowWithBody[] {
   const parsed = readLabelledRows({ what: "open ready rows with bodies", label: READY_LABEL, select: "number title body labels(first:50){nodes{name}}" })
     .map(asListJson); // the shape `gh issue list --json` gave, which the checks below read
-  return parsed.map((entry: unknown, i: number) => {
+  return parsed.map((entry: unknown, index: number) => {
     const obj = (entry as { number?: unknown, title?: unknown, labels?: unknown, body?: unknown });
     const isReadyRow = (candidate: typeof obj): candidate is { number: number; title: string; labels: unknown[]; body: string } => typeof candidate.number === "number"
       && typeof candidate.title === "string" && Array.isArray(candidate.labels) && typeof candidate.body === "string";
     if (!isReadyRow(obj)) {
-      throw new Error(`ready-label-audit: ready row entry ${i} is missing number/title/labels/body -- `
+      throw new Error(`ready-label-audit: ready row entry ${index} is missing number/title/labels/body -- `
         + `refusing to guess. Got: ${JSON.stringify(entry).slice(0, 300)}`);
     }
-    const labels = obj.labels.map((l: unknown) => {
-      const name = (l as { name?: unknown })?.name;
+    const labels = obj.labels.map((label: unknown) => {
+      const name = (label as { name?: unknown })?.name;
       if (typeof name !== "string") {
         throw new Error(`ready-label-audit: issue #${obj.number} has a label with no name -- refusing to `
-          + `guess. Got: ${JSON.stringify(l)}`);
+          + `guess. Got: ${JSON.stringify(label)}`);
       }
       return name;
     });
@@ -889,7 +889,7 @@ const REACHED_BY_A_CAUSE = [BACKLOG_LABEL, READY_LABEL, "epic", "meta", "parked"
 export function invisibleRows(issues: LabelledIssue[]) {
   return (issues ?? [])
     .map((i) => ({ number: Number(i.number), title: String(i.title ?? ""),
-      labels: (i.labels ?? []).map((l) => String(l)) }))
+      labels: (i.labels ?? []).map((label) => String(label)) }))
     // A row with NO labels at all is `reportLabelless`'s finding, not this one -- reporting it twice
     // would make two checks disagree about whose it is the first time one of them changes.
     .filter((r) => r.labels.length > 0)
@@ -1204,31 +1204,31 @@ function fetchClaimActivity(numbers: number[], { run = defaultRun }: { run?: typ
   // "This row has no open PR" is what `claimsNobodyIsWorking` acts on, so a quiet under-read here does
   // not refuse; it RELEASES a claim somebody is working. Same walk as the other three.
   const prs = listUntilShort({ what: "open PRs", repo: codeRepo(), list: pullPages({ state: "open", fields: ["number", "body", "headRefName"] }) });
-  for (const n of numbers) {
+  for (const rowNumber of numbers) {
     // `Closes #N` in an OPEN PR is work in flight. Matching the row number anywhere in the body would
     // count a passing mention, which is the distinction #446 is about.
-    if (prs.some((pr) => new RegExp(`[Cc]loses:?\\s+#${n}(?![0-9])`).test(pr.body ?? ""))) {
-      hasOpenPr.set(n, true);
+    if (prs.some((pr) => new RegExp(`[Cc]loses:?\\s+#${rowNumber}(?![0-9])`).test(pr.body ?? ""))) {
+      hasOpenPr.set(rowNumber, true);
     }
   }
 
   for (const [n, minutes] of branchAges(numbers, run)) lastPushMinutes.set(n, minutes);
   // WHEN THE CLAIM WAS MADE, from the label event -- the only clock that separates "not started yet"
   // from "never started".
-  for (const n of numbers) {
+  for (const rowNumber of numbers) {
     try {
-      const at = hostRows().newestLabeledAtOf({ repo: trackerRepo(), number: n, label: CLAIM_LABEL, run: ghRun() });
-      if (at) claimedMinutes.set(n, Math.floor((Date.now() - Date.parse(at)) / 60000));
+      const at = hostRows().newestLabeledAtOf({ repo: trackerRepo(), number: rowNumber, label: CLAIM_LABEL, run: ghRun() });
+      if (at) claimedMinutes.set(rowNumber, Math.floor((Date.now() - Date.parse(at)) / 60000));
     } catch { /* a row whose timeline cannot be read is left absent, never assumed fresh */ }
   }
   // #723/#756: THE NEWEST COMMENT'S AGE. Comments come back oldest-first, so `last` is the newest --
   // `first` would answer "when was this row first discussed", which is a different question and would
   // make every long-lived row read as dead. See `claimsNobodyIsWorking` for why this counts ANY comment
   // rather than the claimant's: session authorship is not observable through GitHub here.
-  for (const n of numbers) {
+  for (const rowNumber of numbers) {
     try {
-      const at = hostRows().newestCommentAtOf({ repo: trackerRepo(), number: n, run: ghRun() });
-      if (at) lastCommentMinutes.set(n, Math.floor((Date.now() - Date.parse(at)) / 60000));
+      const at = hostRows().newestCommentAtOf({ repo: trackerRepo(), number: rowNumber, run: ghRun() });
+      if (at) lastCommentMinutes.set(rowNumber, Math.floor((Date.now() - Date.parse(at)) / 60000));
     } catch { /* a row whose comments cannot be read is left absent, never assumed fresh */ }
   }
   return { hasOpenPr, lastPushMinutes, claimedMinutes, lastCommentMinutes };
@@ -1249,12 +1249,12 @@ function branchAges(numbers: number[], run: typeof defaultRun): Map<number, numb
   for (const line of refs.split("\n")) {
     const [name, when] = line.trim().split(/\s+/);
     if (!name || !when) continue;
-    const m = /-(\d+)$/.exec(name);
-    if (!m || !numbers.includes(Number(m[1]))) continue;
-    const n = Number(m[1]);
+    const match = /-(\d+)$/.exec(name);
+    if (!match || !numbers.includes(Number(match[1]))) continue;
+    const rowNumber = Number(match[1]);
     const minutes = Math.floor((now - Number(when)) / 60);
-    const prev = ages.get(n);
-    if (prev === undefined || minutes < prev) ages.set(n, minutes);
+    const prev = ages.get(rowNumber);
+    if (prev === undefined || minutes < prev) ages.set(rowNumber, minutes);
   }
   return ages;
 }
@@ -1330,7 +1330,7 @@ function claimsNobodyIsWorking(issues: { number: number; title: string; labels: 
     if (commentAge !== undefined && commentAge < staleAfterMinutes) continue;
 
     stale.push({ number: issue.number, title: issue.title,
-      sessions: issue.labels.filter((l) => l.startsWith(SESSION_PREFIX)),
+      sessions: issue.labels.filter((label) => label.startsWith(SESSION_PREFIX)),
       minutes: age ?? null, claimedMinutesAgo: claimAge ?? null });
   }
   return stale;
@@ -1596,9 +1596,9 @@ function provenanceVerdicts(gated: ReturnType<typeof reportableUnattributable>, 
  */
 function provenanceRemedySummary(verdicts: ReturnType<typeof provenanceVerdicts>): string {
   const undeclared = verdicts.filter((v) => v.verdict === "undeclared");
-  const remedies = undeclared.flatMap((v) => {
-    const pr = labellablePr(v.closingPr);
-    return pr === null ? [] : [`    #${v.number}:  gh pr edit ${pr.number} --add-label session:<who ran it>\n`];
+  const remedies = undeclared.flatMap((verdict) => {
+    const pr = labellablePr(verdict.closingPr);
+    return pr === null ? [] : [`    #${verdict.number}:  gh pr edit ${pr.number} --add-label session:<who ran it>\n`];
   });
   const unrecoverable = undeclared.filter((v) => labellablePr(v.closingPr) === null);
   const parts = [`\n${undeclared.length} row(s) closed since ${PROVENANCE_REQUIRED_FROM} cannot name `
@@ -1918,13 +1918,13 @@ function reportReleaseDrift() {
       + `${milestoned.length} are in "${OUT_OF_RELEASE_MILESTONE}" -- the same set\n`);
     return 0;
   }
-  for (const n of labelOnly) {
-    process.stdout.write(`RELEASE DRIFT  #${n} carries \`${OUT_OF_RELEASE_LABEL}\` and is NOT in the `
+  for (const rowNumber of labelOnly) {
+    process.stdout.write(`RELEASE DRIFT  #${rowNumber} carries \`${OUT_OF_RELEASE_LABEL}\` and is NOT in the `
       + `"${OUT_OF_RELEASE_MILESTONE}" milestone -- invisible to every milestone view, which is the `
       + `state that milestone was created to end\n`);
   }
-  for (const n of milestoneOnly) {
-    process.stdout.write(`RELEASE DRIFT  #${n} is in "${OUT_OF_RELEASE_MILESTONE}" and does NOT `
+  for (const rowNumber of milestoneOnly) {
+    process.stdout.write(`RELEASE DRIFT  #${rowNumber} is in "${OUT_OF_RELEASE_MILESTONE}" and does NOT `
       + `carry \`${OUT_OF_RELEASE_LABEL}\` -- invisible to \`board-data.ts\`'s \`outOfRelease()\`, which `
       + `reads the label, so the board's out-of-release figure undercounts it\n`);
   }
@@ -2163,7 +2163,7 @@ function edgeAddedAt(holder: number, blocker: number): string {
  */
 export function newUmbrellaEdges({ rows, addedAt }: { rows: RowWithEdges[]; addedAt: (holder: number, blocker: number) => string; }): { holder: number; blocker: number; doneWhens: number; addedAt: string; }[] {
   const bodyOf = new Map(rows.map((row) => [row.number, row.body ?? ""]));
-  const isReady = (row: RowWithEdges) => (row.labels ?? []).some((l) => (typeof l === "string" ? l : l.name) === READY_LABEL);
+  const isReady = (row: RowWithEdges) => (row.labels ?? []).some((label) => (typeof label === "string" ? label : label.name) === READY_LABEL);
   return rows.filter(isReady).flatMap((row) => (row.blockedBy?.nodes ?? []).flatMap((node) => {
     const blocker = Number(node.number);
     const open = String(node.state ?? "OPEN").toUpperCase() === "OPEN" && bodyOf.has(blocker);

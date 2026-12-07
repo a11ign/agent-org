@@ -54,9 +54,9 @@ function evaluate(node: ts.Expression): unknown {
   if (ts.isStringLiteralLike(node)) return node.text;
   if (ts.isArrayLiteralExpression(node)) return node.elements.map(evaluate);
   if (ts.isObjectLiteralExpression(node)) {
-    return Object.fromEntries(node.properties.map((p) => {
-      if (!ts.isPropertyAssignment(p) || !(ts.isStringLiteralLike(p.name) || ts.isIdentifier(p.name))) throw new Error("an object member public-interface.test.ts's list may not hold");
-      return [p.name.text, evaluate(p.initializer)];
+    return Object.fromEntries(node.properties.map((property) => {
+      if (!ts.isPropertyAssignment(property) || !(ts.isStringLiteralLike(property.name) || ts.isIdentifier(property.name))) throw new Error("an object member public-interface.test.ts's list may not hold");
+      return [property.name.text, evaluate(property.initializer)];
     }));
   }
   throw new Error(`a ${ts.SyntaxKind[node.kind]} in the declared list, which this reader does not evaluate`);
@@ -280,9 +280,9 @@ function withJob(workflow: Workflow, name: string, change: (job: Job) => Job | u
 }
 
 /** The tagging job needs the check job; the check job runs the interface test, then the consumer reading against a11ign's checkout; nothing excuses any of it. */
-function orderProblems(w: Workflow): string[] {
-  const check = w.jobs[CHECK_JOB];
-  const tag = w.jobs[TAG_JOB];
+function orderProblems(workflow: Workflow): string[] {
+  const check = workflow.jobs[CHECK_JOB];
+  const tag = workflow.jobs[TAG_JOB];
   const problems: string[] = [];
   if (tag === undefined) return [`there is no job ${TAG_JOB}, the one that tags`];
   if (check === undefined) return [`there is no job ${CHECK_JOB}: nothing runs before the tag`];

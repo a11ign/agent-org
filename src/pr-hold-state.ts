@@ -55,7 +55,7 @@ export { HOLD_PREFIX, holdersOf } from "./hold-label.ts";
  * @returns {boolean}
  */
 export function holdExcused(pr: { body?: string; comments?: any[]; labels?: any[]; updatedAt?: string; }, { facts, now }: { facts: WaitFacts; now: number; }): boolean {
-  if (holdersOf((pr.labels ?? []).map((l) => String(l?.name ?? l))).length === 0) return false;
+  if (holdersOf((pr.labels ?? []).map((label) => String(label?.name ?? label))).length === 0) return false;
   const hold = holdReasonOf(pr);
   if (hold.reason === "until") return !hold.waits.some((w) => conditionHolds(w, facts) === true);
   const quietSince = hold.reason === "manual" ? hold.since : waitItemOf(pr, "pr").updatedAt;
@@ -223,7 +223,7 @@ export function holderOrdersOf({ prs, agents, declarations, memory, now }: { prs
   const orders: HolderOrder[] = [];
   const next: Record<string, HolderMemory> = {};
   for (const open of prs) {
-    const labels = (open.labels ?? []).map((l) => String((l as { name?: unknown } | null)?.name ?? l));
+    const labels = (open.labels ?? []).map((label) => String((label as { name?: unknown } | null)?.name ?? label));
     const holders = holdersOf(labels).map((label) => label.slice(HOLD_PREFIX.length));
     if (holders.length === 0) continue;
     const marker = holdReasonOf(open);

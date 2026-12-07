@@ -22,7 +22,7 @@ const LINE = "- Circular waits";
 
 const reads = { merged: [], openPrs: [], journal: "", ledger: "", turns: [], handFixes: null };
 const lines = (blockingRecord: string | null | undefined) => renderReport(buildReport({ ...reads, blockingRecord } as any, NOW)).split("\n");
-const lineOf = (blockingRecord: string | null | undefined) => lines(blockingRecord).find((l) => l.startsWith(LINE));
+const lineOf = (blockingRecord: string | null | undefined) => lines(blockingRecord).find((line) => line.startsWith(LINE));
 
 /** A record as the gate writes it: `deadlocks` for the cycles standing, `brokenDeadlocks` for the ones it stopped reading. */
 function recordOf({ standing = [], broken = [] }: { standing?: { since: number }[]; broken?: { minutes: number; at: number }[] }): string {
@@ -68,5 +68,5 @@ test("a record nobody read, or one that does not parse, prints `unknown`, never 
 
 test("the circular-wait line sits directly beneath the top blocker line", () => {
   const report = lines(recordOf({ standing: [{ since: NOW - 90 * MINUTE }] }));
-  assert.equal(report.findIndex((l) => l.startsWith(LINE)), report.findIndex((l) => l.startsWith("- Top blocker")) + 1);
+  assert.equal(report.findIndex((line) => line.startsWith(LINE)), report.findIndex((line) => line.startsWith("- Top blocker")) + 1);
 });

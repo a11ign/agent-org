@@ -213,8 +213,8 @@ export function fetchRemoteBranchesChecked({ run = defaultRunGit }: { run?: type
     throw new Error(`queue-table: could not list remote-tracking branches -- refusing to census. `
       + `${(cause as Error).message}`, { cause });
   }
-  const branches = localRaw.split("\n").map((l) => l.trim()).filter(Boolean)
-    .map((l) => l.split("\t"))
+  const branches = localRaw.split("\n").map((line) => line.trim()).filter(Boolean)
+    .map((line) => line.split("\t"))
     .filter(([, symref]) => !symref)
     .map(([name]) => name.replace(/^origin\//, ""));
   let remoteRaw: string;
@@ -224,7 +224,7 @@ export function fetchRemoteBranchesChecked({ run = defaultRunGit }: { run?: type
     throw new Error(`queue-table: could not ask the remote for its own branch count -- refusing to `
       + `census a population it cannot vouch for. ${(cause as Error).message}`, { cause });
   }
-  const remoteCount = remoteRaw.split("\n").map((l) => l.trim()).filter(Boolean).length;
+  const remoteCount = remoteRaw.split("\n").map((line) => line.trim()).filter(Boolean).length;
   if (branches.length !== remoteCount) {
     throw new Error(`queue-table: examined ${branches.length} branch(es) from the local mirror but the `
       + `remote reports ${remoteCount} -- refusing to census a population that may have moved between `
@@ -595,12 +595,12 @@ export function hostState() {
   // LABELLED, never positional: the compressor's label is four words long and a positional read of it
   // returns the word "by" as a number, which is 0, which reads as good news.
   const mb = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
-    return m ? Math.round((Number(m[1]) * pageSize) / 1048576) : 0;
+    const match = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
+    return match ? Math.round((Number(match[1]) * pageSize) / 1048576) : 0;
   };
   const count = (label: string) => {
-    const m = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
-    return m ? Number(m[1]) : 0;
+    const match = new RegExp(`${label}:\\s+(\\d+)`).exec(stat);
+    return match ? Number(match[1]) : 0;
   };
   return {
     compressedMb: mb("Pages occupied by compressor"),
@@ -643,10 +643,10 @@ export function topConsumers(): { pid: string; cpu: number; command: string; }[]
   const out = ask(() => execFileSync("ps", ["-Ao", "pid,pcpu,comm", "-r"], { encoding: "utf8" }));
   if (out === null) return null;
   return out.split("\n").slice(1, CONSUMERS_SHOWN + 1).flatMap((line) => {
-    const m = /^\s*(\d+)\s+([\d.]+)\s+(.+)$/.exec(line);
+    const match = /^\s*(\d+)\s+([\d.]+)\s+(.+)$/.exec(line);
     // The command is a full path; the basename is what a reader recognises, and `mds_stores` says more
     // than the 96 characters of framework path in front of it.
-    return m ? [{ pid: m[1], cpu: Number(m[2]), command: m[3].split("/").pop() ?? m[3] }] : [];
+    return match ? [{ pid: match[1], cpu: Number(match[2]), command: match[3].split("/").pop() ?? match[3] }] : [];
   });
 }
 
@@ -1083,7 +1083,7 @@ function withBudget(host: { lines: string[]; incomplete: boolean; }, budget: Ret
  */
 export function renderBudget(budget: { core: Pool | null; graphql: Pool | null; } | null, spent: number): string {
   if (budget === null) return `   api budget: could not read either pool (this table spent ${spent} call(s))`;
-  /** @param {string} name @param {ReturnType<typeof poolFromHeaders>} p */
+  /** @param {string} name @param {ReturnType<typeof poolFromHeaders>} pool */
   // EVERY NUMBER CARRIES ITS WORD, AND A BARE FRACTION IS BANNED HERE.
   //
   // This line read `core 4961/5000` until 2026-09-09 17:2xZ, and I read my own line as used-of-limit --
@@ -1096,23 +1096,23 @@ export function renderBudget(budget: { core: Pool | null; graphql: Pool | null; 
   // been a real exhaustion at 14:41Z and a figure that fits the story gets less scrutiny than one that
   // does not. So the words go beside the numbers, and the reset says `resets in`, so it cannot be read
   // as budget either.
-  const line = (name: string, p: Pool | null) => p === null
+  const line = (name: string, pool: Pool | null) => pool === null
     ? `${name} UNREADABLE`
-    : `${name} ${p.used} used, ${p.remaining} remaining of ${p.limit}`
-      + (p.resetInMinutes === null ? "" : ` (resets in ${p.resetInMinutes}m)`);
+    : `${name} ${pool.used} used, ${pool.remaining} remaining of ${pool.limit}`
+      + (pool.resetInMinutes === null ? "" : ` (resets in ${pool.resetInMinutes}m)`);
   const lines = [`   api budget: ${line("core", budget.core)}   ${line("graphql", budget.graphql)}`
     + `   this table spent ${spent}`];
   // EXHAUSTED IS ITS OWN LINE, not a small number in a row of numbers. graphql reaching 0 takes out every
   // `gh pr list` and `gh issue list` -- which is most of this table -- while core still reads healthy.
   const pools: [string, Pool | null][] = [["core", budget.core], ["graphql", budget.graphql]];
-  for (const [name, p] of pools) {
-    if (p === null) continue;
-    if (p.remaining === 0) {
+  for (const [name, pool] of pools) {
+    if (pool === null) continue;
+    if (pool.remaining === 0) {
       lines.push(`   ^ ${name.toUpperCase()} IS EXHAUSTED. `
         + (name === "graphql" ? "`gh pr list`/`gh issue list`/`gh pr view` all fail until it resets."
           : "`gh api` calls all fail until it resets.")
         + " The pool is SHARED across every session on this account.");
-    } else if (p.remaining < p.limit / 10) {
+    } else if (pool.remaining < pool.limit / 10) {
       lines.push(`   ^ ${name} under 10% -- read state once per action, and let git answer what git can.`);
     }
   }

@@ -38,49 +38,49 @@ const host = () => {
   const ledger = join(cfg, "gh-calls.tsv");
   const run = (extra: Record<string, string>, ...args: string[]) => {
     const env = { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", ...extra };
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env, input: "" });
-    return { status: r.status, stderr: r.stderr, reached: existsSync(reached) ? readFileSync(reached, "utf8").trim() : null };
+    const spawned = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env, input: "" });
+    return { status: spawned.status, stderr: spawned.stderr, reached: existsSync(reached) ? readFileSync(reached, "utf8").trim() : null };
   };
   return { root, run, ledgerExists: () => existsSync(ledger) };
 };
 
 test("#4397: `gh pr create` without A11Y_PR_OPEN exits non-zero, names `pnpm run pr:open`, and never reaches gh-real or the ledger", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({}, "pr", "create", "--title", "x");
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /pnpm run pr:open/);
-    assert.equal(r.reached, null, "gh-real must not have run");
-    assert.equal(h.ledgerExists(), false, "a refusal writes no ledger line");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const outcome = sandbox.run({}, "pr", "create", "--title", "x");
+    assert.equal(outcome.status, 1);
+    assert.match(outcome.stderr, /pnpm run pr:open/);
+    assert.equal(outcome.reached, null, "gh-real must not have run");
+    assert.equal(sandbox.ledgerExists(), false, "a refusal writes no ledger line");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#4397: POSITIVE CONTROL -- the same call WITH A11Y_PR_OPEN reaches gh-real and returns its status", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({ [PR_OPEN_ENV]: "1" }, "pr", "create", "--title", "x");
-    assert.equal(r.status, STUB_EXIT, "the stub's own status came back");
-    assert.equal(r.reached, "pr create --title x");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const outcome = sandbox.run({ [PR_OPEN_ENV]: "1" }, "pr", "create", "--title", "x");
+    assert.equal(outcome.status, STUB_EXIT, "the stub's own status came back");
+    assert.equal(outcome.reached, "pr create --title x");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#4397: an empty A11Y_PR_OPEN is absent, and the refusal holds for another repository (-R) too", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({ [PR_OPEN_ENV]: "" }, "pr", "create", "-R", "a11ign/agent-org");
-    assert.equal(r.status, 1);
-    assert.equal(r.reached, null);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const outcome = sandbox.run({ [PR_OPEN_ENV]: "" }, "pr", "create", "-R", "a11ign/agent-org");
+    assert.equal(outcome.status, 1);
+    assert.equal(outcome.reached, null);
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("#4397: `pr list`, `pr view`, `pr edit` and `pr merge` are untouched without the variable", () => {
   for (const verb of ["list", "view", "edit", "merge"]) {
-    const h = host();
+    const sandbox = host();
     try {
-      const r = h.run({}, "pr", verb, "12");
-      assert.equal(r.status, STUB_EXIT, `pr ${verb} must reach gh-real`);
-      assert.equal(r.reached, `pr ${verb} 12`);
-    } finally { rmSync(h.root, { recursive: true, force: true }); }
+      const outcome = sandbox.run({}, "pr", verb, "12");
+      assert.equal(outcome.status, STUB_EXIT, `pr ${verb} must reach gh-real`);
+      assert.equal(outcome.reached, `pr ${verb} 12`);
+    } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
   }
 });
 
@@ -107,20 +107,20 @@ test("#4397: `defaultGh` (pr:open's own child) asks the code host for the one va
 });
 
 test("A11-75: a ticket-mode worker (AGENT_ORG_TICKET set) may `gh pr create`: its own ticket hook decides, and the create reaches gh-real", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({ AGENT_ORG_TICKET: "A11-31" }, "pr", "create", "--title", "x");
-    assert.equal(r.status, STUB_EXIT, "the stub's own status came back");
-    assert.equal(r.reached, "pr create --title x");
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const outcome = sandbox.run({ AGENT_ORG_TICKET: "A11-31" }, "pr", "create", "--title", "x");
+    assert.equal(outcome.status, STUB_EXIT, "the stub's own status came back");
+    assert.equal(outcome.reached, "pr create --title x");
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });
 
 test("A11-75: an EMPTY AGENT_ORG_TICKET is absent, so an org workspace is still refused", () => {
-  const h = host();
+  const sandbox = host();
   try {
-    const r = h.run({ AGENT_ORG_TICKET: "" }, "pr", "create", "--title", "x");
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /pnpm run pr:open/);
-    assert.equal(r.reached, null);
-  } finally { rmSync(h.root, { recursive: true, force: true }); }
+    const outcome = sandbox.run({ AGENT_ORG_TICKET: "" }, "pr", "create", "--title", "x");
+    assert.equal(outcome.status, 1);
+    assert.match(outcome.stderr, /pnpm run pr:open/);
+    assert.equal(outcome.reached, null);
+  } finally { rmSync(sandbox.root, { recursive: true, force: true }); }
 });

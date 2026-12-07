@@ -88,7 +88,7 @@ function deliveredStampedTree(primary: { root: string, tip: string }, name: stri
 }
 
 /** A clean pushed tree called `name`, a code host whose open pull requests are `pulls` of its branch, and the prune run over the tree with `holdOpenPr` as given (omitted is the shipped default). */
-function pruneOfPushedTree(name: string, pulls: (branch: string) => OpenPull[], holdOpenPr?: boolean) {
+function pruneOfPushedTree(name: string, pulls: (branch: string) => OpenPull[], { holdOpenPr }: { holdOpenPr?: boolean } = {}) {
   const primary = buildPrimary();
   const { path, branch } = pushedTree(primary, name);
   const { listed } = openPullsOf(pulls(branch));
@@ -138,7 +138,7 @@ function openPullsOf(pulls: OpenPull[], unread: string | null = null) {
 }
 
 test("#1167: with the flag ON, a clean pushed tree whose branch has an open PR is KEPT, and the report names the PR", () => {
-  const { path, branch, report, listed } = pruneOfPushedTree("wt-1167-a", (head) => [{ number: 1201, headRefName: head }], true);
+  const { path, branch, report, listed } = pruneOfPushedTree("wt-1167-a", (head) => [{ number: 1201, headRefName: head }], { holdOpenPr: true });
   assert.equal(listed(), 1, "the code host was asked for the open pull requests");
   assert.deepEqual(report.removed, []);
   assert.deepEqual(report.held.map((r) => r.path), [path]);
@@ -157,7 +157,7 @@ test("#1167 OFF: the same clean pushed tree with an open PR is REMOVED, and GitH
 });
 
 test("#1167 OFF: an explicit `holdOpenPr: false` is the same as omitting it -- removed, and no listing is read", () => {
-  const { path, report, listed } = pruneOfPushedTree("wt-1167-c", (head) => [{ number: 1201, headRefName: head }], false);
+  const { path, report, listed } = pruneOfPushedTree("wt-1167-c", (head) => [{ number: 1201, headRefName: head }], { holdOpenPr: false });
   assert.deepEqual(report.removed.map((r) => r.path), [path]);
   assert.deepEqual(report.held, []);
   assert.equal(listed(), 0, "the flag is OFF, so the code host must not be asked for the open PRs");
@@ -195,17 +195,17 @@ testEach("#1167: an open-PR listing the hold cannot use keeps the tree, and says
       assert.match(report.held[0].reason, /carries session:worker-1167-f/);
     },
   },
-], (c) => {
+], (scenario) => {
   const primary = buildPrimary();
-  const path = c.arrange(primary);
+  const path = scenario.arrange(primary);
   const report = pruneWorktrees(primary.root, { now: IDLE_PAST_AGE(), claim: NOBODY_CLAIMS, holdOpenPr: true });
   assert.deepEqual(report.removed, []);
   assert.deepEqual(report.held.map((r) => r.path), [path]);
-  c.check(report, path);
+  scenario.check(report, path);
 });
 
 test("#1167 NEGATIVE: the flag ON with open PRs that name neither the branch nor the session removes the tree", () => {
-  const { path, report, listed } = pruneOfPushedTree("wt-1167-g", () => [{ number: 1203, headRefName: "agent/some-other-tree", labels: ["session:worker-elsewhere"] }], true);
+  const { path, report, listed } = pruneOfPushedTree("wt-1167-g", () => [{ number: 1203, headRefName: "agent/some-other-tree", labels: ["session:worker-elsewhere"] }], { holdOpenPr: true });
   assert.equal(listed(), 1, "the listing was read, so the removal is the decision and not a flag left off");
   assert.deepEqual(report.held, []);
   assert.deepEqual(report.removed.map((r) => r.path), [path]);
@@ -272,8 +272,8 @@ const { machineryFlagOn, parseCanaryState } = await import("./org-health/fleet-b
   const write = process.stderr.write.bind(process.stderr);
   (process.stderr as { write: unknown }).write = (chunk: string) => { stderr.push(String(chunk)); return true; };
   try {
-    for (const [i, text] of texts.entries()) {
-      const dir = join(BASE, `parity-${i}`);
+    for (const [textIndex, text] of texts.entries()) {
+      const dir = join(BASE, `parity-${textIndex}`);
       mkdirSync(dir);
       if (text !== null) writeFileSync(join(dir, CANARY_STATE_FILE), text);
       let reference: boolean;
@@ -282,7 +282,7 @@ const { machineryFlagOn, parseCanaryState } = await import("./org-health/fleet-b
       } catch {
         reference = false; // org-health THROWS on a shape it does not read; the open-PR read is OFF on any unreadable state
       }
-      assert.equal(await openPrHoldOn(dir), reference, `shape ${i}: ${JSON.stringify(text)}`);
+      assert.equal(await openPrHoldOn(dir), reference, `shape ${textIndex}: ${JSON.stringify(text)}`);
     }
   } finally {
     (process.stderr as { write: unknown }).write = write;

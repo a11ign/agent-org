@@ -64,10 +64,10 @@ function main() {
   if (has("--json")) {
     console.log(JSON.stringify(report, null, 2));
   } else {
-    for (const a of report.agents) {
-      console.log(`\n${"=".repeat(60)}\n${a.agent}\n${"=".repeat(60)}`);
-      if (a.gaps.length) console.log(`GAPS: ${a.gaps.join("; ")}`);
-      if (a.message) console.log(a.message);
+    for (const agent of report.agents) {
+      console.log(`\n${"=".repeat(60)}\n${agent.agent}\n${"=".repeat(60)}`);
+      if (agent.gaps.length) console.log(`GAPS: ${agent.gaps.join("; ")}`);
+      if (agent.message) console.log(agent.message);
     }
   }
 
@@ -129,9 +129,9 @@ export function runDrill(checkoutPath: string) {
 function parseRoster(readmeSource: string) {
   const rows = [];
   for (const line of readmeSource.split("\n")) {
-    const m = line.match(/^\|\s*(.+?)\s*\|\s*`([^`]+)`\s*\|\s*\[([^\]]+)\]\(([^)]+)\)\s*\|\s*(.+?)\s*\|$/);
-    if (!m) continue;
-    const [, role, agent, , linkPath] = m;
+    const match = line.match(/^\|\s*(.+?)\s*\|\s*`([^`]+)`\s*\|\s*\[([^\]]+)\]\(([^)]+)\)\s*\|\s*(.+?)\s*\|$/);
+    if (!match) continue;
+    const [, role, agent, , linkPath] = match;
     if (role === "role") continue;
     // DERIVED from README_REL rather than spelled: the roster's links are relative to the README, so the
     // directory is whatever directory that file is in. Spelling it is how this broke when docs/roles moved
@@ -154,16 +154,16 @@ function firstMessages(readmeSource: string) {
   let workerTemplate: string | null = null;
   let workerNames: string[] = [];
 
-  for (let i = 0; i < lines.length; i++) {
-    const single = lines[i].match(/^\*\*`([^`]+)`:\*\*$/);
-    const worker = lines[i].match(/^\*\*Each worker\*\* \(([^)]+)\):$/);
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const single = lines[lineIndex].match(/^\*\*`([^`]+)`:\*\*$/);
+    const worker = lines[lineIndex].match(/^\*\*Each worker\*\* \(([^)]+)\):$/);
     if (!single && !worker) continue;
 
     const body = [];
-    let j = i + 1;
-    while (j < lines.length && lines[j].startsWith("> ")) {
-      body.push(lines[j].slice(2));
-      j++;
+    let quoteIndex = lineIndex + 1;
+    while (quoteIndex < lines.length && lines[quoteIndex].startsWith("> ")) {
+      body.push(lines[quoteIndex].slice(2));
+      quoteIndex++;
     }
     const text = body.join("\n");
 
@@ -190,8 +190,8 @@ function firstMessages(readmeSource: string) {
 function memoryEntries(indexSource: string) {
   const entries: { title: string; hook: string; }[] = [];
   for (const line of indexSource.split("\n")) {
-    const m = line.match(/^- \[([^\]]+)\]\([^)]+\) — (.+)$/);
-    if (m) entries.push({ title: m[1], hook: m[2] });
+    const match = line.match(/^- \[([^\]]+)\]\([^)]+\) — (.+)$/);
+    if (match) entries.push({ title: match[1], hook: match[2] });
   }
   return entries;
 }

@@ -166,7 +166,7 @@ export function signoffVerdict({ changed, body, facts }: {
       "This PR's body names CONTRADICTING states for the same fact -- document order must not silently\n"
       + "  resolve which one is true:\n"
       + contradicted.map(({ fact, lines: ls }) =>
-        `    ${fact.id}:\n${ls.map((l) => `      "${l.trim()}"`).join("\n")}`).join("\n"),
+        `    ${fact.id}:\n${ls.map((line) => `      "${line.trim()}"`).join("\n")}`).join("\n"),
     );
   }
   return { code: EXIT.REFUSED, reasons };
@@ -198,10 +198,10 @@ export function isOwned(changed: string, owned: string[]) {
  * @returns {{declaringLines: string[], statesNamed: Set<string>}}
  */
 function factDeclarations(lines: string[], fact: { id: string; states: string[]; }, allFacts: { id: string; states: string[]; }[]): { declaringLines: string[]; statesNamed: Set<string>; } {
-  const declaringLines = lines.filter((l) => owningFact(l, allFacts) === fact
-    && fact.states.some((state) => mentionsState(l, state)));
+  const declaringLines = lines.filter((line) => owningFact(line, allFacts) === fact
+    && fact.states.some((state) => mentionsState(line, state)));
   const statesNamed = new Set(
-    declaringLines.flatMap((l) => fact.states.filter((state) => mentionsState(l, state))),
+    declaringLines.flatMap((line) => fact.states.filter((state) => mentionsState(line, state))),
   );
   return { declaringLines, statesNamed };
 }
@@ -284,7 +284,7 @@ function main() {
   const bodyText = readOrNull(flagValue(process.argv, "body"));
   const factsPath = flagValue(process.argv, "facts");
   const verdict = signoffVerdict({
-    changed: diffText === null ? null : diffText.split("\n").map((l) => l.trim()).filter(Boolean),
+    changed: diffText === null ? null : diffText.split("\n").map((line) => line.trim()).filter(Boolean),
     body: bodyText,
     facts: factsPath ? loadFacts(factsPath) : loadFacts(),
   });

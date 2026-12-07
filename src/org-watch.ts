@@ -483,7 +483,7 @@ function hoursBetween(from: string, to: string): number {
 export function firstFailingAssertion(runId: number, { repo, run = defaultRun }: { repo: string; run?: typeof defaultRun; }): string | null {
   try {
     const log = rows().failedLogOfRun(repo, runId, run);
-    const line = log.split("\n").find((l) => /\bnot ok [0-9]+ - /.test(l));
+    const line = log.split("\n").find((logLine) => /\bnot ok [0-9]+ - /.test(logLine));
     return line ? line.slice(line.indexOf("not ok")).trim() : null;
   } catch (cause) {
     void cause;
@@ -713,11 +713,11 @@ export function renderTable(figures: Record<string, ReturnType<typeof figure>>):
  * @param {{ metric: typeof METRICS[number], figure: ReturnType<typeof figure> }} row
  * @returns {string}
  */
-export function renderFigure({ metric, figure: f }: { metric: typeof METRICS[number]; figure: ReturnType<typeof figure>; }): string {
-  const parts = [f.window, f.denominator, f.note].filter(Boolean).join("; ");
-  const value = f.value === null
-    ? `NOT MEASURED -- examined ${f.examined}`
-    : `${f.value} (examined ${f.examined})`;
+export function renderFigure({ metric, figure: measurement }: { metric: typeof METRICS[number]; figure: ReturnType<typeof figure>; }): string {
+  const parts = [measurement.window, measurement.denominator, measurement.note].filter(Boolean).join("; ");
+  const value = measurement.value === null
+    ? `NOT MEASURED -- examined ${measurement.examined}`
+    : `${measurement.value} (examined ${measurement.examined})`;
   return `| ${metric.label} | ${metric.baseline} | ${metric.target} | ${value} | ${parts} |`;
 }
 

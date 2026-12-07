@@ -26,7 +26,7 @@ const hasHolder = (pr: { labels?: any[]; }): boolean => holdersOf(labelNames(pr)
 
 /** `gh --json labels` gives `{ name }` objects; the gate's own fixtures give strings. @param {any} pr @returns {string[]} */
 function labelNames(pr: any): string[] {
-  return (pr?.labels ?? []).map((l: any) => String(l?.name ?? l));
+  return (pr?.labels ?? []).map((label: any) => String(label?.name ?? label));
 }
 
 /**
@@ -107,6 +107,6 @@ export function holdsOn(pr: { labels?: any[]; }): string[] {
  */
 export function withoutHold(pr: { labels?: any[]; statusCheckRollup?: any[]; }) {
   return { ...pr,
-    labels: (pr.labels ?? []).filter((l: any) => !holdersOf([String(l?.name ?? l)]).length),
+    labels: (pr.labels ?? []).filter((label: any) => !holdersOf([String(label?.name ?? label)]).length),
     statusCheckRollup: newestPerName(pr.statusCheckRollup ?? []).filter((c: any) => !HOLD_OWN_JOBS.includes(nameOf(c))) };
 }

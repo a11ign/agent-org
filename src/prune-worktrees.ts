@@ -577,7 +577,7 @@ export function commitsNotOnMain(repoRoot: string, branch: string, { run = defau
 export function trackedChanges(worktreePath: string, { run = defaultRun }: { run?: typeof defaultRun; } = {}): { files: number; insertions: number; deletions: number; } | "unknown" {
   try {
     const status = run("git", ["status", "--porcelain"], { cwd: worktreePath });
-    const files = status.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("??")).length;
+    const files = status.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("??")).length;
     if (files === 0) return { files: 0, insertions: 0, deletions: 0 };
     // `HEAD` covers staged AND unstaged together: a worktree with everything staged is exactly the case
     // #933 found twice, and a bare `git diff` reports zero for it.
@@ -636,16 +636,16 @@ export function formatStranded({ examined, stranded, unreadable = [] }: ReturnTy
     + " (untracked-only trees are not listed: macOS writes `.metadata_never_index` into every one)";
   if (stranded.length === 0) return `${head}.`;
   const lines = [`${head} -- NOTHING HAS BEEN REMOVED, this section only reports:`];
-  for (const w of stranded) {
-    const where = w.commitsAhead === "unknown" ? "detached, no branch to place"
-      : w.commitsAhead === 0
-        ? `its branch adds no commit origin/main lacks${w.onMain ? "" : " (and is not an ancestor of it)"}`
+  for (const worktree of stranded) {
+    const where = worktree.commitsAhead === "unknown" ? "detached, no branch to place"
+      : worktree.commitsAhead === 0
+        ? `its branch adds no commit origin/main lacks${worktree.onMain ? "" : " (and is not an ancestor of it)"}`
           + " -- the uncommitted change is ALL the work there is"
-        : `its branch has ${w.commitsAhead} commit(s) origin/main lacks`
-          + (w.onMain ? ", though its tip is an ancestor" : " -- an unfinished unit");
-    lines.push(`  ${w.path}`);
-    lines.push(`    ${w.branch ?? "detached"} -- ${w.files} tracked file(s), +${w.insertions} -${w.deletions}; ${where}`
-      + (w.retiredSession ? "; BRANCH PREFIX NAMES A RETIRED SESSION -- nobody to ask" : ""));
+        : `its branch has ${worktree.commitsAhead} commit(s) origin/main lacks`
+          + (worktree.onMain ? ", though its tip is an ancestor" : " -- an unfinished unit");
+    lines.push(`  ${worktree.path}`);
+    lines.push(`    ${worktree.branch ?? "detached"} -- ${worktree.files} tracked file(s), +${worktree.insertions} -${worktree.deletions}; ${where}`
+      + (worktree.retiredSession ? "; BRANCH PREFIX NAMES A RETIRED SESSION -- nobody to ask" : ""));
   }
   return lines.join("\n");
 }
@@ -666,11 +666,11 @@ function reportText(report: PruneReport, header: string) {
   // NAMING WHAT WAS DELETED THAT GIT WAS NOT TRACKING (#2012). These paths are removed by the prune
   // itself rather than by `git worktree remove`, and a delete nobody can see in the log is the shape this
   // whole file is about.
-  for (const r of report.removed) {
-    const cleared = r.cleared !== undefined && r.cleared.length > 0
-      ? `  [cleared, ignored by the primary checkout: ${r.cleared.join(", ")}]` : "";
-    const recovered = r.recovery !== undefined ? `  [${r.recovery}]` : "";
-    lines.push(`  ${r.path}  (${r.branch ?? "detached"})${cleared}${recovered}`);
+  for (const removal of report.removed) {
+    const cleared = removal.cleared !== undefined && removal.cleared.length > 0
+      ? `  [cleared, ignored by the primary checkout: ${removal.cleared.join(", ")}]` : "";
+    const recovered = removal.recovery !== undefined ? `  [${removal.recovery}]` : "";
+    lines.push(`  ${removal.path}  (${removal.branch ?? "detached"})${cleared}${recovered}`);
   }
   if (report.held.length > 0) {
     lines.push(`refused ${report.held.length} HELD worktree(s) (#2020) -- stamped by a session and carrying no `
@@ -1454,9 +1454,9 @@ export function isContentMerged(repoRoot: string, branch: string, { run = defaul
   } catch {
     return false; // could not determine -- refuse to call it content-merged
   }
-  const lines = out.split("\n").filter((l) => l.trim() !== "");
+  const lines = out.split("\n").filter((line) => line.trim() !== "");
   if (lines.length === 0) return false; // nothing ahead at all is isMergedIntoMain's case, not this one
-  return lines.every((l) => l.startsWith("-"));
+  return lines.every((line) => line.startsWith("-"));
 }
 
 /**

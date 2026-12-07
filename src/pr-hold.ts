@@ -129,7 +129,7 @@ function main() {
   // `holdersOf`, NEVER `claimStatus(...).sessions`. They read different prefixes since the 2026-09-09
   // rename, and `claimStatus` is the ROW vocabulary -- reading it here would report every PR its author
   // labelled as held, which is the collision this rename exists to end.
-  const holders = holdersOf(labels).map((l) => l.slice(HOLD_PREFIX.length));
+  const holders = holdersOf(labels).map((label) => label.slice(HOLD_PREFIX.length));
   const session = flagValue(process.argv, "session");
   if (!session) {
     process.stdout.write(holders.length === 0
@@ -528,7 +528,7 @@ function displaceThenTake(pr: HeldPr, session: string, displaces: string[]): str
  */
 function holdLanded(pr: HeldPr, session: string): string | null {
   const after = prLabels(pr.number, pr.repo);
-  const nowHeld = after === null ? null : holdersOf(after).map((l) => l.slice(HOLD_PREFIX.length));
+  const nowHeld = after === null ? null : holdersOf(after).map((label) => label.slice(HOLD_PREFIX.length));
   if (nowHeld !== null && nowHeld.length === 1 && nowHeld[0] === session) return null;
   return `${mention(pr)}: THE WRITE DID NOT LAND AS INTENDED. Expected exactly `
     + `${HOLD_PREFIX}${session}; the PR now reads `
