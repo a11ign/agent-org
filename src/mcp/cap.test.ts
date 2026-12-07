@@ -1,7 +1,7 @@
 // no-token: none -- pure functions over records built in memory
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DETAIL_BYTES, detailText, type TrimmableList } from "./cap.ts";
+import { capText, DETAIL_BYTES, detailText, type TrimmableList } from "./cap.ts";
 
 type Item = Readonly<{ key: string; at: number; text: string }>;
 
@@ -83,4 +83,14 @@ test("a record still over the cap with every list empty is answered as JSON that
 test("multi-byte text is measured in UTF-8 bytes, not characters", () => {
   const record = { list: Array.from({ length: 400 }, (_, n) => ({ key: `A11-${n}`, at: n, text: "é".repeat(400) })) };
   assertParsedWithin(detailText(record, [FRONT]));
+});
+
+test("capText never cuts inside a character: one of two code units that does not fit whole is left out", () => {
+  const wide = String.fromCodePoint(0x1f600);
+  assert.equal(capText(wide.repeat(100), 56), `${wide.repeat(5)}\n[cut: 400 bytes, shown up to 56]`);
+  assert.equal(capText(wide.repeat(100), 60), `${wide.repeat(6)}\n[cut: 400 bytes, shown up to 60]`);
+});
+
+test("capText answers its closing line alone for a limit too small to hold it, rather than looping", () => {
+  assert.equal(capText("x".repeat(100), 5), "\n[cut: 100 bytes, shown up to 5]");
 });

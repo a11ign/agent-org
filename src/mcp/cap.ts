@@ -44,15 +44,19 @@ function leadingLinesWithin(lines: readonly string[], room: number): string[] {
 /** The bytes held back for the "and N more" line while `left` lines follow the one being placed. PURE. */
 const moreLineRoom = (left: number): number => (left === 0 ? 0 : bytesOf(moreLine(left + 1)));
 
-/** `text` cut to `limit` UTF-8 bytes, never inside a character, with a closing line that says it was cut and by how much; `text` itself when it fits. PURE. */
+/** `text` cut to `limit` UTF-8 bytes, never inside a character, with a closing line that says it was cut and by how much; `text` itself when it fits. A `limit` too small for that line is answered with the line alone. PURE. */
 export function capText(text: string, limit: number): string {
   const size = bytesOf(text);
   if (size <= limit) return text;
   const closing = `\n[cut: ${size} bytes, shown up to ${limit}]`;
-  let kept = text.slice(0, Math.max(0, limit - bytesOf(closing)));
-  while (bytesOf(kept) + bytesOf(closing) > limit) kept = kept.slice(0, -1);
+  const room = limit - bytesOf(closing);
+  let kept = text.slice(0, Math.max(0, room));
+  while (kept !== "" && !isWholeWithin(kept, room)) kept = kept.slice(0, -1);
   return `${kept}${closing}`;
 }
+
+/** Whether `text` fits in `room` bytes and does not end in the first half of a surrogate pair. PURE. */
+const isWholeWithin = (text: string, room: number): boolean => bytesOf(text) <= room && !/[\uD800-\uDBFF]$/u.test(text);
 
 const moreLine = (count: number): string => `and ${count} more: call again with detail: true for all of them`;
 
