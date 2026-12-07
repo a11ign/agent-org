@@ -68,12 +68,9 @@ export const SEAT_START_FLAGS = Object.freeze(["--model", "sonnet", "--effort", 
  * @returns one line per seat acted on, deferred or not checked, `[]` when every persistent seat is present
  */
 export function startAbsentSeats({ run = defaultRun, env = spawnEnvironment(), checkout = HOME_CHECKOUT, sessionsPath = SESSIONS_FILE, now = Date.now }: { run?: (args: string[]) => string; env?: Record<string, string>; checkout?: string; sessionsPath?: string | URL; now?: () => number; } = {}): string[] {
-  let seats;
-  try {
-    seats = persistentEntries(sessionsPath);
-  } catch (err) {
-    return [`SEATS NOT CHECKED: the roster could not be read (${herdrReason(err)}), so no persistent seat was looked for.`];
-  }
+  const roster = readRoster(sessionsPath);
+  if ("unread" in roster) return [roster.unread];
+  const { seats } = roster;
   const agents = readAgents(run);
   if (agents === null) return ["SEATS NOT CHECKED: herdr could not be asked, so no persistent seat was looked for or started."];
   const absent = new Set(absentSeats(seats.map((s) => s.name), agents));
@@ -96,6 +93,14 @@ export function startAbsentSeats({ run = defaultRun, env = spawnEnvironment(), c
   return lines;
 }
 
+function readRoster(sessionsPath: string | URL): { seats: PersistentEntry[] } | { unread: string } {
+  try {
+    return { seats: persistentEntries(sessionsPath) };
+  } catch (err) {
+    return { unread: `SEATS NOT CHECKED: the roster could not be read (${herdrReason(err)}), so no persistent seat was looked for.` };
+  }
+}
+
 /**
  * Start ONE absent seat: a workspace labelled with its name in the project checkout, the agent from its brief, and herdr read back that the
  * seat is listed. A start herdr refuses closes the workspace it opened ({@link closedNote}, as {@link openPane} does for its own), because a
@@ -115,14 +120,20 @@ function startSeat(run: (args: string[]) => string, { name, brief, refusal, ...l
   if (again.some((a) => a.label === name)) return `SEAT NOT STARTED ${name}: herdr lists it on a second reading, so it is present and nothing was written.`;
   const pane = openPane(run, name, env, checkout);
   if ("refusal" in pane) return `SEAT NOT STARTED ${name}: ${pane.refusal}`;
-  try {
-    run(agentStartArgs(name, "claude", pane.pane, [seatFirstPrompt(name, brief), ...seatStartFlags(launch)]));
-  } catch (err) {
-    return `SEAT NOT STARTED ${name}: herdr refused to start it (${herdrReason(err)})${closedNote(run, pane.workspace)}`;
-  }
+  const refused = refusedAgentStart(run, pane, { name, brief, launch });
+  if (refused !== null) return refused;
   const listed = readAgents(run)?.some((a) => a.label === name) === true;
   return listed ? `SEAT STARTED ${name} (workspace ${pane.workspace}, in ${checkout}), and herdr lists it.`
     : `SEAT STARTED ${name} (workspace ${pane.workspace}) but herdr does not list it on read-back: look at the workspace before the next tick, which would start a second.`;
+}
+
+function refusedAgentStart(run: (args: string[]) => string, { pane, workspace }: { pane: string; workspace: string }, { name, brief, launch }: { name: string; brief: string; launch: Parameters<typeof seatStartFlags>[0] }): string | null {
+  try {
+    run(agentStartArgs(name, "claude", pane, [seatFirstPrompt(name, brief), ...seatStartFlags(launch)]));
+    return null;
+  } catch (err) {
+    return `SEAT NOT STARTED ${name}: herdr refused to start it (${herdrReason(err)})${closedNote(run, workspace)}`;
+  }
 }
 
 /**
@@ -167,26 +178,32 @@ const SELFTEST_STEP_TIMEOUT_MS = 120_000;
 export function checkChairmanPath({ spawn = spawnSync, program = fileURLToPath(new URL("../messaging/selftest.ts", import.meta.url)), queueFile = handoffQueuePath(ledgerPathFrom([])), now = Date.now(),
   ask = () => worthAChild({ state: readSelftestState(selftestPaths(homedir()).state), current: liveToolVersion(), now }) }: { spawn?: typeof spawnSync; program?: string; queueFile?: string; now?: number; ask?: () => ReturnType<typeof worthAChild>; } = {}): string[] {
   // A QUIET TICK STARTS NO PROCESS (a tick that does nothing is pinned at one `node` by `work-tick-cost.test.ts`): the question is answered from the state file and the tag.
-  let asked: ReturnType<typeof worthAChild>;
-  try {
-    asked = ask();
-  } catch (err) {
-    return [`MESSAGING SELFTEST NOT RUN: it could not be asked whether a run is due (${herdrReason(err)})`];
-  }
+  const asked = askWhetherDue(ask);
   if (!asked.spawn) return asked.line === null ? [] : [asked.line];
   const child = spawn(process.execPath, [program, "--tick"], { encoding: "utf8", timeout: SELFTEST_STEP_TIMEOUT_MS });
   const lastLine = String(child.stdout ?? "").trim().split("\n").at(-1) ?? "";
-  let answer: { lines?: string[]; report?: string | null; } | null = null;
-  try {
-    answer = child.status === 0 ? JSON.parse(lastLine) : null;
-  } catch {
-    answer = null;
-  }
+  const answer = selftestAnswer(child.status, lastLine);
   if (answer === null) {
     return [`MESSAGING SELFTEST NOT RUN: ${child.error ? herdrReason(child.error) : `exit ${child.status}, ${String(child.stderr ?? "").trim().split("\n")[0] || "no message"}`}`];
   }
   if (typeof answer.report === "string") queueHandoff(queueFile, { session: "ceo", prompt: answer.report, decision: false, fyi: false, now });
   return answer.lines ?? [];
+}
+
+function askWhetherDue(ask: () => ReturnType<typeof worthAChild>): ReturnType<typeof worthAChild> {
+  try {
+    return ask();
+  } catch (err) {
+    return { spawn: false, line: `MESSAGING SELFTEST NOT RUN: it could not be asked whether a run is due (${herdrReason(err)})` };
+  }
+}
+
+function selftestAnswer(status: number | null, lastLine: string): { lines?: string[]; report?: string | null; } | null {
+  try {
+    return status === 0 ? JSON.parse(lastLine) : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -592,8 +609,7 @@ export function spawnClaimer({ exec = defaultExec, exists = existsSync, worktree
       const landed = /^STARTED/m.test(ran.output) && CLAIM_LANDED.includes(Number(ran.status));
       if (landed && exists(claimed.worktree)) {
         if (claimed.adopted !== undefined && key === "") forget(row);
-        const install = installOfClaimLine(ran.output);
-        return install === undefined ? claimed : { ...claimed, install };
+        return withReportedInstall(claimed, ran.output);
       }
       const why = landed ? `${claimed.worktree} was not created` : verdictLine(ran.output);
       const undone = landed || !CLAIM_NOT_LANDED.includes(Number(ran.status))
@@ -603,6 +619,11 @@ export function spawnClaimer({ exec = defaultExec, exists = existsSync, worktree
     release: (claimed, role, env) => releaseClaim(claimed, role, env, exec),
     tier: (claimed) => tierOfRow({ key: claimed.key ?? "", number: claimed.row }, { readRow, switchPath, routes }),
   };
+}
+
+function withReportedInstall(claimed: ClaimedRow, claimOutput: string): ClaimedRow {
+  const install = installOfClaimLine(claimOutput);
+  return install === undefined ? claimed : { ...claimed, install };
 }
 
 /**
@@ -687,6 +708,10 @@ function tierOfRow(ref: RowRef, { readRow, switchPath, routes }: { readRow: (row
   }
   // The `tier:haiku` label is read from the FIRST tracker's row of that number: a keyed row with no route of its own is another row's there, so it gets the ordinary profile.
   if (ref.key !== "") return null;
+  return labelledTierProfile(row, { readRow, switchPath, log });
+}
+
+function labelledTierProfile(row: number, { readRow, switchPath, log }: { readRow: (row: number) => RowForTier; switchPath?: string; log: (line: string) => void }): TierProfile | null {
   try {
     return haikuTierProfile({ number: row, ...readRow(row) }, { switchPath, log });
   } catch (err) {
@@ -762,29 +787,42 @@ export const enrichDecisionDeps = ({ host, ledgerPath, projectDir = PRIMARY_CHEC
  */
 export function rerunRedOnServerError(red: { repo: string; number: number; head8: string }, failure: CiFailure, { gh, flags, ledgerPath, now }: { gh: Gh; flags: { readonly enabled: boolean }; ledgerPath: string; now: number }): { rerun: boolean; note: string } | null {
   if (!flags.enabled) return null;
-  let seat: ReturnType<typeof redRunOfHead>;
+  const redRun = redRunToRerun(red, gh);
+  if (redRun === null) return null;
+  const decision = rerunRedOn5xx({ log: failure.errorLines.join("\n"), conclusion: redRun.conclusion, rerunsOnThisHead: failure.rerunAlready }, flags);
+  if (decision.action !== "rerun") return null;
+  const refused = refusedRerunNote(red.repo, redRun.runId, gh);
+  if (refused !== null) return { rerun: false, note: refused };
+  const line = rerunLedgerLine(red.repo, redRun.runId, red.head8, decision);
+  process.stderr.write(`wake: ${line}\n`);
+  recordRerun(ledgerPath, `${now}\t${line}\n`, redRun.runId);
+  return { rerun: true, note: "The tick has rerun this check's failed jobs once itself, because the last error in the log was a GitHub 5xx, not your code. Change nothing; if the check is red again at this head, the failure is yours." };
+}
+
+function redRunToRerun(red: { repo: string; number: number; head8: string }, gh: Gh): ReturnType<typeof redRunOfHead> {
   try {
-    seat = redRunOfHead(red.repo, red.number, red.head8, gh);
+    return redRunOfHead(red.repo, red.number, red.head8, gh);
   } catch (err) {
     process.stderr.write(`wake: could not read the run of pull request ${red.number} to rerun it (${firstLine(err)}) -- the order as the gate wrote it.\n`);
     return null;
   }
-  if (seat === null) return null;
-  const decision = rerunRedOn5xx({ log: failure.errorLines.join("\n"), conclusion: seat.conclusion, rerunsOnThisHead: failure.rerunAlready }, flags);
-  if (decision.action !== "rerun") return null;
+}
+
+function refusedRerunNote(repo: string, runId: Parameters<typeof rerunFailedJobsOf>[1], gh: Gh): string | null {
   try {
-    rerunFailedJobsOf(red.repo, seat.runId, gh);
+    rerunFailedJobsOf(repo, runId, gh);
+    return null;
   } catch (err) {
-    return { rerun: false, note: `The tick tried to rerun this check's failed jobs, because its last error was a GitHub 5xx, and GitHub refused: ${firstLine(err)}. The failure is yours.` };
+    return `The tick tried to rerun this check's failed jobs, because its last error was a GitHub 5xx, and GitHub refused: ${firstLine(err)}. The failure is yours.`;
   }
-  const line = rerunLedgerLine(red.repo, seat.runId, red.head8, decision);
-  process.stderr.write(`wake: ${line}\n`);
+}
+
+function recordRerun(ledgerPath: string, entry: string, runId: Parameters<typeof rerunFailedJobsOf>[1]): void {
   try {
-    appendFileSync(`${dirname(ledgerPath)}/${CI_RERUN_LEDGER_FILE}`, `${now}\t${line}\n`);
+    appendFileSync(`${dirname(ledgerPath)}/${CI_RERUN_LEDGER_FILE}`, entry);
   } catch (err) {
-    process.stderr.write(`wake: could not write the rerun ledger line for run ${seat.runId} (${firstLine(err)}); the rerun was requested.\n`);
+    process.stderr.write(`wake: could not write the rerun ledger line for run ${runId} (${firstLine(err)}); the rerun was requested.\n`);
   }
-  return { rerun: true, note: "The tick has rerun this check's failed jobs once itself, because the last error in the log was a GitHub 5xx, not your code. Change nothing; if the check is red again at this head, the failure is yours." };
 }
 
 /** The failing assertion(s) a same-head re-fail's order carries, or `null` when the log named none. */
@@ -808,17 +846,22 @@ function treeOfClosedPrBranch(order: { replaces?: { branch: string; }[]; }, { ex
   const listed = exec("git", ["worktree", "list", "--porcelain"], { cwd: primary, env });
   if (listed.status !== 0) return null;
   for (const block of listed.output.split("\n\n")) {
-    const worktree = /^worktree (.+)$/m.exec(block)?.[1];
-    const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
-    if (worktree === undefined || branch === undefined || !wanted.includes(branch)) continue;
-    const from = worktreeOwner(worktree);
-    const status = exec("git", ["status", "--porcelain"], { cwd: worktree, env });
-    const ahead = exec("git", ["rev-list", "--count", `origin/${branch}..HEAD`], { cwd: worktree, env });
-    if (from === null || status.status !== 0 || ahead.status !== 0) continue;
-    return { worktree, branch, from, at: Date.now(), why: "its pull request was closed unmerged",
-      dirty: status.output.split("\n").filter((line) => line.trim() !== "").length, unpushed: Number(ahead.output.trim()) || 0, replaces: true };
+    const claim = adoptableClaim(block, wanted, { exec, env });
+    if (claim !== null) return claim;
   }
   return null;
+}
+
+function adoptableClaim(block: string, wanted: string[], { exec, env }: { exec: Exec; env: Record<string, string>; }): KeptClaim | null {
+  const worktree = /^worktree (.+)$/m.exec(block)?.[1];
+  const branch = /^branch refs\/heads\/(.+)$/m.exec(block)?.[1];
+  if (worktree === undefined || branch === undefined || !wanted.includes(branch)) return null;
+  const from = worktreeOwner(worktree);
+  const status = exec("git", ["status", "--porcelain"], { cwd: worktree, env });
+  const ahead = exec("git", ["rev-list", "--count", `origin/${branch}..HEAD`], { cwd: worktree, env });
+  if (from === null || status.status !== 0 || ahead.status !== 0) return null;
+  return { worktree, branch, from, at: Date.now(), why: "its pull request was closed unmerged",
+    dirty: status.output.split("\n").filter((line) => line.trim() !== "").length, unpushed: Number(ahead.output.trim()) || 0, replaces: true };
 }
 
 /**

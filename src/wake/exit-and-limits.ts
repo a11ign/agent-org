@@ -186,15 +186,18 @@ export function freeLimitMenuSeats(agents: readonly { label: string; status: str
 /** Whether the allowance message a seat last said has a reset that has passed. Anything that cannot be read says no. */
 function resetPassed(label: string, { run, home, now }: { run: (args: string[]) => string; home: string; now: number; }): boolean {
   try {
-    const agent = JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent;
-    if (agent?.agent !== "claude") return false;
-    const id = String(agent?.agent_session?.value ?? "");
-    if (!SESSION_ID.test(id)) return false;
-    const spent = limitSaidBy(id, home);
+    const spent = limitSaidToSeat(label, run, home);
     return spent !== null && spent.until <= now;
   } catch {
     return false;
   }
+}
+
+function limitSaidToSeat(label: string, run: (args: string[]) => string, home: string) {
+  const agent = JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent;
+  if (agent?.agent !== "claude") return null;
+  const id = String(agent?.agent_session?.value ?? "");
+  return SESSION_ID.test(id) ? limitSaidBy(id, home) : null;
 }
 
 export const defaultRun = (args: string[]) => herdrRun(args);
@@ -264,12 +267,7 @@ export function routeWithFallback(order: { session: string; fallback?: string; f
  */
 export function route(session: string, agents: { label: string; status: string; }[], roster: string[], ineligibleReason: (label: string) => string | null = () => null): { label: string; } | { refusal: string; } {
   const statusOf = (label: string) => agents.find((a) => a.label === label)?.status;
-  if (session !== "engineers") {
-    const status = statusOf(session);
-    if (status === undefined) return { refusal: `no workspace labelled "${session}"` };
-    if (!WAKEABLE.includes(status)) return { refusal: `"${session}" is ${status}` };
-    return { label: session };
-  }
+  if (session !== "engineers") return namedSeatRoute(session, statusOf(session));
   /** Asked only of an IDLE engineer, and once: a lookup costs API calls a working one never earns. */
   const skipped: Map<string, string> = new Map();
   const free = roster.find((label) => {
@@ -284,6 +282,12 @@ export function route(session: string, agents: { label: string; status: string; 
   // says nothing is #2049's shape one level up.
   const seen = roster.map((label) => `${label}=${skipped.get(label) ?? statusOf(label) ?? "absent"}`).join(", ");
   return { refusal: `no engineer is idle${skipped.size > 0 ? " and allowed to claim" : ""} (${seen})` };
+}
+
+function namedSeatRoute(session: string, status: string | undefined): { label: string; } | { refusal: string; } {
+  if (status === undefined) return { refusal: `no workspace labelled "${session}"` };
+  if (!WAKEABLE.includes(status)) return { refusal: `"${session}" is ${status}` };
+  return { label: session };
 }
 
 /**

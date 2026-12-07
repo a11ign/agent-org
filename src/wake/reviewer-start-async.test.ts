@@ -180,28 +180,49 @@ function mintScript(body: string): string {
 const APP = { appId: "123", keyPath: "/keys/app.pem", installationId: "456" };
 const MINT_OK = `writeFileSync(join(dir, "reviewer.token"), "9999999999 ghs_token\\n");`;
 
-const MINT_CASES: [string, string, boolean][] = [
-  ["a mint that writes the token", MINT_OK, false],
-  ["a mint that exits non-zero with a reason", `process.stderr.write("the key is expired\\n"); process.exit(1);`, false],
-  ["a mint that exits non-zero with no reason", "process.exit(2);", false],
-  ["a mint that writes no token", "", false],
-  ["a token cache that is a file", MINT_OK, true],
+const asItIs = () => {};
+const withFileForTokenCache = (tree: string) => {
+  mkdirSync(join(tree, "node_modules", ".cache"), { recursive: true });
+  writeFileSync(join(tree, "node_modules", ".cache", "app-tokens"), "not a directory");
+};
+
+const MINT_CASES: [string, string, (tree: string) => void][] = [
+  ["a mint that writes the token", MINT_OK, asItIs],
+  ["a mint that exits non-zero with a reason", `process.stderr.write("the key is expired\\n"); process.exit(1);`, asItIs],
+  ["a mint that exits non-zero with no reason", "process.exit(2);", asItIs],
+  ["a mint that writes no token", "", asItIs],
+  ["a token cache that is a file", MINT_OK, withFileForTokenCache],
 ];
 
-for (const [name, body, cacheIsFile] of MINT_CASES) {
+type Form = "sync" | "async";
+const FORMS: Form[] = ["sync", "async"];
+
+for (const [name, body, prepare] of MINT_CASES) {
   test(`ensureReviewerTokenAsync answers as ensureReviewerToken does for ${name}`, async () => {
     const script = mintScript(body);
-    const results: { answer: string | null; token: string | null }[] = [];
-    for (const form of ["sync", "async"] as const) {
-      const tree = tempDir("mint-tree-");
-      if (cacheIsFile) { mkdirSync(join(tree, "node_modules", ".cache"), { recursive: true }); writeFileSync(join(tree, "node_modules", ".cache", "app-tokens"), "not a directory"); }
-      const answer = form === "sync" ? ensureReviewerToken(tree, APP, { script }) : await ensureReviewerTokenAsync(tree, APP, { script });
-      const dir = join(tree, "node_modules", ".cache", "app-tokens");
-      const read = (file: string) => { try { return readFileSync(join(dir, file), "utf8"); } catch { return null; } };
-      results.push({ answer: answer === null ? null : answer.replaceAll(tree, "<tree>"), token: read("reviewer.token") });
-    }
+    const results: Awaited<ReturnType<typeof mintOutcome>>[] = [];
+    for (const form of FORMS) results.push(await mintOutcome(form, script, prepare));
     assert.deepEqual(results[1], results[0]);
   });
+}
+
+async function mintOutcome(form: Form, script: string, prepare: (tree: string) => void): Promise<{ answer: string | null; token: string | null }> {
+  const tree = tempDir("mint-tree-");
+  prepare(tree);
+  const answer = await mintAs(form, tree, script);
+  return { answer: answer === null ? null : answer.replaceAll(tree, "<tree>"), token: reviewerTokenIn(tree) };
+}
+
+async function mintAs(form: Form, tree: string, script: string): Promise<string | null> {
+  return form === "sync" ? ensureReviewerToken(tree, APP, { script }) : await ensureReviewerTokenAsync(tree, APP, { script });
+}
+
+function reviewerTokenIn(tree: string): string | null {
+  try {
+    return readFileSync(join(tree, "node_modules", ".cache", "app-tokens", "reviewer.token"), "utf8");
+  } catch {
+    return null;
+  }
 }
 
 test("the mint is given a PATH and the app's identity and nothing else of this process's environment, in both forms", async () => {
@@ -212,9 +233,8 @@ test("the mint is given a PATH and the app's identity and nothing else of this p
   process.env.A11Y_SECRET_OF_THE_BOARD = "do not pass";
   cleanups.push(() => { delete process.env.A11Y_SECRET_OF_THE_BOARD; });
   const seen: string[][] = [];
-  for (const form of ["sync", "async"] as const) {
-    const tree = tempDir("mint-env-tree-");
-    assert.equal(form === "sync" ? ensureReviewerToken(tree, APP, { script }) : await ensureReviewerTokenAsync(tree, APP, { script }), null);
+  for (const form of FORMS) {
+    assert.equal(await mintAs(form, tempDir("mint-env-tree-"), script), null);
     seen.push(JSON.parse(readFileSync(out, "utf8")));
   }
   assert.deepEqual(seen[1], seen[0]);
@@ -256,16 +276,17 @@ const INSTALL_CASES: [string, string[], string[], string | undefined, (cwd: stri
 for (const [name, declared, held, manifest, installs] of INSTALL_CASES) {
   test(`linkKeyedDependenciesAsync answers as linkKeyedDependencies does for ${name}, with the same install call`, async () => {
     const results: { answer: unknown; installs: string[][] }[] = [];
-    for (const form of ["sync", "async"] as const) {
-      const world = keyedWorld(declared, held, manifest);
-      const calls: string[][] = [];
-      const install = ({ cwd, args }: { cwd: string; args: string[] }) => { calls.push([cwd.replace(world.root, "<root>"), ...args]); installs(cwd); };
-      const where = { path: world.tree, repoRoot: world.clone, fs: await import("node:fs") };
-      const answer = form === "sync" ? linkKeyedDependencies({ ...where, install }) : await linkKeyedDependenciesAsync({ ...where, install: async (run) => install(run) });
-      results.push({ answer: JSON.parse(JSON.stringify(answer ?? null).replaceAll(world.root, "<root>")), installs: calls });
-    }
+    for (const form of FORMS) results.push(await linkOutcome(form, keyedWorld(declared, held, manifest), installs));
     assert.deepEqual(results[1], results[0]);
   });
+}
+
+async function linkOutcome(form: Form, world: { root: string; tree: string; clone: string }, installs: (cwd: string) => void): Promise<{ answer: unknown; installs: string[][] }> {
+  const calls: string[][] = [];
+  const install = ({ cwd, args }: { cwd: string; args: string[] }) => { calls.push([cwd.replace(world.root, "<root>"), ...args]); installs(cwd); };
+  const where = { path: world.tree, repoRoot: world.clone, fs: await import("node:fs") };
+  const answer = form === "sync" ? linkKeyedDependencies({ ...where, install }) : await linkKeyedDependenciesAsync({ ...where, install: async (run) => install(run) });
+  return { answer: JSON.parse(JSON.stringify(answer ?? null).replaceAll(world.root, "<root>")), installs: calls };
 }
 
 const LISTING = (...labels: string[]) => JSON.stringify({ result: { workspaces: labels.map((label, i) => ({ label, workspace_id: `w${i}` })) } });

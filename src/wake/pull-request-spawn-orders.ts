@@ -113,18 +113,22 @@ export function startBudgetOf(clock: () => number, budgetMs: number = START_BUDG
   return {
     timed: (run: (args: string[]) => string) => (args: string[]): string => {
       if (!isAgentStart(args)) return run(args);
-      const began = clock();
-      try {
-        return run(args);
-      } finally {
-        waitedMs += Math.max(0, clock() - began);
-      }
+      return runTimed(clock, () => run(args), (ms) => { waitedMs += ms; });
     },
     hold: (): string | null => {
       if (waitedMs < budgetMs) return null;
       return `${START_BUDGET_DEFERRED} (${Math.round(waitedMs / 1000)} s of the ${budgetMs / 1000} s budget spent on agent starts): started on the next tick`;
     },
   };
+}
+
+function runTimed(clock: () => number, call: () => string, spend: (ms: number) => void): string {
+  const began = clock();
+  try {
+    return call();
+  } finally {
+    spend(Math.max(0, clock() - began));
+  }
 }
 
 /** The words of a start-budget refusal, which {@link splitRefusals} reads back: one string, so the producer and the classifier cannot drift. */
@@ -271,12 +275,18 @@ export function spawnWorker(order: { session: string; causeKey: string; cause?: 
   const profileCause = isOneShotOrder(order) || isCeoOneShotOrder(order) ? SPAWN_CAUSES[0] : String(order.cause);
   const invocation = spawnInvocation({ ...order, cause: profileCause }, role.role, pane.pane, {}, tier);
   if ("refusal" in invocation) return { refusal: unwound(invocation.refusal, pane.workspace) };
-  try {
-    run(invocation.args);
-  } catch (err) {
-    return { refusal: unwound(`herdr refused to start "${role.role}" (${herdrReason(err)})`, pane.workspace) };
-  }
+  const refused = whyStartRefused(run, invocation.args);
+  if (refused !== null) return { refusal: unwound(`herdr refused to start "${role.role}" (${refused})`, pane.workspace) };
   return { label: role.role, workspace: pane.workspace, profile: invocation.profile, claimed };
+}
+
+function whyStartRefused(run: (args: string[]) => string, args: string[]): string | null {
+  try {
+    run(args);
+    return null;
+  } catch (err) {
+    return herdrReason(err);
+  }
 }
 
 /** Is `path` a regular file (a symlink to one counts); a path that cannot be read is not. */
@@ -514,14 +524,18 @@ export type ReviewerApp = { app: AppIdentity | null; } | { unknown: string; };
  * is refused by name ({@link reviewerTokenMinter}). Reading the declaration is `read`, so a test can make it fail.
  */
 export function reviewerAppOf(read: () => ReturnType<typeof homeHostConfig> = homeHostConfig): ReviewerApp {
-  let declared: ReturnType<typeof homeHostConfig>;
+  const host = readHostDeclaration(read);
+  if ("unknown" in host) return host;
+  const identity = roleIdentity(host.declared, "reviewer");
+  return { app: identity.mode === "github-apps" ? identity : null };
+}
+
+function readHostDeclaration(read: () => ReturnType<typeof homeHostConfig>): { declared: ReturnType<typeof homeHostConfig>; } | { unknown: string; } {
   try {
-    declared = read();
+    return { declared: read() };
   } catch (cause) {
     return { unknown: `the host's declaration cannot be read, so the reviewer's app is unknown: ${firstLine(cause instanceof Error ? cause.message : String(cause))}` };
   }
-  const identity = roleIdentity(declared, "reviewer");
-  return { app: identity.mode === "github-apps" ? identity : null };
 }
 
 /**

@@ -71,18 +71,14 @@ export function deferralAges(path: string, keys: string[], now: number, { read =
  * one THROWS, for the reason {@link deferralAges} gives.
  */
 export function readDeferralHistory(path: string, read: typeof readFileSync = readFileSync): Map<string, number> {
-  const since: Map<string, number> = new Map();
-  try {
-    for (const line of String(read(path, "utf8")).split("\n")) {
-      if (line.trim() === "") continue;
-      const [key, at] = line.split("\t");
-      if (!/^\d+$/.test(at ?? "")) throw new Error(`wake: ${path} has a line that is not "<causeKey>\\t<ms>": ${line.slice(0, 120)}`);
-      since.set(key, Number(at));
-    }
-  } catch (err) {
-    if ((err as any)?.code !== "ENOENT") throw err;
-  }
-  return since;
+  const lines = (readTextOrNull(path, read) ?? "").split("\n").filter((line) => line.trim() !== "");
+  return new Map(lines.map((line) => deferralEntry(path, line)));
+}
+
+function deferralEntry(path: string, line: string): [string, number] {
+  const [key, at] = line.split("\t");
+  if (!/^\d+$/.test(at ?? "")) throw new Error(`wake: ${path} has a line that is not "<causeKey>\\t<ms>": ${line.slice(0, 120)}`);
+  return [key, Number(at)];
 }
 
 /**
@@ -147,21 +143,26 @@ export function refusalReport(refused: string[], ageOf: (keys: string[]) => Map<
  *
  * @param refused every `<causeKey>: <reason>` line the tick refused
  */
-export function splitRefusals(refused: string[]): { busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[]; faults: string[]; } {
-  const busy: { key: string; reason: string; line: string; limitMs: number; limitFor: string; }[] = [];
+export function splitRefusals(refused: string[]): { busy: BusyWait[]; faults: string[]; } {
+  const busy: BusyWait[] = [];
   const faults: string[] = [];
   for (const line of refused) {
-    const seat = BUSY_SEAT_REFUSAL.exec(line);
-    const capacity = CAPACITY_REFUSAL.exec(line);
-    const queued = MERGE_QUEUE_WAIT_REFUSAL.exec(line);
-    const startsSpent = START_BUDGET_REFUSAL.exec(line);
-    if (seat) busy.push({ key: seat[1], reason: seat[2], line, limitMs: BUSY_SEAT_DEFERRAL_MS, limitFor: "a seat mid-turn" });
-    else if (capacity) busy.push({ key: capacity[1], reason: capacity[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "a free engineer seat" });
-    else if (queued) busy.push({ key: queued[1], reason: queued[2], line, limitMs: MERGE_QUEUE_WAIT_LIMIT_MS, limitFor: "a pull request in the merge queue" });
-    else if (startsSpent) busy.push({ key: startsSpent[1], reason: startsSpent[2], line, limitMs: CAPACITY_WAIT_LIMIT_MS, limitFor: "the start budget" });
-    else faults.push(line);
+    const wait = busyWaitOf(line);
+    if (wait === null) faults.push(line);
+    else busy.push(wait);
   }
   return { busy, faults };
+}
+
+/** A refusal that is a wait: its key and reason, how long it may last, and the clause that names the limit. */
+type BusyWait = { key: string; reason: string; line: string; limitMs: number; limitFor: string; };
+
+function busyWaitOf(line: string): BusyWait | null {
+  const waitOf = (match: RegExpExecArray | null, limitMs: number, limitFor: string) => (match === null ? null : { key: match[1], reason: match[2], line, limitMs, limitFor });
+  return waitOf(BUSY_SEAT_REFUSAL.exec(line), BUSY_SEAT_DEFERRAL_MS, "a seat mid-turn")
+    ?? waitOf(CAPACITY_REFUSAL.exec(line), CAPACITY_WAIT_LIMIT_MS, "a free engineer seat")
+    ?? waitOf(MERGE_QUEUE_WAIT_REFUSAL.exec(line), MERGE_QUEUE_WAIT_LIMIT_MS, "a pull request in the merge queue")
+    ?? waitOf(START_BUDGET_REFUSAL.exec(line), CAPACITY_WAIT_LIMIT_MS, "the start budget");
 }
 
 /**
@@ -271,44 +272,64 @@ export function escalateStuck(stuck: string[], run: (args: string[]) => string =
       escalated?: Set<string>; record?: (key: string) => void; unavailable?: (label: string) => string | null; repoOf?: (repoKey: string) => string | null;
       ask?: Asker | null; boardOf?: () => Board | null;
   } = {}) {
-  const labelled = [];
-  for (const line of stuck ?? []) {
-    const key = String(line).split(":")[0];
-    const target = escalationTargetOf(key, { repoOf, boardOf });
-    if (target === null) {
-      log(`STUCK ${line} -- names no row of a repository this project declares, so it cannot be escalated; read the key\n`);
-      continue;
-    }
-    const ref = target.ref;
-    if (escalated.has(key)) {
-      log(`ALREADY ESCALATED ${ref} (${key}) -- a removed label is an answer; it stays off until the cause changes\n`);
-      if (ask !== null && target.row !== null) reaskCleared({ row: target.row, key }, { run, log, ask });
-      if (target.title !== null) {
-        closeAnsweredRow({ title: target.title, key }, { run, log });
-        if (ask !== null) {
-          const again = reaskFiledRow({ title: target.title, key, place: target.place }, { run, log, ask });
-          if (again !== null) labelled.push(again);
-        }
-      }
-      continue;
-    }
-    const outage = outageOf(key, unavailable);
-    if (outage !== null) {
-      log(`NOT ESCALATED ${ref} (${key}) -- ${outage}; a session that cannot answer is not a stuck row\n`);
-      continue;
-    }
-    try {
-      if (ask !== null && target.row !== null) askOnce({ row: target.row, key }, { run, ask });
-      const row = target.place(run);
-      if (row !== null) labelled.push(row);
-      log(`ESCALATED ${ref} -> ${ESCALATION_LABEL} (cause offered ${MAX_DELIVERIES}+ times, still true)\n`);
-    } catch (err: any) {
-      log(`COULD NOT ESCALATE ${ref}: ${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
-      continue;
-    }
-    recordEscalation(key, ref, record, log);
-  }
+  const labelled: number[] = [];
+  const tick = { run, log, ask, escalated, record, unavailable, repoOf, boardOf, labelled };
+  for (const line of stuck ?? []) escalateLine(line, tick);
   return labelled;
+}
+
+/** One {@link escalateStuck} call: its seams, and the rows it has labelled or filed so far. */
+type EscalationTick = {
+  run: (args: string[]) => string; log: (line: string) => void; ask: Asker | null; labelled: number[];
+  escalated: Set<string>; record: (key: string) => void; unavailable: (label: string) => string | null;
+  repoOf: (repoKey: string) => string | null; boardOf: () => Board | null;
+};
+
+type EscalationTarget = NonNullable<ReturnType<typeof escalationTargetOf>>;
+
+function escalateLine(line: string, tick: EscalationTick): void {
+  const key = String(line).split(":")[0];
+  const target = escalationTargetOf(key, { repoOf: tick.repoOf, boardOf: tick.boardOf });
+  if (target === null) tick.log(`STUCK ${line} -- names no row of a repository this project declares, so it cannot be escalated; read the key\n`);
+  else if (tick.escalated.has(key)) revisitEscalated(target, key, tick);
+  else escalateAnew(target, key, tick);
+}
+
+function revisitEscalated(target: EscalationTarget, key: string, tick: EscalationTick): void {
+  const { run, log, ask } = tick;
+  log(`ALREADY ESCALATED ${target.ref} (${key}) -- a removed label is an answer; it stays off until the cause changes\n`);
+  if (ask !== null && target.row !== null) reaskCleared({ row: target.row, key }, { run, log, ask });
+  if (target.title !== null) closeThenReaskFiled({ title: target.title, key, place: target.place }, tick);
+}
+
+function closeThenReaskFiled({ title, key, place }: { title: string; key: string; place: EscalationTarget["place"]; }, { run, log, ask, labelled }: EscalationTick): void {
+  closeAnsweredRow({ title, key }, { run, log });
+  if (ask === null) return;
+  const again = reaskFiledRow({ title, key, place }, { run, log, ask });
+  if (again !== null) labelled.push(again);
+}
+
+function escalateAnew(target: EscalationTarget, key: string, tick: EscalationTick): void {
+  const outage = outageOf(key, tick.unavailable);
+  if (outage !== null) tick.log(`NOT ESCALATED ${target.ref} (${key}) -- ${outage}; a session that cannot answer is not a stuck row\n`);
+  else if (placedEscalation(target, key, tick)) recordEscalation(key, target.ref, tick.record, tick.log);
+}
+
+function placedEscalation(target: EscalationTarget, key: string, tick: EscalationTick): boolean {
+  try {
+    askAndPlace(target, key, tick);
+    return true;
+  } catch (err: any) {
+    tick.log(`COULD NOT ESCALATE ${target.ref}: ${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
+    return false;
+  }
+}
+
+function askAndPlace(target: EscalationTarget, key: string, { run, log, ask, labelled }: EscalationTick): void {
+  if (ask !== null && target.row !== null) askOnce({ row: target.row, key }, { run, ask });
+  const row = target.place(run);
+  if (row !== null) labelled.push(row);
+  log(`ESCALATED ${target.ref} -> ${ESCALATION_LABEL} (cause offered ${MAX_DELIVERIES}+ times, still true)\n`);
 }
 
 /**
@@ -415,6 +436,10 @@ function fileRepositoryRow({ ref, repo, key, board }: { ref: string; repo: strin
  */
 function boardFiledRow({ url, number }: { url: string; number: number; }, board: Board | null, run: (args: string[]) => string): void {
   if (board === null) throw new Error(`#${number} filed but OFF THE BOARD: no board declared`);
+  addAndSetStatus({ url, number }, board, run);
+}
+
+function addAndSetStatus({ url, number }: { url: string; number: number; }, board: Board, run: (args: string[]) => string): void {
   try {
     rows().addRowToProject({ owner: board.owner, projectNumber: board.number, url, run });
     rows().setProjectStatus({ owner: board.owner, projectNumber: board.number, url, status: FILED_STATUS, run });
@@ -446,14 +471,16 @@ function closeAnsweredRow({ title, key }: { title: string; key: string; }, { run
       .map((row) => ({ number: row.number, title: row.title, labels: row.labels.nodes }));
     const filed = parked.filter((row) => row.title === title);
     if (filed.some((row) => row.labels.some((label) => label.name.startsWith(ANSWER_PREFIX)))) return;
-    for (const row of filed) {
-      rows().closeHomeRowWithComment({ number: row.number, comment: answeredComment(key), run });
-      closed.push(row.number);
-      log(`ANSWERED #${row.number} (${key}) -- ${ESCALATION_LABEL} was removed, so the row is closed\n`);
-    }
+    for (const row of filed) closeFiledRow(row.number, key, { run, log, closed });
   });
   if (!done.ok) log(`COULD NOT CLOSE ANSWERED ROW (${key}): ${String((done.error as any)?.message ?? done.error).split("\n")[0].slice(0, 90)}\n`);
   return closed;
+}
+
+function closeFiledRow(number: number, key: string, { run, log, closed }: { run: (args: string[]) => string; log: (line: string) => void; closed: number[]; }): void {
+  rows().closeHomeRowWithComment({ number, comment: answeredComment(key), run });
+  closed.push(number);
+  log(`ANSWERED #${number} (${key}) -- ${ESCALATION_LABEL} was removed, so the row is closed\n`);
 }
 
 /** #5074: how many of the NEWEST closed parked rows, and newest open rows, {@link rowsTitled} reads (two connection pages each). */
@@ -476,19 +503,29 @@ const TITLED_READ_NEWEST = 200;
 function reaskFiledRow({ title, key, place }: { title: string; key: string; place: (run: (args: string[]) => string) => number | null; },
   { run, log, ask }: { run: (args: string[]) => string; log: (line: string) => void; ask: Asker; }): number | null {
   try {
-    const titled = rowsTitled(title, run);
-    if (titled.length !== 1 || titled[0].state !== "CLOSED") return null;
-    const [closed] = titled;
-    const elapsed = ask.now() - Date.parse(String(closed.closedAt));
-    if (!(elapsed >= REASK_AFTER_MS)) return null;
-    const row = place(run);
-    log(`ASKED AGAIN ${row === null ? "(row not numbered)" : `#${row}`} -> ${ESCALATION_LABEL} (${key}: #${closed.number} closed ${Math.round(elapsed / 60_000)} minutes ago, cause still true)\n`);
-    if (row !== null) ask.post(row, filedReaskComment({ key, closed: closed.number, elapsedMs: elapsed }));
-    return row;
+    return fileAgainIfDue({ title, key, place }, { run, log, ask });
   } catch (err: any) {
     log(`COULD NOT ASK AGAIN (${key}): ${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
     return null;
   }
+}
+
+function fileAgainIfDue({ title, key, place }: { title: string; key: string; place: (run: (args: string[]) => string) => number | null; },
+  { run, log, ask }: { run: (args: string[]) => string; log: (line: string) => void; ask: Asker; }): number | null {
+  const due = closedRowDueAgain(title, run, ask);
+  if (due === null) return null;
+  const row = place(run);
+  log(`ASKED AGAIN ${row === null ? "(row not numbered)" : `#${row}`} -> ${ESCALATION_LABEL} (${key}: #${due.closed} closed ${Math.round(due.elapsedMs / 60_000)} minutes ago, cause still true)\n`);
+  if (row !== null) ask.post(row, filedReaskComment({ key, ...due }));
+  return row;
+}
+
+function closedRowDueAgain(title: string, run: (args: string[]) => string, ask: Asker): { closed: number; elapsedMs: number; } | null {
+  const titled = rowsTitled(title, run);
+  if (titled.length !== 1 || titled[0].state !== "CLOSED") return null;
+  const [closed] = titled;
+  const elapsedMs = ask.now() - Date.parse(String(closed.closedAt));
+  return elapsedMs >= REASK_AFTER_MS ? { closed: closed.number, elapsedMs } : null;
 }
 
 /**
@@ -541,6 +578,10 @@ const escalationMarker = (key: string) => `<!-- stuck-escalation: ${key} -->`;
  */
 export function sessionStateOf(session: string, run: (args: string[]) => string = defaultRun) {
   if (session === "engineers") return "a pool, not a session";
+  return agentStatusOrWhy(session, run);
+}
+
+function agentStatusOrWhy(session: string, run: (args: string[]) => string) {
   try {
     return readAgent(run, session).status;
   } catch (err: any) {
@@ -588,20 +629,29 @@ const commentAwaitsLabel = (comments: { at: number; marked: boolean; }[], last: 
  */
 function reaskCleared({ row, key }: { row: number; key: string; }, { run, log, ask }: { run: (args: string[]) => string; log: (line: string) => void; ask: Asker; }): boolean {
   try {
-    const removed = labelRemoval(row, run);
-    if (removed === null || ask.now() - removed.at < REASK_AFTER_MS) return false;
-    const comments = rowComments(row, reaskMarker(key), run);
-    const waiting = commentAwaitsLabel(comments, removed);
-    if (!waiting && comments.some((c) => c.marked)) return false;
-    const answer = comments.filter((c) => c.login === removed.by && c.at <= removed.at).pop();
-    if (!waiting) ask.post(row, reaskComment({ key, removed, answer, elapsedMs: ask.now() - removed.at, state: ask.stateOf(sessionOfKey(key)) }));
-    rows().addLabelToRow({ number: row, label: ESCALATION_LABEL, run });
-    log(`ASKED AGAIN #${row} -> ${ESCALATION_LABEL} (${key}: label removed ${Math.round((ask.now() - removed.at) / 60_000)} minutes ago, cause still true)\n`);
-    return true;
+    return relabelIfDue({ row, key }, { run, log, ask });
   } catch (err: any) {
     log(`COULD NOT ASK AGAIN #${row} (${key}): ${String(err?.message ?? err).split("\n")[0].slice(0, 90)}\n`);
     return false;
   }
+}
+
+function relabelIfDue({ row, key }: { row: number; key: string; }, { run, log, ask }: { run: (args: string[]) => string; log: (line: string) => void; ask: Asker; }): boolean {
+  const removed = labelRemoval(row, run);
+  if (removed === null || ask.now() - removed.at < REASK_AFTER_MS) return false;
+  if (!labelOwedAfterReask({ row, key }, removed, { run, ask })) return false;
+  rows().addLabelToRow({ number: row, label: ESCALATION_LABEL, run });
+  log(`ASKED AGAIN #${row} -> ${ESCALATION_LABEL} (${key}: label removed ${Math.round((ask.now() - removed.at) / 60_000)} minutes ago, cause still true)\n`);
+  return true;
+}
+
+function labelOwedAfterReask({ row, key }: { row: number; key: string; }, removed: { at: number; by: string; }, { run, ask }: { run: (args: string[]) => string; ask: Asker; }): boolean {
+  const comments = rowComments(row, reaskMarker(key), run);
+  if (commentAwaitsLabel(comments, removed)) return true;
+  if (comments.some((c) => c.marked)) return false;
+  const answer = comments.filter((c) => c.login === removed.by && c.at <= removed.at).pop();
+  ask.post(row, reaskComment({ key, removed, answer, elapsedMs: ask.now() - removed.at, state: ask.stateOf(sessionOfKey(key)) }));
+  return true;
 }
 
 /**
@@ -735,23 +785,32 @@ export function claimOrdersPath(ledgerPath: string) {
  * read failure propagates.
  */
 export function claimOrdersIn(path: string, { read = readFileSync, append = appendFileSync, warn = (line) => process.stderr.write(line) }: { read?: typeof readFileSync; append?: typeof appendFileSync; warn?: (line: string) => void; } = {}): ClaimOrders {
-  const counts: Map<string, number> = new Map();
-  let raw = "";
+  const counts = continuationCounts(readClaimOrders(path, read), path, warn);
+  return { counts, append: (entry) => append(path, `${JSON.stringify(entry)}\n`) };
+}
+
+function readClaimOrders(path: string, read: typeof readFileSync): string {
   try {
-    raw = String(read(path, "utf8"));
+    return String(read(path, "utf8"));
   } catch (err: any) {
     if (err?.code !== "ENOENT") throw new Error(`cannot read ${path}`, { cause: err });
+    return "";
   }
-  for (const line of raw.split("\n").filter(Boolean)) {
-    const text = line.replaceAll("\0", "");
-    if (text.trim() === "") continue;
-    const counted = attempt(() => {
-      const entry = JSON.parse(text);
-      if (entry.kind === "continuation") counts.set(entry.claim, (counts.get(entry.claim) ?? 0) + 1);
-    });
-    if (!counted.ok) warn(`claim-orders: skipped an unreadable line in ${path} (${firstLine(counted.error)}); its claim may be undercounted\n`);
-  }
-  return { counts, append: (entry) => append(path, `${JSON.stringify(entry)}\n`) };
+}
+
+function continuationCounts(raw: string, path: string, warn: (line: string) => void): Map<string, number> {
+  const counts: Map<string, number> = new Map();
+  for (const line of raw.split("\n").filter(Boolean)) countContinuation(line.replaceAll("\0", ""), counts, { path, warn });
+  return counts;
+}
+
+function countContinuation(text: string, counts: Map<string, number>, { path, warn }: { path: string; warn: (line: string) => void; }): void {
+  if (text.trim() === "") return;
+  const counted = attempt(() => {
+    const entry = JSON.parse(text);
+    if (entry.kind === "continuation") counts.set(entry.claim, (counts.get(entry.claim) ?? 0) + 1);
+  });
+  if (!counted.ok) warn(`claim-orders: skipped an unreadable line in ${path} (${firstLine(counted.error)}); its claim may be undercounted\n`);
 }
 
 /**
@@ -835,18 +894,24 @@ export const SPARE_CLAIM_BOUND_MS = 30 * 60 * 1000;
  * address and does nothing with it. The verdict says `failed`; the caller writes the line.
  */
 export function spareDecision({ status, instance, held, now, claimBoundMs = SPARE_CLAIM_BOUND_MS, paneless = false, rowsClosed = false }: { status: string; instance: SpareInstance; held: number[]; now: number; claimBoundMs?: number; paneless?: boolean; rowsClosed?: boolean; }): { end: false; why: string; } | { end: true; failed?: string; } {
-  if (paneless) {
-    if (held.length > 0) return { end: false, why: `holds ${held.map((n) => `#${n}`).join(", ")}` };
-    if (instance.rows.length === 0) return { end: false, why: "paneless, and it never held a row" };
-    if (!rowsClosed) return { end: false, why: "paneless, and a row it held is not read CLOSED" };
-    return { end: true };
-  }
+  if (paneless) return panelessDecision({ instance, held, rowsClosed });
   if (!WAKEABLE.includes(status)) return { end: false, why: `${status}: not between turns` };
-  if (held.length > 0) return { end: false, why: `holds ${held.map((n) => `#${n}`).join(", ")}` };
+  if (held.length > 0) return stillHolding(held);
   if (instance.rows.length > 0) return { end: true };
   const waited = now - instance.spawnedAt;
   if (waited < claimBoundMs) return { end: false, why: "has not claimed a row yet (first turn)" };
   return { end: true, failed: `never claimed a row in ${Math.round(waited / 60_000)} minutes` };
+}
+
+function panelessDecision({ instance, held, rowsClosed }: { instance: SpareInstance; held: number[]; rowsClosed: boolean; }): { end: false; why: string; } | { end: true; } {
+  if (held.length > 0) return stillHolding(held);
+  if (instance.rows.length === 0) return { end: false, why: "paneless, and it never held a row" };
+  if (!rowsClosed) return { end: false, why: "paneless, and a row it held is not read CLOSED" };
+  return { end: true };
+}
+
+function stillHolding(held: number[]): { end: false; why: string; } {
+  return { end: false, why: `holds ${held.map((n) => `#${n}`).join(", ")}` };
 }
 
 export type SpareWorktree = { path: string, clean: boolean | "unknown", merge: "merged" | "not-merged" | "unknown" };
@@ -891,18 +956,20 @@ export function readLedgerDeliveries(path: string, read: typeof readFileSync = r
   const raw = readTextOrNull(path, read);
   if (raw === null) return [];
   const kept: { at: number; key: string; session: string; }[] = [];
-  for (const line of raw.split("\n")) {
-    const fields = line.trim().split("\t");
-    const at = Number(fields[0]);
-    const key = fields.length < 2 ? "" : ledgerKeyOf(fields.slice(1).join("\t"));
-    if (!Number.isFinite(at) || !key) continue;
-    if (key.startsWith(`${VOIDED}\t`)) removeVoided(kept, key.slice(VOIDED.length + 1), Number(fields[3]));
-    else if (!key.startsWith(`${RESET}\t`) && !key.startsWith(`${ESCALATED}\t`)) {
-      const recipient = fields[2] !== undefined && fields[2] !== "" && fields[2] !== NO_CLEAR_FIELD ? fields[2] : null;
-      kept.push({ at, key, session: recipient ?? key.split("/")[0] });
-    }
-  }
+  for (const line of raw.split("\n")) applyLedgerLine(kept, line);
   return kept;
+}
+
+function applyLedgerLine(kept: { at: number; key: string; session: string; }[], line: string): void {
+  const fields = line.trim().split("\t");
+  const at = Number(fields[0]);
+  const key = fields.length < 2 ? "" : ledgerKeyOf(fields.slice(1).join("\t"));
+  if (!Number.isFinite(at) || !key) return;
+  if (key.startsWith(`${VOIDED}\t`)) removeVoided(kept, key.slice(VOIDED.length + 1), Number(fields[3]));
+  else if (!key.startsWith(`${RESET}\t`) && !key.startsWith(`${ESCALATED}\t`)) {
+    const recipient = fields[2] !== undefined && fields[2] !== "" && fields[2] !== NO_CLEAR_FIELD ? fields[2] : null;
+    kept.push({ at, key, session: recipient ?? key.split("/")[0] });
+  }
 }
 
 /** Take the VOIDED delivery (matched by key and time) out of a delivery list. */

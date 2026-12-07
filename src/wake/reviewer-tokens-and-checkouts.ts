@@ -34,21 +34,35 @@ export function reviewerTokenMinter(app: ReviewerApp): (tree: string) => string 
 export function ensureReviewerToken(tree: string, app: AppIdentity | null, { now = Date.now(), script = APP_TOKEN_SCRIPT }: { now?: number, script?: string } = {}): string | null {
   if (app === null) return null;
   const dir = reviewerTokenDir(tree);
+  return refreshStaleToken(dir, app, { now, script });
+}
+
+function refreshStaleToken(dir: string, app: AppIdentity, { now, script }: { now: number; script: string; }): string | null {
   try {
-    if (!tokenIsStale(dir, now)) return null;
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const scratch = mkdtempSync(join(dir, "mint-"));
-    try {
-      const minted = spawnSync(process.execPath, [script, "reviewer"], { encoding: "utf8", timeout: APP_TOKEN_MINT_TIMEOUT_MS, stdio: ["ignore", "ignore", "pipe"], env: mintEnvironment(app, scratch) });
-      if (minted.status !== 0) return mintRefusal(minted.stderr || minted.error);
-      renameSync(join(scratch, "reviewer.token"), join(dir, "reviewer.token"));
-      return null;
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
+    return tokenIsStale(dir, now) ? mintIntoCache(dir, app, script) : null;
   } catch (cause) {
     return tokenCacheRefusal(dir, cause);
   }
+}
+
+function mintIntoCache(dir: string, app: AppIdentity, script: string): string | null {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return mintThroughScratch(dir, mkdtempSync(join(dir, "mint-")), { app, script });
+}
+
+function mintThroughScratch(dir: string, scratch: string, minter: { app: AppIdentity; script: string; }): string | null {
+  try {
+    return mintToken(dir, scratch, minter);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function mintToken(dir: string, scratch: string, { app, script }: { app: AppIdentity; script: string; }): string | null {
+  const minted = spawnSync(process.execPath, [script, "reviewer"], { encoding: "utf8", timeout: APP_TOKEN_MINT_TIMEOUT_MS, stdio: ["ignore", "ignore", "pipe"], env: mintEnvironment(app, scratch) });
+  if (minted.status !== 0) return mintRefusal(minted.stderr || minted.error);
+  renameSync(join(scratch, "reviewer.token"), join(dir, "reviewer.token"));
+  return null;
 }
 
 /**
@@ -60,13 +74,11 @@ export function refreshLiveReviewerTokens(
   agents: { label: string; }[], registry: Record<string, ReviewerEntry>, mint: (tree: string) => string | null,
   { tree = reviewCheckoutPath, exists = existsSync }: { tree?: (label: string) => string, exists?: (path: string) => boolean } = {},
 ): string[] {
-  const failures: string[] = [];
-  for (const label of liveReviewers(agents)) {
-    if (registry[label]?.trust === OUTSIDE || !exists(tree(label))) continue;
+  return liveReviewers(agents).flatMap((label) => {
+    if (registry[label]?.trust === OUTSIDE || !exists(tree(label))) return [];
     const why = mint(tree(label));
-    if (why !== null) failures.push(`${label}: ${why}`);
-  }
-  return failures;
+    return why === null ? [] : [`${label}: ${why}`];
+  });
 }
 
 /**
@@ -233,15 +245,26 @@ export function removeReviewCheckout({ pr, session, key = "", git = defaultGit, 
   // #2969: a keyed tree is a worktree of its CLONE, so it is removed from there; the primary's `git worktree remove` would not know it.
   const where = given === undefined ? reviewRepoRootOf(session) : { repoRoot: given };
   if ("refusal" in where) return `could not remove ${path} (${where.refusal})`;
-  const { repoRoot } = where;
+  const removal = { path, session, git, repoRoot: where.repoRoot, record };
+  return removeTreeAndRefs(removal, exists, reviewRefsOf(pr, key));
+}
+
+/** What one logged removal of a review tree takes. */
+type LoggedRemoval = { path: string; session: string; git: NonNullable<CheckoutDeps["git"]>; repoRoot: string; record: typeof recordRemoval; };
+
+function removeTreeAndRefs(removal: LoggedRemoval, exists: (path: string) => boolean, refs: string[]): string | null {
+  const { path, git, repoRoot } = removal;
   try {
-    if (exists(path)) removeLoggedCheckout({ path, session, git, repoRoot, record });
-    if (exists(path)) return `${path} is still there after \`git worktree remove\``;
-    for (const ref of reviewRefsOf(pr, key)) git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
-    return null;
+    if (exists(path)) removeLoggedCheckout(removal);
+    return exists(path) ? `${path} is still there after \`git worktree remove\`` : dropReviewRefs(git, repoRoot, refs);
   } catch (err) {
     return `could not remove ${path} (${firstLine(err)})`;
   }
+}
+
+function dropReviewRefs(git: NonNullable<CheckoutDeps["git"]>, repoRoot: string, refs: string[]): null {
+  for (const ref of refs) git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
+  return null;
 }
 
 /**
@@ -252,19 +275,20 @@ export function removeReviewCheckout({ pr, session, key = "", git = defaultGit, 
  * NO `claimRefusal`, on purpose: a review checkout lives under {@link REVIEW_CHECKOUT_ROOT} and is named for a `reviewer-<n>`
  * instance, which no row claims, so it is never a claimed row's tree and the row's `session:` label has nothing to say here.
  */
-function removeLoggedCheckout({ path, session, git, repoRoot, record }: {
-        path: string; session: string; git: NonNullable<CheckoutDeps["git"]>; repoRoot: string;
-        record: typeof recordRemoval;
-    }) {
-  const line = removalLine(path, session);
-  record({ ...line, event: "removing" });
+function removeLoggedCheckout(removal: LoggedRemoval) {
+  const line = removalLine(removal.path, removal.session);
+  removal.record({ ...line, event: "removing" });
+  removeWorktreeRecordingFailure(removal, line);
+  removal.record({ ...line, event: "removed" });
+}
+
+function removeWorktreeRecordingFailure({ path, git, repoRoot, record }: LoggedRemoval, line: ReturnType<typeof removalLine>) {
   try {
     git("git", ["-C", repoRoot, ...REVIEW_GIT.remove(path)]);
   } catch (cause) {
     record({ ...line, event: "failed", detail: firstLine(cause) });
     throw cause;
   }
-  record({ ...line, event: "removed" });
 }
 
 /**
@@ -359,23 +383,45 @@ export function prepareReviewCheckout({ pr, session, trust = INSIDE, git = defau
   const where = reviewTreeSource(session, given, link);
   if ("refusal" in where) return where;
   const { repoRoot, ref: refOf, linkDependencies } = where;
-  const ref = refOf(pr);
+  const tree = { pr, path, repoRoot, ref: refOf(pr), git, exists };
+  return checkOutOrRefuse(tree, { trust, linkDependencies });
+}
+
+/** One review tree being made: where, of which pull request, and the `git` and `exists` it is made through. */
+type ReviewTree = { pr: number; path: string; repoRoot: string; ref: string; git: NonNullable<CheckoutDeps["git"]>; exists: (path: string) => boolean; };
+
+type TreeDependencies = { trust: ReviewTrust; linkDependencies: NonNullable<CheckoutDeps["link"]>; };
+
+function checkOutOrRefuse(tree: ReviewTree, dependencies: TreeDependencies): { path: string; head: string; note?: string; } | { refusal: string; } {
   try {
-    git("git", ["-C", repoRoot, ...REVIEW_GIT.fetch(pr, ref)]);
-    const head = git("git", ["-C", repoRoot, ...REVIEW_GIT.head(ref)]).trim();
-    if (exists(path)) git("git", ["-C", path, ...REVIEW_GIT.detach(head)]);
-    // `worktree add` makes the missing parents of `path`, so the first tree needs no directory made for it.
-    else git("git", ["-C", repoRoot, ...REVIEW_GIT.add(path, head)]);
-    const at = git("git", ["-C", path, ...REVIEW_GIT.at()]).trim();
-    const moved = checkoutMismatch({ pr, path, head, at, present: () => exists(path) });
-    if (moved !== null) return moved;
-    // #1311: AN OUTSIDE TREE GETS NO DEPENDENCIES. `linkDependencies` puts the host's `node_modules` under the tree, and a stranger's pull request
-    // has no business being run against them: the outside reviewer reads the text and runs nothing, so nothing here is linked for it.
-    if (trust === OUTSIDE) return { path, head, note: OUTSIDE_CHECKOUT_NOTE };
-    return linkedCheckout({ pr, path, head }, linkDependencies({ path, repoRoot }));
+    return checkOutAndLink(tree, dependencies);
   } catch (err) {
-    return checkoutRefusal(pr, path, err);
+    return checkoutRefusal(tree.pr, tree.path, err);
   }
+}
+
+function checkOutAndLink(tree: ReviewTree, { trust, linkDependencies }: TreeDependencies): { path: string; head: string; note?: string; } | { refusal: string; } {
+  const { pr, path, repoRoot, git, exists } = tree;
+  const head = fetchPullHead(tree);
+  checkOutHead(tree, head);
+  const at = git("git", ["-C", path, ...REVIEW_GIT.at()]).trim();
+  const moved = checkoutMismatch({ pr, path, head, at, present: () => exists(path) });
+  if (moved !== null) return moved;
+  // #1311: AN OUTSIDE TREE GETS NO DEPENDENCIES. `linkDependencies` puts the host's `node_modules` under the tree, and a stranger's pull request
+  // has no business being run against them: the outside reviewer reads the text and runs nothing, so nothing here is linked for it.
+  if (trust === OUTSIDE) return { path, head, note: OUTSIDE_CHECKOUT_NOTE };
+  return linkedCheckout({ pr, path, head }, linkDependencies({ path, repoRoot }));
+}
+
+function fetchPullHead({ pr, repoRoot, ref, git }: ReviewTree): string {
+  git("git", ["-C", repoRoot, ...REVIEW_GIT.fetch(pr, ref)]);
+  return git("git", ["-C", repoRoot, ...REVIEW_GIT.head(ref)]).trim();
+}
+
+function checkOutHead({ path, repoRoot, git, exists }: ReviewTree, head: string): void {
+  if (exists(path)) git("git", ["-C", path, ...REVIEW_GIT.detach(head)]);
+  // `worktree add` makes the missing parents of `path`, so the first tree needs no directory made for it.
+  else git("git", ["-C", repoRoot, ...REVIEW_GIT.add(path, head)]);
 }
 
 /**
@@ -417,14 +463,22 @@ export function linkKeyedDependencies({ path, repoRoot, fs = REAL_LINK_FS, insta
 /** Link every entry of the clone's `node_modules` into the tree's, but for its dotfiles ({@link PNPM_STORE} and `.bin` excepted); `null` when it has none. */
 export function linkCloneEntries({ fs, path, modules }: { fs: LinkFs; path: string; modules: string; }): string | null {
   if (!fs.existsSync(modules)) return null;
+  return relinkEntriesOrExplain(fs, modules, `${path}/node_modules`);
+}
+
+function relinkEntriesOrExplain(fs: LinkFs, from: string, to: string): string | null {
   try {
-    fs.mkdirSync(`${path}/node_modules`, { recursive: true });
-    for (const entry of fs.readdirSync(modules)) {
-      if (entry === ".bin" || entry === PNPM_STORE || !entry.startsWith(".")) relink(fs, `${modules}/${entry}`, `${path}/node_modules/${entry}`);
-    }
+    relinkEntries(fs, from, to);
     return null;
   } catch (err) {
-    return `could not link dependencies into ${path}/node_modules: ${firstLine(err)}`;
+    return `could not link dependencies into ${to}: ${firstLine(err)}`;
+  }
+}
+
+function relinkEntries(fs: LinkFs, from: string, to: string): void {
+  fs.mkdirSync(to, { recursive: true });
+  for (const entry of fs.readdirSync(from)) {
+    if (entry === ".bin" || entry === PNPM_STORE || !entry.startsWith(".")) relink(fs, `${from}/${entry}`, `${to}/${entry}`);
   }
 }
 
@@ -449,12 +503,17 @@ function installIntoTree({ fs, path, repoRoot, declared, missing, install }: { f
   const facts = { fs, path, repoRoot, declared, missing };
   const cleared = clearedBeforeInstall(fs, path);
   if (cleared !== null) return cleared;
+  const failure = installFailureOf(facts, install);
+  return failure === null ? installFinished(facts) : failure.answer;
+}
+
+function installFailureOf(facts: TreeInstallFacts, install: TreeInstall): { answer: LinkResult; } | null {
   try {
-    install({ cwd: path, args: installArgs(fs, path) });
+    install({ cwd: facts.path, args: installArgs(facts.fs, facts.path) });
+    return null;
   } catch (err) {
-    return installFailed(facts, err);
+    return { answer: installFailed(facts, err) };
   }
-  return installFinished(facts);
 }
 
 /** The answer when `pnpm install` ran: `null` when every declared package is in the tree, else the refusal naming those it finished without. */
@@ -548,6 +607,10 @@ export function keyedPlan(fs: LinkFs, path: string, repoRoot: string): { answer:
 function declaredPackages(fs: LinkFs, path: string): { packages: Record<string, string>; } | { unreadable: string; } {
   const file = `${path}/package.json`;
   if (!fs.existsSync(file)) return { packages: {} };
+  return manifestPackages(fs, file);
+}
+
+function manifestPackages(fs: LinkFs, file: string): { packages: Record<string, string>; } | { unreadable: string; } {
   try {
     const manifest = JSON.parse(fs.readFileSync(file, "utf8"));
     return { packages: { ...manifest.devDependencies, ...manifest.dependencies } };
@@ -580,20 +643,31 @@ export function linkReviewDependencies({ path, repoRoot, fs = REAL_LINK_FS }: { 
   const modules = `${path}/node_modules`;
   const where = { primary, modules, scope: `${modules}/@a11ign`, packagesDirs: [`${repoRoot}/packages`, `${path}/packages`] };
   if (!fs.existsSync(primary)) return `${primary} does not exist: the tick's own checkout has no dependencies to link`;
+  return linkTreeOrExplain(fs, where, { path, repoRoot });
+}
+
+/** The directories a primary tree's links are made from and into. */
+type LinkPlaces = { primary: string; modules: string; scope: string; packagesDirs: string[]; };
+
+function linkTreeOrExplain(fs: LinkFs, where: LinkPlaces, tree: { path: string; repoRoot: string; }): string | null {
   try {
-    fs.mkdirSync(where.scope, { recursive: true });
-    linkThirdParty(fs, where);
-    const registry = linkRegistryScope(fs, where);
-    const wanted = declaredLinks(fs, path);
-    // After the registry's, so a package the PR moved into the workspace is the tree's own source, not the store's.
-    for (const [name, dir] of wanted) relink(fs, `${path}/packages/${dir}`, `${modules}/${name}`);
-    removeStaleLinks(fs, where, wanted, registry);
-    linkPackageModules(fs, { path, repoRoot, packagesDirs: where.packagesDirs });
-    if (fs.existsSync(`${repoRoot}/.venv`)) relink(fs, `${repoRoot}/.venv`, `${path}/.venv`);
+    linkTree(fs, where, tree);
     return null;
   } catch (err) {
-    return `could not link dependencies into ${modules}: ${firstLine(err)}`;
+    return `could not link dependencies into ${where.modules}: ${firstLine(err)}`;
   }
+}
+
+function linkTree(fs: LinkFs, where: LinkPlaces, { path, repoRoot }: { path: string; repoRoot: string; }): void {
+  fs.mkdirSync(where.scope, { recursive: true });
+  linkThirdParty(fs, where);
+  const registry = linkRegistryScope(fs, where);
+  const wanted = declaredLinks(fs, path);
+  // After the registry's, so a package the PR moved into the workspace is the tree's own source, not the store's.
+  for (const [name, dir] of wanted) relink(fs, `${path}/packages/${dir}`, `${where.modules}/${name}`);
+  removeStaleLinks(fs, where, wanted, registry);
+  linkPackageModules(fs, { path, repoRoot, packagesDirs: where.packagesDirs });
+  if (fs.existsSync(`${repoRoot}/.venv`)) relink(fs, `${repoRoot}/.venv`, `${path}/.venv`);
 }
 
 /**
@@ -632,18 +706,20 @@ function manifestName(fs: LinkFs, file: string): string | null {
 function linkPackageModules(fs: LinkFs, { path, repoRoot, packagesDirs }: { path: string; repoRoot: string; packagesDirs: string[]; }) {
   if (!fs.existsSync(`${repoRoot}/packages`)) return;
   const treePackages = declaredLinks(fs, path);
-  const given = new Set();
-  for (const dir of fs.readdirSync(`${repoRoot}/packages`)) {
-    const from = `${repoRoot}/packages/${dir}/node_modules`;
-    const treeDir = treePackages.get(manifestName(fs, `${repoRoot}/packages/${dir}/package.json`) ?? "");
-    if (treeDir === undefined || !fs.existsSync(from)) continue;
-    linkOnePackageModules(fs, { from, to: `${path}/packages/${treeDir}/node_modules`, path, packagesDirs, treePackages });
-    given.add(treeDir);
-  }
+  const tree = { path, repoRoot, packagesDirs, treePackages };
+  const given = new Set(fs.readdirSync(`${repoRoot}/packages`).map((dir) => giveModulesOf(fs, tree, dir)));
   for (const dir of [...treePackages.values()].filter((treeDir) => !given.has(treeDir))) {
     const left = `${path}/packages/${dir}/node_modules`;
     if (fs.lstatSync(left, { throwIfNoEntry: false }) !== undefined) fs.rmSync(left, { recursive: true, force: true });
   }
+}
+
+function giveModulesOf(fs: LinkFs, { path, repoRoot, packagesDirs, treePackages }: { path: string; repoRoot: string; packagesDirs: string[]; treePackages: Map<string, string>; }, dir: string): string | undefined {
+  const from = `${repoRoot}/packages/${dir}/node_modules`;
+  const treeDir = treePackages.get(manifestName(fs, `${repoRoot}/packages/${dir}/package.json`) ?? "");
+  if (treeDir === undefined || !fs.existsSync(from)) return undefined;
+  linkOnePackageModules(fs, { from, to: `${path}/packages/${treeDir}/node_modules`, path, packagesDirs, treePackages });
+  return treeDir;
 }
 
 /**
@@ -653,20 +729,20 @@ function linkPackageModules(fs: LinkFs, { path, repoRoot, packagesDirs }: { path
  * other dot-entries are skipped: a package's `.bin` holds the shims of its own workspace bins, which run the PRIMARY's source, and the root's
  * `.bin` (on the PATH of every package script) already has the third-party ones. What an earlier head linked and this one does not is removed.
  */
-function linkOnePackageModules(fs: LinkFs, where: { from: string; to: string; path: string; packagesDirs: string[]; treePackages: Map<string, string>; }) {
+function linkOnePackageModules(fs: LinkFs, where: PackageModules) {
   ensureRealDir(fs, where.to);
-  const wanted = new Set<string>();
-  for (const entry of fs.readdirSync(where.from).filter((name) => !name.startsWith("."))) {
-    if (!entry.startsWith("@")) {
-      if (linkPackageEntry(fs, where, entry)) wanted.add(entry);
-      continue;
-    }
-    ensureRealDir(fs, `${where.to}/${entry}`);
-    for (const child of fs.readdirSync(`${where.from}/${entry}`)) {
-      if (linkPackageEntry(fs, where, `${entry}/${child}`)) wanted.add(`${entry}/${child}`);
-    }
-  }
+  const entries = fs.readdirSync(where.from).filter((name) => !name.startsWith("."));
+  const wanted = new Set(entries.flatMap((entry) => linkEntryOrScope(fs, where, entry)));
   removeStalePackageLinks(fs, where.to, wanted);
+}
+
+type PackageModules = { from: string; to: string; path: string; packagesDirs: string[]; treePackages: Map<string, string>; };
+
+function linkEntryOrScope(fs: LinkFs, where: PackageModules, entry: string): string[] {
+  if (!entry.startsWith("@")) return linkPackageEntry(fs, where, entry) ? [entry] : [];
+  ensureRealDir(fs, `${where.to}/${entry}`);
+  const scoped = fs.readdirSync(`${where.from}/${entry}`).map((child) => `${entry}/${child}`);
+  return scoped.filter((name) => linkPackageEntry(fs, where, name));
 }
 
 /**
@@ -708,14 +784,16 @@ function linkPackageEntry(fs: LinkFs, { from, to, path, packagesDirs, treePackag
  * Does `link` lead, by symlinks alone, into one of `packagesDirs`: a workspace package rather than a third-party dependency?
  */
 function pointsIntoPackages(fs: LinkFs, link: string, packagesDirs: string[]): boolean {
-  let at = link;
-  for (let hop = 0; hop < LINK_HOPS; hop++) {
-    const target = linkTarget(fs, at);
-    if (target === null) return false;
-    if (packagesDirs.some((dir) => target.startsWith(`${dir}/`))) return true;
-    at = target;
+  let at: string | null = link;
+  for (let hop = 0; hop < LINK_HOPS && at !== null; hop++) {
+    at = linkTarget(fs, at);
+    if (isUnderAny(at, packagesDirs)) return true;
   }
   return false;
+}
+
+function isUnderAny(target: string | null, dirs: string[]): boolean {
+  return target !== null && dirs.some((dir) => target.startsWith(`${dir}/`));
 }
 
 /**
@@ -799,8 +877,7 @@ function codexTrustNote(session: string, err: unknown, read: () => string | null
  */
 function codexTrusts(config: string, dir: string): boolean {
   let inside = false;
-  for (const raw of config.split("\n")) {
-    const line = raw.trim();
+  for (const line of config.split("\n").map((raw) => raw.trim())) {
     const header = /^\[projects\.(?:"([^"]*)"|'([^']*)')\]\s*(?:#.*)?$/.exec(line);
     if (header !== null) inside = (header[1] ?? header[2]) === dir;
     else if (line.startsWith("[")) inside = false;
@@ -848,17 +925,8 @@ export function reviewerTarget(order: { session: string; cause?: string; causeKe
     return { refusal: `reviewer "${order.session}" was started ${started === OUTSIDE ? "outside" : "inside"} the org, and this pull request is ${order.trust === OUTSIDE ? "outside" : "inside"}: not sent` };
   }
   if ("refusal" in routed) {
-    const may = spawnableReviewer(order, live, deps.registry?.());
-    if ("refusal" in may) return { refusal: `${routed.refusal}; ${may.refusal}` };
-    // A NEW REVIEWER IS HELD FOR MEMORY TOO (#2508), and BEFORE its checkout: the fetch and the worktree are the first
-    // things it would cost. A `reviewer-<n>` that is live is not asked -- it adds no process. The cost of the hold is one
-    // tick of merge latency, since the order is offered again; a `claude`-sized process added to a host whose kernel is
-    // choosing victims can take `herdr.service` and every agent with it, so the two are not the same size.
-    const held = deps.memory?.() ?? null;
-    if (held !== null) return { refusal: `${routed.refusal}; no spawn: ${held}` };
-    // THE START BUDGET IS ASKED BEFORE THE CHECKOUT TOO (agent-org#1025): a deferred start must not cost a fetch and a worktree it will not use.
-    const spent = deps.startHold?.() ?? null;
-    if (spent !== null) return { refusal: `${routed.refusal}; ${spent}` };
+    const unstartable = whyNoNewReviewer(order, live, deps);
+    if (unstartable !== null) return { refusal: `${routed.refusal}; ${unstartable}` };
   }
   // THE REF, NOT `orderPullRequest`: that answers `null` for another repository's pull request, and `Number(null)` is 0 (#2969).
   const pr = Number(orderPullRequestRef(order)?.number);
@@ -872,6 +940,19 @@ export function reviewerTarget(order: { session: string; cause?: string; causeKe
   // REGISTERED BEFORE THE PROMPT, as the engineer path does: a refused prompt leaves the process running.
   deps.registerReviewer?.(spawn.label, order.trust);
   return { label: spawn.label, profile: spawn.profile, reviewer: true, order: carried, workspace: spawn.workspace };
+}
+
+function whyNoNewReviewer(order: { session: string; cause?: string; causeKey?: string; }, live: { label: string; status: string; }[], deps: ReviewerDeps): string | null {
+  const may = spawnableReviewer(order, live, deps.registry?.());
+  if ("refusal" in may) return may.refusal;
+  // A NEW REVIEWER IS HELD FOR MEMORY TOO (#2508), and BEFORE its checkout: the fetch and the worktree are the first
+  // things it would cost. A `reviewer-<n>` that is live is not asked -- it adds no process. The cost of the hold is one
+  // tick of merge latency, since the order is offered again; a `claude`-sized process added to a host whose kernel is
+  // choosing victims can take `herdr.service` and every agent with it, so the two are not the same size.
+  const held = deps.memory?.() ?? null;
+  if (held !== null) return `no spawn: ${held}`;
+  // THE START BUDGET IS ASKED BEFORE THE CHECKOUT TOO (agent-org#1025): a deferred start must not cost a fetch and a worktree it will not use.
+  return deps.startHold?.() ?? null;
 }
 
 /**
@@ -969,12 +1050,17 @@ export function spawnReviewer(order: { session: string; cause?: string; causeKey
   if ("refusal" in pane) return pane;
   const invocation = startInvocation(order, reviewer.session, pane.pane);
   if ("refusal" in invocation) return { refusal: `${invocation.refusal}${closedNote(run, pane.workspace)}` };
+  return startInPane(run, { session: reviewer.session, workspace: pane.workspace, invocation }, codexConfig);
+}
+
+function startInPane(run: (args: string[]) => string, { session, workspace, invocation }: { session: string; workspace: string; invocation: { args: string[]; profile: { kind: string; model: string; effort: string; }; }; },
+  codexConfig?: () => string | null): { label: string; workspace: string; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; } {
   try {
     run(invocation.args);
+    return { label: session, workspace, profile: invocation.profile };
   } catch (err) {
-    return { refusal: `${startRefusal(reviewer.session, err, codexConfig)}${closedNote(run, pane.workspace)}` };
+    return { refusal: `${startRefusal(session, err, codexConfig)}${closedNote(run, workspace)}` };
   }
-  return { label: reviewer.session, workspace: pane.workspace, profile: invocation.profile };
 }
 
 /**

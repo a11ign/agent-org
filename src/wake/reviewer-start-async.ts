@@ -25,7 +25,7 @@ import { GIT_TIMEOUT_MS, OUTSIDE_CHECKOUT_NOTE, REVIEW_GIT, TREE_INSTALL_TIMEOUT
   tokenCacheRefusal, tokenIsStale } from "./reviewer-start-steps.ts";
 import type { ReviewDiff } from "./review-diff.ts";
 import { REAL_LINK_FS, clearedBeforeInstall, installArgs, installFailed, installFinished, keyedPlan, linkCloneEntries, linkReviewDependencies, paneEnvironment, reviewRefsOf, reviewRepoRootOf, reviewTreeLocation, reviewerToStart, uiStepFailed, uiSteps,
-  startInvocation, startRefusal, type CheckoutDeps, type LinkFs, type LinkResult } from "./reviewer-tokens-and-checkouts.ts";
+  startInvocation, startRefusal, type CheckoutDeps, type LinkFs, type LinkResult, type TreeInstallFacts } from "./reviewer-tokens-and-checkouts.ts";
 
 export { closeReviewerAsync };
 
@@ -73,15 +73,23 @@ export async function linkKeyedDependenciesAsync({ path, repoRoot, fs, install =
   const plan = keyedPlan(fs, path, repoRoot);
   if ("answer" in plan) return plan.answer;
   if (plan.missing.length === 0) return linkCloneEntries({ fs, path, modules: plan.modules });
-  const facts = { fs, path, repoRoot, declared: plan.names, missing: plan.missing };
-  const cleared = clearedBeforeInstall(fs, path);
+  return installIntoTreeAsync({ fs, path, repoRoot, declared: plan.names, missing: plan.missing }, install);
+}
+
+async function installIntoTreeAsync(facts: TreeInstallFacts, install: TreeInstallAsync): Promise<LinkResult> {
+  const cleared = clearedBeforeInstall(facts.fs, facts.path);
   if (cleared !== null) return cleared;
+  const failure = await installFailureOfAsync(facts, install);
+  return failure === null ? installFinished(facts) : failure.answer;
+}
+
+async function installFailureOfAsync(facts: TreeInstallFacts, install: TreeInstallAsync): Promise<{ answer: LinkResult; } | null> {
   try {
-    await install({ cwd: path, args: installArgs(fs, path) });
+    await install({ cwd: facts.path, args: installArgs(facts.fs, facts.path) });
+    return null;
   } catch (err) {
-    return installFailed(facts, err);
+    return { answer: installFailed(facts, err) };
   }
-  return installFinished(facts);
 }
 
 /** The primary's dependency step: it links files, then installs the `ui/` package's own. THE ASYNC FORM ONLY: the synchronous start stays spawn-free, since `repointedForReviewer` runs it on the board's thread (A11-459). */
@@ -108,22 +116,43 @@ export async function prepareReviewCheckoutAsync({ pr, session, trust = INSIDE, 
   const where = reviewTreeLocation(session, given);
   if ("refusal" in where) return where;
   const { repoRoot, ref: refOf } = where;
-  const ref = refOf(pr);
+  const tree = { pr, path, repoRoot, ref: refOf(pr), git, exists };
+  return checkOutOrRefuseAsync(tree, { trust, linkDependencies: link ?? (where.keyed ? linkKeyed : linkPrimary) });
+}
+
+/** One review tree being made, as the synchronous form's, over an async `git`. */
+type ReviewTreeAsync = { pr: number; path: string; repoRoot: string; ref: string; git: GitAsync; exists: (path: string) => boolean; };
+
+type TreeDependenciesAsync = { trust: ReviewTrust; linkDependencies: NonNullable<CheckoutDepsAsync["link"]>; };
+
+async function checkOutOrRefuseAsync(tree: ReviewTreeAsync, dependencies: TreeDependenciesAsync): Promise<{ path: string; head: string; note?: string; } | { refusal: string; }> {
   try {
-    await git("git", ["-C", repoRoot, ...REVIEW_GIT.fetch(pr, ref)]);
-    const head = (await git("git", ["-C", repoRoot, ...REVIEW_GIT.head(ref)])).trim();
-    if (exists(path)) await git("git", ["-C", path, ...REVIEW_GIT.detach(head)]);
-    // `worktree add` makes the missing parents of `path`, so the first tree needs no directory made for it.
-    else await git("git", ["-C", repoRoot, ...REVIEW_GIT.add(path, head)]);
-    const at = (await git("git", ["-C", path, ...REVIEW_GIT.at()])).trim();
-    const moved = checkoutMismatch({ pr, path, head, at, present: () => exists(path) });
-    if (moved !== null) return moved;
-    if (trust === OUTSIDE) return { path, head, note: OUTSIDE_CHECKOUT_NOTE };
-    const linkDependencies = link ?? (where.keyed ? linkKeyed : linkPrimary);
-    return linkedCheckout({ pr, path, head }, await linkDependencies({ path, repoRoot }));
+    return await checkOutAndLinkAsync(tree, dependencies);
   } catch (err) {
-    return checkoutRefusal(pr, path, err);
+    return checkoutRefusal(tree.pr, tree.path, err);
   }
+}
+
+async function checkOutAndLinkAsync(tree: ReviewTreeAsync, { trust, linkDependencies }: TreeDependenciesAsync): Promise<{ path: string; head: string; note?: string; } | { refusal: string; }> {
+  const { pr, path, repoRoot, git, exists } = tree;
+  const head = await fetchPullHeadAsync(tree);
+  await checkOutHeadAsync(tree, head);
+  const at = (await git("git", ["-C", path, ...REVIEW_GIT.at()])).trim();
+  const moved = checkoutMismatch({ pr, path, head, at, present: () => exists(path) });
+  if (moved !== null) return moved;
+  if (trust === OUTSIDE) return { path, head, note: OUTSIDE_CHECKOUT_NOTE };
+  return linkedCheckout({ pr, path, head }, await linkDependencies({ path, repoRoot }));
+}
+
+async function fetchPullHeadAsync({ pr, repoRoot, ref, git }: ReviewTreeAsync): Promise<string> {
+  await git("git", ["-C", repoRoot, ...REVIEW_GIT.fetch(pr, ref)]);
+  return (await git("git", ["-C", repoRoot, ...REVIEW_GIT.head(ref)])).trim();
+}
+
+async function checkOutHeadAsync({ path, repoRoot, git, exists }: ReviewTreeAsync, head: string): Promise<void> {
+  if (exists(path)) await git("git", ["-C", path, ...REVIEW_GIT.detach(head)]);
+  // `worktree add` makes the missing parents of `path`, so the first tree needs no directory made for it.
+  else await git("git", ["-C", repoRoot, ...REVIEW_GIT.add(path, head)]);
 }
 
 /**
@@ -164,28 +193,43 @@ export async function removeReviewCheckoutAsync({ pr, session, key = "", git = d
   // #2969: a keyed tree is a worktree of its CLONE, so it is removed from there; the primary's `git worktree remove` would not know it.
   const where = given === undefined ? reviewRepoRootOf(session) : { repoRoot: given };
   if ("refusal" in where) return `could not remove ${path} (${where.refusal})`;
-  const { repoRoot } = where;
+  const removal = { path, session, git, repoRoot: where.repoRoot, record };
+  return removeTreeAndRefsAsync(removal, exists, reviewRefsOf(pr, key));
+}
+
+/** What one logged removal of a review tree takes, over an async `git`. */
+type LoggedRemovalAsync = { path: string; session: string; git: GitAsync; repoRoot: string; record: typeof recordRemoval; };
+
+async function removeTreeAndRefsAsync(removal: LoggedRemovalAsync, exists: (path: string) => boolean, refs: string[]): Promise<string | null> {
+  const { path, git, repoRoot } = removal;
   try {
-    if (exists(path)) await removeLoggedCheckoutAsync({ path, session, git, repoRoot, record });
-    if (exists(path)) return `${path} is still there after \`git worktree remove\``;
-    for (const ref of reviewRefsOf(pr, key)) await git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
-    return null;
+    if (exists(path)) await removeLoggedCheckoutAsync(removal);
+    return exists(path) ? `${path} is still there after \`git worktree remove\`` : await dropReviewRefsAsync(git, repoRoot, refs);
   } catch (err) {
     return `could not remove ${path} (${firstLine(err)})`;
   }
 }
 
+async function dropReviewRefsAsync(git: GitAsync, repoRoot: string, refs: string[]): Promise<null> {
+  for (const ref of refs) await git("git", ["-C", repoRoot, ...REVIEW_GIT.dropRef(ref)]);
+  return null;
+}
+
 /** The one `git worktree remove`, WITH its line: `removing` BEFORE the delete, `removed` or `failed` after. A line that cannot be written is a removal that does not happen. */
-async function removeLoggedCheckoutAsync({ path, session, git, repoRoot, record }: { path: string; session: string; git: GitAsync; repoRoot: string; record: typeof recordRemoval; }): Promise<void> {
-  const line = removalLine(path, session);
-  record({ ...line, event: "removing" });
+async function removeLoggedCheckoutAsync(removal: LoggedRemovalAsync): Promise<void> {
+  const line = removalLine(removal.path, removal.session);
+  removal.record({ ...line, event: "removing" });
+  await removeWorktreeRecordingFailureAsync(removal, line);
+  removal.record({ ...line, event: "removed" });
+}
+
+async function removeWorktreeRecordingFailureAsync({ path, git, repoRoot, record }: LoggedRemovalAsync, line: ReturnType<typeof removalLine>): Promise<void> {
   try {
     await git("git", ["-C", repoRoot, ...REVIEW_GIT.remove(path)]);
   } catch (cause) {
     record({ ...line, event: "failed", detail: firstLine(cause) });
     throw cause;
   }
-  record({ ...line, event: "removed" });
 }
 
 /** {@link import("./ci-class-and-spares.ts").uncommittedPathsOf} over an async `git`: it rejects when git cannot read the tree, so a caller that removes a tree never removes one it could not inspect. */
@@ -210,12 +254,17 @@ export async function spawnReviewerAsync(order: { session: string; cause?: strin
   if ("refusal" in pane) return pane;
   const invocation = startInvocation(order, reviewer.session, pane.pane);
   if ("refusal" in invocation) return { refusal: `${invocation.refusal}${await closedNoteAsync(run, pane.workspace)}` };
+  return startInPaneAsync(run, { session: reviewer.session, workspace: pane.workspace, invocation }, codexConfig);
+}
+
+async function startInPaneAsync(run: (args: string[]) => Promise<string>, { session, workspace, invocation }: { session: string; workspace: string; invocation: { args: string[]; profile: { kind: string; model: string; effort: string; }; }; },
+  codexConfig?: () => string | null): Promise<{ label: string; workspace: string; profile: { kind: string; model: string; effort: string; }; } | { refusal: string; }> {
   try {
     await run(invocation.args);
+    return { label: session, workspace, profile: invocation.profile };
   } catch (err) {
-    return { refusal: `${startRefusal(reviewer.session, err, codexConfig)}${await closedNoteAsync(run, pane.workspace)}` };
+    return { refusal: `${startRefusal(session, err, codexConfig)}${await closedNoteAsync(run, workspace)}` };
   }
-  return { label: reviewer.session, workspace: pane.workspace, profile: invocation.profile };
 }
 
 /** The mint for a reviewer's token in `tree`, async: {@link ensureReviewerTokenAsync}, or the reason it cannot be asked when the app is unknown. */
@@ -231,21 +280,35 @@ export function reviewerTokenMinterAsync(app: ReviewerApp): (tree: string) => Pr
 export async function ensureReviewerTokenAsync(tree: string, app: AppIdentity | null, { now = Date.now(), script = APP_TOKEN_SCRIPT }: { now?: number; script?: string; } = {}): Promise<string | null> {
   if (app === null) return null;
   const dir = reviewerTokenDir(tree);
+  return refreshStaleTokenAsync(dir, app, { now, script });
+}
+
+async function refreshStaleTokenAsync(dir: string, app: AppIdentity, { now, script }: { now: number; script: string; }): Promise<string | null> {
   try {
-    if (!tokenIsStale(dir, now)) return null;
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const scratch = mkdtempSync(join(dir, "mint-"));
-    try {
-      const minted = await realExecAsync(process.execPath, [script, "reviewer"], { timeoutMs: APP_TOKEN_MINT_TIMEOUT_MS, ...exactly(mintEnvironment(app, scratch)) });
-      if (minted.status !== 0) return mintRefusal(minted.stderr);
-      renameSync(join(scratch, "reviewer.token"), join(dir, "reviewer.token"));
-      return null;
-    } finally {
-      rmSync(scratch, { recursive: true, force: true });
-    }
+    return tokenIsStale(dir, now) ? await mintIntoCacheAsync(dir, app, script) : null;
   } catch (cause) {
     return tokenCacheRefusal(dir, cause);
   }
+}
+
+function mintIntoCacheAsync(dir: string, app: AppIdentity, script: string): Promise<string | null> {
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return mintThroughScratchAsync(dir, mkdtempSync(join(dir, "mint-")), { app, script });
+}
+
+async function mintThroughScratchAsync(dir: string, scratch: string, minter: { app: AppIdentity; script: string; }): Promise<string | null> {
+  try {
+    return await mintTokenAsync(dir, scratch, minter);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+async function mintTokenAsync(dir: string, scratch: string, { app, script }: { app: AppIdentity; script: string; }): Promise<string | null> {
+  const minted = await realExecAsync(process.execPath, [script, "reviewer"], { timeoutMs: APP_TOKEN_MINT_TIMEOUT_MS, ...exactly(mintEnvironment(app, scratch)) });
+  if (minted.status !== 0) return mintRefusal(minted.stderr);
+  renameSync(join(scratch, "reviewer.token"), join(dir, "reviewer.token"));
+  return null;
 }
 
 /** The verdict door run through `realExecAsync`: the door is a script executed directly, with a PATH and a HOME and nothing else of this process's environment. It rejects with `status` and `stderr` on the error, as `runDoor` throws. */

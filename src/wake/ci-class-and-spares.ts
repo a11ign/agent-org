@@ -35,6 +35,7 @@ import { attempt } from "../lib/attempt.ts";
  */
 export async function withCiFailureClass<T extends Enrichable>(orders: readonly T[], deps: EnrichDeps & { read?: typeof readCiFailure; classify?: typeof classifyCiFailure; now?: number; rerunFlags?: { readonly enabled: boolean } }): Promise<T[]> {
   const { gh = defaultGh, read = readCiFailure, classify = classifyCiFailure, now = Date.now(), rerunFlags = CI_RERUN_ON_5XX } = deps;
+  const seams: CiClassSeams = { deps, gh, read, classify, now, rerunFlags };
   const notes = new Map<string, string>();
   const reds = orders.filter((o) => redPullRequestOf(o) !== null);
   // The cap bounds what CLASSIFYING costs (a provider may be asked). A re-fail beyond it is not classified, but it is still told what failed: reading one log is not a provider call, and
@@ -50,25 +51,36 @@ export async function withCiFailureClass<T extends Enrichable>(orders: readonly 
   }));
   await Promise.all(reds.slice(0, ENRICH_AHEAD).map(async (order) => {
     try {
-      const red = redPullRequestOf(order)!;
-      const failure = read(red, gh, now);
-      if (failure === null) return;
-      const rerunning = rerunRedOnServerError(red, failure, { gh, flags: rerunFlags, ledgerPath: deps.ledgerPath, now });
-      if (rerunning?.rerun) {
-        notes.set(order.causeKey, rerunning.note);
-        return;
-      }
-      const decision = await classify(failure, enrichDecisionDeps(deps, order.causeKey));
-      process.stderr.write(`wake: ${order.causeKey} ${classLine(decision)}\n`);
-      // A same-head re-fail (agent-org#1185) is told WHAT failed whoever chose the class: the order exists because a rerun did not clear it, so "fix it" with nothing to read is half an order.
-      const named = red.refail ? refailNote(failure.errorLines) : null;
-      const note = [rerunning?.note ?? null, notesTheOrder(decision) ? classNote(decision) : null, named].filter((part): part is string => part !== null).join("\n\n");
-      if (note !== "") notes.set(order.causeKey, note);
+      const note = await settledRedNote(order, seams);
+      if (note !== null) notes.set(order.causeKey, note);
     } catch (err) {
       process.stderr.write(`wake: could not classify ${order.causeKey} (${firstLine(err)}) -- the order as the gate wrote it.\n`);
     }
   }));
   return orders.map((o) => (notes.has(o.causeKey) ? { ...o, prompt: `${o.prompt}\n\n${notes.get(o.causeKey)}` } : o));
+}
+
+/** What a settled-red order is read, rerun and classified through, with every default applied. */
+type CiClassSeams = { deps: Parameters<typeof withCiFailureClass>[1], gh: (args: string[]) => string, read: typeof readCiFailure, classify: typeof classifyCiFailure, now: number, rerunFlags: { readonly enabled: boolean } };
+
+/** The note for `order`, through `seams`. NOT `async`: a read that throws is caught by the caller at once, before the next order's work, so the tick log keeps its order. */
+function settledRedNote(order: Enrichable, seams: CiClassSeams): Promise<string | null> | string | null {
+  const { gh, now } = seams;
+  const red = redPullRequestOf(order)!;
+  const failure = seams.read(red, gh, now);
+  if (failure === null) return null;
+  const rerunning = rerunRedOnServerError(red, failure, { gh, flags: seams.rerunFlags, ledgerPath: seams.deps.ledgerPath, now });
+  if (rerunning?.rerun) return rerunning.note;
+  return classifiedNote(order, { failure, rerunNote: rerunning?.note ?? null }, seams);
+}
+
+async function classifiedNote(order: Enrichable, red: { failure: NonNullable<ReturnType<typeof readCiFailure>>; rerunNote: string | null }, seams: CiClassSeams): Promise<string | null> {
+  const decision = await seams.classify(red.failure, enrichDecisionDeps(seams.deps, order.causeKey));
+  process.stderr.write(`wake: ${order.causeKey} ${classLine(decision)}\n`);
+  // A same-head re-fail (agent-org#1185) is told WHAT failed whoever chose the class: the order exists because a rerun did not clear it, so "fix it" with nothing to read is half an order.
+  const named = redPullRequestOf(order)!.refail ? refailNote(red.failure.errorLines) : null;
+  const note = [red.rerunNote, notesTheOrder(decision) ? classNote(decision) : null, named].filter((part): part is string => part !== null).join("\n\n");
+  return note === "" ? null : note;
 }
 
 /**
@@ -81,13 +93,8 @@ export async function withReviewDepth<T extends Enrichable>(orders: readonly T[]
   const applied = new Map<string, Depth>();
   await Promise.all(orders.filter((o) => isReviewerOrder(o)).slice(0, ENRICH_AHEAD).map(async (order) => {
     try {
-      const ref = orderPullRequestRef(order);
-      const repo = ref === null ? null : codeRepositoryOf(ref.key);
-      const state = ref === null || repo === null ? null : read({ repo, number: ref.number }, gh);
-      if (state === null) return;
-      const answer = await depth(state, enrichDecisionDeps(deps, order.causeKey));
-      process.stderr.write(`wake: ${order.session} review depth ${answer.depth} by ${answer.by} (${answer.reason}).\n`);
-      if (answer.by !== "none") applied.set(order.causeKey, answer.depth);
+      const answer = await depthAnswerFor(order, { deps, gh, read, depth });
+      if (answer !== null && answer.by !== "none") applied.set(order.causeKey, answer.depth);
     } catch (err) {
       process.stderr.write(`wake: could not read the depth for ${order.session} (${firstLine(err)}) -- the order as the gate wrote it.\n`);
     }
@@ -96,6 +103,22 @@ export async function withReviewDepth<T extends Enrichable>(orders: readonly T[]
     const chosen = applied.get(order.causeKey);
     return chosen === undefined ? order : { ...order, prompt: `${order.prompt}\n\n${depthLine(chosen)}`, reviewDepth: chosen };
   });
+}
+
+type DepthSeams = { deps: EnrichDeps; gh: (args: string[]) => string; read: typeof readDepthState; depth: typeof reviewDepth };
+
+/** The depth answer for `order`, through `seams`. NOT `async`, for {@link settledRedNote}'s reason. */
+function depthAnswerFor(order: Enrichable & { session: string }, seams: DepthSeams) {
+  const ref = orderPullRequestRef(order);
+  const repo = ref === null ? null : codeRepositoryOf(ref.key);
+  const state = ref === null || repo === null ? null : seams.read({ repo, number: ref.number }, seams.gh);
+  return state === null ? null : askedDepth(order, state, seams);
+}
+
+async function askedDepth(order: Enrichable & { session: string }, state: NonNullable<ReturnType<typeof readDepthState>>, seams: DepthSeams) {
+  const answer = await seams.depth(state, enrichDecisionDeps(seams.deps, order.causeKey));
+  process.stderr.write(`wake: ${order.session} review depth ${answer.depth} by ${answer.by} (${answer.reason}).\n`);
+  return answer;
 }
 
 /**
@@ -149,23 +172,31 @@ export type TeardownDeps = { spares: string[], registry: Record<string, SpareIns
  */
 export function tearDownSpares(agents: { label: string; status: string; paneless?: boolean; }[], ledgerPath: string, say: (line: string) => void = (line) => process.stderr.write(line)) {
   try {
-    const paths = sparePathsFrom(ledgerPath);
-    mkdirSync(dirname(ledgerPath), { recursive: true });
-    const unread = new Map<string, string>();
-    const held = heldRowsReadOncePerTick();
-    const { ended, registry } = endFinishedSpares(agents, {
-      spares: spareInstances(agents), registry: readSpareRegistry(paths.registry), now: Date.now(), run: defaultRun,
-      heldRows: (role) => heldRowsOfSpare(role, unread, { read: held }), unreadBecause: (role) => unread.get(role) ?? null,
-      rowState: (row, role) => { const repo = trackerOfSpare(role); return repo === null ? null : rowStateOf(row, repo); },
-      worktrees: (role, rows) => spareWorktrees({ role, rows, repoRoot: repoRootOfSpare(role) }),
-      record: (cycle) => appendSpareCycle(paths.cycles, cycle),
-      warn: (line) => say(`${line}\n`),
-    });
-    writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
-    for (const c of ended) say(`ENDED ${c.role} (#${c.row ?? "none"}, ${c.clean ? "clean" : "NOT clean"}): ${c.why}\n`);
+    endSparesThisTick(agents, ledgerPath, say);
   } catch (err) {
     say(`teardown FAILED (${firstLine(err)}): no spare was ended this tick, and none was recorded.\n`);
   }
+}
+
+function endSparesThisTick(agents: Parameters<typeof tearDownSpares>[0], ledgerPath: string, say: (line: string) => void): void {
+  const paths = sparePathsFrom(ledgerPath);
+  mkdirSync(dirname(ledgerPath), { recursive: true });
+  const { ended, registry } = endFinishedSpares(agents, hostTeardownDeps(agents, paths, say));
+  writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
+  for (const c of ended) say(`ENDED ${c.role} (#${c.row ?? "none"}, ${c.clean ? "clean" : "NOT clean"}): ${c.why}\n`);
+}
+
+function hostTeardownDeps(agents: Parameters<typeof tearDownSpares>[0], paths: ReturnType<typeof sparePathsFrom>, say: (line: string) => void): TeardownDeps {
+  const unread = new Map<string, string>();
+  const held = heldRowsReadOncePerTick();
+  return {
+    spares: spareInstances(agents), registry: readSpareRegistry(paths.registry), now: Date.now(), run: defaultRun,
+    heldRows: (role) => heldRowsOfSpare(role, unread, { read: held }), unreadBecause: (role) => unread.get(role) ?? null,
+    rowState: (row, role) => { const repo = trackerOfSpare(role); return repo === null ? null : rowStateOf(row, repo); },
+    worktrees: (role, rows) => spareWorktrees({ role, rows, repoRoot: repoRootOfSpare(role) }),
+    record: (cycle) => appendSpareCycle(paths.cycles, cycle),
+    warn: (line) => say(`${line}\n`),
+  };
 }
 
 /** The repository root `role`'s worktrees are listed in: the tick's checkout, or the declared clone of its tracker's repository (#4685). THROWS when there is none, so no worktree reads as clean for want of a clone. */
@@ -235,24 +266,32 @@ export function heldRowsOfSpare(role: string, causes: Map<string, string>,
     causes.set(role, "its tracker key is not one the project declares");
     return null;
   }
-  const run = (args: string[]) => {
+  const rows = readHeldRows(role, repo, { causes, read, gh });
+  if (rows === null && !causes.has(role)) causes.set(role, `${repo ?? "the first tracker"}: the answer was not a list of rows`);
+  return rows;
+}
+
+function readHeldRows(role: string, repo: string | undefined, { causes, read, gh }: { causes: Map<string, string>; read: typeof lookupOtherHeldIssues; gh: (args: string[]) => string; }): number[] | null {
+  const noteCause = (err: unknown) => { causes.set(role, `${repo ?? "the first tracker"}: ${herdrReason(err)}`); };
+  const run = runNotingFailure(gh, noteCause);
+  try {
+    return read(role, 0, repo === undefined ? { run } : { repo, run });
+  } catch (err) {
+    // A read the tick remembers as failed throws for every spare on that tracker (`heldRowsReadOncePerTick`), and no `run` ran for this one.
+    noteCause(err);
+    return null;
+  }
+}
+
+function runNotingFailure(gh: (args: string[]) => string, noteFailure: (err: unknown) => void): (args: string[]) => string {
+  return (args) => {
     try {
       return gh(args);
     } catch (err) {
-      causes.set(role, `${repo ?? "the first tracker"}: ${herdrReason(err)}`);
+      noteFailure(err);
       throw err;
     }
   };
-  let rows: number[] | null;
-  try {
-    rows = read(role, 0, repo === undefined ? { run } : { repo, run });
-  } catch (err) {
-    // A read the tick remembers as failed throws for every spare on that tracker (`heldRowsReadOncePerTick`), and no `run` ran for this one.
-    causes.set(role, `${repo ?? "the first tracker"}: ${herdrReason(err)}`);
-    return null;
-  }
-  if (rows === null && !causes.has(role)) causes.set(role, `${repo ?? "the first tracker"}: the answer was not a list of rows`);
-  return rows;
 }
 
 /**
@@ -277,35 +316,56 @@ export function heldRowsOfSpare(role: string, causes: Map<string, string>,
  * SAME address never fires -- the registry grew a stale entry per finished engineer.
  */
 export function endFinishedSpares(agents: { label: string; status: string; paneless?: boolean; }[], deps: TeardownDeps): { ended: SpareCycle[]; registry: Record<string, SpareInstance>; } {
-  const registry = { ...deps.registry };
+  const registry = new Map(Object.entries(deps.registry ?? {}));
   const ended: SpareCycle[] = [];
   for (const role of deps.spares) {
-    const agent = agents.find((a) => a.label === role);
-    if (agent === undefined) continue; // A partial read looks the same as absence, so this records nothing.
-    const held = deps.heldRows(role);
-    if (held === null) {
-      const because = deps.unreadBecause?.(role);
-      deps.warn(`teardown: could not read the rows "${role}" holds -- leaving it running${because ? ` (${because})` : ""}.`);
-      continue;
-    }
-    const before = registry[role] ?? { spawnedAt: deps.now, rows: [] };
-    const instance = { spawnedAt: before.spawnedAt, rows: [...new Set([...before.rows, ...held])] };
-    registry[role] = instance;
-    // A paneless seat's rows are read only when it is paneless, so a readable seat costs no GitHub read here (#1519).
-    const paneless = agent.paneless === true;
-    const rowsClosed = paneless && instance.rows.every((row) => deps.rowState(row, role) === "CLOSED");
-    const decision = spareDecision({ status: agent.status, paneless, rowsClosed, instance, held, now: deps.now });
-    if (!decision.end) continue;
-    const cycle = closeInstance(role, instance, decision.failed, deps);
-    if (cycle === null) continue;
-    ended.push(cycle);
-    delete registry[role];
+    const cycle = endIfFinished(role, agents.find((a) => a.label === role), { registry, deps });
+    if (cycle !== null) ended.push(cycle);
   }
-  for (const { role, cycle } of settleGoneInstances(agents, registry, deps)) {
+  for (const { role, cycle } of settleGoneInstances(agents, Object.fromEntries(registry), deps)) {
     ended.push(cycle);
-    delete registry[role];
+    registry.delete(role);
   }
-  return { ended, registry };
+  return { ended, registry: Object.fromEntries(registry) };
+}
+
+type Teardown = { registry: Map<string, SpareInstance>, deps: TeardownDeps };
+
+function endIfFinished(role: string, agent: Parameters<typeof endFinishedSpares>[0][number] | undefined, { registry, deps }: Teardown): SpareCycle | null {
+  // A partial read looks the same as absence, so this records nothing.
+  if (agent === undefined) return null;
+  const held = deps.heldRows(role);
+  if (held === null) {
+    warnUnreadRows(role, deps);
+    return null;
+  }
+  const instance = observedInstance(registry.get(role), held, deps.now);
+  registry.set(role, instance);
+  const decision = endingDecision(agent, { instance, held }, deps);
+  return decision.end ? closeAndForget(role, { instance, failed: decision.failed }, { registry, deps }) : null;
+}
+
+function warnUnreadRows(role: string, deps: TeardownDeps): void {
+  const because = deps.unreadBecause?.(role);
+  deps.warn(`teardown: could not read the rows "${role}" holds -- leaving it running${because ? ` (${because})` : ""}.`);
+}
+
+function observedInstance(seen: SpareInstance | undefined, held: number[], now: number): SpareInstance {
+  const before = seen ?? { spawnedAt: now, rows: [] };
+  return { spawnedAt: before.spawnedAt, rows: [...new Set([...before.rows, ...held])] };
+}
+
+function endingDecision(agent: Parameters<typeof endFinishedSpares>[0][number], { instance, held }: { instance: SpareInstance; held: number[] }, deps: TeardownDeps) {
+  // A paneless seat's rows are read only when it is paneless, so a readable seat costs no GitHub read here (#1519).
+  const paneless = agent.paneless === true;
+  const rowsClosed = paneless && instance.rows.every((row) => deps.rowState(row, agent.label) === "CLOSED");
+  return spareDecision({ status: agent.status, paneless, rowsClosed, instance, held, now: deps.now });
+}
+
+function closeAndForget(role: string, { instance, failed }: { instance: SpareInstance; failed: string | undefined }, { registry, deps }: Teardown): SpareCycle | null {
+  const cycle = closeInstance(role, instance, failed, deps);
+  if (cycle !== null) registry.delete(role);
+  return cycle;
 }
 
 /**
@@ -321,15 +381,22 @@ function closeInstance(role: string, instance: SpareInstance, failed: string | u
   }
   const row = instance.rows.length > 0 ? instance.rows[instance.rows.length - 1] : null;
   const verdict = failed === undefined ? readVerdict(role, instance, deps) : { clean: false, why: failed };
-  try {
-    deps.run(["--session", "org", "workspace", "close", id]);
-  } catch (err) {
-    deps.warn(`teardown: "${role}" (${id}) could not be closed (${firstLine(err)}) -- retried next tick.`);
-    return null;
-  }
+  const refusal = (reason: string) => `teardown: "${role}" (${id}) could not be closed (${reason}) -- retried next tick.`;
+  if (!closeWorkspace(id, deps, refusal)) return null;
   const cycle = { role, row, at: deps.now, rows: instance.rows, ...verdict };
   deps.record(cycle);
   return cycle;
+}
+
+/** Close workspace `id` through `deps`: false when `herdr` refused, after the line `refusal` words from its reason is warned. */
+function closeWorkspace(id: string, deps: { run: (args: string[]) => string; warn: (line: string) => void }, refusal: (reason: string) => string): boolean {
+  try {
+    deps.run(["--session", "org", "workspace", "close", id]);
+    return true;
+  } catch (err) {
+    deps.warn(refusal(firstLine(err)));
+    return false;
+  }
 }
 
 function readVerdict(role: string, instance: SpareInstance, deps: TeardownDeps): { clean: boolean; why: string; } {
@@ -361,13 +428,21 @@ function settleGoneInstances(agents: { label: string; status: string; }[], regis
   if (!listingIsComplete(agents)) return [];
   const settled: { role: string; cycle: SpareCycle; }[] = [];
   for (const [role, instance] of Object.entries(registry)) {
-    if (agents.some((a) => a.label === role)) continue;
-    if (instance.rows.length === 0 || !instance.rows.every((row) => deps.rowState(row, role) === "CLOSED")) continue;
-    const cycle = absentInstanceCycle(role, instance, deps.now);
-    deps.record(cycle);
-    settled.push({ role, cycle });
+    if (agents.some((a) => a.label === role) || !everyRowClosed(role, instance, deps)) continue;
+    settled.push({ role, cycle: recordAbsentCycle(role, instance, deps) });
   }
   return settled;
+}
+
+/** False for an `instance` that recorded no row: there is nothing to ask GitHub about `role`, so `deps` is not asked. */
+function everyRowClosed(role: string, instance: SpareInstance, deps: TeardownDeps): boolean {
+  return instance.rows.length > 0 && instance.rows.every((row) => deps.rowState(row, role) === "CLOSED");
+}
+
+function recordAbsentCycle(role: string, instance: SpareInstance, deps: TeardownDeps): SpareCycle {
+  const cycle = absentInstanceCycle(role, instance, deps.now);
+  deps.record(cycle);
+  return cycle;
 }
 
 /**
@@ -460,21 +535,29 @@ export function recoverInterruptedWork({ agents, ledgerPath, now = Date.now(), r
         lastActive: (label: string) => number | null;
     }): string[] {
   try {
-    const statePath = `${dirname(ledgerPath)}/${RESTART_STATE_FILE}`;
-    const state = readJsonObject(statePath);
-    const queuePath = handoffQueuePath(ledgerPath);
-    const found = recoverableWork({ now, agents, actedRestart: state.restartAt ?? null, restartAt, moved, lastActive,
-      paneText: paneReader(run), resentAt: state.resent ?? {}, deliveries: () => deliveriesOf(ledgerPath, queuePath) });
-    const hasNothingFound = found.killed.length === 0 && found.interrupted.length === 0 && found.thrashed.length === 0 && found.restartActed === null;
-    if (hasNothingFound) return [];
-    const lines = actOnKilledWork({ found, now, ledgerPath, queuePath });
-    writeJsonObject(statePath, { restartAt: found.restartActed ?? state.restartAt ?? null, resent: resentAfter(state.resent ?? {}, found, now) });
-    for (const line of lines) log(`${line}\n`);
-    return lines;
+    return recoverFromLedgers({ agents, ledgerPath, now, restartAt, run, log, moved, lastActive });
   } catch (err) {
     log(`recovery FAILED (${firstLine(err)}): no killed delivery was re-sent and no pane was resumed this tick.\n`);
     return [];
   }
+}
+
+function recoverFromLedgers({ agents, ledgerPath, now, restartAt, run, log, moved, lastActive }: Required<Parameters<typeof recoverInterruptedWork>[0]>): string[] {
+  const statePath = `${dirname(ledgerPath)}/${RESTART_STATE_FILE}`;
+  const state = readJsonObject(statePath);
+  const queuePath = handoffQueuePath(ledgerPath);
+  const found = recoverableWork({ now, agents, actedRestart: state.restartAt ?? null, restartAt, moved, lastActive,
+    paneText: paneReader(run), resentAt: state.resent ?? {}, deliveries: () => deliveriesOf(ledgerPath, queuePath) });
+  if (foundNothing(found)) return [];
+  const lines = actOnKilledWork({ found, now, ledgerPath, queuePath });
+  writeJsonObject(statePath, { restartAt: found.restartActed ?? state.restartAt ?? null, resent: resentAfter(state.resent ?? {}, found, now) });
+  for (const line of lines) log(`${line}\n`);
+  return lines;
+}
+
+function foundNothing(found: ReturnType<typeof recoverableWork>): boolean {
+  const acted = [found.killed, found.interrupted, found.thrashed].some((list) => list.length > 0);
+  return !acted && found.restartActed === null;
 }
 
 /**
@@ -537,23 +620,34 @@ export function sessionMoved(timestamps: (label: string) => number[] | null): (l
  */
 export function assistantTimestamps(label: string, { run = defaultRun, home = homedir(), read = readFileSync }: { run?: (args: string[]) => string; home?: string; read?: typeof readFileSync; } = {}): number[] | null {
   try {
-    const id = String(JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent?.agent_session?.value ?? "");
-    const path = SESSION_ID.test(id) ? transcriptOf(id, home) : null;
+    const path = sessionTranscriptPath(label, run, home);
     return path === null ? null : assistantTimesIn(String(read(path, "utf8")));
   } catch {
     return null;
   }
 }
 
+function sessionTranscriptPath(label: string, run: (args: string[]) => string, home: string): string | null {
+  const id = String(JSON.parse(run(["--session", "org", "agent", "get", herdrAgentName(label)]))?.result?.agent?.agent_session?.value ?? "");
+  return SESSION_ID.test(id) ? transcriptOf(id, home) : null;
+}
+
 /** @param transcript the JSONL text */
 function assistantTimesIn(transcript: string): number[] {
   const times = [];
   for (const line of transcript.split("\n")) {
-    let entry;
-    try { entry = JSON.parse(line); } catch { continue; }
+    const entry = parsedOrNull(line);
     if (entry?.type === "assistant" && entry.isSidechain !== true) times.push(Date.parse(entry.timestamp));
   }
   return times;
+}
+
+function parsedOrNull(line: string) {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
 }
 
 /** Every delivery on the two ledgers, each tagged with which. */
@@ -576,16 +670,19 @@ export function readDeliveredHandoffs(path: string, read: typeof readFileSync = 
   const delivered: { id: string; session: string; prompt: string; decision: boolean; at: number; }[] = [];
   for (const line of raw.split("\n")) {
     if (line.trim() === "") continue;
-    const entry = JSON.parse(line);
-    const id = deliveredId(entry);
-    if (id === null) {
-      if (typeof entry.id === "string") latest.set(entry.id, entry);
-    } else if (latest.has(id)) {
-      const text = latest.get(id);
-      delivered.push({ id, session: text.session, prompt: text.prompt, decision: declaresDecision(text), at: Number(entry.at) });
-    }
+    readQueueEntry(JSON.parse(line), { latest, delivered });
   }
   return delivered;
+}
+
+function readQueueEntry(entry: any, { latest, delivered }: { latest: Map<string, any>; delivered: ReturnType<typeof readDeliveredHandoffs> }): void {
+  const id = deliveredId(entry);
+  if (id === null) {
+    if (typeof entry.id === "string") latest.set(entry.id, entry);
+  } else if (latest.has(id)) {
+    const text = latest.get(id);
+    delivered.push({ id, session: text.session, prompt: text.prompt, decision: declaresDecision(text), at: Number(entry.at) });
+  }
 }
 
 /** Who was re-sent to and when: the last window's worth, plus this tick's. */
@@ -735,15 +832,24 @@ export function printCycles(ledgerPath: string) {
  */
 export function settleEndedOrders(handoffs: ReturnType<typeof readHandoffs>, agents: { label: string; status: string; }[], { queuePath, ledgerPath }: { queuePath: string; ledgerPath: string; }): ReturnType<typeof readHandoffs> {
   if (!handoffs.some((h) => isAbsent(h.session, agents))) return handoffs;
+  return settleQueue(handoffs, agents, { queuePath, ledgerPath });
+}
+
+function settleQueue(handoffs: ReturnType<typeof readHandoffs>, agents: { label: string; status: string; }[], paths: { queuePath: string; ledgerPath: string; }): ReturnType<typeof readHandoffs> {
   try {
-    const ended = endedSessionsAt(ledgerPath);
-    const { settled, lines } = resolveEndedHandoffs(handoffs, { agents, ended, holder: holderOf, queuePath });
-    for (const line of lines) process.stderr.write(line);
-    return settled.length === 0 ? handoffs : readHandoffs(queuePath);
+    const settled = settleAndSay(handoffs, agents, paths);
+    return settled.length === 0 ? handoffs : readHandoffs(paths.queuePath);
   } catch (err) {
     process.stderr.write(`ENDED-SESSION CHECK FAILED (${firstLine(err)}): no order was re-addressed or dropped this tick.\n`);
     return handoffs;
   }
+}
+
+function settleAndSay(handoffs: ReturnType<typeof readHandoffs>, agents: { label: string; status: string; }[], { queuePath, ledgerPath }: { queuePath: string; ledgerPath: string; }) {
+  const ended = endedSessionsAt(ledgerPath);
+  const { settled, lines } = resolveEndedHandoffs(handoffs, { agents, ended, holder: holderOf, queuePath });
+  for (const line of lines) process.stderr.write(line);
+  return settled;
 }
 
 /**
@@ -826,36 +932,52 @@ export function performClaimReleases(requests: ReleaseRequest[], agents: { label
   const keptPath = keptClaimsPath(ledgerPath);
   for (const request of requests) {
     try {
-      const result = performRelease(request, { run: defaultRun, exec: defaultExec, io: { git: gitRun, exists: pathExists, mtime: statMtime },
-        now, agents, isSpare: (label) => isSpareRole(label), host: { ...host, exists: existsSync }, env: spawnEnvironment(),
-        gh: guardedGh, warn: (line) => { process.stderr.write(`${line}\n`); },
-        cycle: (cycle) => appendSpareCycle(paths.cycles, cycle),
-        dropInstance: (role) => {
-          const registry = readSpareRegistry(paths.registry);
-          const gone = registry[role];
-          delete registry[role];
-          writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
-          return gone;
-        },
-        keepInstance: (role, row) => {
-          const registry = readSpareRegistry(paths.registry);
-          const before = registry[role] ?? { spawnedAt: now, rows: [] };
-          registry[role] = { spawnedAt: before.spawnedAt, rows: [...new Set([...before.rows, row])] };
-          writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
-          return registry[role];
-        },
-        remember: (row, kept) => {
-          const all = readKeptClaims(keptPath);
-          if (kept === null) delete all[row]; else all[row] = kept;
-          writeKeptClaims(keptPath, all);
-        } });
-      if (result.gone === true) goneSeats?.set(request.session, `its workspace was closed by the release of #${request.row}`);
-      lines.push(`${result.released ? "RELEASED" : "NOT RELEASED"} ${result.why}`);
+      lines.push(releaseOnHost(request, { agents, host, now, goneSeats, paths, keptPath }));
     } catch (err) {
       lines.push(`NOT RELEASED #${request.row}: release FAILED (${firstLine(err)})`);
     }
   }
   return lines;
+}
+
+type HostRelease = { agents: { label: string, status: string }[], host: { worktreesDir: string, primary: string }, now: number, goneSeats?: Map<string, string>, paths: ReturnType<typeof sparePathsFrom>, keptPath: string };
+
+function releaseOnHost(request: ReleaseRequest, on: HostRelease): string {
+  const result = performRelease(request, hostReleaseDeps(on));
+  if (result.gone === true) on.goneSeats?.set(request.session, `its workspace was closed by the release of #${request.row}`);
+  return `${result.released ? "RELEASED" : "NOT RELEASED"} ${result.why}`;
+}
+
+function hostReleaseDeps({ agents, host, now, paths, keptPath }: HostRelease): ReleaseDeps {
+  return { run: defaultRun, exec: defaultExec, io: { git: gitRun, exists: pathExists, mtime: statMtime },
+    now, agents, isSpare: (label) => isSpareRole(label), host: { ...host, exists: existsSync }, env: spawnEnvironment(),
+    gh: guardedGh, warn: (line) => { process.stderr.write(`${line}\n`); },
+    cycle: (cycle) => appendSpareCycle(paths.cycles, cycle),
+    dropInstance: (role) => dropSpareInstance(paths.registry, role),
+    keepInstance: (role, row) => keepSpareInstance(paths.registry, role, { row, now }),
+    remember: (row, kept) => rememberKeptClaim(keptPath, row, kept) };
+}
+
+function dropSpareInstance(registryPath: string, role: string): SpareInstance | undefined {
+  const registry = readSpareRegistry(registryPath);
+  const gone = registry[role];
+  delete registry[role];
+  writeFileSync(registryPath, `${JSON.stringify(registry)}\n`);
+  return gone;
+}
+
+function keepSpareInstance(registryPath: string, role: string, { row, now }: { row: number; now: number }): SpareInstance {
+  const registry = readSpareRegistry(registryPath);
+  const instance = observedInstance(registry[role], [row], now);
+  registry[role] = instance;
+  writeFileSync(registryPath, `${JSON.stringify(registry)}\n`);
+  return instance;
+}
+
+function rememberKeptClaim(keptPath: string, row: number, kept: KeptClaim | null): void {
+  const all = readKeptClaims(keptPath);
+  if (kept === null) delete all[row]; else all[row] = kept;
+  writeKeptClaims(keptPath, all);
 }
 
 /** Where the kept-worktree records live: beside the wake ledger, with the org's other state. */
@@ -1025,11 +1147,15 @@ function releaseHeadline(request: ReleaseRequest): string {
  */
 function interruptHolder(request: ReleaseRequest, deps: ReleaseDeps): "interrupted" | "kept" | "failed" {
   if (request.interrupt !== true || !deps.isSpare(request.session)) return "kept";
+  return sendEscape(request.session, deps);
+}
+
+function sendEscape(session: string, deps: ReleaseDeps): "interrupted" | "failed" {
   try {
-    deps.run(["--session", "org", "agent", "send-keys", herdrAgentName(request.session), "esc"]);
+    deps.run(["--session", "org", "agent", "send-keys", herdrAgentName(session), "esc"]);
     return "interrupted";
   } catch (err) {
-    deps.warn(`release: "${request.session}" could not be interrupted (${firstLine(err)}) -- retried next tick.`);
+    deps.warn(`release: "${session}" could not be interrupted (${firstLine(err)}) -- retried next tick.`);
     return "failed";
   }
 }
@@ -1044,13 +1170,8 @@ function closeHolder(session: string, deps: ReleaseDeps): "closed" | "absent" | 
   if (!deps.agents.some((a) => a.label === session)) return "absent";
   const id = workspaceIdOf(deps.run, session);
   if (id === null) return "failed";
-  try {
-    deps.run(["--session", "org", "workspace", "close", id]);
-    return "closed";
-  } catch (err) {
-    deps.warn(`release: "${session}" (${id}) could not be closed (${firstLine(err)}) -- retried next tick.`);
-    return "failed";
-  }
+  const refusal = (reason: string) => `release: "${session}" (${id}) could not be closed (${reason}) -- retried next tick.`;
+  return closeWorkspace(id, deps, refusal) ? "closed" : "failed";
 }
 
 /**
