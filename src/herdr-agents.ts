@@ -409,7 +409,7 @@ const paneRefusal = (label: string, err: unknown) => ({ refusal: `herdr could no
 export function herdrReason(err: unknown, max: number = REFUSAL_EXCERPT) {
   const stderr = (err as any)?.stderr;
   const line = (typeof stderr === "string" || Buffer.isBuffer(stderr) ? String(stderr) : "")
-    .split("\n").map((l) => l.trim()).find((l) => l !== "");
+    .split("\n").map((stderrLine) => stderrLine.trim()).find((stderrLine) => stderrLine !== "");
   return line === undefined ? firstLine(err, max) : line.slice(0, max);
 }
 

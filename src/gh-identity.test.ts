@@ -63,8 +63,8 @@ test("#791: a `slug` that is not one is refused BY FIELD NAME: the `[bot]` suffi
 
 test("#791: the rendered wrapper carries each role's slug beside its app, and an empty one for a role declared without", () => {
   const arms = renderedFor(parse({ github: { identity: { workers: { ...APP, slug: "a11ign-workers" }, managers: APP } } })).split("\n");
-  assert.match(arms.find((l) => l.startsWith("    workers) app_id=")) ?? "", /app_slug='a11ign-workers' ;;$/);
-  assert.match(arms.find((l) => l.startsWith("    managers) app_id=")) ?? "", /app_slug='' ;;$/);
+  assert.match(arms.find((arm) => arm.startsWith("    workers) app_id=")) ?? "", /app_slug='a11ign-workers' ;;$/);
+  assert.match(arms.find((arm) => arm.startsWith("    managers) app_id=")) ?? "", /app_slug='' ;;$/);
 });
 
 // ---- 1 and 2. the wrapper, run
@@ -110,88 +110,88 @@ function host(wrapper = WRAPPER) {
       A11Y_GH_LEDGER_NOW: "2026-10-11T00:00:00Z", A11Y_GH_READ_CACHE: "off", A11Y_APP_ROLES: "scheduler workers managers", A11Y_APP_TOKEN_DIR: tokens,
       A11Y_APP_NODE: "sh", A11Y_APP_TOKEN_SCRIPT: minter, MINT_TOKEN: "ghs_minted", ...extra,
     };
-    const r = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    const spawned = spawnSync("sh", [wrapper, ...args], { encoding: "utf8", env, input: "" });
+    return { status: spawned.status, stdout: spawned.stdout, stderr: spawned.stderr };
   };
   const seed = (role: string, token: string) => writeFileSync(join(tokens, `${role}.token`), `${Math.floor(Date.now() / 1000) + 3600} ${token}\n`);
   /** What reached `gh-real`, one `token=… args=…` per call. */
   const calls = () => (existsSync(reached) ? readFileSync(reached, "utf8").split("\n").filter(Boolean) : []);
-  const entries = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean).map((l) => parseLine(l)) : []);
+  const entries = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean).map((line) => parseLine(line)) : []);
   return { root, run, seed, calls, entries };
 }
 const WORKER = { HERDR_WORKSPACE_ID: "w3" };
 
 test("#791: a worker under the workers App asking `api user --jq .login` is answered `<slug>[bot]` and GitHub is not asked", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers");
-  const control = h.run(WORKER, "pr", "list");
+  const rig = host();
+  rig.seed("workers", "ghs_workers");
+  const control = rig.run(WORKER, "pr", "list");
   assert.equal(control.stdout, "stub: token=ghs_workers args=pr list\n", "POSITIVE CONTROL: the stub is reachable, and the call went out under the App's token");
-  assert.equal(h.calls().length, 1);
+  assert.equal(rig.calls().length, 1);
 
-  const answered = h.run(WORKER, "api", "user", "--jq", ".login");
+  const answered = rig.run(WORKER, "api", "user", "--jq", ".login");
   assert.deepEqual([answered.status, answered.stdout, answered.stderr], [0, "a11ign-workers[bot]\n", ""]);
-  assert.equal(h.calls().length, 1, "the answer came from the declaration: the stub saw no second call");
-  const [, line] = h.entries();
+  assert.equal(rig.calls().length, 1, "the answer came from the declaration: the stub saw no second call");
+  const [, line] = rig.entries();
   assert.deepEqual([line?.account, line?.resource, line?.command, line?.status], ["app:workers", "declared", "api user", 0],
     "the ledger names the App and records a call that spent no pool");
 });
 
 test("#791: every spelling the callers use is answered: bare is `{login}`, and `.login` through any of the five flag forms, `user` or `/user`", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers");
-  const bare = h.run(WORKER, "api", "user");
+  const rig = host();
+  rig.seed("workers", "ghs_workers");
+  const bare = rig.run(WORKER, "api", "user");
   assert.deepEqual([bare.status, JSON.parse(bare.stdout)], [0, { login: "a11ign-workers[bot]" }], "bare `api user` is JSON, as gh prints it");
   for (const args of [["--jq", ".login"], ["-q", ".login"], ["--jq=.login"], ["-q.login"], ["-q=.login"]]) {
     for (const path of ["user", "/user"]) {
-      assert.equal(h.run(WORKER, "api", path, ...args).stdout, "a11ign-workers[bot]\n", `api ${path} ${args.join(" ")}`);
+      assert.equal(rig.run(WORKER, "api", path, ...args).stdout, "a11ign-workers[bot]\n", `api ${path} ${args.join(" ")}`);
     }
   }
-  assert.equal(h.calls().length, 0, "not one of them reached the stub");
+  assert.equal(rig.calls().length, 0, "not one of them reached the stub");
 });
 
 test("#791: each role is answered with ITS OWN App's login: the gate's scheduler, a worker, a manager and a spawned seat on the leads config", () => {
-  const h = host();
-  for (const role of ["scheduler", "workers", "managers"]) h.seed(role, `ghs_${role}`);
-  const asked = (extra: Record<string, string>) => h.run(extra, "api", "user", "--jq", ".login").stdout;
+  const rig = host();
+  for (const role of ["scheduler", "workers", "managers"]) rig.seed(role, `ghs_${role}`);
+  const asked = (extra: Record<string, string>) => rig.run(extra, "api", "user", "--jq", ".login").stdout;
   assert.deepEqual([
-    asked({ GH_CONFIG_DIR: join(h.root, "workers", "gh") }), asked(WORKER), asked({ HERDR_WORKSPACE_ID: "w6" }),
-    asked({ HERDR_WORKSPACE_ID: "w9", GH_CONFIG_DIR: join(h.root, "leads", "gh") }), asked({ ...WORKER, AGENT_ORG_GH_ROLE: "scheduler" }),
+    asked({ GH_CONFIG_DIR: join(rig.root, "workers", "gh") }), asked(WORKER), asked({ HERDR_WORKSPACE_ID: "w6" }),
+    asked({ HERDR_WORKSPACE_ID: "w9", GH_CONFIG_DIR: join(rig.root, "leads", "gh") }), asked({ ...WORKER, AGENT_ORG_GH_ROLE: "scheduler" }),
   ], ["a11ign-scheduler[bot]\n", "a11ign-workers[bot]\n", "a11ign-managers[bot]\n", "a11ign-managers[bot]\n", "a11ign-scheduler[bot]\n"]);
-  assert.equal(h.calls().length, 0);
+  assert.equal(rig.calls().length, 0);
 });
 
 test("#791: UNCHANGED: a role with an App and NO slug goes through to GitHub with the App's token, as before this row", () => {
-  const h = host(NO_SLUG);
-  h.seed("workers", "ghs_workers");
-  const r = h.run(WORKER, "api", "user", "--jq", ".login");
-  assert.equal(r.stdout, "stub: token=ghs_workers args=api user --jq .login\n", "the wrapper has no login to give and does not guess one");
-  assert.deepEqual(h.calls(), ["token=ghs_workers args=api user --jq .login"]);
+  const rig = host(NO_SLUG);
+  rig.seed("workers", "ghs_workers");
+  const result = rig.run(WORKER, "api", "user", "--jq", ".login");
+  assert.equal(result.stdout, "stub: token=ghs_workers args=api user --jq .login\n", "the wrapper has no login to give and does not guess one");
+  assert.deepEqual(rig.calls(), ["token=ghs_workers args=api user --jq .login"]);
 });
 
 test("#791: UNCHANGED: a question this cannot answer exactly is sent through: another filter, a header, `-i`, a host, another endpoint, a write", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers");
+  const rig = host();
+  rig.seed("workers", "ghs_workers");
   const sent = [
     ["api", "user", "--jq", ".id"], ["api", "user", "--jq", ".login", "-i"], ["api", "user", "-i"], ["api", "user", "-H", "Accept: x"],
     ["api", "user", "--hostname", "ghe.example"], ["api", "user", "--jq", ".login,.id"], ["api", "user", "--method", "PATCH"],
     ["api", "users/someone"], ["api", "user/emails"], ["api", "repos/a/b", "--jq", ".login"], ["api", "graphql", "-f", "query={viewer{login}}"], ["pr", "view", "user"],
   ];
   for (const args of sent) {
-    const r = h.run(WORKER, ...args);
-    assert.equal(r.stdout, `stub: token=ghs_workers args=${args.join(" ")}\n`, `${args.join(" ")} must reach GitHub as given`);
+    const result = rig.run(WORKER, ...args);
+    assert.equal(result.stdout, `stub: token=ghs_workers args=${args.join(" ")}\n`, `${args.join(" ")} must reach GitHub as given`);
   }
-  assert.equal(h.calls().length, sent.length, "every one of them reached the stub exactly once");
+  assert.equal(rig.calls().length, sent.length, "every one of them reached the stub exactly once");
 });
 
 test("#791: UNCHANGED: an explicit GH_TOKEN, a role with no App, and a mint that failed are each the account's own `api user`", () => {
-  const h = host();
-  h.seed("workers", "ghs_workers");
+  const rig = host();
+  rig.seed("workers", "ghs_workers");
   const ask = ["api", "user", "--jq", ".login"];
-  const explicit = h.run({ ...WORKER, GH_TOKEN: "ghp_person" }, ...ask);
+  const explicit = rig.run({ ...WORKER, GH_TOKEN: "ghp_person" }, ...ask);
   assert.equal(explicit.stdout, "stub: token=ghp_person args=api user --jq .login\n", "a caller that named a credential is not answered for");
-  const noApp = h.run({ ...WORKER, A11Y_APP_ROLES: "" }, ...ask);
+  const noApp = rig.run({ ...WORKER, A11Y_APP_ROLES: "" }, ...ask);
   assert.equal(noApp.stdout, "stub: token=none args=api user --jq .login\n", "a host declaring no App is routed exactly as before");
-  const only = h.run({ ...WORKER, A11Y_APP_ROLES: "scheduler" }, ...ask);
+  const only = rig.run({ ...WORKER, A11Y_APP_ROLES: "scheduler" }, ...ask);
   assert.equal(only.stdout, "stub: token=none args=api user --jq .login\n", "a role the host declares no App for");
 
   const failing = host();
@@ -199,5 +199,5 @@ test("#791: UNCHANGED: an explicit GH_TOKEN, a role with no App, and a mint that
   assert.equal(fell.stdout, "stub: token=none args=api user --jq .login\n",
     "the call is the account's (the mint failed), so its login is what GitHub says, and the App's is NOT claimed");
   assert.equal(failing.calls().length, 1);
-  assert.equal(h.calls().length, 3);
+  assert.equal(rig.calls().length, 3);
 });

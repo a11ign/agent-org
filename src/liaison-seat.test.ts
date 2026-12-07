@@ -77,34 +77,34 @@ describe("the roster fact", () => {
 
 describe("clearBeforeOrder", () => {
   test("(1) a persistent seat is sent no /clear and `sent` is false", () => {
-    const r = recorder();
-    assert.deepEqual(clearBeforeOrder(r.run, SEAT, noSettle, NO_TRANSCRIPTS, SESSIONS), { sent: false, refusal: null });
-    assert.deepEqual(r.calls, []);
+    const recording = recorder();
+    assert.deepEqual(clearBeforeOrder(recording.run, SEAT, noSettle, NO_TRANSCRIPTS, SESSIONS), { sent: false, refusal: null });
+    assert.deepEqual(recording.calls, []);
   });
 
   test("(2) over the threshold it is sent /compact and not /clear", () => {
-    const r = recorder();
+    const recording = recorder();
     const root = transcriptRootFor(SEAT, COMPACT_THRESHOLD_TOKENS + 1);
-    assert.deepEqual(clearBeforeOrder(r.run, SEAT, noSettle, root, SESSIONS), { sent: false, refusal: null });
-    assert.deepEqual(r.typed(), [`${SEAT}: /compact`]);
+    assert.deepEqual(clearBeforeOrder(recording.run, SEAT, noSettle, root, SESSIONS), { sent: false, refusal: null });
+    assert.deepEqual(recording.typed(), [`${SEAT}: /compact`]);
   });
 
   test("(2) CONTROL: AT the threshold, nothing is sent", () => {
-    const r = recorder();
-    clearBeforeOrder(r.run, SEAT, noSettle, transcriptRootFor(SEAT, COMPACT_THRESHOLD_TOKENS), SESSIONS);
-    assert.deepEqual(r.calls, []);
+    const recording = recorder();
+    clearBeforeOrder(recording.run, SEAT, noSettle, transcriptRootFor(SEAT, COMPACT_THRESHOLD_TOKENS), SESSIONS);
+    assert.deepEqual(recording.calls, []);
   });
 
   test("(3) with no readable transcript it sends nothing -- cannot tell is never assumed big", () => {
-    const r = recorder();
-    clearBeforeOrder(r.run, SEAT, noSettle, NO_TRANSCRIPTS, SESSIONS);
-    assert.deepEqual(r.calls, []);
+    const recording = recorder();
+    clearBeforeOrder(recording.run, SEAT, noSettle, NO_TRANSCRIPTS, SESSIONS);
+    assert.deepEqual(recording.calls, []);
   });
 
   test("(5) CONTROL: the same fixture roster still /clears a standing seat without the fact", () => {
-    const r = recorder();
-    assert.deepEqual(clearBeforeOrder(r.run, "ceo", noSettle, NO_TRANSCRIPTS, SESSIONS), { sent: true, refusal: null });
-    assert.deepEqual(r.typed(), ["ceo: /clear"]);
+    const recording = recorder();
+    assert.deepEqual(clearBeforeOrder(recording.run, "ceo", noSettle, NO_TRANSCRIPTS, SESSIONS), { sent: true, refusal: null });
+    assert.deepEqual(recording.typed(), ["ceo: /clear"]);
     // ... and a standing seat is cleared however large it is: the compact branch is for a seat that keeps its window.
     const big = recorder();
     clearBeforeOrder(big.run, "ceo", noSettle, transcriptRootFor("ceo", COMPACT_THRESHOLD_TOKENS * 2), SESSIONS);

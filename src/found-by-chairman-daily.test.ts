@@ -91,7 +91,7 @@ test("the retrospective prints the line beside the spend pace, and an unreadable
   const read = renderReport(buildReport({ ...reads, failureLedger: ledgerText([FIRST, correction("2026-10-07T01:00:00Z")]) }, now));
   assert.match(read, /Chairman corrections per UTC day \(target 0\): .*10-07 1, 10-08 0;/);
   const lines = read.split("\n");
-  const at = (pattern: RegExp) => lines.findIndex((l) => pattern.test(l));
+  const at = (pattern: RegExp) => lines.findIndex((line) => pattern.test(line));
   assert.ok(at(/HAND FIXES/) < at(/Chairman corrections/), "after the hand-fix line of the spend block");
   for (const failureLedger of [null, undefined, "not a ledger line\n"]) {
     const refused = renderReport(buildReport({ ...reads, failureLedger }, now));

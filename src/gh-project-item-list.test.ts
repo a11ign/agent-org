@@ -80,8 +80,8 @@ const host = ({ used = 54, reply = "", status = 0 }: { used?: number; reply?: st
     `exit ${status}`, ""].join("\n"), { mode: 0o755 });
   const env = { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(cfg, "gh-calls.tsv"), A11Y_GH_LEDGER_NOW: PIN };
   const runWith = (extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...env, ...extra }, input: "", cwd: root });
-    return { status: r.status, stderr: r.stderr, stdout: r.stdout };
+    const spawned = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...env, ...extra }, input: "", cwd: root });
+    return { status: spawned.status, stderr: spawned.stderr, stdout: spawned.stdout };
   };
   const run = (...args: string[]) => runWith({}, ...args);
   return {
@@ -90,30 +90,30 @@ const host = ({ used = 54, reply = "", status = 0 }: { used?: number; reply?: st
     env,
     ledger: env.A11Y_GH_LEDGER,
     calls: () => (existsSync(calls) ? readFileSync(calls, "utf8") : ""),
-    lines: () => (existsSync(env.A11Y_GH_LEDGER) ? readFileSync(env.A11Y_GH_LEDGER, "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")) : []),
+    lines: () => (existsSync(env.A11Y_GH_LEDGER) ? readFileSync(env.A11Y_GH_LEDGER, "utf8").split("\n").filter(Boolean).map((line) => line.split("\t")) : []),
   };
 };
 
 const HELPERS = ["row-file --promote=<n>", "board-snapshot"];
 
 test("(a) a listing with no --limit is refused: named helper, no call, no ledger line", () => {
-  const h = host();
-  const r = h.run("project", "item-list", "1", "--owner", "a11ign");
-  assert.notEqual(r.status, 0);
-  for (const helper of HELPERS) assert.match(r.stderr, new RegExp(helper.replace(/[<>+*?]/g, "\\$&")));
-  assert.equal(h.calls(), "", "the stub must never be reached");
-  assert.deepEqual(h.lines(), [], "a refused call writes no ledger line");
-  assert.equal(r.stdout, "");
+  const rig = host();
+  const result = rig.run("project", "item-list", "1", "--owner", "a11ign");
+  assert.notEqual(result.status, 0);
+  for (const helper of HELPERS) assert.match(result.stderr, new RegExp(helper.replace(/[<>+*?]/g, "\\$&")));
+  assert.equal(rig.calls(), "", "the stub must never be reached");
+  assert.deepEqual(rig.lines(), [], "a refused call writes no ledger line");
+  assert.equal(result.stdout, "");
 });
 
 test("(b) --limit 50 reaches the stub with the debug head, and its line is priced off the pool's counter", () => {
-  const h = host({ used: 54 });
-  const r = h.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50", "--format", "json");
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout, "ITEMS\n", "the stdout is the stub's, unchanged");
-  assert.equal(r.stderr, "", "the debug head is taken out of the caller's stderr");
-  assert.match(h.calls(), /ARGS<project><item-list><1><--owner><a11ign><--limit><50><--format><json>\nGH_DEBUG=api\n/);
-  const lines = h.lines();
+  const rig = host({ used: 54 });
+  const result = rig.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50", "--format", "json");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "ITEMS\n", "the stdout is the stub's, unchanged");
+  assert.equal(result.stderr, "", "the debug head is taken out of the caller's stderr");
+  assert.match(rig.calls(), /ARGS<project><item-list><1><--owner><a11ign><--limit><50><--format><json>\nGH_DEBUG=api\n/);
+  const lines = rig.lines();
   assert.equal(lines.length, 1);
   assert.equal(lines[0][2], "graphql", "priced as graphql, not graphql?");
   assert.equal(lines[0][10], "54", "the pool's counter after the call");
@@ -121,13 +121,13 @@ test("(b) --limit 50 reaches the stub with the debug head, and its line is price
 });
 
 test("(b) the ledger reads the points one --limit 50 call cost: the counter's movement since the reading before it", () => {
-  const h = host({ used: 54 });
+  const rig = host({ used: 54 });
   // a reading of the same pool, 2 points, before the listing (an `api graphql` line, which the wrapper records with its counter)
   const before = ["2026-10-15T20:00:00Z", "a11ign-ai-workers", "graphql", "", "0", "api graphql", "w9", "-", "-", "-", "2", String(RESET)].join("\t");
-  writeFileSync(h.ledger, `${before}\n`);
-  const r = h.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
-  assert.equal(r.status, 0, r.stderr);
-  const entries = settle(parseLedger(readFileSync(h.ledger, "utf8")));
+  writeFileSync(rig.ledger, `${before}\n`);
+  const result = rig.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
+  assert.equal(result.status, 0, result.stderr);
+  const entries = settle(parseLedger(readFileSync(rig.ledger, "utf8")));
   const listing = entries.find((e) => e.command.startsWith("project item-list"));
   assert.ok(listing, "the listing has a line");
   assert.equal(listing.settled, "read");
@@ -135,31 +135,31 @@ test("(b) the ledger reads the points one --limit 50 call cost: the counter's mo
 });
 
 test("(b) a caller who set GH_DEBUG=api still gets its line priced, and keeps its own debug head on stderr", () => {
-  const h = host({ used: 54 });
-  const r = h.runWith({ GH_DEBUG: "api" }, "project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stderr, debugHead(54), "the caller's own debug head is not taken out of its stderr");
-  assert.match(h.calls(), /\nGH_DEBUG=api\n--\n/);
-  const lines = h.lines();
+  const rig = host({ used: 54 });
+  const result = rig.runWith({ GH_DEBUG: "api" }, "project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stderr, debugHead(54), "the caller's own debug head is not taken out of its stderr");
+  assert.match(rig.calls(), /\nGH_DEBUG=api\n--\n/);
+  const lines = rig.lines();
   assert.equal(lines.length, 1);
   assert.equal(lines[0][2], "graphql");
   assert.equal(lines[0][10], "54", "the pool's counter after the call, read off the caller's own head");
 });
 
 test("(c) a caller who set GH_DEBUG to anything but api is refused before the call: its head would hide the pool's counter", () => {
-  const h = host();
-  const r = h.runWith({ GH_DEBUG: "http" }, "project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
-  assert.notEqual(r.status, 0);
-  assert.match(r.stderr, /refusing 'gh project item-list' with GH_DEBUG=http/);
-  assert.equal(h.calls(), "", "the stub must never be reached");
-  assert.deepEqual(h.lines(), [], "a refused call writes no ledger line");
+  const rig = host();
+  const result = rig.runWith({ GH_DEBUG: "http" }, "project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /refusing 'gh project item-list' with GH_DEBUG=http/);
+  assert.equal(rig.calls(), "", "the stub must never be reached");
+  assert.deepEqual(rig.lines(), [], "a refused call writes no ledger line");
 });
 
 test("(b) the caller's stderr is kept when the debug head is not in it: a plain error passes through", () => {
-  const h = host({ reply: "gh: something else went wrong\n", status: 1 });
-  const r = h.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
-  assert.equal(r.status, 1);
-  assert.equal(r.stderr, "gh: something else went wrong\n");
+  const rig = host({ reply: "gh: something else went wrong\n", status: 1 });
+  const result = rig.run("project", "item-list", "1", "--owner", "a11ign", "--limit", "50");
+  assert.equal(result.status, 1);
+  assert.equal(result.stderr, "gh: something else went wrong\n");
 });
 
 test("(c) --limit over 50 (every spelling), 0 and a missing value are refused before any call", () => {
@@ -168,33 +168,33 @@ test("(c) --limit over 50 (every spelling), 0 and a missing value are refused be
     ["--limit", "50", "--limit", "51"], ["--limit"], ["-L"],
   ];
   for (const flags of refused) {
-    const h = host();
-    const r = h.run("project", "item-list", "1", "--owner", "a11ign", ...flags);
-    assert.notEqual(r.status, 0, `refused: ${flags.join(" ")}`);
-    assert.match(r.stderr, /refusing 'gh project item-list'/, flags.join(" "));
-    assert.equal(h.calls(), "", `no call: ${flags.join(" ")}`);
-    assert.deepEqual(h.lines(), [], `no line: ${flags.join(" ")}`);
+    const rig = host();
+    const result = rig.run("project", "item-list", "1", "--owner", "a11ign", ...flags);
+    assert.notEqual(result.status, 0, `refused: ${flags.join(" ")}`);
+    assert.match(result.stderr, /refusing 'gh project item-list'/, flags.join(" "));
+    assert.equal(rig.calls(), "", `no call: ${flags.join(" ")}`);
+    assert.deepEqual(rig.lines(), [], `no line: ${flags.join(" ")}`);
   }
 });
 
 test("(c) a limit of 50 or less in every spelling is allowed", () => {
   const allowed: string[][] = [["--limit", "50"], ["--limit=50"], ["-L", "50"], ["-L50"], ["--limit", "1"], ["--limit=050"]];
   for (const flags of allowed) {
-    const h = host();
-    const r = h.run("project", "item-list", "1", "--owner", "a11ign", ...flags);
-    assert.equal(r.status, 0, `allowed: ${flags.join(" ")}: ${r.stderr}`);
-    assert.notEqual(h.calls(), "", `reached the stub: ${flags.join(" ")}`);
+    const rig = host();
+    const result = rig.run("project", "item-list", "1", "--owner", "a11ign", ...flags);
+    assert.equal(result.status, 0, `allowed: ${flags.join(" ")}: ${result.stderr}`);
+    assert.notEqual(rig.calls(), "", `reached the stub: ${flags.join(" ")}`);
   }
 });
 
 test("(d) project item-add and issue view are untouched: they reach the stub without GH_DEBUG and keep their lines", () => {
-  const h = host();
-  const add = h.run("project", "item-add", "1", "--owner", "a11ign", "--url", "https://github.com/a11ign/agent-org/issues/1510");
+  const rig = host();
+  const add = rig.run("project", "item-add", "1", "--owner", "a11ign", "--url", "https://github.com/a11ign/agent-org/issues/1510");
   assert.equal(add.status, 0, add.stderr);
-  const view = h.run("issue", "view", "1510", "--repo", "a11ign/agent-org");
+  const view = rig.run("issue", "view", "1510", "--repo", "a11ign/agent-org");
   assert.equal(view.status, 0, view.stderr);
-  assert.match(h.calls(), /ARGS<project><item-add>.*\nGH_DEBUG=\n--\n/);
-  assert.match(h.calls(), /ARGS<issue><view><1510><--repo><a11ign\/agent-org>\nGH_DEBUG=\n--\n/);
-  const lines = h.lines();
-  assert.deepEqual(lines.map((l) => [l[2], l[10], l[11]]), [["graphql?", "-", "-"], ["graphql?", "-", "-"]]);
+  assert.match(rig.calls(), /ARGS<project><item-add>.*\nGH_DEBUG=\n--\n/);
+  assert.match(rig.calls(), /ARGS<issue><view><1510><--repo><a11ign\/agent-org>\nGH_DEBUG=\n--\n/);
+  const lines = rig.lines();
+  assert.deepEqual(lines.map((fields) => [fields[2], fields[10], fields[11]]), [["graphql?", "-", "-"], ["graphql?", "-", "-"]]);
 });

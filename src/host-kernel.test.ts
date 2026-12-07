@@ -169,54 +169,54 @@ describe("the note: version order, and what a refused read is", () => {
 
 describe("the drained reboot: defer when busy, reboot once when idle", () => {
   test("an idle host with the note true stops the timer, calls the reboot EXACTLY ONCE, and does not start the timer again", async () => {
-    const h = host();
-    const result = await drainedReboot((h.deps as any));
+    const rig = host();
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "rebooted");
-    assert.deepEqual(sudoCalls(h.calls), [[...REBOOT_ARGV]]);
-    assert.equal(timerCalls(h.calls, "stop").length, 1);
-    assert.equal(timerCalls(h.calls, "start").length, 0, "boot starts the timer; a tick during shutdown is what the stop was for");
-    const order = h.calls.map((argv) => argv.join(" "));
+    assert.deepEqual(sudoCalls(rig.calls), [[...REBOOT_ARGV]]);
+    assert.equal(timerCalls(rig.calls, "stop").length, 1);
+    assert.equal(timerCalls(rig.calls, "start").length, 0, "boot starts the timer; a tick during shutdown is what the stop was for");
+    const order = rig.calls.map((argv) => argv.join(" "));
     assert.ok(order.indexOf(`systemctl --user stop ${TICK_TIMER}`) < order.indexOf(REBOOT_ARGV.join(" ")), "stopped BEFORE it reboots");
-    assert.equal(h.stored.writes.length, 1, "the record is written before the reboot, because the process does not outlive it");
-    assert.deepEqual(h.stored.record, { at: NOW, from: "7.0.0-34-generic", to: "7.0.0-38-generic" });
+    assert.equal(rig.stored.writes.length, 1, "the record is written before the reboot, because the process does not outlive it");
+    assert.deepEqual(rig.stored.record, { at: NOW, from: "7.0.0-34-generic", to: "7.0.0-38-generic" });
   });
 
   test("a seat mid-turn defers: the timer is started again, the deferral is said, and no reboot is called", async () => {
-    const h = host({ agents: [{ label: "ceo", status: "idle" }, { label: "worker-9", status: "working" }] });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ agents: [{ label: "ceo", status: "idle" }, { label: "worker-9", status: "working" }] });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "deferred");
     assert.deepEqual(result.held, ["seat worker-9 is mid-turn"]);
-    assert.equal(sudoCalls(h.calls).length, 0);
-    assert.equal(timerCalls(h.calls, "stop").length, 1);
-    assert.equal(timerCalls(h.calls, "start").length, 1);
-    assert.ok(h.clock.t - NOW >= DRAIN_BOUND_MS, "it waited the whole bound before deferring");
+    assert.equal(sudoCalls(rig.calls).length, 0);
+    assert.equal(timerCalls(rig.calls, "stop").length, 1);
+    assert.equal(timerCalls(rig.calls, "start").length, 1);
+    assert.ok(rig.clock.t - NOW >= DRAIN_BOUND_MS, "it waited the whole bound before deferring");
     assert.match(rebootReport(result), /reboot DEFERRED, the timer is started again\. Held by: seat worker-9 is mid-turn/);
-    assert.equal(h.stored.writes.length, 0);
+    assert.equal(rig.stored.writes.length, 0);
   });
 
   test("a running host job defers the same way", async () => {
-    const h = host({ jobs: "a11ign-tmp-prune.service loaded activating start start a11ign: remove old test fixtures\n" });
-    const { outcome, held } = await drainedReboot((h.deps as any));
+    const rig = host({ jobs: "a11ign-tmp-prune.service loaded activating start start a11ign: remove old test fixtures\n" });
+    const { outcome, held } = await drainedReboot((rig.deps as any));
     assert.equal(outcome, "deferred");
     assert.deepEqual(held, ["host job a11ign-tmp-prune.service is running"]);
-    assert.equal(sudoCalls(h.calls).length, 0);
-    assert.equal(timerCalls(h.calls, "start").length, 1);
+    assert.equal(sudoCalls(rig.calls).length, 0);
+    assert.equal(timerCalls(rig.calls, "start").length, 1);
   });
 
   test("the scheduled reboot's OWN service, which shows as `activating` while it runs, does not hold its own reboot (#4053); another job still does", async () => {
     const own = `${REBOOT_SERVICE} loaded activating start start a11ign: reboot onto a newer installed kernel\n`;
-    const h = host({ jobs: own });
-    assert.equal((await drainedReboot((h.deps as any))).outcome, "rebooted");
+    const rig = host({ jobs: own });
+    assert.equal((await drainedReboot((rig.deps as any))).outcome, "rebooted");
     const other = host({ jobs: `${own}a11ign-tmp-prune.service loaded activating start start x\n` });
     assert.deepEqual((await drainedReboot((other.deps as any))).held, ["host job a11ign-tmp-prune.service is running"]);
   });
 
   test("a herdr that cannot be asked HOLDS the reboot: unknown is not idle", async () => {
-    const h = host({ agents: null });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ agents: null });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "deferred");
     assert.match(String(result.held?.[0]), /^NOT READ: herdr/);
-    assert.equal(sudoCalls(h.calls).length, 0);
+    assert.equal(sudoCalls(rig.calls).length, 0);
   });
 
 });
@@ -224,11 +224,11 @@ describe("the drained reboot: defer when busy, reboot once when idle", () => {
 describe("the drained reboot: defer when busy, reboot once when idle", () => {
   test("a busy seat that goes idle inside the bound lets the reboot through (the wait waits)", async () => {
     let polls = 0;
-    const h = host({ agents: () => [{ label: "worker-9", status: ++polls < 3 ? "working" : "idle" }] });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ agents: () => [{ label: "worker-9", status: ++polls < 3 ? "working" : "idle" }] });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "rebooted");
-    assert.equal(h.clock.t - NOW, 2 * DRAIN_POLL_MS);
-    assert.equal(sudoCalls(h.calls).length, 1);
+    assert.equal(rig.clock.t - NOW, 2 * DRAIN_POLL_MS);
+    assert.equal(sudoCalls(rig.calls).length, 1);
   });
 
   test("the seat that runs the reboot is ignored when it names itself, and only then", async () => {
@@ -238,28 +238,28 @@ describe("the drained reboot: defer when busy, reboot once when idle", () => {
   });
 
   test("no note, no reboot, no timer touched; an unreadable kernel is `not-read` and reboots nothing", async () => {
-    const h = host({ running: "7.0.0-38-generic" });
-    assert.equal((await drainedReboot((h.deps as any))).outcome, "not-needed");
-    assert.equal(h.calls.length, 0);
+    const rig = host({ running: "7.0.0-38-generic" });
+    assert.equal((await drainedReboot((rig.deps as any))).outcome, "not-needed");
+    assert.equal(rig.calls.length, 0);
     const blind = host({ boot: [] });
     assert.equal((await drainedReboot((blind.deps as any))).outcome, "not-read");
     assert.equal(blind.calls.length, 0);
   });
 
   test("a timer that will not stop means nothing was drained: no reboot, and it says so", async () => {
-    const h = host({ failStop: true });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ failStop: true });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "timer-not-stopped");
-    assert.equal(sudoCalls(h.calls).length, 0);
+    assert.equal(sudoCalls(rig.calls).length, 0);
   });
 
   test("a reboot command that fails puts the record back and starts the timer again", async () => {
     const before = { at: NOW - 3 * 24 * HOUR, from: "7.0.0-30-generic", to: "7.0.0-34-generic", readBackAt: NOW - 2 * 24 * HOUR };
-    const h = host({ failReboot: true, record: before });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ failReboot: true, record: before });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "reboot-failed");
-    assert.deepEqual(h.stored.record, before);
-    assert.equal(timerCalls(h.calls, "start").length, 1);
+    assert.deepEqual(rig.stored.record, before);
+    assert.equal(timerCalls(rig.calls, "start").length, 1);
   });
 });
 
@@ -267,9 +267,9 @@ describe("the ONE privileged command", () => {
   test("every process the whole flow spawns is recorded, and the privileged one is `sudo systemctl reboot` and nothing else", async () => {
     const all = [];
     for (const over of [{}, { jobs: "a11ign-x.service loaded activating start" }, { agents: [{ label: "a", status: "working" }] }, { failReboot: true }]) {
-      const h = host(over);
-      await drainedReboot((h.deps as any));
-      all.push(...h.calls);
+      const rig = host(over);
+      await drainedReboot((rig.deps as any));
+      all.push(...rig.calls);
     }
     assert.ok(sudoCalls(all).length >= 2, "the control: the recorded flows DID reach the privileged command");
     for (const argv of sudoCalls(all)) assert.deepEqual(argv, ["sudo", "systemctl", "reboot"]);
@@ -309,19 +309,19 @@ describe("it cannot loop: a second reboot inside 24 hours is refused and the fin
   const last = (hoursAgo: number, to: string = "7.0.0-38-generic") => ({ at: NOW - hoursAgo * HOUR, from: "7.0.0-34-generic", to });
 
   test("a reboot 2 h ago, the note still true: REFUSED, with the finding, and nothing is stopped or run", async () => {
-    const h = host({ record: last(2) });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ record: last(2) });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "refused-loop");
     assert.equal(result.finding?.problem, "REBOOTED INSIDE 24 H, NEWER KERNEL STILL NOT RUNNING");
     assert.match(String(result.finding?.detail), /the boot loader chose the old kernel again/);
-    assert.equal(h.calls.length, 0);
+    assert.equal(rig.calls.length, 0);
     assert.match(rebootReport(result), /reboot REFUSED/);
   });
 
   test("the twin: the same record 25 h old does not refuse, and the host reboots", async () => {
-    const h = host({ record: last(25) });
-    assert.equal((await drainedReboot((h.deps as any))).outcome, "rebooted");
-    assert.equal(sudoCalls(h.calls).length, 1);
+    const rig = host({ record: last(25) });
+    assert.equal((await drainedReboot((rig.deps as any))).outcome, "rebooted");
+    assert.equal(sudoCalls(rig.calls).length, 1);
   });
 
   test("a still newer kernel that arrived since is named as such, not blamed on the boot loader", () => {
@@ -335,10 +335,10 @@ describe("it cannot loop: a second reboot inside 24 hours is refused and the fin
   });
 
   test("a record that cannot be read refuses the reboot (absence is not proof) and host:check raises it", async () => {
-    const h = host({ unreadableRecord: true });
-    const result = await drainedReboot((h.deps as any));
+    const rig = host({ unreadableRecord: true });
+    const result = await drainedReboot((rig.deps as any));
     assert.equal(result.outcome, "not-read");
-    assert.equal(h.calls.length, 0);
+    assert.equal(rig.calls.length, 0);
     const [finding] = kernelFindings({ uname: () => "7.0.0-34-generic", bootEntries: () => BOOT, reads: cleanHost(), store: () => ({ read: () => { throw new Error("not JSON"); }, write: () => {} }) });
     assert.equal(finding.problem, "NOT READ");
   });
@@ -414,7 +414,7 @@ describe("the read-back after boot", () => {
 
 // A11-279: THE MODULE OWNS 90-a11ign-hang.conf. `softlockup_panic = 0` is written HERE, so no host check can put 1 back; every read is injected, so no test reads this machine.
 describe("the hang settings file: its text, and the drift from it", () => {
-  const settingLines = (text: string) => text.split("\n").filter((l) => l.trim() !== "" && !l.startsWith("#"));
+  const settingLines = (text: string) => text.split("\n").filter((line) => line.trim() !== "" && !line.startsWith("#"));
 
   test("the text holds exactly the four settings, with softlockup_panic = 0, and no hung_task_panic", () => {
     assert.deepEqual(settingLines(HANG_CONF), ["kernel.softlockup_panic = 0", "kernel.panic_on_rcu_stall = 1", "kernel.panic_on_oops = 1", "kernel.panic = 10"]);
@@ -643,7 +643,7 @@ describe("the scheduled reboot: the shipped unit pair (#4053)", () => {
 
   test("the timer says exactly `ceo`'s hour, and carries no `Requires=`, so `host:install`'s `enable --now` cannot reboot the host", { skip: SKIP_FIXTURE }, () => {
     assert.match(text(TIMER), /^OnCalendar=\*-\*-\* 05:30:00 Europe\/London$/m);
-    assert.equal(text(TIMER).split("\n").filter((l) => /^OnCalendar=/.test(l)).length, 1);
+    assert.equal(text(TIMER).split("\n").filter((line) => /^OnCalendar=/.test(line)).length, 1);
     assert.doesNotMatch(text(TIMER), /^Requires=/m);
     assert.doesNotMatch(text(TIMER), /^Persistent=/m, "a catch-up would fire at boot");
     assert.match(text(TIMER), /^WantedBy=timers\.target$/m);

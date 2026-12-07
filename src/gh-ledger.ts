@@ -75,12 +75,12 @@ export function renderReport(entries: LedgerEntry[], where: { account?: string; 
  */
 export function topCallers(entries: LedgerEntry[], { account, resource, limit = DEFAULT_TOP }: { account?: string; resource?: string; limit?: number; } = {}) {
   const byKey: Map<string, { caller: string; command: string; calls: number; points: number; measured: number; failed: number; }> = new Map();
-  for (const e of entries) {
-    if (account !== undefined && e.account !== account) continue;
-    if (resource !== undefined && e.resource.replace(/\?$/, "") !== resource) continue;
-    const caller = callerScript(e.caller);
-    const key = `${caller}\t${e.command}`;
-    byKey.set(key, withCall(byKey.get(key) ?? { caller, command: e.command, calls: 0, points: 0, measured: 0, failed: 0 }, e));
+  for (const entry of entries) {
+    if (account !== undefined && entry.account !== account) continue;
+    if (resource !== undefined && entry.resource.replace(/\?$/, "") !== resource) continue;
+    const caller = callerScript(entry.caller);
+    const key = `${caller}\t${entry.command}`;
+    byKey.set(key, withCall(byKey.get(key) ?? { caller, command: entry.command, calls: 0, points: 0, measured: 0, failed: 0 }, entry));
   }
   return [...byKey.values()].sort((a, b) => b.points - a.points || b.calls - a.calls).slice(0, limit);
 }
@@ -105,11 +105,11 @@ function withCall<Row extends { calls: number; points: number; measured: number;
 /**
  * A call's points: the cost the response carried, else ONE for a call known (`graphql`) or inferred (`graphql?`) to spend
  * the GRAPHQL pool, else none. An empty cost is "at least one point", never zero, so the floor under-reads and never over-reads.
- * @param {LedgerEntry} e
+ * @param {LedgerEntry} entry
  */
-function points(e: LedgerEntry) {
-  if (e.cost !== null) return e.cost;
-  return e.resource.startsWith("graphql") ? 1 : 0;
+function points(entry: LedgerEntry) {
+  if (entry.cost !== null) return entry.cost;
+  return entry.resource.startsWith("graphql") ? 1 : 0;
 }
 
 /**
@@ -129,9 +129,9 @@ function points(e: LedgerEntry) {
 export function settle(entries: LedgerEntry[]): LedgerEntry[] {
   const out = entries.map((e) => ({ ...e }));
   const byAccount: Map<string, number[]> = new Map();
-  out.forEach((e, i) => {
-    if (e.settled !== undefined || !e.resource.startsWith("graphql")) return;
-    byAccount.set(e.account, [...(byAccount.get(e.account) ?? []), i]);
+  out.forEach((entry, index) => {
+    if (entry.settled !== undefined || !entry.resource.startsWith("graphql")) return;
+    byAccount.set(entry.account, [...(byAccount.get(entry.account) ?? []), index]);
   });
   for (const indices of byAccount.values()) {
     indices.sort((a, b) => Date.parse(out[a].time) - Date.parse(out[b].time) || a - b);
@@ -144,32 +144,32 @@ export function settle(entries: LedgerEntry[]): LedgerEntry[] {
     // gap for all windows lost a line between two readings of one window whenever another window's baseline came between them (agent-org#1500 review).
     const pending: Map<number, number[]> = new Map();
     const claimed = new Set<number>();
-    for (const i of indices) {
-      const e = out[i];
-      if (e.used === undefined || e.reset === undefined) {
-        for (const list of pending.values()) list.push(i);
+    for (const index of indices) {
+      const entry = out[index];
+      if (entry.used === undefined || entry.reset === undefined) {
+        for (const list of pending.values()) list.push(index);
         continue;
       }
-      const last = before.get(e.reset);
-      before.set(e.reset, Math.max(last ?? 0, e.used));
-      const gap = (pending.get(e.reset) ?? []).filter((j) => !claimed.has(j));
-      pending.set(e.reset, []);
+      const last = before.get(entry.reset);
+      before.set(entry.reset, Math.max(last ?? 0, entry.used));
+      const gap = (pending.get(entry.reset) ?? []).filter((j) => !claimed.has(j));
+      pending.set(entry.reset, []);
       if (last === undefined) continue; // the baseline: this line and what led up to it stay at their floor
       gap.forEach((j) => claimed.add(j));
-      const moved = Math.max(0, e.used - last);
-      e.moved = moved;
-      const unknown = [...gap, i].filter((j) => out[j].cost === null);
-      const left = Math.max(0, moved - [...gap, i].reduce((sum, j) => sum + (out[j].cost ?? 0), 0));
+      const moved = Math.max(0, entry.used - last);
+      entry.moved = moved;
+      const unknown = [...gap, index].filter((j) => out[j].cost === null);
+      const left = Math.max(0, moved - [...gap, index].reduce((sum, j) => sum + (out[j].cost ?? 0), 0));
       if (unknown.length === 0) {
-        if (left > 0) e.unplaced = left;
+        if (left > 0) entry.unplaced = left;
       } else {
         const share = Math.floor(left / unknown.length);
         const extra = left - share * unknown.length;
         // the closing reading takes the remainder first: it is the one call whose own movement is in the figure
-        const order = [i, ...gap].filter((j) => out[j].cost === null);
-        order.forEach((j, n) => {
-          out[j].cost = share + (n < extra ? 1 : 0);
-          out[j].settled = unknown.length === 1 ? "read" : "shared";
+        const order = [index, ...gap].filter((j) => out[j].cost === null);
+        order.forEach((entryIndex, rank) => {
+          out[entryIndex].cost = share + (rank < extra ? 1 : 0);
+          out[entryIndex].settled = unknown.length === 1 ? "read" : "shared";
         });
       }
     }
@@ -199,13 +199,13 @@ export function renderByQuery(rows: ReturnType<typeof topQueries>, where: { acco
  */
 export function topQueries(entries: LedgerEntry[], { account, resource = "graphql", limit = DEFAULT_TOP, since = -Infinity, until = Infinity }: { account?: string; resource?: string; limit?: number; since?: number; until?: number; } = {}) {
   const byQuery: Map<string, { query: string; calls: number; points: number; measured: number; failed: number; }> = new Map();
-  for (const e of settle(entries)) {
-    const at = Date.parse(e.time);
+  for (const entry of settle(entries)) {
+    const at = Date.parse(entry.time);
     if (at < since || at > until) continue;
-    if (account !== undefined && e.account !== account) continue;
-    if (e.resource.replace(/\?$/, "") !== resource || !e.command.startsWith("api graphql")) continue;
-    const query = e.query ?? UNNAMED_QUERY;
-    byQuery.set(query, withCall(byQuery.get(query) ?? { query, calls: 0, points: 0, measured: 0, failed: 0 }, e));
+    if (account !== undefined && entry.account !== account) continue;
+    if (entry.resource.replace(/\?$/, "") !== resource || !entry.command.startsWith("api graphql")) continue;
+    const query = entry.query ?? UNNAMED_QUERY;
+    byQuery.set(query, withCall(byQuery.get(query) ?? { query, calls: 0, points: 0, measured: 0, failed: 0 }, entry));
   }
   return [...byQuery.values()].sort((a, b) => b.points - a.points || b.calls - a.calls || a.query.localeCompare(b.query)).slice(0, limit);
 }
@@ -231,11 +231,11 @@ type HourRow = {hour: string, account: string, resource: string, calls: number, 
 export function parseRollup(text: string): HourRow[] {
   const rows: HourRow[] = [];
   for (const line of text.split("\n")) {
-    const f = line.split("\t");
-    const [calls, read, floor, moved] = [Number(f[3]), Number(f[4]), Number(f[5]), f.length === 8 ? Number(f[7]) : 0];
-    const isHourRow = f.length >= 6 && f.length <= 8 && /^\d{4}-\d\d-\d\dT\d\d$/.test(f[0]) && [calls, read, floor, moved].every(Number.isFinite);
+    const fields = line.split("\t");
+    const [calls, read, floor, moved] = [Number(fields[3]), Number(fields[4]), Number(fields[5]), fields.length === 8 ? Number(fields[7]) : 0];
+    const isHourRow = fields.length >= 6 && fields.length <= 8 && /^\d{4}-\d\d-\d\dT\d\d$/.test(fields[0]) && [calls, read, floor, moved].every(Number.isFinite);
     if (isHourRow) {
-      rows.push({ hour: f[0], account: f[1], resource: f[2], calls, read, floor, ...(f[6] ? { caller: f[6] } : {}), ...(moved > 0 ? { moved } : {}) });
+      rows.push({ hour: fields[0], account: fields[1], resource: fields[2], calls, read, floor, ...(fields[6] ? { caller: fields[6] } : {}), ...(moved > 0 ? { moved } : {}) });
     }
   }
   return rows;
@@ -262,13 +262,13 @@ type HourCallers = { hour: string; callers: { caller: string; calls: number; rea
  */
 export function perHourCallers(entries: LedgerEntry[], rollup: HourRow[], { account, resource, limit = DEFAULT_TOP }: { account?: string; resource?: string; limit?: number; } = {}): HourCallers[] {
   const byKey: Map<string, { hour: string; caller: string; calls: number; read: number; floor: number }> = new Map();
-  for (const r of hourRows(entries, rollup, { account, resource })) {
-    const caller = r.caller ?? NO_CALLER;
-    const row = byKey.get(`${r.hour}\t${caller}`) ?? { hour: r.hour, caller, calls: 0, read: 0, floor: 0 };
-    row.calls += r.calls;
-    row.read += r.read;
-    row.floor += r.floor;
-    byKey.set(`${r.hour}\t${caller}`, row);
+  for (const hourRow of hourRows(entries, rollup, { account, resource })) {
+    const caller = hourRow.caller ?? NO_CALLER;
+    const row = byKey.get(`${hourRow.hour}\t${caller}`) ?? { hour: hourRow.hour, caller, calls: 0, read: 0, floor: 0 };
+    row.calls += hourRow.calls;
+    row.read += hourRow.read;
+    row.floor += hourRow.floor;
+    byKey.set(`${hourRow.hour}\t${caller}`, row);
   }
   const byHour: Map<string, HourCallers["callers"]> = new Map();
   for (const { hour, ...reading } of byKey.values()) byHour.set(hour, [...(byHour.get(hour) ?? []), reading]);
@@ -282,10 +282,10 @@ export function perHourCallers(entries: LedgerEntry[], rollup: HourRow[], { acco
  */
 export function renderPerHour(hours: ReturnType<typeof perHour>, callers?: HourCallers[]): string {
   if (hours.length === 0) return "gh ledger: no calls recorded for that account and resource\n";
-  const lines = hours.flatMap((h) => [
-    `${h.hour}Z  ${String(h.calls).padStart(6)} calls  ${String(h.read).padStart(6)} points read  ${String(h.floor).padStart(6)} floor points`
-      + (h.moved === undefined ? "" : `  ${String(h.moved).padStart(6)} moved by the pool's counter`),
-    ...(callers?.find((c) => c.hour === h.hour)?.callers ?? []).map((c) =>
+  const lines = hours.flatMap((hourRow) => [
+    `${hourRow.hour}Z  ${String(hourRow.calls).padStart(6)} calls  ${String(hourRow.read).padStart(6)} points read  ${String(hourRow.floor).padStart(6)} floor points`
+      + (hourRow.moved === undefined ? "" : `  ${String(hourRow.moved).padStart(6)} moved by the pool's counter`),
+    ...(callers?.find((c) => c.hour === hourRow.hour)?.callers ?? []).map((c) =>
       `    ${String(c.floor).padStart(6)} floor points (${String(c.read).padStart(6)} read)  ${String(c.calls).padStart(6)} calls  ${c.caller}`),
   ]);
   return `${lines.join("\n")}\n`;
@@ -301,13 +301,13 @@ export function renderPerHour(hours: ReturnType<typeof perHour>, callers?: HourC
  */
 export function perHour(entries: LedgerEntry[], rollup: HourRow[], { account, resource }: { account?: string; resource?: string; } = {}): { hour: string; calls: number; read: number; floor: number; moved?: number; }[] {
   const byHour: Map<string, { hour: string; calls: number; read: number; floor: number; moved?: number; }> = new Map();
-  for (const r of hourRows(entries, rollup, { account, resource })) {
-    const row = byHour.get(r.hour) ?? { hour: r.hour, calls: 0, read: 0, floor: 0 };
-    row.calls += r.calls;
-    row.read += r.read;
-    row.floor += r.floor;
-    if (r.moved !== undefined) row.moved = (row.moved ?? 0) + r.moved;
-    byHour.set(r.hour, row);
+  for (const hourRow of hourRows(entries, rollup, { account, resource })) {
+    const row = byHour.get(hourRow.hour) ?? { hour: hourRow.hour, calls: 0, read: 0, floor: 0 };
+    row.calls += hourRow.calls;
+    row.read += hourRow.read;
+    row.floor += hourRow.floor;
+    if (hourRow.moved !== undefined) row.moved = (row.moved ?? 0) + hourRow.moved;
+    byHour.set(hourRow.hour, row);
   }
   return [...byHour.values()].sort((a, b) => a.hour.localeCompare(b.hour));
 }
@@ -369,8 +369,8 @@ export function spenderPhraseFor({ ledgers, login, appRoles = [], now = Date.now
  * @returns {{caller: string, command: string, points: number, share: number, total: number, counted?: {read: number, shared: number, floor: number, unplaced: number}} | null}
  */
 export function topSpender(entries: LedgerEntry[], { account, resource = "graphql", now = Date.now(), windowMs = HOUR_MS }: { account?: string; resource?: string; now?: number; windowMs?: number; } = {}): { caller: string; command: string; points: number; share: number; total: number; counted?: { read: number; shared: number; floor: number; unplaced: number; }; } | null {
-  const inWindow = settle(entries).filter((e) => {
-    const at = Date.parse(e.time);
+  const inWindow = settle(entries).filter((entry) => {
+    const at = Date.parse(entry.time);
     return at > now - windowMs && at <= now;
   });
   const total = topCallers(inWindow, { account, resource, limit: Number.MAX_SAFE_INTEGER }).reduce((sum, r) => sum + r.points, 0);
@@ -379,11 +379,11 @@ export function topSpender(entries: LedgerEntry[], { account, resource = "graphq
   const spent = inWindow.filter((e) => (account === undefined || e.account === account) && e.resource.replace(/\?$/, "") === resource);
   // a window with any line that carries the pool's counter is a counted one, even when no line in it needed settling: what the counter moved past the calls is `unplaced`
   const counted = spent.some((e) => e.settled !== undefined || e.used !== undefined)
-    ? spent.reduce((sum, e) => ({
-      read: sum.read + (e.settled === "read" || (e.settled === undefined && e.cost !== null) ? points(e) : 0),
-      shared: sum.shared + (e.settled === "shared" ? points(e) : 0),
-      floor: sum.floor + (e.settled === undefined && e.cost === null ? points(e) : 0),
-      unplaced: sum.unplaced + (e.unplaced ?? 0),
+    ? spent.reduce((sum, entry) => ({
+      read: sum.read + (entry.settled === "read" || (entry.settled === undefined && entry.cost !== null) ? points(entry) : 0),
+      shared: sum.shared + (entry.settled === "shared" ? points(entry) : 0),
+      floor: sum.floor + (entry.settled === undefined && entry.cost === null ? points(entry) : 0),
+      unplaced: sum.unplaced + (entry.unplaced ?? 0),
     }), { read: 0, shared: 0, floor: 0, unplaced: 0 })
     : undefined;
   return { caller: top.caller, command: top.command, points: top.points, share: top.points / total, total, ...(counted === undefined ? {} : { counted }) };
@@ -428,22 +428,22 @@ export function parseLedger(text: string): LedgerEntry[] {
  * @param {string} line @returns {LedgerEntry | null}
  */
 export function parseLine(line: string): LedgerEntry | null {
-  const f = line.split("\t");
-  if (f.length < FIELDS || !/^\d{4}-\d\d-\d\dT/.test(f[0])) return null;
-  const status = Number(f[4]);
+  const fields = line.split("\t");
+  if (fields.length < FIELDS || !/^\d{4}-\d\d-\d\dT/.test(fields[0])) return null;
+  const status = Number(fields[4]);
   if (!Number.isInteger(status)) return null;
-  const sessionId = f.length > FIELDS ? f[FIELDS] : NO_SESSION;
+  const sessionId = fields.length > FIELDS ? fields[FIELDS] : NO_SESSION;
   // Everything after the 9th field is the 10th, so a tab inside it leaves a field `verdictOf` refuses rather than shifting the ones before it. A line of
   // (agent-org#1395) twelve or more fields ends in the pool's counter, so those two are taken off the end first.
   const COUNTER = /^(\d+|-)$/; // `-` is a call that could not say, and still marks the two fields as the counter's
-  const shaped = f.length >= FIELDS + 4 && COUNTER.test(f[f.length - 2]) && COUNTER.test(f[f.length - 1]);
-  const counted = shaped && /^\d+$/.test(f[f.length - 2]) && /^\d+$/.test(f[f.length - 1]);
-  const cache = f.length > FIELDS + 1 ? f.slice(FIELDS + 1, shaped ? -2 : undefined).join("\t") : undefined;
-  const query = GRAPHQL_QUERY.exec(f[5])?.[1];
-  return { time: f[0], account: f[1], resource: f[2], cost: f[3] === "" ? null : Number(f[3]), status,
-    command: f[5], ...(query === undefined ? {} : { query }), workspace: f[6], caller: f[FIELDS - 1], ...(sessionId === NO_SESSION || sessionId === "" ? {} : { sessionId }),
+  const shaped = fields.length >= FIELDS + 4 && COUNTER.test(fields[fields.length - 2]) && COUNTER.test(fields[fields.length - 1]);
+  const counted = shaped && /^\d+$/.test(fields[fields.length - 2]) && /^\d+$/.test(fields[fields.length - 1]);
+  const cache = fields.length > FIELDS + 1 ? fields.slice(FIELDS + 1, shaped ? -2 : undefined).join("\t") : undefined;
+  const query = GRAPHQL_QUERY.exec(fields[5])?.[1];
+  return { time: fields[0], account: fields[1], resource: fields[2], cost: fields[3] === "" ? null : Number(fields[3]), status,
+    command: fields[5], ...(query === undefined ? {} : { query }), workspace: fields[6], caller: fields[FIELDS - 1], ...(sessionId === NO_SESSION || sessionId === "" ? {} : { sessionId }),
     ...(cache === undefined ? {} : { cache }),
-    ...(counted ? { used: Number(f[f.length - 2]), reset: Number(f[f.length - 1]) } : {}) };
+    ...(counted ? { used: Number(fields[fields.length - 2]), reset: Number(fields[fields.length - 1]) } : {}) };
 }
 
 /**
@@ -523,7 +523,7 @@ const NO_READING: PoolLeftOf = () => null;
 type RetryEvent = "completed" | "requeued" | "failed";
 type RetryOutcome = { id: string; command: string; event: RetryEvent; detail: string };
 
-const firstLine = (text: string) => (text.split("\n").find((l) => l.trim() !== "") ?? "").trim().slice(0, 160);
+const firstLine = (text: string) => (text.split("\n").find((line) => line.trim() !== "") ?? "").trim().slice(0, 160);
 const commandOf = (argv: string[]) => argv.slice(0, 2).join(" ");
 
 /** The most a queued call may print: `spawnSync`'s own default, which this retry has always run under. */
@@ -541,9 +541,9 @@ export const spawnQueued: RunQueued = (call, argv) => {
   if (call.session !== NONE) env.CLAUDE_CODE_SESSION_ID = call.session;
   if (call.argv[0] === "pr" && call.argv[1] === "create") env.A11Y_PR_OPEN = "1"; // only `pr:open` queues a create
   const run = rows().answeringRunnerWith({ ...(call.cwd === "" ? {} : { cwd: call.cwd }), env, timeoutMs: RETRY_TIMEOUT_MS, maxBuffer: RETRY_MAX_BUFFER });
-  const r = run(argv, { input: existsSync(stdinPath) ? readFileSync(stdinPath, "utf8") : "" });
+  const result = run(argv, { input: existsSync(stdinPath) ? readFileSync(stdinPath, "utf8") : "" });
   // A call that could not start or was cut has no status, and its stderr is the reason (the code host puts the spawn error there).
-  return { status: r.status, stderr: r.stderr, stdout: r.stdout };
+  return { status: result.status, stderr: result.stderr, stdout: result.stdout };
 };
 
 // --- #4898: THE 70% BUDGET ALARM -- which pool is nearly spent, and by whom, BEFORE it refuses
@@ -552,8 +552,8 @@ export const spawnQueued: RunQueued = (call, argv) => {
 const spend = (e: LedgerEntry) => (poolOf(e) === null ? 0 : e.cost ?? 1);
 
 /** @returns {"graphql" | "core" | null} the pool a ledger line spent: `graphql?` is a graphql call inferred from its command family; a cache hit, an incident and a queue event spend none */
-function poolOf(e: LedgerEntry): "graphql" | "core" | null {
-  const resource = e.resource.replace(/\?$/, "");
+function poolOf(entry: LedgerEntry): "graphql" | "core" | null {
+  const resource = entry.resource.replace(/\?$/, "");
   return resource === "graphql" || resource === "core" ? resource : null;
 }
 
@@ -625,17 +625,17 @@ export function recordPoolAlarms(ledgerPath: string, nowMs: number): string[] {
  */
 export function poolAlarms(entries: LedgerEntry[], { nowMs = Date.now(), limit = POOL_POINTS, fraction = ALARM_FRACTION }: { nowMs?: number; limit?: number; fraction?: number; } = {}): PoolAlarm[] {
   const pools = new Map<string, { account: string; resource: "graphql" | "core"; used: number; byCaller: Map<string, { caller: string; command: string; points: number }> }>();
-  for (const e of entries) {
-    const at = Date.parse(e.time);
-    const resource = poolOf(e);
+  for (const entry of entries) {
+    const at = Date.parse(entry.time);
+    const resource = poolOf(entry);
     if (resource === null || !(at > nowMs - HOUR_MS && at <= nowMs)) continue;
-    const pool = pools.get(`${e.account}\t${resource}`) ?? { account: e.account, resource, used: 0, byCaller: new Map() };
-    const caller = callerScript(e.caller);
-    const row = pool.byCaller.get(`${caller}\t${e.command}`) ?? { caller, command: e.command, points: 0 };
-    row.points += spend(e);
-    pool.used += spend(e);
-    pool.byCaller.set(`${caller}\t${e.command}`, row);
-    pools.set(`${e.account}\t${resource}`, pool);
+    const pool = pools.get(`${entry.account}\t${resource}`) ?? { account: entry.account, resource, used: 0, byCaller: new Map() };
+    const caller = callerScript(entry.caller);
+    const row = pool.byCaller.get(`${caller}\t${entry.command}`) ?? { caller, command: entry.command, points: 0 };
+    row.points += spend(entry);
+    pool.used += spend(entry);
+    pool.byCaller.set(`${caller}\t${entry.command}`, row);
+    pools.set(`${entry.account}\t${resource}`, pool);
   }
   return [...pools.values()].filter((p) => p.used >= limit * fraction)
     .map((p) => ({ account: p.account, resource: p.resource, used: p.used, limit, fraction: p.used / limit,
@@ -659,13 +659,13 @@ export function alarmLine(alarm: PoolAlarm, nowMs: number): string {
  */
 export function sessionAlarms(entries: LedgerEntry[], { nowMs = Date.now(), limit = SESSION_POINTS, windowMs = SESSION_WINDOW_MS }: { nowMs?: number; limit?: number; windowMs?: number; } = {}): SessionAlarm[] {
   const sessions = new Map<string, { account: string; session: string; events: { at: number; caller: string; command: string; points: number }[] }>();
-  for (const e of settle(entries)) {
-    const at = Date.parse(e.time);
+  for (const entry of settle(entries)) {
+    const at = Date.parse(entry.time);
     const isWithinHour = at > nowMs - HOUR_MS && at <= nowMs;
-    if (!e.sessionId || poolOf(e) === null || !isWithinHour) continue;
-    const key = `${e.account}\t${e.sessionId}`;
-    const session = sessions.get(key) ?? { account: e.account, session: e.sessionId, events: [] };
-    session.events.push({ at, caller: callerScript(e.caller), command: e.command, points: spend(e) });
+    if (!entry.sessionId || poolOf(entry) === null || !isWithinHour) continue;
+    const key = `${entry.account}\t${entry.sessionId}`;
+    const session = sessions.get(key) ?? { account: entry.account, session: entry.sessionId, events: [] };
+    session.events.push({ at, caller: callerScript(entry.caller), command: entry.command, points: spend(entry) });
     sessions.set(key, session);
   }
   const alarms: SessionAlarm[] = [];
@@ -679,10 +679,10 @@ export function sessionAlarms(entries: LedgerEntry[], { nowMs = Date.now(), limi
       while (events[first].at <= events[last].at - windowMs) sum -= events[first++].points;
       if (sum > limit && (worst === null || sum > worst.used)) {
         const byCaller = new Map<string, { caller: string; command: string; points: number }>();
-        for (const e of events.slice(first, last + 1)) {
-          const row = byCaller.get(`${e.caller}\t${e.command}`) ?? { caller: e.caller, command: e.command, points: 0 };
-          row.points += e.points;
-          byCaller.set(`${e.caller}\t${e.command}`, row);
+        for (const entry of events.slice(first, last + 1)) {
+          const row = byCaller.get(`${entry.caller}\t${entry.command}`) ?? { caller: entry.caller, command: entry.command, points: 0 };
+          row.points += entry.points;
+          byCaller.set(`${entry.caller}\t${entry.command}`, row);
         }
         worst = { account, session, used: sum, endedAt: isoOf(events[last].at), top: [...byCaller.values()].sort((a, b) => b.points - a.points).slice(0, TOP_IN_ALARM) };
       }
@@ -782,20 +782,20 @@ function attemptCall(call: QueuedCall, { nowMs, run, poolLeftOf }: { nowMs: numb
     failEntry(call, `queued ${new Date(call.queuedAtS * 1000).toISOString()}, more than ${MAX_QUEUED_AGE_MS / HOUR_MS} hours before this retry: a write that old is not made on a guess`);
     return { id: call.id, command, event: "failed", detail: "too old to make" };
   }
-  const r = run(call, call.argv);
-  if (r.status === 0) {
+  const result = run(call, call.argv);
+  if (result.status === 0) {
     const failures = runFollowUps(call, run);
     removeEntry(call.dir, call.id);
     return { id: call.id, command, event: "completed", detail: failures.length === 0 ? `after ${call.attempts + 1} attempt(s)` : `after ${call.attempts + 1} attempt(s); follow-up(s) FAILED: ${failures.join("; ")}` };
   }
-  if (r.status !== null && refusalKind(r.stderr) !== null) {
+  if (result.status !== null && refusalKind(result.stderr) !== null) {
     // (#1518) FILED AS THE POOL READS NOW, as `plugins/github/wrapper/gh` files it: an hourly phrase with calls left is secondary. The pool is read only for an hourly phrase.
-    const kind = refusalKind(r.stderr, SECONDARY_REFUSAL.test(r.stderr) ? null : poolLeftOf(call, r.stderr)) ?? call.kind;
+    const kind = refusalKind(result.stderr, SECONDARY_REFUSAL.test(result.stderr) ? null : poolLeftOf(call, result.stderr)) ?? call.kind;
     const wait = Math.min(RETRY_CAP_SECONDS, RETRY_BASE_SECONDS * 2 ** (call.attempts + 1));
     requeue({ ...call, kind }, Math.floor(nowMs / 1000) + wait);
-    return { id: call.id, command, event: "requeued", detail: `refused again (${firstLine(r.stderr)}); next attempt in ${wait}s` };
+    return { id: call.id, command, event: "requeued", detail: `refused again (${firstLine(result.stderr)}); next attempt in ${wait}s` };
   }
-  const why = r.status === null ? `no exit status (${firstLine(r.stderr) || "timed out or was killed"}): it may have been sent, so it is not made again` : `exit ${r.status}: ${firstLine(r.stderr)}`;
+  const why = result.status === null ? `no exit status (${firstLine(result.stderr) || "timed out or was killed"}): it may have been sent, so it is not made again` : `exit ${result.status}: ${firstLine(result.stderr)}`;
   failEntry(call, why);
   return { id: call.id, command, event: "failed", detail: why };
 }
@@ -804,8 +804,8 @@ function attemptCall(call: QueuedCall, { nowMs, run, poolLeftOf }: { nowMs: numb
 function runFollowUps(call: QueuedCall, run: RunQueued): string[] {
   const failures: string[] = [];
   for (const step of call.then) {
-    const r = run(call, step);
-    if (r.status !== 0) failures.push(`${commandOf(step)} (exit ${r.status ?? "none"}: ${firstLine(r.stderr)})`);
+    const result = run(call, step);
+    if (result.status !== 0) failures.push(`${commandOf(step)} (exit ${result.status ?? "none"}: ${firstLine(result.stderr)})`);
   }
   return failures;
 }
@@ -884,13 +884,13 @@ export function readGroups(entries: LedgerEntry[], { account, resource, limit = 
   const scoped = lines.filter((r) => (r.outcome === "hit" ? resource === undefined || spent.has(r.key) : onPool(r.resource)));
 
   const byKey: Map<string, ReadGroup> = new Map();
-  for (const r of scoped) {
-    const g = byKey.get(r.key) ?? { caller: r.caller, command: r.command, repository: r.repository, digest: r.digest, calls: 0, hits: 0, unknown: 0, misses: {} };
-    g.calls += 1;
-    if (r.outcome === "hit") g.hits += 1;
-    else if (r.outcome === "unknown") g.unknown += 1;
-    else g.misses[r.why] = (g.misses[r.why] ?? 0) + 1;
-    byKey.set(r.key, g);
+  for (const readLine of scoped) {
+    const group = byKey.get(readLine.key) ?? { caller: readLine.caller, command: readLine.command, repository: readLine.repository, digest: readLine.digest, calls: 0, hits: 0, unknown: 0, misses: {} };
+    group.calls += 1;
+    if (readLine.outcome === "hit") group.hits += 1;
+    else if (readLine.outcome === "unknown") group.unknown += 1;
+    else group.misses[readLine.why] = (group.misses[readLine.why] ?? 0) + 1;
+    byKey.set(readLine.key, group);
   }
   const all = [...byKey.values()].sort((a, b) => b.calls - a.calls || a.caller.localeCompare(b.caller) || a.command.localeCompare(b.command)
     || a.repository.localeCompare(b.repository) || a.digest.localeCompare(b.digest));
@@ -901,21 +901,21 @@ export function readGroups(entries: LedgerEntry[], { account, resource, limit = 
 }
 
 /** @returns {ReadLine | null} null for a line that is not a read: an incident, or a call the cache did not look at (`-`), which is counted apart */
-function readLineOf(e: LedgerEntry): ReadLine | null {
-  if (e.resource === "incident" || e.cache === "-") return null;
-  const caller = callerScript(e.caller);
-  const resource = e.resource.replace(/\?$/, "");
-  const v = e.cache === undefined ? null : verdictOf(e.cache);
-  const repository = v?.repository ?? NO_VERDICT;
-  const digest = v?.argv ?? NO_DIGEST;
-  return { key: [caller, e.command, repository, digest].join("\t"), caller, command: e.command, repository, digest, resource, time: e.time,
-    outcome: v?.outcome ?? "unknown", why: v?.why ?? NO_VERDICT };
+function readLineOf(entry: LedgerEntry): ReadLine | null {
+  if (entry.resource === "incident" || entry.cache === "-") return null;
+  const caller = callerScript(entry.caller);
+  const resource = entry.resource.replace(/\?$/, "");
+  const verdict = entry.cache === undefined ? null : verdictOf(entry.cache);
+  const repository = verdict?.repository ?? NO_VERDICT;
+  const digest = verdict?.argv ?? NO_DIGEST;
+  return { key: [caller, entry.command, repository, digest].join("\t"), caller, command: entry.command, repository, digest, resource, time: entry.time,
+    outcome: verdict?.outcome ?? "unknown", why: verdict?.why ?? NO_VERDICT };
 }
 
 /** @returns {Verdict | null} null for a field that is not the wrapper's grammar: a line that cannot say is never given an answer */
 export function verdictOf(cache: string): Verdict | null {
-  const m = VERDICT.exec(cache);
-  return m === null ? null : { outcome: m[1] === "hit" ? "hit" : "miss", why: m[2], argv: m[3], repository: m[5] };
+  const match = VERDICT.exec(cache);
+  return match === null ? null : { outcome: match[1] === "hit" ? "hit" : "miss", why: match[2], argv: match[3], repository: match[5] };
 }
 
 /**
@@ -929,10 +929,10 @@ export function renderByRead(report: ReadReport, where: { account?: string; reso
   if (report.calls === 0) return `gh ledger: no reads recorded${scope}; ${uncached}\n`;
   const head = `gh ledger reads: ${report.calls} reads, ${report.from} .. ${report.to}${scope}: ${report.hits} hits, ${report.misses} misses, ` +
     `${report.unknown} with no verdict; ${uncached}\n`;
-  const rows = report.groups.map((g) => {
-    const why = Object.entries(g.misses).sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([w, n]) => `${w} ${n}`);
-    if (g.unknown > 0) why.push(`${NO_VERDICT} ${g.unknown}`);
-    return `${String(g.calls).padStart(6)} calls  ${String(g.hits).padStart(6)} hits  ${g.caller}  [${g.command}]  ${g.repository}  ${g.digest}  ` +
+  const rows = report.groups.map((group) => {
+    const why = Object.entries(group.misses).sort(([a, x], [b, y]) => y - x || a.localeCompare(b)).map(([w, n]) => `${w} ${n}`);
+    if (group.unknown > 0) why.push(`${NO_VERDICT} ${group.unknown}`);
+    return `${String(group.calls).padStart(6)} calls  ${String(group.hits).padStart(6)} hits  ${group.caller}  [${group.command}]  ${group.repository}  ${group.digest}  ` +
       (why.length === 0 ? "no miss" : `misses: ${why.join(", ")}`);
   });
   return `${head}${rows.join("\n")}\n`;
@@ -941,16 +941,16 @@ export function renderByRead(report: ReadReport, where: { account?: string; reso
 /** @param {string[]} argv */
 function cliOptions(argv: string[]) {
   const out: { file?: string; account?: string; resource?: string; limit?: number; perHour?: boolean; byRead?: boolean; byQuery?: boolean; since?: number; until?: number; } = {};
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === "--account") out.account = argv[++i];
-    else if (argv[i] === "--resource") out.resource = argv[++i];
-    else if (argv[i] === "--top") out.limit = Number(argv[++i]);
-    else if (argv[i] === "--per-hour") out.perHour = true;
-    else if (argv[i] === "--by-read") out.byRead = true;
-    else if (argv[i] === "--by-query") out.byQuery = true;
-    else if (argv[i] === "--since") out.since = Date.parse(argv[++i]);
-    else if (argv[i] === "--until") out.until = Date.parse(argv[++i]);
-    else out.file = argv[i];
+  for (let index = 0; index < argv.length; index += 1) {
+    if (argv[index] === "--account") out.account = argv[++index];
+    else if (argv[index] === "--resource") out.resource = argv[++index];
+    else if (argv[index] === "--top") out.limit = Number(argv[++index]);
+    else if (argv[index] === "--per-hour") out.perHour = true;
+    else if (argv[index] === "--by-read") out.byRead = true;
+    else if (argv[index] === "--by-query") out.byQuery = true;
+    else if (argv[index] === "--since") out.since = Date.parse(argv[++index]);
+    else if (argv[index] === "--until") out.until = Date.parse(argv[++index]);
+    else out.file = argv[index];
   }
   return out;
 }

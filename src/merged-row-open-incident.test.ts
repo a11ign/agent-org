@@ -203,10 +203,12 @@ function codeHost({ refuse = "", mergedIn = CODE, trackerRows, mergedPrs, openPr
   const world = (watched.host as unknown as { rowsWorld: ReturnType<typeof createFakeCodeHost>["rowsWorld"] }).rowsWorld;
   const tracker = trackerRows ?? [{ number: 4001, labels: ["in-progress"], comments: ["hello", CLAIM_RECORD] }, { number: 4002, labels: ["ready"] }];
   holdRepository(world, TRACKER, { rows: tracker.map(({ number, labels, comments = [] }) => fakeRow(world, number, { labels, comments: comments.map((body, id) => ({ id: id + 1, body, createdAt: ago(600) })) })) });
-  const pullOf = (pull: CodePull, merged: boolean) => ({ number: pull.number, body: pull.body, headRefName: pull.headRefName, labels: [], isDraft: false, armed: false, merged, mergedAt: pull.mergedAt ?? null, createdAt: ago(2000), comments: [] });
+  const pullFields = (pull: CodePull) => ({ number: pull.number, body: pull.body, headRefName: pull.headRefName, labels: [], isDraft: false, armed: false, mergedAt: pull.mergedAt ?? null, createdAt: ago(2000), comments: [] });
+  const mergedPullOf = (pull: CodePull) => ({ ...pullFields(pull), merged: true });
+  const openPullOf = (pull: CodePull) => ({ ...pullFields(pull), merged: false });
   const merges = mergedPrs ?? [{ number: 7, body: "Closes: none -- built the thing", headRefName: "agent/the-thing-4001", mergedAt: ago(60) }];
   for (const { repo } of DECLARATION.code) {
-    holdRepository(world, repo, { pulls: [...(repo === mergedIn ? merges.map((pull) => pullOf(pull, true)) : []), ...(openPrs[repo] ?? []).map((pull) => pullOf(pull, false))] });
+    holdRepository(world, repo, { pulls: [...(repo === mergedIn ? merges.map(mergedPullOf) : []), ...(openPrs[repo] ?? []).map(openPullOf)] });
   }
   if (refuse !== "") world.failures.set(refuse, new Error(`HTTP 502: ${refuse}`));
   return { calls: watched.calls };

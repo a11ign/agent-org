@@ -112,18 +112,18 @@ function answering(readingFor: GhRun, repos: string[]): void {
   substituteCodeHost(hostOfTest());
 }
 type Filer = { fileDrift: (drifts: readonly Drift[]) => boolean };
-const reconcileAll = (dir: string, repos: string[], run: GhRun, at: number, f: Filer, changed: string[] = []) => {
+const reconcileAll = (dir: string, repos: string[], run: GhRun, at: number, injectedFiler: Filer, changed: string[] = []) => {
   answering(run, repos);
-  return refreshTickSnapshot({ repos, homeRepo: REPO, configDir: dir, nowMs: T0 + at * SEC, events: healthy(changed), fileDrift: f.fileDrift });
+  return refreshTickSnapshot({ repos, homeRepo: REPO, configDir: dir, nowMs: T0 + at * SEC, events: healthy(changed), fileDrift: injectedFiler.fileDrift });
 };
 const reconcile = (dir: string, run: GhRun, at: number, f: Filer, changed: string[] = []) => reconcileAll(dir, [REPO], run, at, f, changed);
 
 test("POSITIVE CONTROL: a probe whose tag AND content moved at a reconcile with no event files one incident naming the repository, the window and the probe", () => {
   const dir = baselined();
-  const f = filer();
-  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, f);
-  assert.equal(f.filed.length, 1);
-  assert.deepEqual(f.filed[0], [{ repo: REPO, probe: "issues list", windowStartS: T0 / SEC, nowS: T0 / SEC + RECONCILE_SECONDS }]);
+  const injectedFiler = filer();
+  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, injectedFiler);
+  assert.equal(injectedFiler.filed.length, 1);
+  assert.deepEqual(injectedFiler.filed[0], [{ repo: REPO, probe: "issues list", windowStartS: T0 / SEC, nowS: T0 / SEC + RECONCILE_SECONDS }]);
   assert.match(lines[0], /MISSED DELIVERY inferred from the issues list probe, incident filed/);
   const later = filer();
   reconcile(baselined(), runsMoved, RECONCILE_SECONDS, later);
@@ -142,34 +142,34 @@ test("NEGATIVE CONTROL: a probe that moved with an event naming the repository i
 
 test("POSITIVE CONTROL (agent-org#1431): an event that named the repository after its baseline explains the move at the due reconcile, so no drift is filed; the next baseline is that reconcile's read", () => {
   const dir = baselined();
-  const f = filer();
+  const injectedFiler = filer();
   // Tick 1: the event names the repository and its content moved with it. The repository is not due, so nothing is re-read.
-  reconcile(dir, issuesMoved, 60, f, [REPO]);
+  reconcile(dir, issuesMoved, 60, injectedFiler, [REPO]);
   // The due reconcile reads the moved content with no event in its own tick: the event above is the explanation, not a lost delivery.
-  const due = reconcile(dir, issuesMoved, 60 + RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, [], "the baseline is older than the event, but the event named the repository after it was read");
+  const due = reconcile(dir, issuesMoved, 60 + RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, [], "the baseline is older than the event, but the event named the repository after it was read");
   assert.doesNotMatch(due[0], /MISSED DELIVERY/);
   assert.match(due[0], /CHANGED \(no event\)/);
   // The reconcile that found nothing read the content again, so a later move with no event is judged from THAT read, and its window starts there.
-  reconcile(dir, instead(ISSUES, { tag: "t3", facts: ISSUES_NEWER }), 60 + 2 * RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, [[{ repo: REPO, probe: "issues list", windowStartS: (T0 + (60 + RECONCILE_SECONDS) * SEC) / SEC, nowS: (T0 + (60 + 2 * RECONCILE_SECONDS) * SEC) / SEC }]]);
+  reconcile(dir, instead(ISSUES, { tag: "t3", facts: ISSUES_NEWER }), 60 + 2 * RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, [[{ repo: REPO, probe: "issues list", windowStartS: (T0 + (60 + RECONCILE_SECONDS) * SEC) / SEC, nowS: (T0 + (60 + 2 * RECONCILE_SECONDS) * SEC) / SEC }]]);
 });
 
 test("the window of a drift starts at the time its baseline was READ, even when a later tick re-read the content on the poll path while the receiver was down (agent-org#1431)", () => {
   const dir = baselined();
-  const f = filer();
+  const injectedFiler = filer();
   answering(steady, [REPO]);
-  refreshTickSnapshot({ repos: [REPO], homeRepo: REPO, configDir: dir, nowMs: T0 + 60 * SEC, events: { ...healthy(), healthy: false }, fileDrift: f.fileDrift });
-  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, [[{ repo: REPO, probe: "issues list", windowStartS: (T0 + 60 * SEC) / SEC, nowS: T0 / SEC + RECONCILE_SECONDS }]], "the content was read at T0+60, not at the T0 the window was last moved");
+  refreshTickSnapshot({ repos: [REPO], homeRepo: REPO, configDir: dir, nowMs: T0 + 60 * SEC, events: { ...healthy(), healthy: false }, fileDrift: injectedFiler.fileDrift });
+  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, [[{ repo: REPO, probe: "issues list", windowStartS: (T0 + 60 * SEC) / SEC, nowS: T0 / SEC + RECONCILE_SECONDS }]], "the content was read at T0+60, not at the T0 the window was last moved");
   assert.match(lines[0], /MISSED DELIVERY inferred from the issues list probe, incident filed/);
 });
 
 test("NEGATIVE CONTROL: a tag that moved over the SAME content is not drift and files nothing, while the probe still says CHANGED", () => {
   const dir = baselined();
-  const f = filer();
-  const lines = reconcile(dir, sameBodyNewTag, RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, [], "a new ETag over the same items is not a missed delivery");
+  const injectedFiler = filer();
+  const lines = reconcile(dir, sameBodyNewTag, RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, [], "a new ETag over the same items is not a missed delivery");
   assert.doesNotMatch(lines[0], /MISSED DELIVERY/);
   assert.match(lines[0], /CHANGED \(no event\)/);
 });
@@ -193,9 +193,9 @@ test("the tally keeps the last 14 UTC days and nothing older", () => {
 test("a repository not yet due is not probed at all, and a first reading is a baseline, never drift", () => {
   const dir = baselined();
   asked.length = 0;
-  const f = filer();
-  reconcile(dir, issuesMoved, RECONCILE_SECONDS - 1, f);
-  assert.deepEqual([asked.length, f.filed.length], [0, 0], "inside the window a quiet tick still asks GitHub nothing");
+  const injectedFiler = filer();
+  reconcile(dir, issuesMoved, RECONCILE_SECONDS - 1, injectedFiler);
+  assert.deepEqual([asked.length, injectedFiler.filed.length], [0, 0], "inside the window a quiet tick still asks GitHub nothing");
   const fresh = filer();
   answering(issuesMoved, [REPO]);
   refreshTickSnapshot({ repos: [REPO], homeRepo: REPO, configDir: tmpDir("event-drift-first-"), nowMs: T0, events: healthy(), fileDrift: fresh.fileDrift });
@@ -208,17 +208,17 @@ test("a tag held WITHOUT the content it was read with (a file written before thi
   const tags = JSON.parse(readFileSync(path, "utf8"));
   for (const held of Object.values(tags) as { facts?: unknown }[]) delete held.facts;
   writeFileSync(path, JSON.stringify(tags));
-  const f = filer();
-  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, []);
+  const injectedFiler = filer();
+  const lines = reconcile(dir, issuesMoved, RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, []);
   assert.match(lines[0], /CHANGED \(no event\)/);
 });
 
 // HOW A BODY THAT IS NOT THE LIST IT WAS ASKED FOR IS READ (`<html>`, items with no `updated_at`) is the plugin's (`probe-reads.test.ts`): the code host answers no facts for it.
 test("a moved tag whose body listed nothing the code host could confirm is not confirmed, so it is not drift", () => {
-  const f = filer();
-  const lines = reconcile(baselined(), instead(ISSUES, { tag: "t2", facts: undefined }), RECONCILE_SECONDS, f);
-  assert.deepEqual(f.filed, []);
+  const injectedFiler = filer();
+  const lines = reconcile(baselined(), instead(ISSUES, { tag: "t2", facts: undefined }), RECONCILE_SECONDS, injectedFiler);
+  assert.deepEqual(injectedFiler.filed, []);
   assert.match(lines[0], /CHANGED/);
 });
 
@@ -285,28 +285,28 @@ test("a closed-row read that fails files nothing and reports the filing as not m
 test("seven repositories drifted in one pass are filed as ONE incident naming every one of them", () => {
   const SEVEN = Array.from({ length: 7 }, (_, i) => `a11ign/repo-${i + 1}`);
   const dir = baselined(SEVEN);
-  const f = filer();
-  const lines = reconcileAll(dir, SEVEN, everyMoved(SEVEN), RECONCILE_SECONDS, f);
-  assert.equal(f.filed.length, 1, "one fileDrift call for the pass");
-  assert.deepEqual(f.filed[0].map((d) => d.repo), SEVEN);
+  const injectedFiler = filer();
+  const lines = reconcileAll(dir, SEVEN, everyMoved(SEVEN), RECONCILE_SECONDS, injectedFiler);
+  assert.equal(injectedFiler.filed.length, 1, "one fileDrift call for the pass");
+  assert.deepEqual(injectedFiler.filed[0].map((d) => d.repo), SEVEN);
   assert.equal(lines.filter((line) => /incident filed/.test(line)).length, 7);
-  const { signature } = groupOf(f.filed[0]);
+  const { signature } = groupOf(injectedFiler.filed[0]);
   for (const repo of SEVEN) assert.match(signature.check, new RegExp(`${repo}: issues list`));
 });
 
 test("a filing `gh` refused is retried the next tick and not lost; once filed it is not filed again", () => {
   const dir = baselined();
   let accept = false;
-  const f = filer(() => accept);
-  const first = reconcile(dir, issuesMoved, RECONCILE_SECONDS, f);
+  const injectedFiler = filer(() => accept);
+  const first = reconcile(dir, issuesMoved, RECONCILE_SECONDS, injectedFiler);
   assert.match(first[0], /incident NOT filed, retried next tick/);
   accept = true;
-  const second = reconcile(dir, issuesMoved, RECONCILE_SECONDS + 60, f);
-  assert.equal(f.filed.length, 2, "the window stayed open, so the probe read CHANGED against the same tag again");
-  assert.equal(groupOf(f.filed[0]).key, groupOf(f.filed[1]).key, "and it is the same window: recordIncident joins a row that was in fact created");
+  const second = reconcile(dir, issuesMoved, RECONCILE_SECONDS + 60, injectedFiler);
+  assert.equal(injectedFiler.filed.length, 2, "the window stayed open, so the probe read CHANGED against the same tag again");
+  assert.equal(groupOf(injectedFiler.filed[0]).key, groupOf(injectedFiler.filed[1]).key, "and it is the same window: recordIncident joins a row that was in fact created");
   assert.match(second[0], /incident filed/);
-  reconcile(dir, issuesMoved, RECONCILE_SECONDS + 120, f);
-  assert.equal(f.filed.length, 2);
+  reconcile(dir, issuesMoved, RECONCILE_SECONDS + 120, injectedFiler);
+  assert.equal(injectedFiler.filed.length, 2);
 });
 
 test("the default filer reaches `recordIncident` with the group and reports its refusal as `false`", () => {

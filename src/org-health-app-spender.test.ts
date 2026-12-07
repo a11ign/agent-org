@@ -124,7 +124,7 @@ test("agent-org#1395: a pool that spent 4,900 points is accounted for by a sente
   assert.ok(Math.abs(said - USED) <= USED * 0.1, `the sentence names ${said} of the pool's ${USED} used points, within 10%: ${detail}`);
   assert.match(detail, /\(4900 points by the pool's own counter: 3200 read off it, 1699 shared between calls it was not read for, 1 floor, read from app:scheduler ledger lines; the pool's own used points are 4900 and the ledger accounts for 100% of them\): top caller work-gate\.ts \[api graphql\], 4051 points \(83%\)$/);
   // THE CONTROL: the same six calls as the ledger was before the counter, nine fields
-  ledgerOf(WORKERS_DIR, lines.map((l) => l.split("\t").slice(0, 9).join("\t")));
+  ledgerOf(WORKERS_DIR, lines.map((ledgerLine) => ledgerLine.split("\t").slice(0, 9).join("\t")));
   const before = poolLowReading({ pools: [POOL] }).detail.split(". Spender: ")[1];
   assert.match(before, /\(6 floor points, read from app:scheduler ledger lines; the pool's own used points are 4900 and the ledger accounts for 0% of them, under 90%/, "CONTROL: without the counter the sentence is the floor, and says so: 6 of 4900");
   assert.ok(Math.abs(6 - USED) > USED * 0.1, "CONTROL: and that is not within 10%, which is what the row was opened for");
@@ -155,7 +155,7 @@ test("agent-org#1420: a pool of 4,900 used points is stated beside a ledger acco
   const part = spender([counted("app:scheduler", { ago: 20, used: 1 }), counted("app:scheduler", { ago: 10, used: 3000 })]);
   assert.match(part, /\(3000 points by the pool's own counter: .*; the pool's own used points are 4900 and the ledger accounts for 61% of them, under 90%, so 1900 points were spent by calls this ledger does not hold\)/);
   // a floor-only ledger (no counter) is stated the same way: the share is what shows it is a floor
-  const floor = spender([1, 2, 3].map((n) => counted("app:scheduler", { ago: 5 * n })).map((l) => l.split("\t").slice(0, 9).join("\t")));
+  const floor = spender([1, 2, 3].map((n) => counted("app:scheduler", { ago: 5 * n })).map((ledgerLine) => ledgerLine.split("\t").slice(0, 9).join("\t")));
   assert.match(floor, /\(3 floor points, read from app:scheduler ledger lines; the pool's own used points are 4900 and the ledger accounts for 0% of them, under 90%/);
   // a pool with nothing used has no divisor, so the sentence stays as it was
   ledgerOf(WORKERS_DIR, [counted("app:scheduler", { ago: 5, used: 1 })]);

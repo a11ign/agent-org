@@ -89,8 +89,8 @@ export function describe(cause: unknown) { return cause instanceof Error ? cause
 function sysctlLines(text: string): Map<string, string> {
   const found = new Map<string, string>();
   for (const line of text.split("\n")) {
-    const m = /^\s*kernel\.(\S+)\s*=\s*(\S+)\s*$/.exec(line);
-    if (m !== null) found.set(m[1], m[2]);
+    const match = /^\s*kernel\.(\S+)\s*=\s*(\S+)\s*$/.exec(line);
+    if (match !== null) found.set(match[1], match[2]);
   }
   return found;
 }

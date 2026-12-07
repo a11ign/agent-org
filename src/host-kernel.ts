@@ -183,14 +183,14 @@ export function kernelReading(uname: () => string, bootEntries: () => string[]):
 
 /** @param {string} release `7.0.0-38-generic` @returns {{ nums: number[], flavour: string } | null} null for a name that is not a kernel release */
 export function parseRelease(release: string): { nums: number[]; flavour: string; } | null {
-  const m = /^(\d+)\.(\d+)\.(\d+)-(\d+)-([a-z][\w.+]*)$/.exec(release);
-  return m === null ? null : { nums: m.slice(1, 5).map(Number), flavour: m[5] };
+  const match = /^(\d+)\.(\d+)\.(\d+)-(\d+)-([a-z][\w.+]*)$/.exec(release);
+  return match === null ? null : { nums: match.slice(1, 5).map(Number), flavour: match[5] };
 }
 
-/** VERSION ORDER, never string order: `7.0.0-100` is newer than `7.0.0-38`. @param {number[]} a @param {number[]} b @returns {number} */
-function compareNums(a: number[], b: number[]): number {
-  const at = a.findIndex((n, i) => n !== b[i]);
-  return at === -1 ? 0 : a[at] - b[at];
+/** VERSION ORDER, never string order: `7.0.0-100` is newer than `7.0.0-38`. @param {number[]} left @param {number[]} right @returns {number} */
+function compareNums(left: number[], right: number[]): number {
+  const at = left.findIndex((n, i) => n !== right[i]);
+  return at === -1 ? 0 : left[at] - right[at];
 }
 
 /**
@@ -276,16 +276,16 @@ function realRun(argv: string[]): string {
 
 /** @param {RebootResult} result @returns {string} what the caller says aloud, including a deferral */
 export function rebootReport(result: RebootResult): string {
-  const r = result.reading;
+  const reading = result.reading;
   const restart = result.timerRestartError === undefined ? "" : ` !! THE TICK TIMER IS NOT RUNNING: \`systemctl --user start ${TICK_TIMER}\` (${result.timerRestartError}).`;
   switch (result.outcome) {
-    case "not-needed": return `kernel: ${r?.running} is the newest installed; no reboot.`;
-    case "not-read": return `kernel: NOT READ -- ${r?.why ?? result.error}; no reboot.`;
+    case "not-needed": return `kernel: ${reading?.running} is the newest installed; no reboot.`;
+    case "not-read": return `kernel: NOT READ -- ${reading?.why ?? result.error}; no reboot.`;
     case "refused-loop": return `kernel: reboot REFUSED. ${result.finding?.detail}`;
     case "timer-not-stopped": return `kernel: no reboot; the tick timer could not be stopped (${result.error}), so nothing was drained.`;
     case "deferred": return `kernel: reboot DEFERRED, the timer is started again. Held by: ${result.held?.join("; ")}.${restart}`;
     case "reboot-failed": return `kernel: \`${REBOOT_ARGV.join(" ")}\` failed (${result.error}); the record is put back.${restart}`;
-    default: return `kernel: rebooting from ${r?.running} to ${r?.installed}; the tick timer stays stopped until boot starts it.`;
+    default: return `kernel: rebooting from ${reading?.running} to ${reading?.installed}; the tick timer stays stopped until boot starts it.`;
   }
 }
 
@@ -347,7 +347,7 @@ export function whatHolds({ agents, run, ignoreSeats = [], ignoreUnits = [] }: {
     : seats.filter((a) => a.status === "working" && !ignoreSeats.includes(a.label)).map((a) => `seat ${a.label} is mid-turn`);
   try {
     const listing = run(["systemctl", "--user", "list-units", "a11ign-*.service", "--state=activating", "--no-legend", "--plain"]);
-    const jobs = listing.split("\n").map((l) => l.trim().split(/\s+/)[0]).filter(unexcused);
+    const jobs = listing.split("\n").map((line) => line.trim().split(/\s+/)[0]).filter(unexcused);
     return [...held, ...jobs.map((u) => `host job ${u} is running`)];
   } catch (cause) { return [...held, `NOT READ: the host jobs (${describe(cause)})`]; }
 }

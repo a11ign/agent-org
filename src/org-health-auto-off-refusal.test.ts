@@ -69,21 +69,21 @@ test("the refusal bound is the chairman's 15 minutes, beside the order-stall bou
 // --- the boundary, from one builder
 
 test("a refusal 16 minutes old and unbroken TRIPS, naming the reason and the age", () => {
-  const r = reading(refusing(16));
-  assert.equal(r.status, "tripped");
-  assert.equal(r.signal, SIGNAL);
-  assert.match(r.detail, /stale-checkout/);
-  assert.match(r.detail, /16 min/);
-  assert.match(r.detail, /the checkout differs from origin\/main/);
-  assert.equal(r.firstTrippedAt, NOW - 16 * MINUTE_MS + 15 * MINUTE_MS, "it first tripped when the 15th minute ended, not when it was read");
+  const outcome = reading(refusing(16));
+  assert.equal(outcome.status, "tripped");
+  assert.equal(outcome.signal, SIGNAL);
+  assert.match(outcome.detail, /stale-checkout/);
+  assert.match(outcome.detail, /16 min/);
+  assert.match(outcome.detail, /the checkout differs from origin\/main/);
+  assert.equal(outcome.firstTrippedAt, NOW - 16 * MINUTE_MS + 15 * MINUTE_MS, "it first tripped when the 15th minute ended, not when it was read");
 });
 
 test("the reason is whatever the record names: fetch-failed and cannot-tell are raised too", () => {
   for (const reason of ["fetch-failed", "cannot-tell"]) {
-    const r = reading(refusing(20, { reason }));
-    assert.equal(r.status, "tripped");
-    assert.match(r.detail, new RegExp(reason));
-    assert.match(r.detail, /20 min/);
+    const outcome = reading(refusing(20, { reason }));
+    assert.equal(outcome.status, "tripped");
+    assert.match(outcome.detail, new RegExp(reason));
+    assert.match(outcome.detail, /20 min/);
   }
 });
 
@@ -94,8 +94,8 @@ test("a refusal 14 minutes old does not trip, and exactly 15 does not either (st
 });
 
 test("the age is the FIRST refusal's, never the last tick's: a refusal whose last tick is seconds old still trips", () => {
-  const r = reading(refusing(16, { at: NOW - 1_000 }));
-  assert.equal(r.status, "tripped");
+  const outcome = reading(refusing(16, { at: NOW - 1_000 }));
+  assert.equal(outcome.status, "tripped");
 });
 
 test("a record that refuses nothing is clear", () => {
@@ -115,40 +115,40 @@ test("a tick that PROCEEDS ends the run: the next refusal starts a new age, and 
 });
 
 test("one unbroken run is one signal however long it lasts and however often its reason changes", () => {
-  const a = reading(refusing(20, { reason: "stale-checkout" }));
-  const b = reading(refusing(20, { reason: "fetch-failed" }));
-  assert.equal(a.discriminator, b.discriminator);
+  const staleCheckout = reading(refusing(20, { reason: "stale-checkout" }));
+  const fetchFailed = reading(refusing(20, { reason: "fetch-failed" }));
+  assert.equal(staleCheckout.discriminator, fetchFailed.discriminator);
 });
 
 // --- a record that cannot be believed is a stated unknown
 
 test("an unreadable record is UNKNOWN and says why, never clear", () => {
-  const r = reading({ unreadable: "`runs/fleet-auto-off-mirror.json` could not be read" });
-  assert.equal(r.status, "unknown");
-  assert.match(r.detail, /could not be read/);
+  const outcome = reading({ unreadable: "`runs/fleet-auto-off-mirror.json` could not be read" });
+  assert.equal(outcome.status, "unknown");
+  assert.match(outcome.detail, /could not be read/);
 });
 
 test("a refusal whose last tick was older than the timer can have left it WHEN THE MIRROR READ IT is UNKNOWN: the timer had stopped", () => {
-  const r = reading(refusing(60, { at: READ_AT - 6 * MINUTE_MS }));
-  assert.equal(r.status, "unknown");
-  assert.match(r.detail, /stopped/);
-  assert.match(r.detail, /stale-checkout/);
+  const outcome = reading(refusing(60, { at: READ_AT - 6 * MINUTE_MS }));
+  assert.equal(outcome.status, "unknown");
+  assert.match(outcome.detail, /stopped/);
+  assert.match(outcome.detail, /stale-checkout/);
   assert.equal(reading(refusing(60, { at: READ_AT - 4 * MINUTE_MS })).status, "tripped", "four minutes is still a ticking timer");
 });
 
 test("the 5-minute rule is judged against `readAt`, NOT the tick's clock: an hour-old mirror of a ticking timer still trips", () => {
   const readAt = NOW - 59 * MINUTE_MS;
-  const r = reading(refusing(90, { at: readAt - 10_000 }, readAt));
-  assert.equal(r.status, "tripped", "the last tick is 59 minutes before the tick and ten seconds before the read, and the read is what counts");
-  assert.match(r.detail, /90 min/);
+  const outcome = reading(refusing(90, { at: readAt - 10_000 }, readAt));
+  assert.equal(outcome.status, "tripped", "the last tick is 59 minutes before the tick and ten seconds before the read, and the read is what counts");
+  assert.match(outcome.detail, /90 min/);
 });
 
 test("a mirror read over 120 minutes ago is UNKNOWN and says the watcher did not look, whatever it held; exactly 120 is still believed", () => {
   for (const held of [refusing(300, { at: NOW - 121 * MINUTE_MS - 10_000 }, NOW - 121 * MINUTE_MS), { refusal: null, readAt: NOW - 121 * MINUTE_MS }]) {
-    const r = reading(held);
-    assert.equal(r.status, "unknown");
-    assert.match(r.detail, /last read off the control plane/);
-    assert.match(r.detail, /limit 120 min/);
+    const outcome = reading(held);
+    assert.equal(outcome.status, "unknown");
+    assert.match(outcome.detail, /last read off the control plane/);
+    assert.match(outcome.detail, /limit 120 min/);
   }
   assert.equal(reading({ refusal: null, readAt: NOW - 120 * MINUTE_MS }).status, "clear");
   assert.equal(reading({ refusal: null, readAt: NOW - 119 * MINUTE_MS }).status, "clear");
@@ -156,21 +156,21 @@ test("a mirror read over 120 minutes ago is UNKNOWN and says the watcher did not
 });
 
 test("a refusal with no `since` is UNKNOWN and says so: the last tick's time is never read as the first", () => {
-  const r = reading(refusing(60, { since: null }));
-  assert.equal(r.status, "unknown");
-  assert.match(r.detail, /no `since`/);
+  const outcome = reading(refusing(60, { since: null }));
+  assert.equal(outcome.status, "unknown");
+  assert.match(outcome.detail, /no `since`/);
 });
 
 test("a refusal that began after its own last tick is UNKNOWN", () => {
-  const r = reading(refusing(0, { since: NOW + MINUTE_MS }));
-  assert.equal(r.status, "unknown");
-  assert.match(r.detail, /after its last tick/);
+  const outcome = reading(refusing(0, { since: NOW + MINUTE_MS }));
+  assert.equal(outcome.status, "unknown");
+  assert.match(outcome.detail, /after its last tick/);
 });
 
 // --- the file: absent, malformed, and a real one
 
 test("parsing: absent, not JSON, not an object, not `{ readAt, record }` and a half-written refusal are each unreadable with a reason; an empty record and a null refusal are read", () => {
-  const p = "runs/fleet-auto-off-mirror.json";
+  const mirrorPath = "runs/fleet-auto-off-mirror.json";
   for (const [text, why] of [[null, /could not be read/], ["{not json", /is not JSON/], ["[]", /not `\{ readAt, record \}`/], ["null", /not `\{ readAt, record \}`/],
     [JSON.stringify({ refusal: null }), /not `\{ readAt, record \}`/],
     [mirrorText({}, "now"), /not `\{ readAt, record \}`/],
@@ -179,15 +179,15 @@ test("parsing: absent, not JSON, not an object, not `{ readAt, record }` and a h
     [mirrorText({ refusal: { reason: "stale-checkout" } }), /without a reason, a detail and a time/],
     [mirrorText({ refusal: { reason: "x", detail: "y", at: "now" } }), /without a reason, a detail and a time/],
     [mirrorText({ refusal: { reason: "x", detail: "y", at: 1, since: "then" } }), /without a reason, a detail and a time/]] as const) {
-    const fact = parseAutoOffMirror(text, p);
+    const fact = parseAutoOffMirror(text, mirrorPath);
     assert.ok("unreadable" in fact, `${String(text)} must be unreadable`);
     assert.match(fact.unreadable, why);
   }
-  assert.deepEqual(parseAutoOffMirror(mirrorText({}), p), { refusal: null, readAt: READ_AT }, "a control plane with no state file is mirrored as `{}`");
-  assert.deepEqual(parseAutoOffMirror(mirrorText({ idleSince: {}, refusal: null }), p), { refusal: null, readAt: READ_AT });
-  assert.deepEqual(parseAutoOffMirror(mirrorText({ refusal: { reason: "cannot-tell", detail: "d", at: 5 } }), p),
+  assert.deepEqual(parseAutoOffMirror(mirrorText({}), mirrorPath), { refusal: null, readAt: READ_AT }, "a control plane with no state file is mirrored as `{}`");
+  assert.deepEqual(parseAutoOffMirror(mirrorText({ idleSince: {}, refusal: null }), mirrorPath), { refusal: null, readAt: READ_AT });
+  assert.deepEqual(parseAutoOffMirror(mirrorText({ refusal: { reason: "cannot-tell", detail: "d", at: 5 } }), mirrorPath),
     { refusal: { reason: "cannot-tell", detail: "d", at: 5, since: null }, readAt: READ_AT });
-  assert.deepEqual(parseAutoOffMirror(mirrorText({ refusal: { reason: "cannot-tell", detail: "d", at: 5, since: 2 } }), p),
+  assert.deepEqual(parseAutoOffMirror(mirrorText({ refusal: { reason: "cannot-tell", detail: "d", at: 5, since: 2 } }), mirrorPath),
     { refusal: { reason: "cannot-tell", detail: "d", at: 5, since: 2 }, readAt: READ_AT });
 });
 
@@ -235,12 +235,12 @@ test("the readings carry the signal only when the fact is given, and the order n
 
 test("the tick reads the record itself when the caller gives none: a standing refusal is offered, a record that cannot be read is said on stderr", () => {
   const said: string[] = [];
-  const offered = orgHealthTick(QUIET as never, { log: (l) => said.push(l), readAutoOff: () => refusing(16) as never });
+  const offered = orgHealthTick(QUIET as never, { log: (line) => said.push(line), readAutoOff: () => refusing(16) as never });
   assert.deepEqual(offered.map((o) => o.subject), [SIGNAL]);
   assert.deepEqual(said, [], "a tripped signal's report is its order, and a line written every tick would be offered as a fault of its own");
 
   const unread: string[] = [];
-  const none = orgHealthTick(QUIET as never, { log: (l) => unread.push(l), readAutoOff: () => ({ unreadable: "the mirror is gone" }) });
+  const none = orgHealthTick(QUIET as never, { log: (line) => unread.push(line), readAutoOff: () => ({ unreadable: "the mirror is gone" }) });
   assert.deepEqual(none, []);
   assert.match(unread.join(""), /org-health: fleet-auto-off-refusing UNKNOWN -- the mirror is gone; it is not read as clear\./);
 });

@@ -62,10 +62,10 @@ test("no shipped unit names a loader, and each that runs node names the host's o
   }));
   assert.deepEqual(found.map((f) => f.name).sort(), NODE_UNITS, "CONTROL: the repointed units are the ones that run node (worktree-prune since #1067)");
   assert.deepEqual([...templates()].flatMap(([name, text]) => commandLines(text).filter((line) => NAMES_TSX.test(line)).map(() => name)), []);
-  for (const f of found) {
-    assert.equal(f.binary, HOST_NODE, `${f.name}: ${f.line}`);
-    assert.match(f.program ?? "", /\.ts$/, `${f.name}: ${f.line}`);
-    if (f.preload !== undefined) assert.match(f.preload, /\.ts$/, `${f.name}'s --import= preload`);
+  for (const unit of found) {
+    assert.equal(unit.binary, HOST_NODE, `${unit.name}: ${unit.line}`);
+    assert.match(unit.program ?? "", /\.ts$/, `${unit.name}: ${unit.line}`);
+    if (unit.preload !== undefined) assert.match(unit.preload, /\.ts$/, `${unit.name}'s --import= preload`);
   }
 });
 

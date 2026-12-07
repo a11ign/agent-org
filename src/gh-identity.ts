@@ -156,9 +156,9 @@ function loginForHost(text: string, host: string): string | null {
   const escaped = host.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const start = lines.findIndex((line) => new RegExp(`^${escaped}:\\s*$`).test(line));
   if (start === -1) return null;
-  for (let i = start + 1; i < lines.length; i++) {
-    if (/^\S/.test(lines[i])) break; // the next top-level key -- this host's block has ended
-    const match = /^[ \t]+user:[ \t]*(\S+)[ \t]*$/.exec(lines[i]);
+  for (let lineIndex = start + 1; lineIndex < lines.length; lineIndex++) {
+    if (/^\S/.test(lines[lineIndex])) break; // the next top-level key -- this host's block has ended
+    const match = /^[ \t]+user:[ \t]*(\S+)[ \t]*$/.exec(lines[lineIndex]);
     if (match) return match[1];
   }
   return null;

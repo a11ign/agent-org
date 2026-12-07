@@ -179,9 +179,9 @@ export function loadLanes(path = resolve(REPO, LANES_FILE_PATH)): { lanes: Lane[
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
     if (!Array.isArray(parsed?.lanes) || parsed.lanes.length === 0) return null;
-    const wellFormed = parsed.lanes.every((l: Lane) =>
-      typeof l?.lane === "string" && typeof l?.owner === "string"
-      && Array.isArray(l?.branchPrefixes) && Array.isArray(l?.paths));
+    const wellFormed = parsed.lanes.every((lane: Lane) =>
+      typeof lane?.lane === "string" && typeof lane?.owner === "string"
+      && Array.isArray(lane?.branchPrefixes) && Array.isArray(lane?.paths));
     return wellFormed ? parsed : null;
   } catch {
     return null;
