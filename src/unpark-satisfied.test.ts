@@ -46,16 +46,16 @@ const ineligibilityOf = (labels: string[]): string | null => ineligibility(tickR
 const satisfied = (row: any, facts: any = factsOf({})) => readSatisfaction(row, facts, NOW);
 
 test("(1) a parked row whose Not-before passed, with a complete body, becomes ready with ONE comment -- the positive control", () => {
-  const w = world({ rows: { 10: ["parked", "lane:any"] } });
+  const github = world({ rows: { 10: ["parked", "lane:any"] } });
   const rows = [tickRow(10, ["parked", "lane:any"], { body: `${COMPLETE}\nNot-before: ${PASSED}\n` })];
-  const result = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, w.io);
+  const result = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, github.io);
   assert.deepEqual(result.unparked, [{ number: 10, to: "ready", why: null }]);
   assert.deepEqual(result.errors, []);
-  assert.deepEqual(w.labels[10], ["ready", "lane:any"], "parked is gone, ready is on, and the lane label is kept");
-  assert.equal(w.comments[10].length, 1, "one comment per transition");
-  assert.ok(w.comments[10][0].startsWith(COMMENT_MARKER));
-  assert.match(w.comments[10][0], /`Not-before: 2026-10-11T00:00:00Z` -- true since 2026-10-11T00:00:00\.000Z/, "it names the condition and the time it became true");
-  assert.deepEqual(w.calls, ["readLabels 10", "mergedClosers 10", "setLabels 10 backlog,lane:any", "promote 10", "comment 10"],
+  assert.deepEqual(github.labels[10], ["ready", "lane:any"], "parked is gone, ready is on, and the lane label is kept");
+  assert.equal(github.comments[10].length, 1, "one comment per transition");
+  assert.ok(github.comments[10][0].startsWith(COMMENT_MARKER));
+  assert.match(github.comments[10][0], /`Not-before: 2026-10-11T00:00:00Z` -- true since 2026-10-11T00:00:00\.000Z/, "it names the condition and the time it became true");
+  assert.deepEqual(github.calls, ["readLabels 10", "mergedClosers 10", "setLabels 10 backlog,lane:any", "promote 10", "comment 10"],
     "backlog is written BEFORE the promotion, and the comment LAST");
 });
 
@@ -80,49 +80,49 @@ test("(3) one true condition and one false are untouched: EVERY condition, not a
   ];
   for (const [name, more, items] of (cases as [string, any, any][])) {
     const labels = ["parked", ...(more.extra ? [more.extra] : [])];
-    const w = world({ rows: { 12: labels } });
-    const result = unparkSatisfied({ rows: [tickRow(12, labels, more)], facts: factsOf(items), now: NOW }, w.io);
-    assert.deepEqual([result.unparked, w.calls], [[], []], name);
+    const github = world({ rows: { 12: labels } });
+    const result = unparkSatisfied({ rows: [tickRow(12, labels, more)], facts: factsOf(items), now: NOW }, github.io);
+    assert.deepEqual([result.unparked, github.calls], [[], []], name);
   }
 });
 
 test("(4) a satisfied row that fails the eligibility check becomes backlog + answer:product-manager with the failing check named", () => {
-  const w = world({ rows: { 13: ["parked", "lane:any"] } });
+  const github = world({ rows: { 13: ["parked", "lane:any"] } });
   const thin = tickRow(13, ["parked", "lane:any"], { body: `## What it is\n\nnothing to build yet\n\nNot-before: ${PASSED}\n` });
-  const result = unparkSatisfied({ rows: [thin], facts: factsOf({}), now: NOW }, w.io);
+  const result = unparkSatisfied({ rows: [thin], facts: factsOf({}), now: NOW }, github.io);
   assert.equal(result.unparked[0].to, "backlog");
-  assert.deepEqual(w.labels[13], ["backlog", "answer:product-manager", "lane:any"]);
+  assert.deepEqual(github.labels[13], ["backlog", "answer:product-manager", "lane:any"]);
   assert.match(result.unparked[0].why ?? "", /#13 is missing Region, Acceptance, Open-check/);
-  assert.match(w.comments[13][0], /does NOT pass the check[\s\S]*missing Region, Acceptance, Open-check/);
-  assert.ok(!w.calls.includes("promote 13"), "a row that fails the in-process check is never promoted");
+  assert.match(github.comments[13][0], /does NOT pass the check[\s\S]*missing Region, Acceptance, Open-check/);
+  assert.ok(!github.calls.includes("promote 13"), "a row that fails the in-process check is never promoted");
 });
 
 test("(4b) each check of a ready row is its own failure: a blocking label, a merged closing PR, and the promotion's own refusal", () => {
   const body = `${COMPLETE}\nNot-before: ${PASSED}\n`;
   const mutex = world({ rows: { 14: ["parked", "decision"] } });
-  const m = unparkSatisfied({ rows: [tickRow(14, ["parked", "decision"], { body })], facts: factsOf({}), now: NOW }, mutex.io);
-  assert.match(m.unparked[0].why ?? "", /`decision`, which already mean "not pickable"/);
+  const blockedByLabel = unparkSatisfied({ rows: [tickRow(14, ["parked", "decision"], { body })], facts: factsOf({}), now: NOW }, mutex.io);
+  assert.match(blockedByLabel.unparked[0].why ?? "", /`decision`, which already mean "not pickable"/);
   const merged = world({ rows: { 15: ["parked"] }, merged: { 15: { number: 99, mergedAt: "2026-10-01T00:00:00Z" } } });
-  const g = unparkSatisfied({ rows: [tickRow(15, ["parked"], { body })], facts: factsOf({}), now: NOW }, merged.io);
-  assert.match(g.unparked[0].why ?? "", /PR #99 .* already names it/, "the #2905 shape: closed edges alone, nothing left to build");
+  const blockedByMerge = unparkSatisfied({ rows: [tickRow(15, ["parked"], { body })], facts: factsOf({}), now: NOW }, merged.io);
+  assert.match(blockedByMerge.unparked[0].why ?? "", /PR #99 .* already names it/, "the #2905 shape: closed edges alone, nothing left to build");
   const refused = world({ rows: { 16: ["parked"] }, refuse: { 16: "the Acceptance names the whole suite" } });
-  const r = unparkSatisfied({ rows: [tickRow(16, ["parked"], { body })], facts: factsOf({}), now: NOW }, refused.io);
-  assert.deepEqual([r.unparked[0].to, refused.labels[16]], ["backlog", ["backlog", "answer:product-manager"]]);
+  const promotionRefused = unparkSatisfied({ rows: [tickRow(16, ["parked"], { body })], facts: factsOf({}), now: NOW }, refused.io);
+  assert.deepEqual([promotionRefused.unparked[0].to, refused.labels[16]], ["backlog", ["backlog", "answer:product-manager"]]);
   assert.match(refused.comments[16][0], /whole suite/, "the promotion's refusal is the named check");
   assert.deepEqual(refused.calls.filter((c) => c.startsWith("setLabels")), ["setLabels 16 backlog", "setLabels 16 backlog,answer:product-manager"]);
 });
 
 test("(5) a second pass over the result writes nothing", () => {
-  const w = world({ rows: { 10: ["parked"], 13: ["parked"] } });
+  const github = world({ rows: { 10: ["parked"], 13: ["parked"] } });
   const more = { 10: { body: `${COMPLETE}\nNot-before: ${PASSED}\n` }, 13: { body: `thin\nNot-before: ${PASSED}\n` } };
-  const rows = w.tickRows(more);
-  const first = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, w.io);
+  const rows = github.tickRows(more);
+  const first = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, github.io);
   assert.deepEqual(first.unparked.map((u) => u.to), ["ready", "backlog"]);
-  const written = w.calls.length;
-  const again = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, w.io);
-  assert.deepEqual([again.unparked, again.errors, w.calls.length], [[], [], written], "the tick's own objects were updated, so nothing is parked");
-  const reread = unparkSatisfied({ rows: w.tickRows(more), facts: factsOf({}), now: NOW }, w.io);
-  assert.deepEqual([reread.unparked, w.calls.length], [[], written], "and so is a fresh read of the world");
+  const written = github.calls.length;
+  const again = unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, github.io);
+  assert.deepEqual([again.unparked, again.errors, github.calls.length], [[], [], written], "the tick's own objects were updated, so nothing is parked");
+  const reread = unparkSatisfied({ rows: github.tickRows(more), facts: factsOf({}), now: NOW }, github.io);
+  assert.deepEqual([reread.unparked, github.calls.length], [[], written], "and so is a fresh read of the world");
 });
 
 test("(6) a parked row with NO condition, and one carrying needs:chairman, are untouched; so are a claimed row and a row that is not parked", () => {
@@ -138,24 +138,24 @@ test("(6) a parked row with NO condition, and one carrying needs:chairman, are u
 test("(7) GitHub failing on a read is an error naming the row, not a silent skip -- and the other rows still go", () => {
   const body = `${COMPLETE}\nNot-before: ${PASSED}\n`;
   for (const call of ["readLabels", "mergedClosers"]) {
-    const w = world({ rows: { 30: ["parked"], 31: ["parked"] }, fail: { [call]: [30] } });
-    const result = unparkSatisfied({ rows: [tickRow(30, ["parked"], { body }), tickRow(31, ["parked"], { body })], facts: factsOf({}), now: NOW }, w.io);
+    const github = world({ rows: { 30: ["parked"], 31: ["parked"] }, fail: { [call]: [30] } });
+    const result = unparkSatisfied({ rows: [tickRow(30, ["parked"], { body }), tickRow(31, ["parked"], { body })], facts: factsOf({}), now: NOW }, github.io);
     assert.equal(result.errors.length, 1, call);
     assert.equal(result.errors[0].number, 30);
     assert.match(result.errors[0].message, new RegExp(`HTTP 502 on ${call} #30`));
-    assert.deepEqual(w.labels[30], ["parked"], "the row whose read failed is still parked, and will be asked again");
+    assert.deepEqual(github.labels[30], ["parked"], "the row whose read failed is still parked, and will be asked again");
     assert.deepEqual(result.unparked.map((u) => u.number), [31], "one row's failure does not stop the next");
     const lines: any[] = [];
     reportUnpark(result, (line) => lines.push(line));
-    assert.ok(lines.some((l) => /COULD NOT unpark #30: HTTP 502/.test(l)), "and it is said where the tick's log is");
+    assert.ok(lines.some((line) => /COULD NOT unpark #30: HTTP 502/.test(line)), "and it is said where the tick's log is");
   }
 });
 
 test("(7b) a condition the tick could not READ is listed as unread and never read as true", () => {
-  const w = world({ rows: { 32: ["parked"] } });
+  const github = world({ rows: { 32: ["parked"] } });
   const row = tickRow(32, ["parked"], { body: `${COMPLETE}\nWaiting-for: closed #999\n` });
-  const result = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW }, w.io);
-  assert.deepEqual([result.unparked, w.calls], [[], []]);
+  const result = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW }, github.io);
+  assert.deepEqual([result.unparked, github.calls], [[], []]);
   assert.match(result.unread[0].reason, /closed #999.*could not be read/);
   const manual = satisfied(tickRow(33, ["parked"], { body: `${COMPLETE}\nWaiting-for: manual\n` }));
   assert.equal(manual.verdict, "untouched", "a manual wait is not a condition that came true");
@@ -163,29 +163,29 @@ test("(7b) a condition the tick could not READ is listed as unread and never rea
 
 test("native edges: all closed is a condition, dated by the blocker's close; an unreadable Not-before keeps the row parked", () => {
   const edges = { nodes: [{ number: 3410, state: "CLOSED" }, { number: 3418, state: "CLOSED" }] };
-  const w = world({ rows: { 40: ["parked"] } });
-  const result = unparkSatisfied({ rows: [tickRow(40, ["parked"], { blockedBy: edges })], facts: factsOf({}), now: NOW }, w.io);
+  const github = world({ rows: { 40: ["parked"] } });
+  const result = unparkSatisfied({ rows: [tickRow(40, ["parked"], { blockedBy: edges })], facts: factsOf({}), now: NOW }, github.io);
   assert.equal(result.unparked[0].to, "ready");
-  assert.match(w.comments[40][0], /`blockedBy #3410 \(closed\)` -- true since 2026-10-08T05:00:00\.000Z/);
+  assert.match(github.comments[40][0], /`blockedBy #3410 \(closed\)` -- true since 2026-10-08T05:00:00\.000Z/);
   const unreadable = satisfied(tickRow(41, ["parked"], { body: `${COMPLETE}\nNot-before: 2026-02-30\nWaiting-for: closed #50\n` }), factsOf({ "#50": closedFact }));
   assert.equal(unreadable.verdict, "untouched");
 });
 
 test("the row changed under the tick: a fresh read that no longer says parked is left alone", () => {
-  const w = world({ rows: { 50: ["backlog"] } });
+  const github = world({ rows: { 50: ["backlog"] } });
   const stale = tickRow(50, ["parked"], { body: `${COMPLETE}\nNot-before: ${PASSED}\n` });
-  const result = unparkSatisfied({ rows: [stale], facts: factsOf({}), now: NOW }, w.io);
-  assert.deepEqual([result.unparked, w.calls], [[], ["readLabels 50"]]);
+  const result = unparkSatisfied({ rows: [stale], facts: factsOf({}), now: NOW }, github.io);
+  assert.deepEqual([result.unparked, github.calls], [[], ["readLabels 50"]]);
 });
 
 test("the tick's seam: waits are read once, acted on, and returned unchanged; a refused read un-parks nothing", () => {
-  const w = world({ rows: { 60: ["parked"] } });
+  const github = world({ rows: { 60: ["parked"] } });
   const rows = [tickRow(60, ["parked"], { body: `${COMPLETE}\nNot-before: ${PASSED}\n` })];
   const said: string[] = [];
   const waits = { facts: factsOf({}), stale: [], bare: [], manual: 0, umbrella: [] };
-  const wrapped = unparkingWaits(() => waits, { run: () => "", io: w.io, log: (line) => said.push(line) });
+  const wrapped = unparkingWaits(() => waits, { run: () => "", io: github.io, log: (line) => said.push(line) });
   assert.equal(wrapped({ prsRead: [], openRowsRead: rows, now: NOW }), waits);
-  assert.deepEqual(w.labels[60], ["ready"]);
+  assert.deepEqual(github.labels[60], ["ready"]);
   assert.match(said[0], /DID unpark #60 -> ready/);
   const refused = world({ rows: { 61: ["parked"] } });
   const none = unparkingWaits(() => null, { run: () => "", io: refused.io, log: () => {} });
@@ -194,11 +194,11 @@ test("the tick's seam: waits are read once, acted on, and returned unchanged; a 
 });
 
 test("the board audit, later in the SAME tick, no longer counts the row that was just un-parked", () => {
-  const w = world({ rows: { 70: ["parked"] } });
+  const github = world({ rows: { 70: ["parked"] } });
   const rows = [tickRow(70, ["parked"], { body: `${COMPLETE}\nNot-before: ${PASSED}\n`, state: "OPEN" })];
   const audit = () => boardTruthAudit({ now: NOW, openRows: rows, closedRows: [], mergedPrs: [], liveSessions: [], waitFacts: factsOf({}) }).findings.filter((f) => f.question === QUESTIONS.WAIT_TRUE);
   assert.equal(audit().length, 1, "positive control: before the pass the audit finds the row");
-  unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, w.io);
+  unparkSatisfied({ rows, facts: factsOf({}), now: NOW }, github.io);
   assert.deepEqual(audit(), []);
 });
 
@@ -228,10 +228,10 @@ test("the merged-closer read: only MERGED pull requests count, and a refused rea
   const world = host.rowsWorld;
   world.repo = REPO;
   world.rows.set(5, fakeRow(world, 5, { labels: ["ready"] }));
-  const pull = (number: number, merged: boolean, closedAt: string | null = null) => ({ number, body: "", headRefName: `agent/${number}`, labels: [], isDraft: false, armed: false, merged, mergedAt: merged ? "2026-10-01T00:00:00Z" : null, closedAt, createdAt: "2026-09-30T00:00:00Z", comments: [], closes: [{ number: 5, labels: [] }] });
-  world.pulls.set(9, pull(9, true));
-  world.pulls.set(10, pull(10, false));
-  world.pulls.set(11, pull(11, false, "2026-10-02T00:00:00Z"));
+  const pull = (number: number, { merged, closedAt = null }: { merged: boolean; closedAt?: string | null }) => ({ number, body: "", headRefName: `agent/${number}`, labels: [], isDraft: false, armed: false, merged, mergedAt: merged ? "2026-10-01T00:00:00Z" : null, closedAt, createdAt: "2026-09-30T00:00:00Z", comments: [], closes: [{ number: 5, labels: [] }] });
+  world.pulls.set(9, pull(9, { merged: true }));
+  world.pulls.set(10, pull(10, { merged: false }));
+  world.pulls.set(11, pull(11, { merged: false, closedAt: "2026-10-02T00:00:00Z" }));
   substituteCodeHost(host);
   const run = () => { throw new Error("the fake acts on its own state: no run is made"); };
   assert.deepEqual(mergedClosersOf(5, run), [{ number: 9, mergedAt: "2026-10-01T00:00:00Z" }]);
@@ -354,12 +354,12 @@ const memoryDeferral = (): Deferral & { held: Map<number, number> } => {
 };
 /** An io whose first read goes through the gate's real meter at `cap` points, so the refusal is the text `gh-conditional.ts` really throws; `asked` counts the reads attempted. */
 const meteredWorld = (cap: number) => {
-  const w = world({ rows: { 40: ["parked"] } });
+  const github = world({ rows: { 40: ["parked"] } });
   // The meter is the gate's policy and rides on the `run` the un-park is handed, so this read goes through the GitHub plugin's own operation (a through-run code host): the meter refuses before any `gh` is run.
   const metered = githubIo(meteredRun(() => { throw new Error("the meter refuses before this run is reached"); }, budgetOf({ cap })));
   let asked = 0;
-  const io: import("./unpark-satisfied.ts").UnparkIo = { ...w.io, readLabels: (n) => { asked += 1; return metered.readLabels(n); } };
-  return { io, asked: () => asked, w };
+  const io: import("./unpark-satisfied.ts").UnparkIo = { ...github.io, readLabels: (n) => { asked += 1; return metered.readLabels(n); } };
+  return { io, asked: () => asked, github };
 };
 
 /**
@@ -367,17 +367,17 @@ const meteredWorld = (cap: number) => {
  * @param {{ rows: Record<number, string[]>, merged?: Record<number, { number: number, mergedAt: string }>, refuse?: Record<number, string>, fail?: Record<string, number[]> }} setup
  */
 function world({ rows, merged = {}, refuse = {}, fail = {} }: { rows: Record<number, string[]>; merged?: Record<number, { number: number; mergedAt: string; }>; refuse?: Record<number, string>; fail?: Record<string, number[]>; }) {
-  const labels = Object.fromEntries(Object.entries(rows).map(([n, l]) => [n, [...l]]));
+  const labels = Object.fromEntries(Object.entries(rows).map(([n, rowLabels]) => [n, [...rowLabels]]));
   const calls: string[] = [];
   const comments: Record<number, string[]> = {};
   const maybeFail = (call: string, n: number) => { if (fail[call]?.includes(n)) throw new Error(`HTTP 502 on ${call} #${n}`); };
   const io: import("./unpark-satisfied.ts").UnparkIo = {
     readLabels: (n) => { calls.push(`readLabels ${n}`); maybeFail("readLabels", n); return { labels: [...labels[n]], state: "OPEN" }; },
     setLabels: (n, set) => { calls.push(`setLabels ${n} ${set.join(",")}`); maybeFail("setLabels", n); labels[n] = [...set]; },
-    promote: (n) => {
-      calls.push(`promote ${n}`); maybeFail("promote", n);
-      if (refuse[n]) return { ok: false, refusal: refuse[n] };
-      labels[n] = ["ready", ...labels[n].filter((l) => l !== "backlog")];
+    promote: (rowNumber) => {
+      calls.push(`promote ${rowNumber}`); maybeFail("promote", rowNumber);
+      if (refuse[rowNumber]) return { ok: false, refusal: refuse[rowNumber] };
+      labels[rowNumber] = ["ready", ...labels[rowNumber].filter((label) => label !== "backlog")];
       return { ok: true };
     },
     mergedClosers: (n) => { calls.push(`mergedClosers ${n}`); maybeFail("mergedClosers", n); return merged[n] ? [merged[n]] : []; },
@@ -385,7 +385,7 @@ function world({ rows, merged = {}, refuse = {}, fail = {} }: { rows: Record<num
     comment: (n, body) => { calls.push(`comment ${n}`); maybeFail("comment", n); (comments[n] ??= []).push(body); },
   };
   /** @returns {any[]} the tick's rows as the world stands */
-  const tickRows = (more: Record<number, Record<string, any>> = {}): any[] => Object.entries(labels).map(([n, l]) => tickRow(Number(n), l, more[Number(n)] ?? {}));
+  const tickRows = (more: Record<number, Record<string, any>> = {}): any[] => Object.entries(labels).map(([n, rowLabels]) => tickRow(Number(n), rowLabels, more[Number(n)] ?? {}));
   return { io, labels, calls, comments, tickRows };
 }
 
@@ -405,7 +405,7 @@ test("(#1618) a row refused for budget is deferred, not an error, and is NOT ask
   reportUnpark(first, (line) => lines.push(line));
   assert.equal(lines.length, 1, "said once");
   assert.match(lines[0], /^DEFERRED unpark #40: gate-budget: refused `gh issue view` at 0\/0 points; not asked again until 2026-10-11T00:20:00\.000Z\n$/, "with the time, and not as COULD NOT");
-  assert.ok(!lines.some((l) => /COULD NOT/.test(l)));
+  assert.ok(!lines.some((line) => /COULD NOT/.test(line)));
   const second = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW + 150_000 }, io, defer);
   assert.deepEqual([second.errors, second.deferred, asked()], [[], undefined, 1], "the next tick asks nothing: the read count did not move");
   const later = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW + BUDGET_DEFER_MS + 1 }, io, defer);
@@ -415,12 +415,12 @@ test("(#1618) a row refused for budget is deferred, not an error, and is NOT ask
 
 test("(#1618) a refusal for ANY OTHER reason is an error and is asked again on the next tick", () => {
   const defer = memoryDeferral();
-  const w = world({ rows: { 41: ["parked"] }, fail: { readLabels: [41] } });
+  const github = world({ rows: { 41: ["parked"] }, fail: { readLabels: [41] } });
   const row = tickRow(41, ["parked"], { body: DUE });
-  const first = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW }, w.io, defer);
+  const first = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW }, github.io, defer);
   assert.deepEqual([first.errors.map((e) => e.number), first.deferred, defer.held.size], [[41], undefined, 0], "an error, nothing held");
-  const second = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW + 150_000 }, w.io, defer);
-  assert.deepEqual([second.errors.map((e) => e.number), w.calls.filter((c) => c === "readLabels 41").length], [[41], 2], "asked again, and as loud as the first time");
+  const second = unparkSatisfied({ rows: [row], facts: factsOf({}), now: NOW + 150_000 }, github.io, defer);
+  assert.deepEqual([second.errors.map((e) => e.number), github.calls.filter((c) => c === "readLabels 41").length], [[41], 2], "asked again, and as loud as the first time");
   const lines: string[] = [];
   reportUnpark(second, (line) => lines.push(line));
   assert.match(lines.join(""), /COULD NOT unpark #41: HTTP 502/);

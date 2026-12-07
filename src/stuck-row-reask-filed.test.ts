@@ -70,7 +70,7 @@ function tick(key: string, hits: Hit[], { refuse }: { refuse?: string } = {}) {
   const log: string[] = [];
   const posts: { row: number; body: string }[] = [];
   const ask = { post: (row: number, body: string) => { posts.push({ row, body }); }, stateOf: () => "idle", now: () => NOW };
-  const labelled = escalateStuck([`${key}: delivered ${MAX_DELIVERIES} times`], noRun, (l: string) => log.push(l), { repoOf: declared, escalated: new Set([key]), ask });
+  const labelled = escalateStuck([`${key}: delivered ${MAX_DELIVERIES} times`], noRun, (line: string) => log.push(line), { repoOf: declared, escalated: new Set([key]), ask });
   const creates = filedRows(world);
   return { world, creates, posts, labelled, log: log.join("") };
 }

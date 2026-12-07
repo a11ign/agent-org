@@ -71,10 +71,10 @@ const RECENT_OVER_LINE = [
   { name: "NO state file: COMPACTED as before (the safe fallback), and silently, since absent is the ordinary state", stateBytes: null, action: CONTEXT_ACTION.COMPACTED, commands: ["/compact"] },
 ];
 
-testEach("recent, over the line: CLEARED with a state file under its cap, COMPACTED without one", RECENT_OVER_LINE, (c) => {
-  const got = decide({ agoMs: 10 * MINUTE, tokens: OVER, stateBytes: c.stateBytes });
-  assert.equal(got.action, c.action);
-  assert.deepEqual(got.commands, c.commands);
+testEach("recent, over the line: CLEARED with a state file under its cap, COMPACTED without one", RECENT_OVER_LINE, (scenario) => {
+  const got = decide({ agoMs: 10 * MINUTE, tokens: OVER, stateBytes: scenario.stateBytes });
+  assert.equal(got.action, scenario.action);
+  assert.deepEqual(got.commands, scenario.commands);
   assert.equal(got.stateRefusal, undefined);
 });
 

@@ -22,23 +22,23 @@ const findings = (body: string, declared = {}) => unfinishableItems(body, { now:
 const kindsOf = (body: string, declared = {}) => findings(body, declared).map((item) => item.kind);
 
 // agent-org#475, filed 2026-10-09T10:52Z, whole Done-when section. Item 2 is the act; item 3 is the reading of what item 2 did.
-const ROW_475 = "1. The Acceptance passes and the PR is merged.\n"
+const COMPACT_STORE_DONE_WHEN = "1. The Acceptance passes and the PR is merged.\n"
   + "2. `compact-store --dry-run` is run on the host against the live store and its counts are quoted on the PR; then `compact-store` is run, and the quote shows lines equal to "
   + "distinct ids and the backup's name. (The host run is the one-off de-dup of the existing store; do it with the receiver's current state named in the quote.)\n"
   + "3. `jq -r .id ~/.cache/a11ign/trace/events.ndjson | sort | uniq -d | wc -l` prints `0` after the run, pasted.";
 // agent-org#560, filed 2026-10-09T21:25Z, whole Done-when section.
-const ROW_560 = "1. The Acceptance passes and the pull request is merged.\n2. `a11ign#4623` is told on its row that the fix is in force, with the merge commit.";
+const FIX_IN_FORCE_DONE_WHEN = "1. The Acceptance passes and the pull request is merged.\n2. `a11ign#4623` is told on its row that the fix is in force, with the merge commit.";
 
 const FAILING_ROWS = [
-  { name: "#475", row: ROW_475, text: /^`compact-store --dry-run` is run on the host against the live store/, evidence: /run on the host/ },
-  { name: "#560", row: ROW_560, text: /^`a11ign#4623` is told on its row that the fix is in force/, evidence: /told on its row that the fix is in force/ },
+  { name: "#475", row: COMPACT_STORE_DONE_WHEN, text: /^`compact-store --dry-run` is run on the host against the live store/, evidence: /run on the host/ },
+  { name: "#560", row: FIX_IN_FORCE_DONE_WHEN, text: /^`a11ign#4623` is told on its row that the fix is in force/, evidence: /told on its row that the fix is in force/ },
 ];
 
-testEach("1. THE FAILING CASE: the Done-when of #475 and of #560 each name a `post-merge-act` (both read `[]` before), and ONLY that item", FAILING_ROWS, (c) => {
-  const found = findings(bodyWith(c.row));
+testEach("1. THE FAILING CASE: the Done-when of #475 and of #560 each name a `post-merge-act` (both read `[]` before), and ONLY that item", FAILING_ROWS, (failing) => {
+  const found = findings(bodyWith(failing.row));
   assert.deepEqual(found.map((item) => item.kind), ["post-merge-act"]);
-  assert.match(found[0].text, c.text);
-  assert.match(found[0].evidence, c.evidence);
+  assert.match(found[0].text, failing.text);
+  assert.match(found[0].evidence, failing.evidence);
   for (const item of found) assert.deepEqual(item.rows, [], "an act names no row whose outcome it waits for");
 });
 
@@ -46,7 +46,7 @@ test("2. NEGATIVE: the row's own first item and a lint item are not flagged, alo
   const NOT_FLAGGED = ["1. The Acceptance passes and the pull request is merged.", "1. The Acceptance passes and the PR is merged.", "1. `pnpm run lint` prints no errors",
     "1. `pnpm run lint` prints no errors.", "1. The tests pass and the change is in the pull request.", "1. The README names the flag."];
   for (const item of NOT_FLAGGED) assert.deepEqual(kindsOf(bodyWith(item)), [], item);
-  assert.deepEqual(findings(bodyWith(`${ROW_560}\n3. \`pnpm run lint\` prints no errors`)).map((item) => item.text.slice(0, 20)), ["`a11ign#4623` is tol"], "only the act is named");
+  assert.deepEqual(findings(bodyWith(`${FIX_IN_FORCE_DONE_WHEN}\n3. \`pnpm run lint\` prints no errors`)).map((item) => item.text.slice(0, 20)), ["`a11ign#4623` is tol"], "only the act is named");
 });
 
 test("3. CONTROL: the same words are not an act when the item is a test's assertion, a quotation, or says the act is another row's", () => {
@@ -86,9 +86,9 @@ test("5. each phrase the row names is an act, and each has its own control (the 
     "1. #4623 is cited in the body.", "1. A comment on #4623 explains the guard.", "1. The row names the branch it was built on.",
     "1. `refresh-outsider-pin` is covered by the test.", "1. After the refactor, the row is unchanged.", "1. The count is posted in the pull request.",
   ];
-  ACTS.forEach((item, i) => {
+  ACTS.forEach((item, index) => {
     assert.deepEqual(kindsOf(bodyWith(item)), ["post-merge-act"], item);
-    assert.deepEqual(kindsOf(bodyWith(CONTROLS[i])), [], `its control: ${CONTROLS[i]}`);
+    assert.deepEqual(kindsOf(bodyWith(CONTROLS[index])), [], `its control: ${CONTROLS[index]}`);
   });
 });
 
@@ -104,7 +104,7 @@ test("6. an item already `future-time`, `seat-act` or `row-outcome` KEEPS that k
     assert.equal(found.length, 1, `one finding for one item: ${item}`);
     assert.equal(found[0].kind, kind, item);
   }
-  assert.deepEqual(kindsOf(bodyWith(`1. Read it on day 3.\n2. ${ROW_560.split("\n")[1].slice(3)}\n3. Once #4438 merges, go.`)), ["future-time", "post-merge-act", "row-outcome"],
+  assert.deepEqual(kindsOf(bodyWith(`1. Read it on day 3.\n2. ${FIX_IN_FORCE_DONE_WHEN.split("\n")[1].slice(3)}\n3. Once #4438 merges, go.`)), ["future-time", "post-merge-act", "row-outcome"],
     "three items, three kinds, in order");
 });
 
@@ -121,7 +121,7 @@ test("7. the act is NOT refused when it already follows something (the verify ro
 });
 
 test("8. THE REFUSAL names the item and the split: the build row first, the verify row follows it; and nothing is filed", () => {
-  const refusal = String(unsplitDoneWhenRefusal(bodyWith(ROW_560), { now: NOW }));
+  const refusal = String(unsplitDoneWhenRefusal(bodyWith(FIX_IN_FORCE_DONE_WHEN), { now: NOW }));
   assert.match(refusal, /REFUSING to file/);
   assert.match(refusal, /\[post-merge-act: `told on its row that the fix is in force`\]/);
   assert.ok(refusal.includes('SECOND ROW\'s Done-when: "`a11ign#4623` is told on its row that the fix is in force, with the merge commit."'), refusal);
@@ -129,7 +129,7 @@ test("8. THE REFUSAL names the item and the split: the build row first, the veri
   assert.match(refusal, /file the build row[^]*the verify row follows it/);
   assert.match(refusal, /an act that needs the merged result/, "the preamble names the fourth kind");
   assert.match(refusal, /Nothing was filed/);
-  assert.equal(unsplitDoneWhenRefusal(bodyWith(ROW_560.split("\n")[0]), { now: NOW }), null, "the build row without the act is not refused");
+  assert.equal(unsplitDoneWhenRefusal(bodyWith(FIX_IN_FORCE_DONE_WHEN.split("\n")[0]), { now: NOW }), null, "the build row without the act is not refused");
 });
 
 test("9. WIRED IN: `createIssue` refuses #560's Done-when before anything is filed, and does not refuse the build row without the act", () => {
@@ -143,12 +143,12 @@ test("9. WIRED IN: `createIssue` refuses #560's Done-when before anything is fil
     return { status, said: written.join("") };
   };
   try {
-    const unsplit = attempt(ROW_560);
+    const unsplit = attempt(FIX_IN_FORCE_DONE_WHEN);
     assert.equal(unsplit.status, 1);
     assert.match(unsplit.said, /post-merge-act/);
     assert.match(unsplit.said, /READY MEANS FINISHABLE/);
     assert.equal(creates, 0, "nothing was filed");
-    const split = attempt(ROW_560.split("\n")[0]);
+    const split = attempt(FIX_IN_FORCE_DONE_WHEN.split("\n")[0]);
     assert.doesNotMatch(split.said, /READY MEANS FINISHABLE/, "the build row alone is not refused for it");
   } finally {
     process.stderr.write = write;

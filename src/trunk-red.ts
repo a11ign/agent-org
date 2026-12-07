@@ -397,10 +397,10 @@ function recheckOf(run: RowsRun, source: TrunkSource, jobs: any[]) {
  */
 export function recheckFromAnnotations(annotations: { message?: string; }[] | null): { result: "pass" | "fail" | "unknown"; parentFailingTests: string[] | null; } {
   for (const { message } of annotations ?? []) {
-    const m = /^RECHECK_RESULT=(pass|fail|unknown)$/m.exec(String(message ?? ""));
-    if (!m) continue;
-    const named = String(message).split("\n").filter((l) => /^not ok \d+/.test(l)).map(testIdentity);
-    return { result: (m[1] as "pass" | "fail" | "unknown"), parentFailingTests: named.length > 0 ? named : null };
+    const match = /^RECHECK_RESULT=(pass|fail|unknown)$/m.exec(String(message ?? ""));
+    if (!match) continue;
+    const named = String(message).split("\n").filter((line) => /^not ok \d+/.test(line)).map(testIdentity);
+    return { result: (match[1] as "pass" | "fail" | "unknown"), parentFailingTests: named.length > 0 ? named : null };
   }
   return { result: "unknown", parentFailingTests: null };
 }

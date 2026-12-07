@@ -162,7 +162,7 @@ test("a digested order that comes back inside a day leaves ONE needed-action lin
   await routeOrders([order(1)], deps(path, { triage: fakeProvider("digest").triage }));
   settleRidden("product-manager/answer-owed/9", [order(1).causeKey], { digestPath: path, ledgerAppend: () => {}, now: () => T0 + 10 * MINUTE });
   const again = (afterMs: number) => routeOrders([order(1)], deps(path, { triage: fakeProvider("wake").triage, now: () => T0 + afterMs }));
-  const outcomes = () => readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => "outcome" in l).map((l) => l.outcome);
+  const outcomes = () => readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => "outcome" in record).map((record) => record.outcome);
   assert.deepEqual(outcomes(), [], "CONTROL: a delivered order nobody offered again has no outcome");
   await again(3 * HOUR);
   assert.deepEqual(outcomes(), [{ at: T0 + 3 * HOUR, causeKey: order(1).causeKey, session: "product-manager", deliveredAt: T0 + 10 * MINUTE, "needed-action": true, proxy: NEEDED_ACTION_PROXY }]);
@@ -173,7 +173,7 @@ test("a digested order that comes back inside a day leaves ONE needed-action lin
 });
 
 test("no outcome line for what did not need one: not delivered yet, delivered outright, another seat, or more than a day later", async () => {
-  const outcomesOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((l) => l.includes('"outcome"')).length : 0);
+  const outcomesOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter((line) => line.includes('"outcome"')).length : 0);
   // held and never delivered: the gate emits it every tick, and that is not an outcome
   const stillHeld = await offeredTwice("digest");
   assert.equal(outcomesOf(stillHeld), 0);
@@ -299,8 +299,8 @@ test("every asked order leaves a line, held or delivered, with route, via and co
   let next = 0;
   const triage = (async () => answers[next++]) as unknown as RouteDeps["triage"];
   await routeOrders([order(1), order(2), order(3)], deps(path, { triage }));
-  const lines = readFileSync(path, "utf8").trim().split("\n").map((l) => JSON.parse(l).asked);
-  assert.deepEqual(lines.map((l) => [l.causeKey.split("/")[2], l.triage, l.held]), [
+  const lines = readFileSync(path, "utf8").trim().split("\n").map((line) => JSON.parse(line).asked);
+  assert.deepEqual(lines.map((entry) => [entry.causeKey.split("/")[2], entry.triage, entry.held]), [
     ["1", { route: "digest", via: "jev", confidence: 0.97 }, true],
     ["2", { route: "wake", via: "jev", confidence: 0.99 }, false],
     ["3", { route: "wake", via: "none", reason: "down" }, false],
@@ -344,28 +344,28 @@ test("an asked line keeps what the provider SAID beside what was used, so a floo
   assert.deepEqual(Object.keys(line.said), QUESTION_NAMES);
 });
 
-const askedAt = (at: number, held: boolean) => JSON.stringify({ asked: { at, causeKey: "k", session: "ceo", triage: { route: held ? "digest" : "wake", via: "jev" }, held } });
-const DAY0 = Date.UTC(2026, 9, 9, 12);
-const DAY1 = DAY0 + 24 * HOUR;
-const many = (at: number, asked: number, held: number) => Array.from({ length: asked }, (_, i) => askedAt(at + i, i < held));
+const askedAt = (at: number, { held }: { held: boolean }) => JSON.stringify({ asked: { at, causeKey: "k", session: "ceo", triage: { route: held ? "digest" : "wake", via: "jev" }, held } });
+const FIRST_DAY = Date.UTC(2026, 9, 9, 12);
+const NEXT_DAY = FIRST_DAY + 24 * HOUR;
+const many = (at: number, asked: number, held: number) => Array.from({ length: asked }, (_, i) => askedAt(at + i, { held: i < held }));
 
 test("the digest share is read per UTC day, and a day under 5% over at least 50 asks is an incident line", () => {
-  const log = [...many(DAY0, 810, 63), ...many(DAY1, 530, 7)].join("\n");
+  const log = [...many(FIRST_DAY, 810, 63), ...many(NEXT_DAY, 530, 7)].join("\n");
   const reading = digestShareByDay(log);
   assert.deepEqual(reading.days.map((d) => [d.day, d.asked, d.held, d.incident]), [["2026-10-09", 810, 63, false], ["2026-10-10", 530, 7, true]]);
   assert.equal(reading.unreadable, 0);
   const text = formatDigestShare(reading);
   assert.match(text, /2026-10-09 {2}63 of 810 {2}7\.8%/);
   assert.match(text, /LEDGER INCIDENT: 2026-10-10 wake-triage digest share 1\.3% \(7 of 530 asks\) is under 5\.0%\./);
-  assert.equal(text.split("\n").filter((l) => l.startsWith("LEDGER INCIDENT")).length, 1, "CONTROL: the healthy day prints no incident");
+  assert.equal(text.split("\n").filter((line) => line.startsWith("LEDGER INCIDENT")).length, 1, "CONTROL: the healthy day prints no incident");
 });
 
 test("a day needs 50 asks to be an incident, 5% itself is not under, and a line it cannot read is counted and named", () => {
-  assert.equal(digestShareByDay(many(DAY0, 49, 0).join("\n")).days[0].incident, false, "49 asks with none held is too few to say");
-  assert.equal(digestShareByDay(many(DAY0, 50, 0).join("\n")).days[0].incident, true);
-  assert.equal(digestShareByDay(many(DAY0, 100, 5).join("\n")).days[0].incident, false, "exactly 5% is not under 5%");
-  assert.equal(digestShareByDay(many(DAY0, 100, 4).join("\n")).days[0].incident, true);
-  const messy = [...many(DAY0, 50, 0), "{not json", JSON.stringify({ asked: { causeKey: "no-time" } }), JSON.stringify({ delivered: ["k"], at: DAY0, carrier: "c" })].join("\n");
+  assert.equal(digestShareByDay(many(FIRST_DAY, 49, 0).join("\n")).days[0].incident, false, "49 asks with none held is too few to say");
+  assert.equal(digestShareByDay(many(FIRST_DAY, 50, 0).join("\n")).days[0].incident, true);
+  assert.equal(digestShareByDay(many(FIRST_DAY, 100, 5).join("\n")).days[0].incident, false, "exactly 5% is not under 5%");
+  assert.equal(digestShareByDay(many(FIRST_DAY, 100, 4).join("\n")).days[0].incident, true);
+  const messy = [...many(FIRST_DAY, 50, 0), "{not json", JSON.stringify({ asked: { causeKey: "no-time" } }), JSON.stringify({ delivered: ["k"], at: FIRST_DAY, carrier: "c" })].join("\n");
   const reading = digestShareByDay(messy);
   assert.deepEqual([reading.days[0].asked, reading.unreadable], [50, 2], "a delivered line is not an ask, and the two unreadable lines are counted");
   assert.match(formatDigestShare(reading), /2 line\(s\) could not be read/);

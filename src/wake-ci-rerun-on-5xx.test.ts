@@ -50,7 +50,7 @@ const classifier = (reached: string[] = []) => () => {
   reached.push("classify");
   return Promise.resolve({ failureClass: "own-defect", route: "owner", via: "none", fellBack: false } as never);
 };
-const tick = (world: ReturnType<typeof host>, dir: string, enabled: boolean, reached: string[] = []) =>
+const tick = (world: ReturnType<typeof host>, dir: string, { enabled, reached = [] }: { enabled: boolean; reached?: string[] }) =>
   withCiFailureClass([ORDER], { host: {}, ledgerPath: ledgerIn(dir), gh: world.gh, now: NOW, classify: classifier(reached) as never, rerunFlags: { enabled } });
 
 /** A fake `gh`: answers by the first key its arguments contain, records every call, and throws what `refuse` says for a call it contains. */
@@ -80,7 +80,7 @@ test("ON: a red whose last error is a GitHub 5xx is rerun once through the port,
   const dir = freshDir("on");
   const world = host();
   const reached: string[] = [];
-  const [order] = await tick(world, dir, true, reached);
+  const [order] = await tick(world, dir, { enabled: true, reached });
   assert.equal(world.asked.filter((line) => line === RERUN_CALL).length, 1, `one rerun, as the port writes it: ${world.asked.join(" | ")}`);
   const lines = readFileSync(rerunFileIn(dir), "utf8").trim().split("\n");
   assert.equal(lines.length, 1, "one ledger line per rerun");
@@ -92,7 +92,7 @@ test("ON: a red whose last error is a GitHub 5xx is rerun once through the port,
 test("OFF (shipped): the tick is today's route byte for byte -- the same reads, no rerun, no ledger line, the gate's order", async () => {
   const dir = freshDir("off");
   const world = host();
-  const [order] = await tick(world, dir, false);
+  const [order] = await tick(world, dir, { enabled: false });
   const today = host();
   readCiFailure({ repo: REPO, number: 77, head8: "abcdef12" }, today.gh, NOW);
   assert.deepEqual(world.asked, today.asked, "the calls are exactly `readCiFailure`'s and nothing else");
@@ -117,7 +117,7 @@ test("ON, negative controls: a 5xx earlier in the log and a test failure after i
   ] as const) {
     const dir = freshDir(`neg-${name}`);
     const reached: string[] = [];
-    const [order] = await tick(world, dir, true, reached);
+    const [order] = await tick(world, dir, { enabled: true, reached });
     assert.equal(world.asked.some((line) => line.startsWith("run rerun")), false, name);
     assert.equal(existsSync(rerunFileIn(dir)), false, name);
     assert.equal(order.prompt, ORDER.prompt, name);
@@ -129,7 +129,7 @@ test("ON: a rerun GitHub refuses is `owner` with the reason on the order, is sti
   const dir = freshDir("refused");
   const world = host({ refuse: "run rerun" });
   const reached: string[] = [];
-  const [order] = await tick(world, dir, true, reached);
+  const [order] = await tick(world, dir, { enabled: true, reached });
   assert.match(order.prompt, /GitHub refused: HTTP 403: Resource not accessible by integration\. The failure is yours\./);
   assert.deepEqual(reached, ["classify"]);
   assert.equal(existsSync(rerunFileIn(dir)), false, "a rerun that did not happen is not counted");
@@ -138,7 +138,7 @@ test("ON: a rerun GitHub refuses is `owner` with the reason on the order, is sti
 test("ON: the run rerun is the run of the check `readCiFailure` classified, not the roll-up `gate`'s", async () => {
   const dir = freshDir("rollup");
   const world = host({ checks: [check("gate", 111, 222), check("ts", 555, 666)] });
-  await tick(world, dir, true);
+  await tick(world, dir, { enabled: true });
   assert.ok(world.asked.includes(RERUN_CALL));
   assert.ok(world.asked.some((line) => line.includes("actions/jobs/666/logs")) && !world.asked.some((line) => line.includes("111")), "the log read and the run rerun are the same check's");
   assert.deepEqual(redRunOfHead(REPO, 77, "abcdef12", world.gh), { runId: 555, conclusion: "failure" });

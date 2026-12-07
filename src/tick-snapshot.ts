@@ -126,9 +126,9 @@ export function refreshTickSnapshot({ repos, homeRepo, configDir, nowMs = Date.n
     // The content each tag was read with is kept with it, so a kept tag and its facts are always the same read, and `factsReadAt` is the time of that read (agent-org#1431).
     const keep = viaEvents && (!due || unfiled);
     const kept = keep ? held.tags : Object.fromEntries(probes.flatMap((p) => (p.etag === undefined ? [] : [[p.path, p.etag]])));
-    const keptFacts = keep ? held.facts : Object.fromEntries(probes.flatMap((p): [string, Facts][] => {
-      const facts = p.facts ?? (p.etag === p.held ? p.heldFacts : undefined);
-      return p.etag === undefined || facts === undefined ? [] : [[p.path, facts]];
+    const keptFacts = keep ? held.facts : Object.fromEntries(probes.flatMap((probe): [string, Facts][] => {
+      const facts = probe.facts ?? (probe.etag === probe.held ? probe.heldFacts : undefined);
+      return probe.etag === undefined || facts === undefined ? [] : [[probe.path, facts]];
     }));
     tags[repo] = { tags: kept, bumpedAt: unfiled ? held.bumpedAt : changed || due ? nowS : held.bumpedAt, facts: keptFacts, factsReadAt: keep ? readAt : nowS };
     for (const slug of repo === homeRepo ? [slugOf(repo), slugOf("")] : [slugOf(repo)]) writeWhole(join(root, "gen", slug), `${counter} ${nowS}\n`);

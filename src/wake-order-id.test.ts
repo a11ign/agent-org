@@ -30,12 +30,12 @@ const order = (session: any, extra = {}) => ({ session, cause: "pr-checks-failin
 
 /** One delivery through `deliver`, with the clock fixed and every ledger write collected rather than made. */
 function delivered(orderToSend: any, label: any, { now = () => AT } = {}) {
-  const r = recorder();
+  const fakeHerdr = recorder();
   const recorded: any[] = [];
   const got = deliver([orderToSend], [{ label, status: "idle" }], ROSTER,
-    { run: r.run, now, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: (key, recipient, noClear, at) => recorded.push({ key, noClear, at }) });
+    { run: fakeHerdr.run, now, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: (key, recipient, noClear, at) => recorded.push({ key, noClear, at }) });
   assert.deepEqual(got.refused, [], `${label}: the order was delivered`);
-  const [typed] = r.ordered(label);
+  const [typed] = fakeHerdr.ordered(label);
   assert.ok(typed, `${label}: the order WAS typed, so the assertions below are not about an empty run`);
   return { typed, recorded };
 }

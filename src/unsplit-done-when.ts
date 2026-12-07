@@ -156,11 +156,11 @@ function classify(item: string, now: Date): Omit<UnfinishableItem, "text"> | nul
 
 /** The first instant in an item that is LATER than `now` and is not a deadline (`before`, `by`), as written; `null` when none. A date-only value is midnight UTC. */
 function laterInstant(item: string, now: Date): string | null {
-  for (const m of item.matchAll(ISO_INSTANT)) {
-    if (DEADLINE_BEFORE_DATE.test(item.slice(0, m.index))) continue;
-    const written = m[0];
-    const time = (m[2] ?? "T00:00").replace(/Z$/, "");
-    const at = Date.parse(`${m[1]}${time.length === "THH:MM".length ? `${time}:00` : time}Z`);
+  for (const match of item.matchAll(ISO_INSTANT)) {
+    if (DEADLINE_BEFORE_DATE.test(item.slice(0, match.index))) continue;
+    const written = match[0];
+    const time = (match[2] ?? "T00:00").replace(/Z$/, "");
+    const at = Date.parse(`${match[1]}${time.length === "THH:MM".length ? `${time}:00` : time}Z`);
     if (Number.isFinite(at) && at > now.getTime()) return written;
   }
   return null;

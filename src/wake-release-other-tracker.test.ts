@@ -75,17 +75,17 @@ function host({ labels = {}, onOrigin = [CLONE], clone = { clone: CLONE } as { c
 }
 
 test("a release of a second tracker's row reads THAT tracker's labels and declines with `--tracker=<key>`, from the tracker's clone (twin: the home row, without the flag)", () => {
-  const r = host();
-  const got = performRelease(KEYED, r.deps);
+  const fakeHost = host();
+  const got = performRelease(KEYED, fakeHost.deps);
   assert.equal(got.released, true, JSON.stringify(got));
-  assert.deepEqual(r.reads(), [OTHER_REPO], "the row was read in the tracker's repository, and in no other");
-  const decline = r.decline();
+  assert.deepEqual(fakeHost.reads(), [OTHER_REPO], "the row was read in the tracker's repository, and in no other");
+  const decline = fakeHost.decline();
   assert.ok(decline, "and declined");
   assert.deepEqual(decline.args.slice(1), ["decline", "476", `--session=${HOLDER}`, "--tracker=agent-org", "--keep-worktree", "--predecessor-gone"],
     "with the tracker's key; the branch is on origin IN THE CLONE, so the tree is kept (a read in the primary would have said nothing to keep)");
   assert.match(decline.cwd, /\/role-worker-agent-org-476$/, "from the holder's launch worktree");
-  assert.ok(r.execs.some((e) => e.cmd === "git" && e.cwd === CLONE && e.args[0] === "fetch"), "which is made from the tracker's clone, as the spawn's is");
-  assert.equal(r.execs.some((e) => e.cmd === "git" && e.cwd === PRIMARY), false, "and the primary's checkout was not touched");
+  assert.ok(fakeHost.execs.some((e) => e.cmd === "git" && e.cwd === CLONE && e.args[0] === "fetch"), "which is made from the tracker's clone, as the spawn's is");
+  assert.equal(fakeHost.execs.some((e) => e.cmd === "git" && e.cwd === PRIMARY), false, "and the primary's checkout was not touched");
   assert.match(got.why, /^agent-org#476 \(worker-agent-org-476, stalled\)/, "the line names the row with its tracker, so it is not read as home #476");
 
   const twin = host();
@@ -96,11 +96,11 @@ test("a release of a second tracker's row reads THAT tracker's labels and declin
 });
 
 test("the comment goes on the tracker's row and the kept-tree ledger is not written for it (twin: the home row's comment and record)", () => {
-  const r = host();
-  performRelease(KEYED, r.deps);
-  assert.deepEqual(r.comments().map((a) => a[a.indexOf("--repo") + 1]), [OTHER_REPO], "the home tracker's #476 is not commented on");
-  assert.match(r.comments()[0].join(" "), /Claim released by the gate \(#2470\)\..*`worker-agent-org-476`/s);
-  assert.deepEqual(r.kept, [], "the kept-tree ledger is keyed by the home tracker's row number, so a keyed release neither writes nor deletes under it");
+  const fakeHost = host();
+  performRelease(KEYED, fakeHost.deps);
+  assert.deepEqual(fakeHost.comments().map((a) => a[a.indexOf("--repo") + 1]), [OTHER_REPO], "the home tracker's #476 is not commented on");
+  assert.match(fakeHost.comments()[0].join(" "), /Claim released by the gate \(#2470\)\..*`worker-agent-org-476`/s);
+  assert.deepEqual(fakeHost.kept, [], "the kept-tree ledger is keyed by the home tracker's row number, so a keyed release neither writes nor deletes under it");
 
   const twin = host({ onOrigin: [PRIMARY] });
   performRelease(HOME, twin.deps);
@@ -110,28 +110,28 @@ test("the comment goes on the tracker's row and the kept-tree ledger is not writ
 });
 
 test("a second tracker's row whose label no longer names the holder is refused as STALE: nothing closed, declined or commented (twin: the label present)", () => {
-  const r = host({ labels: { [OTHER_REPO]: ["in-progress", "session:worker-agent-org-999"] } });
-  const got = performRelease(KEYED, r.deps);
+  const fakeHost = host({ labels: { [OTHER_REPO]: ["in-progress", "session:worker-agent-org-999"] } });
+  const got = performRelease(KEYED, fakeHost.deps);
   assert.equal(got.released, false);
   assert.match(got.why, /`session:worker-agent-org-476` is no longer on agent-org#476 -- a stale order/);
-  assert.deepEqual(r.reads(), [OTHER_REPO], "it was read THERE: the home row, which does carry a session label, did not answer for it");
-  assert.equal(r.decline(), undefined, "no decline");
-  assert.deepEqual(r.closed, [], "and the holder's workspace was not ended");
-  assert.deepEqual(r.comments(), [], "and no comment");
+  assert.deepEqual(fakeHost.reads(), [OTHER_REPO], "it was read THERE: the home row, which does carry a session label, did not answer for it");
+  assert.equal(fakeHost.decline(), undefined, "no decline");
+  assert.deepEqual(fakeHost.closed, [], "and the holder's workspace was not ended");
+  assert.deepEqual(fakeHost.comments(), [], "and no comment");
 
   // THE HOME ROW CARRIES THE LABEL IN THIS FIXTURE (`labels` default), which is how a read in the wrong repository would have released it
   assert.equal(performRelease(KEYED, host().deps).released, true, "twin: the same request with the label on the tracker's row is released");
 });
 
 test("an UNREADABLE second tracker is `null`: no decline, nothing closed, and a reason that says it will be retried (twin: readable)", () => {
-  const r = host({ labels: { [OTHER_REPO]: null } });
-  const got = performRelease(KEYED, r.deps);
+  const fakeHost = host({ labels: { [OTHER_REPO]: null } });
+  const got = performRelease(KEYED, fakeHost.deps);
   assert.equal(got.released, false);
   assert.match(got.why, /could not read agent-org#476's labels -- not released, retried next tick/);
   assert.doesNotMatch(got.why, /stale/, "an unread tracker is not a row that is no longer held");
-  assert.equal(r.decline(), undefined);
-  assert.deepEqual(r.closed, []);
-  assert.deepEqual(r.comments(), []);
+  assert.equal(fakeHost.decline(), undefined);
+  assert.deepEqual(fakeHost.closed, []);
+  assert.deepEqual(fakeHost.comments(), []);
   assert.equal(performRelease(KEYED, host().deps).released, true, "twin: read, the same request lands");
 });
 
@@ -158,8 +158,8 @@ test("a tracker the project does not declare, or whose clone the host does not g
 });
 
 test("`tracker: \"\"` is the home tracker's key, spelled out: it reads, comments and declines as an absent one does", () => {
-  const r = host();
-  assert.equal(performRelease({ ...HOME, tracker: "" }, r.deps).released, true);
-  assert.deepEqual(r.reads(), [REPO]);
-  assert.equal(r.decline()!.args.some((a) => a.startsWith("--tracker")), false);
+  const fakeHost = host();
+  assert.equal(performRelease({ ...HOME, tracker: "" }, fakeHost.deps).released, true);
+  assert.deepEqual(fakeHost.reads(), [REPO]);
+  assert.equal(fakeHost.decline()!.args.some((a) => a.startsWith("--tracker")), false);
 });

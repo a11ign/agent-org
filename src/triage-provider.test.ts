@@ -54,10 +54,10 @@ function fakeFetch(reply: Reply | (() => Reply)) {
   const calls: { url: string; init: any }[] = [];
   const fn = (async (url: string, init: any) => {
     calls.push({ url, init });
-    const r = typeof reply === "function" ? reply() : reply;
-    if (r.throws) throw new Error("connection refused");
-    if (r.hangs) return new Promise(() => {});
-    return { ok: (r.status ?? 200) < 400, status: r.status ?? 200, json: async () => r.body };
+    const answer = typeof reply === "function" ? reply() : reply;
+    if (answer.throws) throw new Error("connection refused");
+    if (answer.hangs) return new Promise(() => {});
+    return { ok: (answer.status ?? 200) < 400, status: answer.status ?? 200, json: async () => answer.body };
   }) as unknown as typeof fetch;
   return { fn, calls };
 }
@@ -216,10 +216,10 @@ test("compose: an informational order at p = 0.75 digests, and the same readings
 });
 
 test("compose: a red main wakes at any p, whatever else is confident", () => {
-  for (const p of [0.2, 0.5, 0.9, 1]) {
-    assert.equal(ask({ ...INFORMATIONAL, "names-red-main": p }).route, "wake", `informational at 0.75 with P(red main) ${p}`);
-    assert.equal(ask({ ...INFORMATIONAL, "informational-only": 1, "names-red-main": p }).route, "wake", `informational at 1 with P(red main) ${p}`);
-    assert.equal(ask({ repeat: 1, "names-red-main": p }, 5).route, "wake", `a repeat with P(red main) ${p}`);
+  for (const probability of [0.2, 0.5, 0.9, 1]) {
+    assert.equal(ask({ ...INFORMATIONAL, "names-red-main": probability }).route, "wake", `informational at 0.75 with P(red main) ${probability}`);
+    assert.equal(ask({ ...INFORMATIONAL, "informational-only": 1, "names-red-main": probability }).route, "wake", `informational at 1 with P(red main) ${probability}`);
+    assert.equal(ask({ repeat: 1, "names-red-main": probability }, 5).route, "wake", `a repeat with P(red main) ${probability}`);
   }
 });
 
@@ -291,11 +291,11 @@ test("THE RECORDED SHAPE (#4889): the answers a flat 0.7 woke digest on their pr
   const reply = mixed({
     "informational-only": ["yes", 0.75], "asks-this-seat": ["no", 0.8], "names-red-main": ["no", 0.85], "names-chairman-direction": ["no", 0.83], repeat: ["no", 0.5],
   });
-  const t = await triageOrder(ORDER, rig(HOST_07, { body: reply }).deps);
-  assert.deepEqual([t.route, t.via, t.confidence], ["digest", "jev", 0.5]);
-  assert.equal(t.probabilities?.["informational-only"], 0.75);
-  assert.ok((t.probabilities?.["names-red-main"] ?? 1) < DIGEST_MAX_P_GUARD);
-  assert.equal(t.said?.["informational-only"]?.confidence, 0.75);
+  const triaged = await triageOrder(ORDER, rig(HOST_07, { body: reply }).deps);
+  assert.deepEqual([triaged.route, triaged.via, triaged.confidence], ["digest", "jev", 0.5]);
+  assert.equal(triaged.probabilities?.["informational-only"], 0.75);
+  assert.ok((triaged.probabilities?.["names-red-main"] ?? 1) < DIGEST_MAX_P_GUARD);
+  assert.equal(triaged.said?.["informational-only"]?.confidence, 0.75);
   // MIX: the same answers at 0.8 for a red main as `yes` wake, as p = 0.8 > 0.2
   const red = mixed({ "informational-only": ["yes", 0.75], "asks-this-seat": ["no", 0.8], "names-red-main": ["yes", 0.8] });
   assert.equal((await triageOrder(ORDER, rig(HOST_07, { body: red }).deps)).route, "wake");

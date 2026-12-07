@@ -199,9 +199,9 @@ export function fieldsToRemove(item: WaitItem, wait: Wait, now: number): string[
  * @param {WaitItem} item @returns {string}
  */
 export function setterOf(item: WaitItem): string {
-  const hold = item.labels.find((l) => l.startsWith("hold:"));
+  const hold = item.labels.find((label) => label.startsWith("hold:"));
   if (hold) return hold.slice("hold:".length);
-  const lane = item.labels.find((l) => l.startsWith(LANE_PREFIX) && l !== LANE_ANY_LABEL);
+  const lane = item.labels.find((label) => label.startsWith(LANE_PREFIX) && label !== LANE_ANY_LABEL);
   return lane ? lane.slice(LANE_PREFIX.length) : "product-manager";
 }
 
@@ -223,8 +223,8 @@ export function declaredWaitsOf(item: WaitItem): { waits: Wait[]; markedAt: numb
  */
 export function parseWaits(text: string | null | undefined): Wait[] {
   return linesOutsideFences(String(text ?? "")).flatMap((line) => {
-    const m = WAITING_FOR_LINE.exec(line);
-    return m && m[1] !== "" ? [waitOf(m[1])] : [];
+    const match = WAITING_FOR_LINE.exec(line);
+    return match && match[1] !== "" ? [waitOf(match[1])] : [];
   });
 }
 
@@ -243,9 +243,9 @@ function waitOf(value: string): Wait {
 
 /** @param {string} ref @returns {{ repo: string | null, number: number, key: string } | null} */
 function referenceOf(ref: string): { repo: string | null; number: number; key: string; } | null {
-  const m = REFERENCE.exec(ref);
-  if (!m) return null;
-  return { repo: m[1] ?? null, number: Number(m[2]), key: `${m[1] ?? ""}#${m[2]}` };
+  const match = REFERENCE.exec(ref);
+  if (!match) return null;
+  return { repo: match[1] ?? null, number: Number(match[2]), key: `${match[1] ?? ""}#${match[2]}` };
 }
 
 /** @param {string} value the text after `Waiting-for:` @returns {NpmWait | TagWait | null} */
@@ -323,14 +323,14 @@ function releaseHolds(wait: NpmWait | TagWait, facts: WaitFacts): boolean | null
  * @param {string} version @param {string} floor @returns {boolean | null}
  */
 export function versionAtLeast(version: string, floor: string): boolean | null {
-  const v = SEMVER.exec(version);
-  const f = SEMVER.exec(floor);
-  if (!v || !f) return null;
+  const versionMatch = SEMVER.exec(version);
+  const floorMatch = SEMVER.exec(floor);
+  if (!versionMatch || !floorMatch) return null;
   for (const part of [1, 2, 3]) {
-    const difference = Number(v[part]) - Number(f[part]);
+    const difference = Number(versionMatch[part]) - Number(floorMatch[part]);
     if (difference !== 0) return difference > 0;
   }
-  return v[4] === undefined;
+  return versionMatch[4] === undefined;
 }
 
 /**
@@ -370,7 +370,7 @@ export function liftableHolds(stale: StaleWait[], now: number, declared: Readonl
     const holders = gateLiftHolders(item, group, { now, declared });
     if (holders.length > 0) lifts.push({ item, holders, stale: group });
   }
-  const lifted = new Set(lifts.map((l) => l.item));
+  const lifted = new Set(lifts.map((lift) => lift.item));
   return { lifts, remaining: stale.filter((entry) => !lifted.has(entry.item)) };
 }
 
@@ -478,8 +478,8 @@ export function umbrellaEdge({ holderBody, blocker }: { holderBody: string; bloc
  */
 export function namedDoneWhens(body: string): { row: number; clause: number; }[] {
   return linesOutsideFences(String(body ?? "")).flatMap((line) => {
-    const m = WAITS_ON_DONE_WHEN.exec(line);
-    return m ? [{ row: Number(m[1]), clause: Number(m[2]) }] : [];
+    const match = WAITS_ON_DONE_WHEN.exec(line);
+    return match ? [{ row: Number(match[1]), clause: Number(match[2]) }] : [];
   });
 }
 

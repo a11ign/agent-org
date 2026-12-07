@@ -45,8 +45,8 @@ function gateOrders(prs: Pr[]): Order[] {
 /** The cross product of what varies, kept when the gate's own reader says AWAITING_REVIEW. */
 function population(): { name: string, pr: Pr, seat: string }[] {
   const seats = { primary: (n: number) => `reviewer-${n}`, "agent-org": (n: number) => `reviewer-agent-org-${n}`, "screenreader-worker": (n: number) => `reviewer-screenreader-worker-${n}` };
-  const out = Object.entries(KEYS).flatMap(([key, keyed], i) => [false, true].map((isDraft) => {
-    const number = 100 * (i + 1) + (isDraft ? 1 : 2);
+  const out = Object.entries(KEYS).flatMap(([key, keyed], index) => [false, true].map((isDraft) => {
+    const number = 100 * (index + 1) + (isDraft ? 1 : 2);
     return { name: `${key} ${isDraft ? "draft" : "ready"} #${number}`, pr: prOf(number, { ...keyed, isDraft }), seat: seats[key as keyof typeof seats](number) };
   }));
   return out.filter(({ pr }) => reviewStateOf(pr).code === REVIEW_STATE.AWAITING_REVIEW);

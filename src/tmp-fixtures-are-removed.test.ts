@@ -76,15 +76,15 @@ function closeOf(code: string, open: number): number | undefined {
   const closer: Record<string, string> = { "(": ")", "{": "}" };
   const opener = code[open];
   let depth = 0;
-  for (let i = open; i < code.length; i++) {
-    const ch = code[i];
+  for (let position = open; position < code.length; position++) {
+    const ch = code[position];
     if (ch === '"' || ch === "'" || ch === "`") {
-      i = endOfLiteral(code, i);
+      position = endOfLiteral(code, position);
     } else if (ch === opener) {
       depth++;
     } else if (ch === closer[opener]) {
       depth--;
-      if (depth === 0) return i + 1;
+      if (depth === 0) return position + 1;
     }
   }
   return undefined;
@@ -92,9 +92,9 @@ function closeOf(code: string, open: number): number | undefined {
 
 function endOfLiteral(code: string, start: number): number {
   const quote = code[start];
-  for (let i = start + 1; i < code.length; i++) {
-    if (code[i] === "\\") i++;
-    else if (code[i] === quote) return i;
+  for (let position = start + 1; position < code.length; position++) {
+    if (code[position] === "\\") position++;
+    else if (code[position] === quote) return position;
   }
   return code.length;
 }

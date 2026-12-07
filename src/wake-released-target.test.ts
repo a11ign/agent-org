@@ -46,20 +46,20 @@ const poolOrder = (row: number) => ({ session: "engineers", cause: "ready-row-un
 const namedOrder = (session: string) => ({ session, cause: "answer-label-unexplained", causeKey: `${session}/answer-label-unexplained/row-2702`, prompt: "A label is unexplained." });
 
 test("#3568 CONTROL: with no seat released, a pool order goes to the first free instance, which is typed its order unchanged", () => {
-  const h = herdr();
+  const fakeHerdr = herdr();
   // The order is for the row `worker-2702` is the spare of: a spare is typed only its own row (#459, "one instance, one row").
-  const got = send(h.run)([poolOrder(2702)], idle(RELEASED, LIVE));
+  const got = send(fakeHerdr.run)([poolOrder(2702)], idle(RELEASED, LIVE));
   assert.deepEqual(got.refused, []);
-  assert.equal(h.prompted(RELEASED).length, 1, "the live instance is sent its order (an empty run would pass every assertion below, so this one has to fail it)");
+  assert.equal(fakeHerdr.prompted(RELEASED).length, 1, "the live instance is sent its order (an empty run would pass every assertion below, so this one has to fail it)");
   assert.match(got.sent[0], new RegExp(`^${RELEASED} <- engineers/ready-row-unclaimed/2702`));
 });
 
 test("#3568 a seat released earlier in the tick receives no herdr call at all, and its ready-row-unclaimed order goes to a free engineer", () => {
-  const h = herdr([RELEASED]);
-  const got = send(h.run)([poolOrder(3536), poolOrder(3559)], idle(RELEASED, LIVE), { goneSeats: GONE });
-  assert.deepEqual(h.about(RELEASED), [], "herdr was never asked about the released seat -- not a /compact, not a prompt");
+  const fakeHerdr = herdr([RELEASED]);
+  const got = send(fakeHerdr.run)([poolOrder(3536), poolOrder(3559)], idle(RELEASED, LIVE), { goneSeats: GONE });
+  assert.deepEqual(fakeHerdr.about(RELEASED), [], "herdr was never asked about the released seat -- not a /compact, not a prompt");
   assert.match(got.sent[0], new RegExp(`^${LIVE} <- engineers/ready-row-unclaimed/3536`), "#3536 is the order the 21:49Z tick lost to the dead seat");
-  assert.equal(h.prompted(LIVE).length, 1, "and the free engineer WAS typed it");
+  assert.equal(fakeHerdr.prompted(LIVE).length, 1, "and the free engineer WAS typed it");
   assert.equal(got.sent.length, 1, "the second row finds that engineer working and does not fall back to the released seat");
   assert.equal(got.refused.length, 1, "it waits for the next tick: the one refusal is that row's, for want of an idle engineer");
   assert.match(got.refused[0], /^engineers\/ready-row-unclaimed\/3559: no engineer is idle/);
@@ -67,9 +67,9 @@ test("#3568 a seat released earlier in the tick receives no herdr call at all, a
 });
 
 test("#3568 a derived cause addressed to the released seat is DROPPED with a line saying so, never refused and never sent", () => {
-  const h = herdr([RELEASED]);
-  const got = send(h.run)([namedOrder(RELEASED)], idle(RELEASED, LIVE), { goneSeats: GONE });
-  assert.deepEqual(h.about(RELEASED), []);
+  const fakeHerdr = herdr([RELEASED]);
+  const got = send(fakeHerdr.run)([namedOrder(RELEASED)], idle(RELEASED, LIVE), { goneSeats: GONE });
+  assert.deepEqual(fakeHerdr.about(RELEASED), []);
   assert.deepEqual(got.refused, [], "not counted as an order with nowhere to go");
   assert.equal(got.settled.length, 1);
   assert.match(got.settled[0], /^DROPPED worker-2702\/answer-label-unexplained\/row-2702: "worker-2702" ended this tick \(its workspace was closed by the release of #2702\)/);
@@ -77,12 +77,12 @@ test("#3568 a derived cause addressed to the released seat is DROPPED with a lin
 });
 
 test("#3568 an AUTHORED order for the released seat is LEFT QUEUED, not delivered, not retired and not 'nowhere to go'", () => {
-  const h = herdr([RELEASED]);
+  const fakeHerdr = herdr([RELEASED]);
   const now = 10 * 60 * 60 * 1000;
   const queued = [{ id: `handoff/${RELEASED}/0001`, session: RELEASED, prompt: "the check failed", queuedAt: now - 60_000 }];
   const dropped: string[][] = [];
-  const out = deliverHandoffs(queued as never, idle(RELEASED, LIVE) as never, ROSTER, { run: h.run, now, goneSeats: GONE, sleep: noSettle, contextRoot: NO_TRANSCRIPTS, drop: (_path: string, ids: string[]) => dropped.push(ids) , queuePath: "/q" } as never);
-  assert.deepEqual(h.about(RELEASED), [], "no herdr call");
+  const out = deliverHandoffs(queued as never, idle(RELEASED, LIVE) as never, ROSTER, { run: fakeHerdr.run, now, goneSeats: GONE, sleep: noSettle, contextRoot: NO_TRANSCRIPTS, drop: (_path: string, ids: string[]) => dropped.push(ids) , queuePath: "/q" } as never);
+  assert.deepEqual(fakeHerdr.about(RELEASED), [], "no herdr call");
   assert.deepEqual(out.ids, [], "nothing was carried, so the caller retires nothing");
   assert.deepEqual(dropped, [[]], "and the queue is told to drop NO id: the order is still there for the next tick");
   assert.deepEqual(out.refused, []);
@@ -90,13 +90,13 @@ test("#3568 an AUTHORED order for the released seat is LEFT QUEUED, not delivere
 });
 
 test("#3568 an order a cause DECLARES re-lanable, addressed to the released seat, goes to a free engineer through relaneTarget at once", () => {
-  const h = herdr([RELEASED]);
+  const fakeHerdr = herdr([RELEASED]);
   const order = { ...namedOrder(RELEASED), mayRelane: true };
-  const got = send(h.run)([order], idle(RELEASED, LIVE), { goneSeats: GONE });
+  const got = send(fakeHerdr.run)([order], idle(RELEASED, LIVE), { goneSeats: GONE });
   assert.deepEqual(got.refused.concat(got.settled), []);
-  assert.deepEqual(h.about(RELEASED), []);
+  assert.deepEqual(fakeHerdr.about(RELEASED), []);
   assert.match(got.sent[0], new RegExp(`^${LIVE} <- `));
-  const typed = h.prompted(LIVE)[0].join(" ");
+  const typed = fakeHerdr.prompted(LIVE)[0].join(" ");
   assert.match(typed, /RE-LANED TO YOU: "worker-2702" has ended/);
   assert.doesNotMatch(typed, /busy for/, "the age bound is for a seat that is only busy");
 });
@@ -110,29 +110,29 @@ test("#3568 relaneTarget CONTROL: a live-but-busy seat inside the bound is still
 });
 
 test("#3568 NO SECOND CALL: after ONE agent_not_found for a seat, later orders for it -- pool and named -- are handled without calling herdr again", () => {
-  const h = herdr([RELEASED]);
+  const fakeHerdr = herdr([RELEASED]);
   // The seat died BETWEEN the roster read and the prompt, so the tick has not been told: the first order pays the one refusal.
   // Each pool order is for the row its spare is the spare of (#459): 2702's goes to the seat that dies, 3536's to the one that is there.
-  const got = send(h.run)([poolOrder(2702), namedOrder(RELEASED), poolOrder(3536)], idle(RELEASED, LIVE));
-  const calls = h.about(RELEASED);
+  const got = send(fakeHerdr.run)([poolOrder(2702), namedOrder(RELEASED), poolOrder(3536)], idle(RELEASED, LIVE));
+  const calls = fakeHerdr.about(RELEASED);
   assert.ok(calls.length >= 1, "the first order DID reach herdr -- done-when 4: a death between the read and the prompt stays one refusal");
   const firstRefusal = calls.length;
-  assert.equal(got.refused.filter((l) => l.includes("agent_not_found")).length, 1, `one refusal, not one per order: ${JSON.stringify(got.refused)}`);
-  assert.equal(h.about(RELEASED).length, firstRefusal, "and every later order for the seat made no further call");
+  assert.equal(got.refused.filter((refusal) => refusal.includes("agent_not_found")).length, 1, `one refusal, not one per order: ${JSON.stringify(got.refused)}`);
+  assert.equal(fakeHerdr.about(RELEASED).length, firstRefusal, "and every later order for the seat made no further call");
   assert.match(got.settled[0], /^DROPPED worker-2702\/answer-label-unexplained/, "the derived cause for it is dropped");
   assert.match(got.sent.join("\n"), new RegExp(`${LIVE} <- engineers/ready-row-unclaimed/3536`), "and the next ready row goes to the engineer that is there");
   assert.ok(got.goneSeats.has(RELEASED), "the seat is reported gone, so the tick's second delivery does not ask again");
 });
 
 test("#3568 the second delivery of a tick inherits what the first found: a handoff batch that met agent_not_found leaves the gate's orders no call to make", () => {
-  const h = herdr([RELEASED]);
+  const fakeHerdr = herdr([RELEASED]);
   const now = 10 * 60 * 60 * 1000;
   const queued = [{ id: `handoff/${RELEASED}/0001`, session: RELEASED, prompt: "the check failed", queuedAt: now - 60_000 }];
-  const handed = deliverHandoffs(queued as never, idle(RELEASED, LIVE) as never, ROSTER, { run: h.run, now, sleep: noSettle, contextRoot: NO_TRANSCRIPTS, drop: () => {}, queuePath: "/q" } as never);
-  const callsAfterHandoff = h.about(RELEASED).length;
+  const handed = deliverHandoffs(queued as never, idle(RELEASED, LIVE) as never, ROSTER, { run: fakeHerdr.run, now, sleep: noSettle, contextRoot: NO_TRANSCRIPTS, drop: () => {}, queuePath: "/q" } as never);
+  const callsAfterHandoff = fakeHerdr.about(RELEASED).length;
   assert.ok(callsAfterHandoff >= 1 && handed.goneSeats.has(RELEASED), "the handoff paid the one refusal");
-  const got = send(h.run)([poolOrder(3536), namedOrder(RELEASED)], idle(RELEASED, LIVE), { goneSeats: handed.goneSeats });
-  assert.equal(h.about(RELEASED).length, callsAfterHandoff, "the gate's orders asked herdr nothing more about it");
+  const got = send(fakeHerdr.run)([poolOrder(3536), namedOrder(RELEASED)], idle(RELEASED, LIVE), { goneSeats: handed.goneSeats });
+  assert.equal(fakeHerdr.about(RELEASED).length, callsAfterHandoff, "the gate's orders asked herdr nothing more about it");
   assert.match(got.sent[0], new RegExp(`^${LIVE} <- `));
 });
 
