@@ -162,33 +162,39 @@ type RerenderOutcome = { rerendered: string | null; refused: string | null };
 
 function rerenderAtStart(divergence: string, { err, wrapper, ...deps }: StartRerender): RerenderOutcome {
   err(`ERROR gh wrapper: ${divergence}\n`);
-  const outcome = rewriteInstalledWrapper(wrapper, deps);
-  if (outcome.rerendered !== null) err(`re-rendered ${outcome.rerendered} from host.json: ${divergence}\n`);
+  const outcome = rewriteInstalledWrapper(wrapper, deps, (target) => err(`re-rendered ${target} from host.json: ${divergence}\n`));
   if (outcome.refused !== null) err(`ERROR gh wrapper NOT re-rendered: ${outcome.refused}. The instance starts anyway, and no App token is minted until \`agent-org host:install\` is run.\n`);
   return outcome;
 }
 
-function rewriteInstalledWrapper(wrapper: CodeHostWrapper, deps: Omit<StartRerender, "err" | "wrapper">): RerenderOutcome {
+function rewriteInstalledWrapper(wrapper: CodeHostWrapper, deps: Omit<StartRerender, "err" | "wrapper">, announce: (target: string) => void): RerenderOutcome {
   const file = wrapperFile(wrapper, deps);
   // A start never CREATES the wrapper: a missing file is what `host:install` is for, as the tick has always said (`rerenderGhWrapper`).
-  if (textOf(file.target, deps.read ?? readFileSync) !== null) return rewriteWrapper(file, { host: deps.host, read: deps.read, wrapper });
+  if (textOf(file.target, deps.read ?? readFileSync) !== null) return rewriteWrapper(file, { host: deps.host, read: deps.read, wrapper }, announce);
   return { rerendered: null, refused: `there is no wrapper at ${file.target}, and a start does not create the file every agent's PATH resolves` };
 }
 
 type WrapperWrite = Pick<Parameters<typeof writeGhWrapper>[0], "host" | "read" | "wrapper">;
 
-function rewriteWrapper(file: ReturnType<typeof wrapperFile>, written: WrapperWrite): RerenderOutcome {
+function rewriteWrapper(file: ReturnType<typeof wrapperFile>, writeDeps: WrapperWrite, announce: (target: string) => void): RerenderOutcome {
+  let rerendered: string | null = null;
   try {
-    writeShippedWrapper(file, written);
-    return { rerendered: file.target, refused: null };
+    rerendered = writeShippedWrapper(file, writeDeps);
+    return announced(rerendered, announce);
   } catch (cause) {
-    return { rerendered: null, refused: String((cause as Error)?.message ?? cause).split("\n")[0] };
+    return { rerendered, refused: String((cause as Error)?.message ?? cause).split("\n")[0] };
   }
 }
 
-function writeShippedWrapper({ target, mode, expected }: ReturnType<typeof wrapperFile>, written: WrapperWrite): void {
+function writeShippedWrapper({ target, mode, expected }: ReturnType<typeof wrapperFile>, writeDeps: WrapperWrite): string {
   if (expected === null) throw new Error("the shipped copy could not be read");
-  writeGhWrapper({ target, mode, text: expected, ...written });
+  writeGhWrapper({ target, mode, text: expected, ...writeDeps });
+  return target;
+}
+
+function announced(target: string, announce: (target: string) => void): RerenderOutcome {
+  announce(target);
+  return { rerendered: target, refused: null };
 }
 
 /**

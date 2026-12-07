@@ -123,12 +123,12 @@ export function releaseItem(stateDir: string, ref: ItemRef, runId: string): bool
   const lock = `${path}.lock`;
   if (readLease(path)?.runId !== runId) return false;
   if (!takeLock(lock, Date.now())) return false;
-  return releaseHeldLease(path, runId);
+  return releaseHeldLease(path, lock, runId);
 }
 
-function releaseHeldLease(path: string, runId: string): boolean {
+function releaseHeldLease(path: string, lock: string, runId: string): boolean {
   try {
-    return underHeldLock(`${path}.lock`, () => unlinkOwnLease(path, runId));
+    return underHeldLock(lock, () => unlinkOwnLease(path, runId));
   } catch {
     return false;
   }

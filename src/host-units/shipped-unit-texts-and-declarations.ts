@@ -679,11 +679,11 @@ function readUnitChar(text: string, scan: UnitScan): UnitScan {
   const { words, word, quote, next } = scan;
   const char = text[next];
   if (char === "\\" && next + 1 < text.length) return { ...scan, word: (word ?? "") + escapedCharacter(text[next + 1]), next: next + 2 };
-  const read = { ...scan, next: next + 1 };
-  if (quote !== null) return char === quote ? { ...read, quote: null } : { ...read, word: (word ?? "") + char };
-  if (char === '"' || char === "'") return { ...read, quote: char, word: word ?? "" };
-  if (/\s/.test(char)) return { ...read, words: word === null ? words : [...words, word], word: null };
-  return { ...read, word: (word ?? "") + char };
+  const advanced = { ...scan, next: next + 1 };
+  if (quote !== null) return char === quote ? { ...advanced, quote: null } : { ...advanced, word: (word ?? "") + char };
+  if (char === '"' || char === "'") return { ...advanced, quote: char, word: word ?? "" };
+  if (/\s/.test(char)) return { ...advanced, words: word === null ? words : [...words, word], word: null };
+  return { ...advanced, word: (word ?? "") + char };
 }
 
 /**
@@ -781,7 +781,7 @@ export function programCandidates(command: string, { repoRoot = REPO_ROOT,
   const follow = (text: string) => {
     for (const stage of String(text).split(/\|\||&&|[|;]/)) {
       const runs = stageRuns(stage, { repoRoot, cwd, home });
-      if (typeof runs === "string") followScript(runs); else entries.push(...runs);
+      if ("script" in runs) followScript(runs.script); else entries.push(...runs.files);
     }
   };
   /** @param {string} name */
@@ -796,16 +796,18 @@ export function programCandidates(command: string, { repoRoot = REPO_ROOT,
 
 type ScriptBases = { repoRoot: string; cwd: string | undefined; home: string };
 
-function stageRuns(stage: string, bases: ScriptBases): string[] | string {
+type StageRuns = { files: string[] } | { script: string };
+
+function stageRuns(stage: string, bases: ScriptBases): StageRuns {
   const argv = stage.trim().split(/\s+/).filter(Boolean);
   const tool = basename(argv[0] ?? "");
   // node's own leading options (`--import=<preload>`, #3038) are not the script; `bash -c` stays unread, as `isPath` says.
   const script = tool === "node" ? scriptOfNode(argv.slice(1)) : argv[1];
   // The project's scripts run the tool through its one bin (`agent-org worktrees:prune`, #2975), which is the table's program, not a path.
   const command = agentOrgCommand([tool, ...argv.slice(1)]);
-  if (command !== null && Object.hasOwn(COMMANDS, command)) return [resolve(TOOL_SRC, (COMMANDS as Record<string, string>)[command])];
-  if ((tool === "node" || SHELLS.has(tool)) && isPath(script)) return scriptPaths(script, bases);
-  return PACKAGE_RUNNERS.has(tool) && argv[1] === "run" && argv[2] ? argv[2] : [];
+  if (command !== null && Object.hasOwn(COMMANDS, command)) return { files: [resolve(TOOL_SRC, (COMMANDS as Record<string, string>)[command])] };
+  if ((tool === "node" || SHELLS.has(tool)) && isPath(script)) return { files: scriptPaths(script, bases) };
+  return PACKAGE_RUNNERS.has(tool) && argv[1] === "run" && argv[2] ? { script: argv[2] } : { files: [] };
 }
 
 function scriptPaths(script: string, { repoRoot, cwd, home }: ScriptBases): string[] {

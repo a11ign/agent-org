@@ -555,10 +555,10 @@ export function labFetchPathHits(body: string, deps: { playbook?: string; } = {}
     .flatMap((fetch) => fetchedPathHits(fetch, artifacts[fetch.artifact], section.commands));
 }
 
-function fetchedPathHits({ artifact, out }: { artifact: string; out: string; }, fetched: string, commands: string[]): ReturnType<typeof labFetchPathHits> {
-  const pattern = labPathPattern(fetched);
+function fetchedPathHits({ artifact, out }: { artifact: string; out: string; }, declaredPath: string, commands: string[]): ReturnType<typeof labFetchPathHits> {
+  const pattern = labPathPattern(declaredPath);
   return commands.flatMap((command) => commandPathTokens(command).filter((token) => pattern.test(token))
-    .map((path) => ({ artifact, labPath: path, localPath: labFetchLocalPath(artifact, out, fetched), command })));
+    .map((path) => ({ artifact, labPath: path, localPath: labFetchLocalPath(artifact, out, declaredPath), command })));
 }
 
 /**
@@ -593,11 +593,11 @@ export function labFetchArtifacts(playbook: string): Record<string, string> {
   }
   const indentOf = (line: string) => (line.match(/^\s*/) as RegExpMatchArray)[0].length;
   const headerIndent = indentOf(lines[start]);
-  const after = lines.slice(start + 1).filter((line) => !/^\s*(#.*)?$/.test(line));
-  const outdented = after.findIndex((line) => indentOf(line) <= headerIndent);
-  const entries = after.slice(0, outdented < 0 ? after.length : outdented)
+  const below = lines.slice(start + 1).filter((line) => !/^\s*(#.*)?$/.test(line));
+  const outdented = below.findIndex((line) => indentOf(line) <= headerIndent);
+  const entries = below.slice(0, outdented < 0 ? below.length : outdented)
     .map((line) => /^\s*([A-Za-z0-9_-]+):\s*(.+?)\s*$/.exec(line)).filter((entry) => entry !== null);
-  return Object.fromEntries(entries.map((entry) => [entry[1], entry[2].replace(/^(['"])(.*)\1$/, "$2")]));
+  return entries.reduce<Record<string, string>>((map, entry) => Object.assign(map, { [entry[1]]: entry[2].replace(/^(['"])(.*)\1$/, "$2") }), {});
 }
 
 /**
@@ -710,8 +710,9 @@ const TOOL_SRC = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * `testFilesRunBy`'s own suite-script branch, not a single module this function would resolve to one file.
  */
 export function operationalScriptEntries(command: string, commands: CommandTable | null): string[] {
-  const scripts = readableScripts();
-  if (scripts === null) return [];
+  const manifest = readableScripts();
+  if (manifest === null) return [];
+  const { scripts } = manifest;
   const names = [...command.trim().matchAll(PACKAGE_SCRIPT_RUN)].map((match) => match[1])
     .filter((name) => !SUITE_SCRIPTS.includes(name));
   return [...new Set(names)]
@@ -721,7 +722,7 @@ export function operationalScriptEntries(command: string, commands: CommandTable
 
 function readableScripts() {
   try {
-    return JSON.parse(readFileSync("package.json", "utf8")).scripts;
+    return { scripts: JSON.parse(readFileSync("package.json", "utf8")).scripts };
   } catch {
     return null;
   }
@@ -766,8 +767,9 @@ function programFile(program: unknown): string | null {
  * synchronously, since the classifier is synchronous all the way up.
  */
 export function commandTable(): CommandTable | null {
-  const loaded = requireCommandsModule();
-  if (loaded === undefined) return null;
+  const required = requireCommandsModule();
+  if (required === null) return null;
+  const { loaded } = required;
   if (loaded === null || typeof loaded.COMMANDS !== "object" || loaded.COMMANDS === null) {
     throw new Error("src/commands.ts exists but exports no `COMMANDS` object (command name -> program file under "
       + "src/), which is what the acceptance classifier reads `agent-org <command>` through (" + homeProjectDeclaration().tracker[0].repo + "#3063)");
@@ -777,9 +779,9 @@ export function commandTable(): CommandTable | null {
 
 function requireCommandsModule() {
   try {
-    return createRequire(import.meta.url)("../commands.ts");
+    return { loaded: createRequire(import.meta.url)("../commands.ts") };
   } catch (cause) {
-    if (isCommandsModuleAbsent(cause)) return undefined;
+    if (isCommandsModuleAbsent(cause)) return null;
     throw cause;
   }
 }

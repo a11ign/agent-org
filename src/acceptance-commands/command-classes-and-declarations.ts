@@ -1058,8 +1058,8 @@ function entryTokenDeclaration(entry: string): { exemptToken: boolean; refused: 
   const entryCodeOnly = stripComments(entryText);
   const headers = noTokenHeaders(entryText);
   const unreadable = headers.find((h) => h.fn === null);
-  if (unreadable) return { exemptToken: false, refused: { requirement: "token", file: entry, line: unreadable.line, chain: [entry], malformedDeclaration: true } };
   const wrong = headers.find((h) => h.fn !== null && !noTokenDeclarationHolds(entryCodeOnly, h.fn));
+  if (unreadable) return { exemptToken: false, refused: { requirement: "token", file: entry, line: unreadable.line, chain: [entry], malformedDeclaration: true } };
   if (wrong) return { exemptToken: false, refused: { requirement: "token", file: entry, line: wrong.line, chain: [entry], wrongDeclaration: true } };
   return { exemptToken: headers.length > 0, refused: null };
 }

@@ -79,15 +79,15 @@ function classFileNames(dir: string): string[] {
 }
 
 async function importClass(dir: string, name: string): Promise<DecisionClass> {
-  const exported = (await importClassModule(dir, name)).default;
+  const { exported } = await importDefaultExport(dir, name);
   const why = whyNotClass(exported);
   if (why !== null) throw new DecisionClassError(name, `its default export is not a DecisionClass: ${why}`);
   return exported as DecisionClass;
 }
 
-async function importClassModule(dir: string, name: string): Promise<{ default?: unknown }> {
+async function importDefaultExport(dir: string, name: string): Promise<{ exported: unknown }> {
   try {
-    return await import(pathToFileURL(join(dir, name)).href) as { default?: unknown };
+    return { exported: (await import(pathToFileURL(join(dir, name)).href) as { default?: unknown }).default };
   } catch (err) {
     throw new DecisionClassError(name, `it could not be imported (${err instanceof Error ? err.message : "not an Error"})`);
   }

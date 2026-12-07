@@ -412,16 +412,18 @@ export function classifyCommand(command: string,
  */
 export function unmetCommandClosureRequirements(command: string, capabilities: JobCapabilities, commands: CommandTable | null = commandTable()): { requirement: string; message: string; }[] {
   const out: { requirement: string; message: string; }[] = [];
-  const namedFiles = [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]
-    .filter((fileArg) => !/[*?[{]/.test(fileArg) && isFile(fileArg));
-  for (const fileArg of namedFiles) {
-    out.push(...unmetClosureRequirements(fileArg, capabilities));
+  for (const fileArg of [...testFilesRunBy(command), ...operationalScriptEntries(command, commands)]) {
+    out.push(...namedFileRequirements(fileArg, capabilities));
     // SHORT-CIRCUIT ON THE FIRST, and only for the whole-suite case: `classifyCommand` prints one
     // refusal, and walking ~700 files' import closures to collect the other 699 is time spent producing
     // a message nobody reads. A named command still reports every one of the few files it names.
     if (out.length > 0 && runsTheWholeSuite(command)) break;
   }
   return out;
+}
+
+function namedFileRequirements(fileArg: string, capabilities: JobCapabilities): ReturnType<typeof unmetClosureRequirements> {
+  return !/[*?[{]/.test(fileArg) && isFile(fileArg) ? unmetClosureRequirements(fileArg, capabilities) : [];
 }
 
 /**
