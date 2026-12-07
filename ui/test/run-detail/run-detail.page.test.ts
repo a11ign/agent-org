@@ -80,15 +80,16 @@ describe("no horizontal overflow, and the captures of the twelve boards", () => 
   async function assertFitsThenCapture(state: State, screen: (typeof SCREENS)[number]): Promise<void> {
     const { page, context } = await open({ stand: detailStand(state, { terminal: TERMINAL }) }, addressOf(state), screen.width);
     try {
-      await page.setViewportSize(screen);
-      await READY[state](page);
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      expect(overflowProblem({ route: `${addressOf(state)} (${state})`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, `run-detail-${state}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+      await showState(page, state, screen);
+      await assertPageFitsThenSave(page, { route: `${addressOf(state)} (${state})`, name: state }, screen);
     } finally {
       await context.close();
     }
+  }
+
+  async function showState(page: Page, state: State, screen: (typeof SCREENS)[number]): Promise<void> {
+    await page.setViewportSize(screen);
+    await READY[state](page);
   }
 
   it.each(STATES)("%s fits at 1440px and at 390px", async (state) => {
@@ -134,24 +135,34 @@ describe("herdr does not open: each way Talk to it fails, in the page's failure 
   async function assertFitsThenCapture(herdr: HerdrCase, screen: (typeof SCREENS)[number]): Promise<void> {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      // A browser that blocks pop-ups gives the page no window, as `window.open` does then.
-      if (herdr.blocksTabs === true) await context.addInitScript(() => { window.open = () => null; });
-      await serveInstance(context, { stand: herdr.stand() });
-      const page = await context.newPage();
-      await page.goto(`${site.origin}${addressOf("ready")}`);
-      await READY.ready(page);
-      await page.locator(".run-buttons").getByRole("button", { name: "Talk to it" }).click();
-      await page.getByRole("alert").filter({ hasText: herdr.says }).waitFor();
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      expect(overflowProblem({ route: `${addressOf("ready")} (herdr ${herdr.name})`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, `run-detail-herdr-${herdr.name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+      const page = await pressTalkToIt(context, herdr);
+      await assertPageFitsThenSave(page, { route: `${addressOf("ready")} (herdr ${herdr.name})`, name: `herdr-${herdr.name}` }, screen);
     } finally {
       await context.close();
     }
+  }
+
+  async function pressTalkToIt(context: BrowserContext, herdr: HerdrCase): Promise<Page> {
+    // A browser that blocks pop-ups gives the page no window, as `window.open` does then.
+    if (herdr.blocksTabs === true) await context.addInitScript(() => { window.open = () => null; });
+    await serveInstance(context, { stand: herdr.stand() });
+    const page = await context.newPage();
+    await page.goto(`${site.origin}${addressOf("ready")}`);
+    await READY.ready(page);
+    await page.locator(".run-buttons").getByRole("button", { name: "Talk to it" }).click();
+    await page.getByRole("alert").filter({ hasText: herdr.says }).waitFor();
+    return page;
   }
 
   it.each(HERDR_CASES)("$name says why, at 1440px and at 390px", async (herdr) => {
     for (const screen of SCREENS) await assertFitsThenCapture(herdr, screen);
   });
 });
+
+/** `page` fits `screen`'s width, failing as `route`, and is written under `name` as `run-detail-<name>-<W>x<H>.png` in this page's captures. */
+async function assertPageFitsThenSave(page: Page, { route, name }: Readonly<{ route: string; name: string }>, screen: (typeof SCREENS)[number]): Promise<void> {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  expect(overflowProblem({ route, width: screen.width, ...(await widthOf(page)) })).toBeNull();
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, `run-detail-${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+}

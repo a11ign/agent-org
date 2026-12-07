@@ -114,19 +114,23 @@ describe("no horizontal overflow, and the captures of the four boards", () => {
   ];
 
   /** The page in `state` at `screen`: measured for overflow, and written as `runs-<state>-<W>x<H>.png`. */
-  async function assertFitsThenCapture({ name, serving, ready, drive }: State, screen: (typeof SCREENS)[number]): Promise<void> {
-    const { page, context } = await open(serving(), screen.width);
+  async function assertFitsThenCapture(state: State, screen: (typeof SCREENS)[number]): Promise<void> {
+    const { page, context } = await open(state.serving(), screen.width);
     try {
-      await page.setViewportSize(screen);
-      await ready(page);
-      await drive?.(page);
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      expect(overflowProblem({ route: `${RUNS}-${name}`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, `runs-${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+      await driveThenAssertFitsAndCapture(page, state, screen);
     } finally {
       await context.close();
     }
+  }
+
+  async function driveThenAssertFitsAndCapture(page: Page, { name, ready, drive }: State, screen: (typeof SCREENS)[number]): Promise<void> {
+    await page.setViewportSize(screen);
+    await ready(page);
+    await drive?.(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect(overflowProblem({ route: `${RUNS}-${name}`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
+    mkdirSync(CAPTURES, { recursive: true });
+    writeFileSync(join(CAPTURES, `runs-${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
   }
 
   it.each(STATES)("$name fits at 1440px and at 390px", async (state) => {

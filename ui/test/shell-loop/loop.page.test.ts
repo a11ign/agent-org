@@ -54,22 +54,12 @@ async function openOn(board: LoopReading | null, width: number): Promise<Readonl
 const fits = (page: Page) => page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
 
 describe("the loop line under the connection pill, in Chromium", () => {
-  it.each(LOOPS)("$name: the line says the p99, in the pill's own size, and fits at 1440px and at 390px", async ({ name, board, text, warn, title }) => {
+  it.each(LOOPS)("$name: the line says the p99, in the pill's own size, and fits at 1440px and at 390px", async (loop) => {
     mkdirSync(CAPTURES, { recursive: true });
     for (const screen of SCREENS) {
-      const { page, context } = await openOn(board, screen.width);
+      const { page, context } = await openOn(loop.board, screen.width);
       try {
-        const line = page.locator(".sidebar-head .loop-line");
-        // At 1024px and below the top bar leaves the line out (A11-427): it is read, not drawn.
-        await line.waitFor({ state: screen.width > 1024 ? "visible" : "attached" });
-        expect(await line.textContent()).toBe(text);
-        expect(await line.getAttribute("title")).toBe(title);
-        expect(await line.evaluate((element) => element.classList.contains("loop-line-warn"))).toBe(warn);
-        const sizes = await page.evaluate(() => [".loop-line", ".pill"].map((selector) => getComputedStyle(document.querySelector(selector)!).fontSize));
-        expect(sizes[0]).toBe(sizes[1]);
-        expect(overflowProblem({ route: `/tickets (loop ${name})`, width: screen.width, ...(await fits(page)) })).toBeNull();
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        writeFileSync(join(CAPTURES, `loop-${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+        await assertLoopLineThenCapture(page, loop, screen);
       } finally {
         await context.close();
       }
@@ -79,13 +69,31 @@ describe("the loop line under the connection pill, in Chromium", () => {
   it("an instance from before /api/health draws no line, and the pill stands as it did", async () => {
     const { page, context, healthReads } = await openOn(null, 1440);
     try {
-      for (let waited = 0; healthReads() < 2 && waited < 5_000; waited += 50) await page.waitForTimeout(50);
-      expect(healthReads()).toBe(2);
-      await page.waitForTimeout(200);
-      expect(await page.locator(".loop-line").count()).toBe(0);
-      expect(await page.locator(".pill").textContent()).toBe("Connected");
+      await assertDrawsNoLine(page, healthReads);
     } finally {
       await context.close();
     }
   });
 });
+
+async function assertLoopLineThenCapture(page: Page, { name, text, warn, title }: Loop, screen: (typeof SCREENS)[number]): Promise<void> {
+  const line = page.locator(".sidebar-head .loop-line");
+  // At 1024px and below the top bar leaves the line out (A11-427): it is read, not drawn.
+  await line.waitFor({ state: screen.width > 1024 ? "visible" : "attached" });
+  expect(await line.textContent()).toBe(text);
+  expect(await line.getAttribute("title")).toBe(title);
+  expect(await line.evaluate((element) => element.classList.contains("loop-line-warn"))).toBe(warn);
+  const sizes = await page.evaluate(() => [".loop-line", ".pill"].map((selector) => getComputedStyle(document.querySelector(selector)!).fontSize));
+  expect(sizes[0]).toBe(sizes[1]);
+  expect(overflowProblem({ route: `/tickets (loop ${name})`, width: screen.width, ...(await fits(page)) })).toBeNull();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  writeFileSync(join(CAPTURES, `loop-${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+}
+
+async function assertDrawsNoLine(page: Page, healthReads: () => number): Promise<void> {
+  for (let waited = 0; healthReads() < 2 && waited < 5_000; waited += 50) await page.waitForTimeout(50);
+  expect(healthReads()).toBe(2);
+  await page.waitForTimeout(200);
+  expect(await page.locator(".loop-line").count()).toBe(0);
+  expect(await page.locator(".pill").textContent()).toBe("Connected");
+}

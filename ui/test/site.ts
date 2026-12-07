@@ -1,9 +1,10 @@
 // module: the built site, served for a page check -- `astro preview` over `dist/`, on a free port, and the Chromium that playwright-core pins
 //
 // A PAGE CHECK READS THE BUILD, NOT THE SOURCE, so it refuses before anything starts when `dist/` is missing, and says which command makes it.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createServer } from "node:net";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { chromium, type Browser } from "playwright-core";
 
@@ -21,24 +22,43 @@ export type Site = Readonly<{ origin: string; stop: () => Promise<void> }>;
 /** Serves `dist/` with `astro preview` on a free port. REFUSES, before it starts anything, when there is no build. */
 export async function startSite(): Promise<Site> {
   requireBuild();
-  const port = await freePort();
+  return servePreview(await freePort());
+}
+
+async function servePreview(port: number): Promise<Site> {
   const origin = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [`${UI_ROOT}node_modules/astro/bin/astro.mjs`, "preview", "--ignore-lock", "--host", "127.0.0.1", "--port", String(port)], { cwd: UI_ROOT, stdio: ["ignore", "ignore", "pipe"] });
-  let stderr = "";
-  child.stderr.on("data", (chunk: Buffer) => { stderr += chunk.toString("utf8"); });
-  const stop = () => new Promise<void>((done) => {
+  const stderr = collectText(child.stderr);
+  const stop = () => stopProcess(child);
+  await awaitAnswerOrStop(origin, stderr, stop);
+  return { origin, stop };
+}
+
+/** What `stream` has said so far, read each time it is called. */
+function collectText(stream: Readable): () => string {
+  let text = "";
+  stream.on("data", (chunk: Buffer) => { text += chunk.toString("utf8"); });
+  return () => text;
+}
+
+/** Ends `child` with SIGTERM, then SIGKILL after `STOP_MS`, and resolves once it has exited. */
+function stopProcess(child: ChildProcess): Promise<void> {
+  return new Promise<void>((done) => {
     if (child.exitCode !== null) return done();
     const timer = setTimeout(() => child.kill("SIGKILL"), STOP_MS);
     child.once("exit", () => { clearTimeout(timer); done(); });
     child.kill("SIGTERM");
   });
+}
+
+/** Waits for `origin` to answer; when it never does, calls `stop` before passing on the failure, which quotes `stderr`. */
+async function awaitAnswerOrStop(origin: string, stderr: () => string, stop: Site["stop"]): Promise<void> {
   try {
-    await waitUntilAnswering(origin, () => stderr);
+    await waitUntilAnswering(origin, stderr);
   } catch (err) {
     await stop();
     throw err;
   }
-  return { origin, stop };
 }
 
 async function waitUntilAnswering(origin: string, stderr: () => string): Promise<void> {

@@ -1,4 +1,4 @@
-import type { Browser } from "playwright-core";
+import type { Browser, Page } from "playwright-core";
 import { captureName } from "../../../src/ticket-mode/capture.ts";
 import { overflowProblem } from "../screenshots.ts";
 import { launchBrowser, startSite, type Site } from "../site.ts";
@@ -26,9 +26,7 @@ describe("every screen at 390x844, 820x1180 and 1180x820", () => {
   it.each(cases)("$label fits the screen's width and matches its baseline", async (screen) => {
     const { page, context } = await openScreenOf(browser, site.origin, screen, screen.size);
     try {
-      expect(overflowProblem({ route: screen.name, width: screen.size.width, ...(await fitOf(page)) })).toBeNull();
-      const png = await page.screenshot({ animations: "disabled", caret: "hide" });
-      compareWithBaseline(captureName(`/${screen.name}`, screen.size), png);
+      await assertFitsAndMatchesBaseline(page, screen);
     } finally {
       await context.close();
     }
@@ -40,3 +38,9 @@ describe("every screen at 390x844, 820x1180 and 1180x820", () => {
     await context.close();
   });
 });
+
+async function assertFitsAndMatchesBaseline(page: Page, screen: Readonly<{ name: string; size: (typeof FRAMES)[number] }>): Promise<void> {
+  expect(overflowProblem({ route: screen.name, width: screen.size.width, ...(await fitOf(page)) })).toBeNull();
+  const png = await page.screenshot({ animations: "disabled", caret: "hide" });
+  compareWithBaseline(captureName(`/${screen.name}`, screen.size), png);
+}

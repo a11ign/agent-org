@@ -153,20 +153,29 @@ describe("no horizontal overflow, and the captures of the four boards", () => {
   async function assertFitsThenCapture({ name, serving, ready, ticked = [] }: State, screen: (typeof SCREENS)[number]): Promise<void> {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      await OPEN_BACKLOG(context);
-      await serveInstance(context, withWriter(serving));
-      const page = await context.newPage();
-      await page.goto(`${site.origin}${TICKETS}`);
-      await ready(page);
-      for (const key of ticked) await page.getByLabel(`Select ${key}`).check();
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-      expect(overflowProblem({ route: `${TICKETS}-${name}`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-      mkdirSync(SCREENSHOT_DIR, { recursive: true });
-      writeFileSync(join(SCREENSHOT_DIR, captureName(`${TICKETS}-${name}`, screen)), await page.screenshot({ fullPage: true }));
+      const page = await openState(context, { serving, ready, ticked });
+      await assertFitsThenCaptureState(page, name, screen);
     } finally {
       await context.close();
     }
+  }
+
+  async function openState(context: BrowserContext, { serving, ready, ticked = [] }: Omit<State, "name">): Promise<Page> {
+    await OPEN_BACKLOG(context);
+    await serveInstance(context, withWriter(serving));
+    const page = await context.newPage();
+    await page.goto(`${site.origin}${TICKETS}`);
+    await ready(page);
+    for (const key of ticked) await page.getByLabel(`Select ${key}`).check();
+    return page;
+  }
+
+  async function assertFitsThenCaptureState(page: Page, name: string, screen: (typeof SCREENS)[number]): Promise<void> {
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+    expect(overflowProblem({ route: `${TICKETS}-${name}`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+    mkdirSync(SCREENSHOT_DIR, { recursive: true });
+    writeFileSync(join(SCREENSHOT_DIR, captureName(`${TICKETS}-${name}`, screen)), await page.screenshot({ fullPage: true }));
   }
 
   it.each(STATES)("$name fits at 1440px and at 390px", async (state) => {

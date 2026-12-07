@@ -109,20 +109,24 @@ const BOARDS: readonly Board[] = [
 async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { page, context } = await open(board.writing, screen.width, { hold: board.hold });
   try {
-    await board.drive(page);
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    expect(overflowProblem({ route: `${board.name}`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-    const box = (await dialog(page).count()) === 0 ? null : await dialog(page).boundingBox();
-    if (box !== null) {
-      expect(box.x).toBeGreaterThanOrEqual(0);
-      expect(box.x + box.width).toBeLessThanOrEqual(screen.width);
-    }
-    mkdirSync(CAPTURES, { recursive: true });
-    writeFileSync(join(CAPTURES, captureName(`new-ticket-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
+    await driveThenAssertFitsAndCapture(page, board, screen);
   } finally {
     await context.close();
   }
+}
+
+async function driveThenAssertFitsAndCapture(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  await board.drive(page);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  expect(overflowProblem({ route: `${board.name}`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+  const box = (await dialog(page).count()) === 0 ? null : await dialog(page).boundingBox();
+  if (box !== null) {
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(screen.width);
+  }
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, captureName(`new-ticket-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
 }
 
 /** The Tickets page at `screen`'s width over a machine that writes tickets, with Backlog open as the boards draw it. `hold` leaves a post to /api/writer unanswered. */
@@ -164,18 +168,33 @@ describe("Queue after writing on a touch screen 390px wide", () => {
     return { page, context };
   }
 
+  async function assertQueueControlsAreTappable(page: Page): Promise<void> {
+    await openDialog(page);
+    await dialog(page).getByRole("radio", { name: "Queue them" }).tap();
+    const targets = ['[aria-label="After writing"] [role=radio] >> nth=0', '[aria-label="After writing"] [role=radio] >> nth=1', ".nt-queue-pill"];
+    for (const target of await measured(page, targets)) expect(target).toEqual({ selector: target.selector, width: true, height: true, ring: true });
+  }
+
+  async function assertQueueThemIsTappable(page: Page): Promise<void> {
+    await page.getByRole("button", { name: /^Notifications, 1$/ }).tap();
+    const [target] = await measured(page, [".notification-queue-them"]);
+    expect(target).toEqual({ selector: ".notification-queue-them", width: true, height: true, ring: true });
+  }
+
   /** Each target's size, and whether focusing it from the keyboard draws an outline, one after the other, since each moves the focus. */
   async function measured(page: Page, selectors: readonly string[]) {
     const seen = [];
-    for (const selector of selectors) {
-      const target = page.locator(selector).first();
-      const box = await target.boundingBox();
-      // The focus is moved onto it with Tab, as a keyboard moves it, which is what draws the ring: at most 40 presses.
-      for (let press = 0; press < 40 && !(await target.evaluate((element) => element === document.activeElement)); press += 1) await page.keyboard.press("Tab");
-      const ring = await target.evaluate((element) => { const style = getComputedStyle(element); return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0; });
-      seen.push({ selector, width: Math.round(box?.width ?? 0) >= 44, height: Math.round(box?.height ?? 0) >= 44, ring });
-    }
+    for (const selector of selectors) seen.push(await measuredTarget(page, selector));
     return seen;
+  }
+
+  async function measuredTarget(page: Page, selector: string) {
+    const target = page.locator(selector).first();
+    const box = await target.boundingBox();
+    // The focus is moved onto it with Tab, as a keyboard moves it, which is what draws the ring: at most 40 presses.
+    for (let press = 0; press < 40 && !(await target.evaluate((element) => element === document.activeElement)); press += 1) await page.keyboard.press("Tab");
+    const ring = await target.evaluate((element) => { const style = getComputedStyle(element); return style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0; });
+    return { selector, width: Math.round(box?.width ?? 0) >= 44, height: Math.round(box?.height ?? 0) >= 44, ring };
   }
 
   const noSideScroll = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
@@ -183,13 +202,8 @@ describe("Queue after writing on a touch screen 390px wide", () => {
   it("the segmented control and the Queue pill", async () => {
     const { page, context } = await onTouch({});
     try {
-      await openDialog(page);
-      await dialog(page).getByRole("radio", { name: "Queue them" }).tap();
-      const targets = ['[aria-label="After writing"] [role=radio] >> nth=0', '[aria-label="After writing"] [role=radio] >> nth=1', ".nt-queue-pill"];
-      for (const target of await measured(page, targets)) expect(target).toEqual({ selector: target.selector, width: true, height: true, ring: true });
-      expect(await noSideScroll(page)).toBe(true);
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, "new-ticket-queue-after-writing-390x844.png"), await page.screenshot({ fullPage: true }));
+      await assertQueueControlsAreTappable(page);
+      await assertNoSideScrollThenCapture(page, "new-ticket-queue-after-writing-390x844.png");
     } finally {
       await context.close();
     }
@@ -198,14 +212,16 @@ describe("Queue after writing on a touch screen 390px wide", () => {
   it("a notification's Queue them", async () => {
     const { page, context } = await onTouch({ runs: [NOT_QUEUED] });
     try {
-      await page.getByRole("button", { name: /^Notifications, 1$/ }).tap();
-      const [target] = await measured(page, [".notification-queue-them"]);
-      expect(target).toEqual({ selector: ".notification-queue-them", width: true, height: true, ring: true });
-      expect(await noSideScroll(page)).toBe(true);
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, "new-ticket-not-queued-390x844.png"), await page.screenshot({ fullPage: true }));
+      await assertQueueThemIsTappable(page);
+      await assertNoSideScrollThenCapture(page, "new-ticket-not-queued-390x844.png");
     } finally {
       await context.close();
     }
   });
+
+  async function assertNoSideScrollThenCapture(page: Page, file: string): Promise<void> {
+    expect(await noSideScroll(page)).toBe(true);
+    mkdirSync(CAPTURES, { recursive: true });
+    writeFileSync(join(CAPTURES, file), await page.screenshot({ fullPage: true }));
+  }
 });

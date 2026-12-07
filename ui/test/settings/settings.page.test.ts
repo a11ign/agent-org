@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { captureName } from "../../../src/ticket-mode/capture.ts";
 import type { ViewConnection } from "../../src/api/types.ts";
 import { boardSizedStand, HERE, PERSONAL, queueOf, type Stand } from "../fixtures.ts";
@@ -128,23 +128,32 @@ async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[numb
   const state = board.state?.() ?? stateOf();
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
-    await serveInstance(context, { stand: standOn(board.connection ?? HERE, { hold: board.hold }) });
-    // The Loading board is every read still out, the settings' among them: a held instance answers none of them.
-    if (board.hold !== true) await routeSettings(context, state);
-    const page = await context.newPage();
-    if (board.drive === undefined) await opened(page, board.path);
-    else {
-      await page.goto(`${site.origin}${board.path}`);
-      await board.drive(page, state);
-    }
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    expect(overflowProblem({ route: `${board.path} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-    mkdirSync(CAPTURES, { recursive: true });
-    writeFileSync(join(CAPTURES, captureName(`settings-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
+    const page = await openAndDrive(context, board, state);
+    await assertFitsThenCaptureBoard(page, board, screen);
   } finally {
     await context.close();
   }
+}
+
+async function openAndDrive(context: BrowserContext, board: Board, state: SettingsStand): Promise<Page> {
+  await serveInstance(context, { stand: standOn(board.connection ?? HERE, { hold: board.hold }) });
+  // The Loading board is every read still out, the settings' among them: a held instance answers none of them.
+  if (board.hold !== true) await routeSettings(context, state);
+  const page = await context.newPage();
+  if (board.drive === undefined) await opened(page, board.path);
+  else {
+    await page.goto(`${site.origin}${board.path}`);
+    await board.drive(page, state);
+  }
+  return page;
+}
+
+async function assertFitsThenCaptureBoard(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  expect(overflowProblem({ route: `${board.path} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, captureName(`settings-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
 }
 
 /** An instance sized as the boards draw it (37 tickets, three runs running), on a connection, that offers models, a planner and a writer. */

@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Browser } from "playwright-core";
+import type { Browser, BrowserContext } from "playwright-core";
 import { captureName } from "../../../src/ticket-mode/capture.ts";
 import { boardSizedStand, HERE, type Stand } from "../fixtures.ts";
 import { serveInstance } from "../instance-routes.ts";
@@ -32,41 +32,48 @@ const stand = (): Stand => {
 const ONE_FAILING: PluginsStand = pluginsOf({ answer: () => answerOf({ checks: { linear: [failing("token", "no token", "run agent-org doctor")] } }) });
 const NOTHING_WRONG: PluginsStand = pluginsOf({ answer: () => answerOf({ claude: { readable: true, plugins: [claudePlugin()] } }) });
 
+/** The badge on `path` at `screen` says one needs attention, in amber, on a page that fits; the Models page is captured. */
+async function assertOneNeedsAttention(path: string, screen: (typeof SCREENS)[number]): Promise<void> {
+  const seen = await sidebarBadge(path, ONE_FAILING, screen);
+  expect(seen.text).toBe("Plugins 1 needs attention");
+  expect(seen.asked).toHaveLength(1);
+  expect(overflowProblem(seen.fit)).toBeNull();
+  expect(seen.color).toBe("rgb(227, 179, 65)");
+  if (path.endsWith("/models")) {
+    mkdirSync(CAPTURES, { recursive: true });
+    writeFileSync(join(CAPTURES, captureName("plugins-badge", screen)), seen.png);
+  }
+}
+
 /** A Settings page in a fresh context at `screen`, its instance and plugin calls answered by the stand-ins, and the badge of its Plugins link. */
 async function sidebarBadge(path: string, plugins: PluginsStand, screen: (typeof SCREENS)[number]) {
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
-    await serveInstance(context, { stand: stand() });
-    await routeSettings(context, settingsOf());
-    const asked = await routePlugins(context, plugins);
-    const page = await context.newPage();
-    await page.goto(`${site.origin}${path}`);
-    await page.getByText("Host file", { exact: false }).first().waitFor();
-    await page.waitForLoadState("networkidle");
-    const link = page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: /^Plugins/ });
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    const badge = link.locator(".attention-badge");
-    const shown = await badge.count();
-    const color = shown === 0 ? null : await badge.evaluate((element) => getComputedStyle(element).color);
-    return { text: (await link.textContent()) ?? "", shown, color, asked, fit: { route: path, width: screen.width, scrollWidth, clientWidth }, png: await page.screenshot({ fullPage: true }) };
+    return await openAndReadBadge(context, plugins, { path, width: screen.width });
   } finally {
     await context.close();
   }
 }
 
+async function openAndReadBadge(context: BrowserContext, plugins: PluginsStand, { path, width }: Readonly<{ path: string; width: number }>) {
+  await serveInstance(context, { stand: stand() });
+  await routeSettings(context, settingsOf());
+  const asked = await routePlugins(context, plugins);
+  const page = await context.newPage();
+  await page.goto(`${site.origin}${path}`);
+  await page.getByText("Host file", { exact: false }).first().waitFor();
+  await page.waitForLoadState("networkidle");
+  const link = page.getByRole("navigation", { name: "Settings sections" }).getByRole("link", { name: /^Plugins/ });
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  const badge = link.locator(".attention-badge");
+  const shown = await badge.count();
+  const color = shown === 0 ? null : await badge.evaluate((element) => getComputedStyle(element).color);
+  return { text: (await link.textContent()) ?? "", shown, color, asked, fit: { route: path, width, scrollWidth, clientWidth }, png: await page.screenshot({ fullPage: true }) };
+}
+
 describe("the Plugins badge in Chromium, over the built site", () => {
   it.each(["/settings/models", "/settings/workers", "/settings/machine"])("%s shows '1 needs attention' on the Plugins link at 1440px and 390px with no horizontal overflow, with one /api/plugins request", async (path) => {
-    for (const screen of SCREENS) {
-      const seen = await sidebarBadge(path, ONE_FAILING, screen);
-      expect(seen.text).toBe("Plugins 1 needs attention");
-      expect(seen.asked).toHaveLength(1);
-      expect(overflowProblem(seen.fit)).toBeNull();
-      expect(seen.color).toBe("rgb(227, 179, 65)");
-      if (path.endsWith("/models")) {
-        mkdirSync(CAPTURES, { recursive: true });
-        writeFileSync(join(CAPTURES, captureName("plugins-badge", screen)), seen.png);
-      }
-    }
+    for (const screen of SCREENS) await assertOneNeedsAttention(path, screen);
   });
 
   it("shows no badge when every plugin is whole", async () => {

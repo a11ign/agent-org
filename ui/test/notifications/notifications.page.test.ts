@@ -60,6 +60,13 @@ const bell = (page: Page) => page.getByRole("button", { name: /^Notifications, \
 const panel = (page: Page) => page.getByRole("dialog", { name: "Notifications" });
 const fit = (page: Page) => page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
 
+async function assertDrivenBoardFitsThenCapture({ page, replaceRun }: Opened, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  await board.drive(page, replaceRun);
+  const { scrollWidth, clientWidth } = await fit(page);
+  expect(overflowProblem({ route: board.name, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+  await capture(page, board.file, screen);
+}
+
 async function capture(page: Page, name: string, screen: (typeof SCREENS)[number]): Promise<void> {
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   mkdirSync(CAPTURES, { recursive: true });
@@ -97,17 +104,8 @@ describe("the panel, in Chromium", () => {
     await panel(page).waitFor();
     const reached: string[] = [];
     for (let step = 0; step < 14; step++) {
-      await page.keyboard.press("Tab");
-      const state = await page.evaluate(() => {
-        const element = document.activeElement as HTMLElement;
-        const inside = element.closest("[role=dialog]") !== null;
-        const style = getComputedStyle(element);
-        return { inside, name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "", ring: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 };
-      });
-      if (!state.inside) continue;
-      expect(state.name).not.toBe("");
-      expect(state.ring).toBe(true);
-      reached.push(state.name);
+      const name = await tabOntoPanelControl(page);
+      if (name !== null) reached.push(name);
     }
     expect(reached).toContain("Clear all");
     expect(reached).toContain("Clear notification: done, 14 min ago");
@@ -178,13 +176,25 @@ describe("the boards fit at 1440px and at 390px", () => {
     for (const screen of SCREENS) {
       const { page, context, replaceRun } = await open(board.runs, "/tickets", screen.width);
       try {
-        await board.drive(page, replaceRun);
-        const { scrollWidth, clientWidth } = await fit(page);
-        expect(overflowProblem({ route: board.name, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-        await capture(page, board.file, screen);
+        await assertDrivenBoardFitsThenCapture({ page, context, replaceRun }, board, screen);
       } finally {
         await context.close();
       }
     }
   });
 });
+
+/** Presses Tab once on `page`. @returns the name of the panel control it reached, which must have one and show a ring, or null when the focus is outside the panel. */
+async function tabOntoPanelControl(page: Page): Promise<string | null> {
+  await page.keyboard.press("Tab");
+  const state = await page.evaluate(() => {
+    const element = document.activeElement as HTMLElement;
+    const inside = element.closest("[role=dialog]") !== null;
+    const style = getComputedStyle(element);
+    return { inside, name: element.getAttribute("aria-label") ?? element.textContent?.trim() ?? "", ring: style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0 };
+  });
+  if (!state.inside) return null;
+  expect(state.name).not.toBe("");
+  expect(state.ring).toBe(true);
+  return state.name;
+}

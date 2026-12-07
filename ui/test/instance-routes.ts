@@ -38,23 +38,24 @@ export async function answeredAfter(page: Page, suffix: string, act: () => Promi
 
 /** Answers the instance calls of every page of `context`, and the client-side routes of the built site. Returns the paths of the calls it was asked, in order. */
 export async function serveInstance(context: BrowserContext, { stand = {}, hold = false }: Serving = {}): Promise<Asked> {
-  const requests: Request[] = [];
-  const asked = Object.assign([] as string[], { requests });
+  const asked = Object.assign([] as string[], { requests: [] as Request[] });
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
-    const path = `${url.pathname}${url.search}`;
-    if (isInstanceCall(url.pathname)) {
-      asked.push(path);
-      const request = { method: route.request().method(), body: route.request().postData() === null ? undefined : route.request().postDataJSON() };
-      requests.push({ ...request, path });
-      if (hold || (stand.holdInstance === true && url.pathname !== "/api/connections")) return;
-      const answer = answerFor(stand, path, request);
-      return route.fulfill({ status: answer?.status ?? 404, contentType: "application/json", body: answer?.body ?? JSON.stringify({ error: `no route ${path}` }) });
-    }
+    if (isInstanceCall(url.pathname)) return answerInstanceCall(route, url, { asked, stand, hold });
     if (route.request().resourceType() === "document") return sendPage(route, url.pathname);
     return route.continue();
   });
   return asked;
+}
+
+async function answerInstanceCall(route: Route, url: URL, { asked, stand, hold }: Required<Serving> & { asked: Asked }): Promise<void> {
+  const path = `${url.pathname}${url.search}`;
+  asked.push(path);
+  const request = { method: route.request().method(), body: route.request().postData() === null ? undefined : route.request().postDataJSON() };
+  asked.requests.push({ ...request, path });
+  if (hold || (stand.holdInstance === true && url.pathname !== "/api/connections")) return;
+  const answer = answerFor(stand, path, request);
+  return route.fulfill({ status: answer?.status ?? 404, contentType: "application/json", body: answer?.body ?? JSON.stringify({ error: `no route ${path}` }) });
 }
 
 /** Answers a page of the build: `/runs/<key>` with the runs page, as `ticket:ui` does, and any other document as the preview serves it, with the page's policy. */

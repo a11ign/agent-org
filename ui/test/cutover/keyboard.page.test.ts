@@ -110,10 +110,7 @@ describe("New ticket", () => {
     await dialog.waitFor();
     for (const placement of ["Auto", "Manual"]) {
       await dialog.getByRole("radio", { name: placement }).click();
-      const stops = await tabThrough(page, "[role=dialog]");
-      expect(stops.length).toBeGreaterThanOrEqual(6);
-      expect(stops.filter(({ ringed }) => !ringed).map(({ name }) => name)).toEqual([]);
-      expect(await unreached(page, "[role=dialog]")).toEqual([]);
+      await assertTabReachesEveryDialogControl(page);
     }
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
     await assertHoldsFocus(page, "[role=dialog]", isFocused(page, "New ticket"));
@@ -211,3 +208,10 @@ describe("Plugins", () => {
     await context.close();
   });
 });
+
+async function assertTabReachesEveryDialogControl(page: Page): Promise<void> {
+  const stops = await tabThrough(page, "[role=dialog]");
+  expect(stops.length).toBeGreaterThanOrEqual(6);
+  expect(stops.filter(({ ringed }) => !ringed).map(({ name }) => name)).toEqual([]);
+  expect(await unreached(page, "[role=dialog]")).toEqual([]);
+}
