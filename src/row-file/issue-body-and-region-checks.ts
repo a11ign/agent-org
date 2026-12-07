@@ -57,21 +57,24 @@ export const KNOWN_GH_ISSUE_CREATE_FLAGS = [
  */
 export function bodyFromArgv(argv: string[]): string | null {
   for (let argIndex = 0; argIndex < argv.length; argIndex++) {
-    const arg = argv[argIndex];
-    if (arg === "--body") return argv[argIndex + 1] ?? null;
-    if (arg.startsWith("--body=")) return arg.slice("--body=".length);
-    if (arg === "--body-file") {
-      const path = argv[argIndex + 1];
-      if (!path || path === "-") return null;
-      return readFileSync(path, "utf8");
-    }
-    if (arg.startsWith("--body-file=")) {
-      const path = arg.slice("--body-file=".length);
-      if (path === "-") return null;
-      return readFileSync(path, "utf8");
-    }
+    const body = bodyFlagAt(argv, argIndex);
+    if (body !== undefined) return body;
   }
   return null;
+}
+
+function bodyFlagAt(argv: string[], argIndex: number): string | null | undefined {
+  const arg = argv[argIndex];
+  if (arg === "--body") return argv[argIndex + 1] ?? null;
+  if (arg.startsWith("--body=")) return arg.slice("--body=".length);
+  if (arg.startsWith("--body-file=")) return bodyFileText(arg.slice("--body-file=".length));
+  if (arg !== "--body-file") return undefined;
+  const path = argv[argIndex + 1];
+  return path ? bodyFileText(path) : null;
+}
+
+function bodyFileText(path: string): string | null {
+  return path === "-" ? null : readFileSync(path, "utf8");
 }
 
 /**
@@ -137,31 +140,50 @@ export function absentRegionTopDirReason(body: string, { code = homeProjectDecla
   checkoutOf = checkoutOfKey, hasTopLevel = repoHasTopLevelDir, present = existsSync, act = "file --ready" }: { code?: readonly { key: string; repo: string; }[]; trackerRepo?: string;
   checkoutOf?: (key: string) => string | null; hasTopLevel?: (checkout: string, top: string) => boolean | null;
   present?: (checkout: string) => boolean; act?: string; } = {}): string | null {
+  const reads = { code, trackerRepo, checkoutOf, hasTopLevel, present, act };
   for (const token of regionPathTokens(body)) {
-    const { key, path } = splitRegionEntry(token);
-    const top = path.split("/")[0];
-    const repo = code.find((entry) => entry.key === key);
-    if (repo === undefined) continue;
-    // A clone that is not on this disk (the CI runner has no ~/repos/agent-org) cannot be read at all: skipped, as an undeclared clone is (#2623).
-    const checkout = checkoutOf(key);
-    if (checkout === null || !present(checkout)) continue;
-    const has = hasTopLevel(checkout, top);
-    if (has === null) {
-      return `REFUSING to ${act} -- could not read origin/main of ${repo.repo} to see whether it has \`${top}/\`, so \`${token}\` `
-        + "cannot be checked (#855). Fetch origin, then file again.";
-    }
-    if (has) continue;
-    const holders = code.filter((other) => other.key !== key).filter((other) => {
-      const found = checkoutOf(other.key);
-      return found !== null && hasTopLevel(found, top) === true;
-    }).map((other) => other.repo);
-    const where = holders.length === 0
-      ? `No declared repository has \`${top}/\`, so the path is wrong, not in another repository.`
-      : `${holders.join(", ")} ${holders.length === 1 ? "has" : "have"} \`${top}/\`: file the row there, or key the path to that repository.`;
-    return `REFUSING to ${act} -- the \`## Region\` names \`${token}\`, but ${repo.repo} (the repository this entry builds in) has no `
-      + `top-level \`${top}/\`. The tracker is ${trackerRepo}. ${where} (#855).`;
+    const reason = absentTopDirOfToken(token, reads);
+    if (reason !== null) return reason;
   }
   return null;
+}
+
+type TopDirReads = Required<NonNullable<Parameters<typeof absentRegionTopDirReason>[1]>>;
+
+function absentTopDirOfToken(token: string, reads: TopDirReads): string | null {
+  const { key, path } = splitRegionEntry(token);
+  const repo = reads.code.find((entry) => entry.key === key);
+  if (repo === undefined) return null;
+  // A clone that is not on this disk (the CI runner has no ~/repos/agent-org) cannot be read at all: skipped, as an undeclared clone is (#2623).
+  const checkout = reads.checkoutOf(key);
+  if (checkout === null || !reads.present(checkout)) return null;
+  const top = path.split("/")[0];
+  const has = reads.hasTopLevel(checkout, top);
+  if (has === null) return unreadableTopDirReason({ token, top, repo }, reads.act);
+  return has ? null : missingTopDirReason({ token, top, repo }, reads);
+}
+
+type TopDirEntry = { token: string; top: string; repo: { key: string; repo: string } };
+
+function unreadableTopDirReason({ token, top, repo }: TopDirEntry, act: string): string {
+  return `REFUSING to ${act} -- could not read origin/main of ${repo.repo} to see whether it has \`${top}/\`, so \`${token}\` `
+    + "cannot be checked (#855). Fetch origin, then file again.";
+}
+
+function missingTopDirReason({ token, top, repo }: TopDirEntry, reads: TopDirReads): string {
+  const where = whereTopDirIs({ top, repo }, reads);
+  return `REFUSING to ${reads.act} -- the \`## Region\` names \`${token}\`, but ${repo.repo} (the repository this entry builds in) has no `
+    + `top-level \`${top}/\`. The tracker is ${reads.trackerRepo}. ${where} (#855).`;
+}
+
+function whereTopDirIs({ top, repo }: Omit<TopDirEntry, "token">, { code, checkoutOf, hasTopLevel }: TopDirReads): string {
+  const holders = code.filter((other) => other.key !== repo.key).filter((other) => {
+    const found = checkoutOf(other.key);
+    return found !== null && hasTopLevel(found, top) === true;
+  }).map((other) => other.repo);
+  return holders.length === 0
+    ? `No declared repository has \`${top}/\`, so the path is wrong, not in another repository.`
+    : `${holders.join(", ")} ${holders.length === 1 ? "has" : "have"} \`${top}/\`: file the row there, or key the path to that repository.`;
 }
 
 /** Where a repository's clone is: the project's first repository is `HOME_CHECKOUT`; a keyed one is `host.json`'s `clones.<key>`, or `null`. */
@@ -587,16 +609,21 @@ export function specBlockRefusal(body: string): string | null {
   if (blocks.length > 1) {
     return `REFUSING to file -- the body has ${blocks.length} \`spec\` fences; a build row carries ONE spec block. Merge them into one.`;
   }
-  let problems: string[];
-  try {
-    problems = specFieldProblems(parseSpecYaml(blocks[0]!));
-  } catch (cause) {
-    if (!(cause instanceof SpecUnreadable)) throw cause;
-    return `REFUSING to file -- the \`spec\` block does not read as YAML: ${cause.message}.`;
-  }
+  const read = specProblemsOf(blocks[0]!);
+  if ("unreadable" in read) return `REFUSING to file -- the \`spec\` block does not read as YAML: ${read.unreadable}.`;
+  const { problems } = read;
   if (problems.length === 0) return null;
   return `REFUSING to file -- the \`spec\` block fails at \`${problems[0]!.split(":")[0]}\`: ${problems.join("; ")}. A build row's spec names \`files\`, \`tests\` (\`path\` and `
     + "`cases`, each with a `given`, `when` and `then` that asserts something), `run` and `out_of_scope`; a Haiku-tier engineer has less context than you have now.";
+}
+
+function specProblemsOf(source: string): { problems: string[] } | { unreadable: string } {
+  try {
+    return { problems: specFieldProblems(parseSpecYaml(source)) };
+  } catch (cause) {
+    if (!(cause instanceof SpecUnreadable)) throw cause;
+    return { unreadable: cause.message };
+  }
 }
 
 /** The block's value, or a thrown `SpecUnreadable`. Exported for `spec-block-refusal.test.ts`, which compares it with `yaml`'s on the forms a spec uses. */
@@ -608,18 +635,18 @@ export function parseSpecYaml(source: string): SpecValue {
 
   const blockScalar = (parentIndent: number, header: string): string => {
     const folded = header.startsWith(">");
-    const body: string[] = [];
-    let blockIndent = -1;
-    while (at < lines.length) {
-      const line = lines[at]!;
-      if (line.text !== "" && line.indent <= parentIndent) break;
-      if (line.text !== "" && blockIndent < 0) blockIndent = line.indent;
-      body.push(line.text === "" ? "" : line.raw.slice(blockIndent));
-      at += 1;
-    }
+    const taken = linesUnder(parentIndent);
+    const blockIndent = taken.find((line) => line.text !== "")?.indent ?? -1;
+    const body = taken.map((line) => (line.text === "" ? "" : line.raw.slice(blockIndent)));
     while (body.length > 0 && body[body.length - 1] === "") body.pop();
     const text = body.join(folded ? " " : "\n");
     return header.includes("-") || text === "" ? text : `${text}\n`; // clip keeps one final newline; `+` is read as clip, which no check here can tell apart
+  };
+
+  const linesUnder = (parentIndent: number): SpecLine[] => {
+    const taken: SpecLine[] = [];
+    for (; at < lines.length && (lines[at]!.text === "" || lines[at]!.indent > parentIndent); at += 1) taken.push(lines[at]!);
+    return taken;
   };
 
   const valueAfter = (parentIndent: number, rest: string, { sameIndentSequence }: { sameIndentSequence: boolean; }): SpecValue => {
@@ -637,34 +664,44 @@ export function parseSpecYaml(source: string): SpecValue {
   const sequence = (indent: number): SpecValue[] => {
     const items: SpecValue[] = [];
     for (skipBlank(); at < lines.length && lines[at]!.indent === indent && /^-(\s|$)/.test(lines[at]!.text); skipBlank()) {
-      const line = lines[at]!;
-      const rest = line.text.slice(1).trim();
-      if (SPEC_KEY_LINE.test(rest)) {
-        const offset = line.raw.indexOf(rest, indent + 1);
-        lines[at] = { indent: offset, text: rest, raw: " ".repeat(offset) + rest }; // the item's first key, as a line of its own map
-        items.push(mapping(offset));
-      } else {
-        at += 1;
-        items.push(valueAfter(indent, rest, { sameIndentSequence: false }));
-      }
+      items.push(sequenceItem(indent));
     }
     return items;
+  };
+
+  const sequenceItem = (indent: number): SpecValue => {
+    const line = lines[at]!;
+    const rest = line.text.slice(1).trim();
+    if (SPEC_KEY_LINE.test(rest)) return mappingItem(line, rest);
+    at += 1;
+    return valueAfter(indent, rest, { sameIndentSequence: false });
+  };
+
+  const mappingItem = (line: SpecLine, rest: string): SpecValue => {
+    const offset = line.raw.indexOf(rest, line.indent + 1);
+    lines[at] = { indent: offset, text: rest, raw: " ".repeat(offset) + rest }; // the item's first key, as a line of its own map
+    return mapping(offset);
   };
 
   const mapping = (indent: number): { [key: string]: SpecValue } => {
     const map: { [key: string]: SpecValue } = {};
     for (skipBlank(); at < lines.length && lines[at]!.indent === indent; skipBlank()) {
-      const line = lines[at]!;
-      const found = SPEC_KEY_LINE.exec(line.text);
-      if (!found) throw new SpecUnreadable(`line \`${line.text.slice(0, 40)}\` is not a \`key: value\` line`);
-      const key = found[1]!.replace(/^(["'])(.*)\1$/, "$2");
-      if (Object.hasOwn(map, key)) throw new SpecUnreadable(`the key \`${key}\` appears twice at one level`);
-      at += 1;
-      map[key] = valueAfter(indent, found[2]?.trim() ?? "", { sameIndentSequence: true });
+      const [key, value] = mappingEntry(map, indent);
+      map[key] = value;
     }
     const stray = lines[at];
     if (stray && stray.indent > indent) throw new SpecUnreadable(`line \`${stray.text.slice(0, 40)}\` is indented under a value that cannot hold it`);
     return map;
+  };
+
+  const mappingEntry = (map: { [key: string]: SpecValue }, indent: number): [string, SpecValue] => {
+    const line = lines[at]!;
+    const found = SPEC_KEY_LINE.exec(line.text);
+    if (!found) throw new SpecUnreadable(`line \`${line.text.slice(0, 40)}\` is not a \`key: value\` line`);
+    const key = found[1]!.replace(/^(["'])(.*)\1$/, "$2");
+    if (Object.hasOwn(map, key)) throw new SpecUnreadable(`the key \`${key}\` appears twice at one level`);
+    at += 1;
+    return [key, valueAfter(indent, found[2]?.trim() ?? "", { sameIndentSequence: true })];
   };
 
   const node = (indent: number): SpecValue => (/^-(\s|$)/.test(lines[at]!.text) ? sequence(indent) : mapping(indent));
@@ -713,17 +750,22 @@ function unquoteSpecScalar(text: string): string {
 function specFencesOf(body: string): { blocks: string[]; unterminated: boolean; } {
   const blocks: string[] = [];
   const lines = body.split("\n");
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
-    const open = /^ {0,3}(`{3,})\s*([\w-]*)\s*$/.exec(lines[lineIndex]!);
-    if (!open) continue;
-    const close = new RegExp(`^ {0,3}\`{${open[1]!.length},}\\s*$`);
-    let end = lineIndex + 1;
-    while (end < lines.length && !close.test(lines[end]!)) end += 1;
-    if (end >= lines.length) return { blocks, unterminated: open[2] === "spec" };
-    if (open[2] === "spec") blocks.push(lines.slice(lineIndex + 1, end).join("\n"));
-    lineIndex = end;
+  for (let fence = nextFence(lines, 0); fence !== null; fence = nextFence(lines, fence.end + 1)) {
+    if (fence.end >= lines.length) return { blocks, unterminated: fence.info === "spec" };
+    if (fence.info === "spec") blocks.push(lines.slice(fence.start + 1, fence.end).join("\n"));
   }
   return { blocks, unterminated: false };
+}
+
+const FENCE_OPENING = /^ {0,3}(`{3,})\s*([\w-]*)\s*$/;
+
+function nextFence(lines: string[], from: number): { start: number; end: number; info: string } | null {
+  const start = lines.findIndex((line, index) => index >= from && FENCE_OPENING.test(line));
+  if (start === -1) return null;
+  const [, ticks, info] = FENCE_OPENING.exec(lines[start]!)!;
+  const close = new RegExp(`^ {0,3}\`{${ticks!.length},}\\s*$`);
+  const end = lines.findIndex((line, index) => index > start && close.test(line));
+  return { start, info: info!, end: end === -1 ? lines.length : end };
 }
 
 /** Every way one spec's parsed value fails the grammar, as `<field path>: <why>` (the first is what the refusal leads with). */
@@ -741,6 +783,12 @@ function specFieldProblems(spec: SpecValue): string[] {
     if (!list) { problems.push(`${path}: must be a list`); return; }
     list.forEach((item, i) => { if (typeof item !== "string" || item.trim() === "") problems.push(`${path}[${i}]: empty or not a string`); });
   };
+  const checkCaseSentence = (at: string, name: "given" | "when" | "then", value: SpecValue | undefined): void => {
+    if (!need(at, value)) return;
+    if (typeof value !== "string") { problems.push(`${at}: must be a sentence`); return; }
+    const said = value.trim().toLowerCase().replace(/[\s.!]+$/, "");
+    if (name === "then" && EMPTY_THENS.has(said)) problems.push(`${at}: \`${said}\` asserts nothing -- name the value, the output or the refusal that is observed`);
+  };
   if (need("files", root.files)) strings("files", root.files!);
   const tests = root.tests;
   if (need("tests", tests)) {
@@ -752,13 +800,7 @@ function specFieldProblems(spec: SpecValue): string[] {
         if (cases) cases.forEach((one, caseIndex) => {
           const fields = asMap(one);
           if (!fields) { problems.push(`tests.cases[${caseIndex}]: must be a map with \`given\`, \`when\` and \`then\``); return; }
-          for (const name of ["given", "when", "then"] as const) {
-            const at = `tests.cases[${caseIndex}].${name}`;
-            if (!need(at, fields[name])) continue;
-            if (typeof fields[name] !== "string") { problems.push(`${at}: must be a sentence`); continue; }
-            const said = (fields[name] as string).trim().toLowerCase().replace(/[\s.!]+$/, "");
-            if (name === "then" && EMPTY_THENS.has(said)) problems.push(`${at}: \`${said}\` asserts nothing -- name the value, the output or the refusal that is observed`);
-          }
+          for (const name of ["given", "when", "then"] as const) checkCaseSentence(`tests.cases[${caseIndex}].${name}`, name, fields[name]);
         });
         else problems.push("tests.cases: must be a list");
       }
@@ -962,15 +1004,20 @@ export function regionRefusalReason(body: string): string | null {
  */
 export function blockedByRefusal(body: string, argv: string[], { read }: { read: (number: number) => { state: string; body: string; } | null; }): string | null {
   for (const number of blockedByNumbers(argv)) {
-    const blocker = read(number);
-    const edge = blocker && String(blocker.state).toUpperCase() === "OPEN" ? umbrellaEdge({ holderBody: body, blocker: { number, body: blocker.body } }) : null;
-    if (edge) {
-      return `row-file: REFUSING to file -- \`--blocked-by=${number}\` names a row of ${edge.doneWhens} done-whens and does not say which one this row waits for, so it holds `
-        + `until ALL ${edge.doneWhens} are done. Either name it with a line \`Waits-on-done-when: ${number}.<k>\` (k is 1 to ${edge.doneWhens}) in the body, or wait on the CONDITION `
-        + "with a \`Waiting-for:\` line the gate reads (\`published <pkg>@<dist-tag>\`, \`<pkg> latest = next\`, \`tagged <tag>\`, \`closed #n\`, \`merged #n\`).";
-    }
+    const edge = umbrellaEdgeOnto({ number, blocker: read(number) }, body);
+    if (edge) return unnamedDoneWhenRefusal(number, edge.doneWhens);
   }
   return null;
+}
+
+function umbrellaEdgeOnto({ number, blocker }: { number: number; blocker: { state: string; body: string } | null }, body: string) {
+  return blocker && String(blocker.state).toUpperCase() === "OPEN" ? umbrellaEdge({ holderBody: body, blocker: { number, body: blocker.body } }) : null;
+}
+
+function unnamedDoneWhenRefusal(number: number, doneWhens: number): string {
+  return `row-file: REFUSING to file -- \`--blocked-by=${number}\` names a row of ${doneWhens} done-whens and does not say which one this row waits for, so it holds `
+    + `until ALL ${doneWhens} are done. Either name it with a line \`Waits-on-done-when: ${number}.<k>\` (k is 1 to ${doneWhens}) in the body, or wait on the CONDITION `
+    + "with a \`Waiting-for:\` line the gate reads (\`published <pkg>@<dist-tag>\`, \`<pkg> latest = next\`, \`tagged <tag>\`, \`closed #n\`, \`merged #n\`).";
 }
 
 /**
@@ -1014,15 +1061,18 @@ export function sessionFromArgv(argv: string[]): string | null {
 export function withFiledBy(argv: string[], session: string, body: string): string[] {
   const kept = [];
   for (let argIndex = 0; argIndex < argv.length; argIndex++) {
-    const arg = argv[argIndex];
-    if (arg === "--body" || arg === "--body-file" || arg === "--session") { argIndex += 1; continue; }
-    const isOwnFlag = arg.startsWith("--body=") || arg.startsWith("--body-file=") || arg.startsWith("--session=")
-      || arg.startsWith(TRACKER_FLAG) || arg.startsWith(ROADMAP_FLAG) || arg.startsWith(DISTINCT_FROM_FLAG) || arg === READY_FLAG || arg === ALLOW_SAME_TITLE_FLAG;
-    if (isOwnFlag) continue;
-    kept.push(arg);
+    if (OWN_VALUE_FLAGS.includes(argv[argIndex])) argIndex += 1;
+    else if (!isOwnFlag(argv[argIndex])) kept.push(argv[argIndex]);
   }
   kept.push("--body", appendFiledBy(body, session));
   return kept;
+}
+
+const OWN_VALUE_FLAGS: readonly string[] = ["--body", "--body-file", "--session"];
+
+function isOwnFlag(arg: string): boolean {
+  const prefixes = ["--body=", "--body-file=", "--session=", TRACKER_FLAG, ROADMAP_FLAG, DISTINCT_FROM_FLAG];
+  return prefixes.some((prefix) => arg.startsWith(prefix)) || arg === READY_FLAG || arg === ALLOW_SAME_TITLE_FLAG;
 }
 
 /**
@@ -1095,17 +1145,25 @@ const OPEN_TITLE_READ_LIMIT = 200;
  */
 export function openRowTitled(title: string, repo: string, run: (cmd: string, args: string[]) => string): { number: number; } | null | "unreadable" {
   try {
-    const { argumentsRunOf, newestOpenRowsText } = rows();
-    const ask = argumentsRunOf(run);
-    const open = JSON.parse(readUnlessRefused({ what: `the ${OPEN_TITLE_READ_LIMIT} newest open rows of ${repo}`, run: ask,
-      read: () => newestOpenRowsText({ repo, limit: OPEN_TITLE_READ_LIMIT, run: ask }) }));
-    if (!Array.isArray(open)) return "unreadable";
-    const wanted = comparableTitle(title);
-    const hit = open.find((row) => typeof row?.title === "string" && comparableTitle(row.title) === wanted);
-    return hit ? { number: Number(hit.number) } : null;
+    return openRowAmongNewest(title, repo, run);
   } catch {
     return "unreadable"; // an outage is CANNOT_ASK, never "no duplicate"
   }
+}
+
+function openRowAmongNewest(title: string, repo: string, run: (cmd: string, args: string[]) => string): { number: number; } | null | "unreadable" {
+  const open = newestOpenRows(repo, run);
+  if (!Array.isArray(open)) return "unreadable";
+  const wanted = comparableTitle(title);
+  const hit = open.find((row) => typeof row?.title === "string" && comparableTitle(row.title) === wanted);
+  return hit ? { number: Number(hit.number) } : null;
+}
+
+function newestOpenRows(repo: string, run: (cmd: string, args: string[]) => string) {
+  const { argumentsRunOf, newestOpenRowsText } = rows();
+  const ask = argumentsRunOf(run);
+  return JSON.parse(readUnlessRefused({ what: `the ${OPEN_TITLE_READ_LIMIT} newest open rows of ${repo}`, run: ask,
+    read: () => newestOpenRowsText({ repo, limit: OPEN_TITLE_READ_LIMIT, run: ask }) }));
 }
 
 export type Tracker = import("../project-config.ts").Tracker;

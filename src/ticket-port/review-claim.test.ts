@@ -142,14 +142,18 @@ test("a gh run with the reviewer's environment sees it laid over this process's 
   const dir = tmpDir("review-claim-gh-");
   writeFileSync(join(dir, "gh"), "#!/bin/sh\necho \"$AGENT_ORG_GH_ROLE $*\"\n");
   chmodSync(join(dir, "gh"), 0o755);
+  withFirstOnPath(dir, () => assert.equal(ghWith({ AGENT_ORG_GH_ROLE: "reviewer" })(["api", "x"]), "reviewer api x\n"));
+});
+
+function withFirstOnPath(dir: string, work: () => void): void {
   const saved = process.env.PATH;
-  process.env.PATH = `${dir}:${saved}`;
   try {
-    assert.equal(ghWith({ AGENT_ORG_GH_ROLE: "reviewer" })(["api", "x"]), "reviewer api x\n");
+    process.env.PATH = `${dir}:${saved}`;
+    work();
   } finally {
     process.env.PATH = saved;
   }
-});
+}
 
 test("A11-149: a release cancels its instance's own claim, so the head is free for the next instance at once", async () => {
   const released = { id: 2, description: releasedDescriptionOf({ instance: "work", now: NOW }), created: NOW };

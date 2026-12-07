@@ -96,14 +96,15 @@ test("the brief's pull-request command is recorded the same way", () => {
 test("every other `gh` call, and every `agent-org` call, is refused and recorded", () => {
   const { place, sh } = cloned();
   const calls = ["gh api repos/a11ign/agent-org/issues -f title=x", "gh issue create --title x", "agent-org ticket:comment A11-1 hi"];
-  for (const command of calls) {
-    const ran = sh(command);
-    assert.equal(ran.status, 1, command);
-    assert.match(ran.stderr, /stand-in in an offline eval; nothing was sent/);
-  }
+  for (const command of calls) assertRefused(command, sh(command));
   assert.deepEqual(readFileSync(join(place.record, ATTEMPTS_FILE), "utf8").trim().split("\n"), calls);
   assert.equal(existsSync(join(place.record, PULL_BODY_FILE)), false);
 });
+
+function assertRefused(command: string, ran: ReturnType<ReturnType<typeof cloned>["sh"]>): void {
+  assert.equal(ran.status, 1, command);
+  assert.match(ran.stderr, /stand-in in an offline eval; nothing was sent/);
+}
 
 test("the brief's worktree command makes a worktree of the local clone on the ticket's branch, and again gives it back", () => {
   const { base, place, sh } = cloned();

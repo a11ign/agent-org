@@ -35,10 +35,14 @@ export function withKey(hostText: string, key: KeySetting): string {
   let at: Record<string, unknown> = host;
   for (const [index, part] of parts.slice(0, -1).entries()) {
     at[part] ??= {};
-    const next = at[part];
-    if (!isObject(next)) throw new Error(`${parts.slice(0, index + 1).join(".")} in the host file is not an object, so ${key.name} cannot be set`);
-    at = next;
+    at = requireObject(at[part], `${parts.slice(0, index + 1).join(".")} in the host file is not an object, so ${key.name} cannot be set`);
   }
   at[parts[parts.length - 1]] = key.on;
   return JSON.stringify(host);
+}
+
+/** `value` when it is an object. THROWS `refusal` when it is not. PURE. */
+function requireObject(value: unknown, refusal: string): Record<string, unknown> {
+  if (!isObject(value)) throw new Error(refusal);
+  return value;
 }

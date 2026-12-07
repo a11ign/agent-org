@@ -33,12 +33,7 @@ const FIELDS: Readonly<Record<"repo" | "ticket" | "baseSha" | "mergedPr", { vali
  * entry, or a ticket listed twice (its two results would be one row of the table). PURE.
  */
 export function parseSet(text: string): readonly EvalEntry[] {
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch (error) {
-    throw new Error(`the set is not JSON (${(error as Error).message})`);
-  }
+  const value = jsonOfSet(text);
   if (!Array.isArray(value)) throw new Error("the set is not a JSON list");
   if (value.length === 0) throw new Error("the set is empty");
   if (value.length > MAX_SET_SIZE) throw new Error(`the set holds ${value.length} tickets, and a set holds at most ${MAX_SET_SIZE}`);
@@ -49,6 +44,14 @@ export function parseSet(text: string): readonly EvalEntry[] {
     seen.add(ticket);
   }
   return entries;
+}
+
+function jsonOfSet(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new Error(`the set is not JSON (${(error as Error).message})`);
+  }
 }
 
 /** One entry, or a throw naming its position and the field that is wrong. PURE. */
