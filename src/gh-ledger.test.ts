@@ -52,8 +52,8 @@ const host = ({ reply = "", status = 0, headers = "" }: { reply?: string; status
     `st=$(sed -n 1p "${mode}"); sed -n '2,$p' "${mode}" >&2; exit "$st"`, ""].join("\n"), { mode: 0o755 });
   const env = { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(cfg, "gh-calls.tsv") };
   const run = (extra: Record<string, string>, input: string, ...args: string[]) => {
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...env, ...extra }, input, cwd: root });
-    return { status: r.status, stderr: r.stderr, stdout: r.stdout };
+    const spawned = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", env: { ...env, ...extra }, input, cwd: root });
+    return { status: spawned.status, stderr: spawned.stderr, stdout: spawned.stdout };
   };
   const set = (next: { reply?: string; status?: number; headers?: string; }) => {
     if (next.reply !== undefined || next.status !== undefined) writeFileSync(mode, `${next.status ?? status}\n${next.reply ?? reply}\n`);
@@ -72,22 +72,22 @@ const inOneHour = () => Math.floor(Date.now() / 1000) + 1800;
 
 test("#4898: a primary rate-limit refusal of a WRITE exits 75, says QUEUED, keeps the refusal text, and holds the call whole", () => {
   const reset = inOneHour();
-  const h = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `HTTP/2.0 403 Forbidden\nX-Ratelimit-Reset: ${reset}\n\n` });
-  const r = h.run({}, "", "issue", "comment", "12", "--body", "line one\nline two\n", "--repo", "a11ign/a11ign");
-  assert.equal(r.status, QUEUED_EXIT);
-  assert.match(r.stderr, /GraphQL: API rate limit already exceeded/, "the refusal itself is still printed, unchanged");
-  assert.match(r.stderr, /QUEUED, NOT SENT/);
-  assert.match(r.stderr, /do not repeat the command and do not ask a human/);
-  const [call, ...rest] = readQueue(h.queue);
+  const rig = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `HTTP/2.0 403 Forbidden\nX-Ratelimit-Reset: ${reset}\n\n` });
+  const result = rig.run({}, "", "issue", "comment", "12", "--body", "line one\nline two\n", "--repo", "a11ign/a11ign");
+  assert.equal(result.status, QUEUED_EXIT);
+  assert.match(result.stderr, /GraphQL: API rate limit already exceeded/, "the refusal itself is still printed, unchanged");
+  assert.match(result.stderr, /QUEUED, NOT SENT/);
+  assert.match(result.stderr, /do not repeat the command and do not ask a human/);
+  const [call, ...rest] = readQueue(rig.queue);
   assert.equal(rest.length, 0);
   assert.deepEqual(call.argv, ["issue", "comment", "12", "--body", "line one\nline two\n", "--repo", "a11ign/a11ign"], "arguments round-trip, newlines and all");
   assert.equal(call.kind, "primary");
   assert.equal(call.resource, "graphql");
   assert.equal(call.resetAtS, reset + 5, "the reset is the probe's header, plus the margin");
-  assert.equal(call.cwd, h.root);
+  assert.equal(call.cwd, rig.root);
   assert.equal(call.workspace, "w9");
   assert.ok(dueCalls([call], (reset + 4) * 1000).length === 0 && dueCalls([call], (reset + 5) * 1000).length === 1, "due exactly at the reset");
-  const ledger = parseLedger(readFileSync(join(h.cfg, "gh-calls.tsv"), "utf8"));
+  const ledger = parseLedger(readFileSync(join(rig.cfg, "gh-calls.tsv"), "utf8"));
   assert.deepEqual(ledger.map((e) => e.resource), ["graphql?", "queue"], "the real refusal is recorded as the call it was, then the queue event");
   assert.equal(ledger[0].status, 1);
 });
@@ -115,10 +115,10 @@ test("#4898 (review): a GraphQL MUTATION in an input file is a write and is queu
   const MUTATION = '{"query":"mutation($id:ID!){ resolveReviewThread(input:{threadId:$id}){ thread{ id } } }"}';
   const QUERY = '{"query":"query { viewer { login } }"}';
   const attempt = (args: string[], files: Record<string, string>, stdin = "") => {
-    const h = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${inOneHour()}\n` });
-    for (const [name, text] of Object.entries(files)) writeFileSync(join(h.root, name), text);
-    const r = h.run({}, stdin, "api", "graphql", ...args);
-    return { status: r.status, held: readQueue(h.queue) };
+    const rig = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${inOneHour()}\n` });
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(rig.root, name), text);
+    const result = rig.run({}, stdin, "api", "graphql", ...args);
+    return { status: result.status, held: readQueue(rig.queue) };
   };
   const input = attempt(["--input", "mutation.json"], { "mutation.json": MUTATION });
   assert.equal(input.status, QUEUED_EXIT, "`--input mutation.json` is a write, which the argument list alone does not show");
@@ -142,8 +142,8 @@ test("#4898: the wrapper and `refusalKind` agree on every fixture -- one list of
     "was submitted too quickly", ...NOT_A_RATE_LIMIT];
   const decided: [string, boolean][] = [];
   for (const reply of fixtures) {
-    const h = host({ reply, status: 1 });
-    decided.push([reply, h.run({}, "", "issue", "comment", "1", "--body", "x").status === QUEUED_EXIT]);
+    const rig = host({ reply, status: 1 });
+    decided.push([reply, rig.run({}, "", "issue", "comment", "1", "--body", "x").status === QUEUED_EXIT]);
   }
   for (const [reply, queued] of decided) assert.equal(queued, refusalKind(reply) !== null, `wrapper and refusalKind disagree on: ${reply}`);
   assert.equal(decided.filter(([, queued]) => queued).length, 6, "POSITIVE CONTROL: six of the fixtures are refusals and were queued");
@@ -155,37 +155,37 @@ test("#4898: a secondary limit waits the declared seconds; a probe that gives no
   const before = Math.floor(Date.now() / 1000);
   const secondary = host({ reply: SECONDARY_REFUSAL, status: 1 });
   secondary.run({ A11Y_GH_QUEUE_SECONDARY_SECONDS: "300" }, "", "issue", "comment", "1", "--body", "x");
-  const [s] = readQueue(secondary.queue);
-  assert.equal(s.kind, "secondary");
-  assert.ok(s.resetAtS >= before + 300 && s.resetAtS <= before + 310, `a secondary limit is the declared 300 s, read ${s.resetAtS - before}`);
+  const [secondaryEntry] = readQueue(secondary.queue);
+  assert.equal(secondaryEntry.kind, "secondary");
+  assert.ok(secondaryEntry.resetAtS >= before + 300 && secondaryEntry.resetAtS <= before + 310, `a secondary limit is the declared 300 s, read ${secondaryEntry.resetAtS - before}`);
 
   const blind = host({ reply: REST_REFUSAL, status: 1, headers: "" });
   blind.run({}, "", "issue", "comment", "1", "--body", "x");
-  const [b] = readQueue(blind.queue);
-  assert.equal(b.resource, "core");
-  assert.ok(b.resetAtS >= before + 3600 && b.resetAtS <= before + 3610, "no usable header is the hour, the longest a primary pool waits");
+  const [blindEntry] = readQueue(blind.queue);
+  assert.equal(blindEntry.resource, "core");
+  assert.ok(blindEntry.resetAtS >= before + 3600 && blindEntry.resetAtS <= before + 3610, "no usable header is the hour, the longest a primary pool waits");
 
   const body = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${inOneHour()}\n` });
   const scratch = join(body.root, "body.md");
   writeFileSync(scratch, "the PR body");
   body.run({}, "piped stdin", "issue", "create", "--body-file", scratch, "--title", "t", "--body-file", "-");
-  const [c] = readQueue(body.queue);
-  const copy = c.argv[c.argv.indexOf("--body-file") + 1];
+  const [bodyEntry] = readQueue(body.queue);
+  const copy = bodyEntry.argv[bodyEntry.argv.indexOf("--body-file") + 1];
   assert.notEqual(copy, scratch, "the argument names the queue's copy, since the caller's scratch file will be gone");
   assert.equal(readFileSync(copy, "utf8"), "the PR body");
-  assert.equal(readFileSync(join(c.dir, `${c.id}.stdin`), "utf8"), "piped stdin");
+  assert.equal(readFileSync(join(bodyEntry.dir, `${bodyEntry.id}.stdin`), "utf8"), "piped stdin");
 });
 
 test("#4898: a queue that cannot be written, `A11Y_GH_QUEUE=off` and the gate's own retry all leave the refusal as it was", () => {
   const blocked = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${inOneHour()}\n` });
   writeFileSync(join(blocked.cfg, QUEUE_DIR), "a file where the directory should be");
-  const r = blocked.run({}, "", "issue", "comment", "1", "--body", "x");
-  assert.equal(r.status, 1, "the refusal's own status: nothing is claimed that is not true");
-  assert.doesNotMatch(r.stderr, /QUEUED/);
+  const result = blocked.run({}, "", "issue", "comment", "1", "--body", "x");
+  assert.equal(result.status, 1, "the refusal's own status: nothing is claimed that is not true");
+  assert.doesNotMatch(result.stderr, /QUEUED/);
   for (const env of [{ A11Y_GH_QUEUE: "off" }, { A11Y_GH_QUEUE_RETRY: "1" }] as Record<string, string>[]) {
-    const h = host({ reply: GRAPHQL_REFUSAL, status: 1 });
-    assert.equal(h.run(env, "", "issue", "comment", "1", "--body", "x").status, 1);
-    assert.equal(readQueue(h.queue).length, 0);
+    const rig = host({ reply: GRAPHQL_REFUSAL, status: 1 });
+    assert.equal(rig.run(env, "", "issue", "comment", "1", "--body", "x").status, 1);
+    assert.equal(readQueue(rig.queue).length, 0);
   }
 });
 
@@ -274,48 +274,48 @@ test("#4898: a torn entry (no meta, or no argv) is skipped, never guessed at; at
   writeFileSync(join(dir, "1-2.meta"), "queuedAt\t1\nresetAt\t2\n"); // no argv
   assert.deepEqual(readQueue(dir), []);
   for (const [n, queuedAtS] of [[3, 1_000_300], [4, 1_000_100], [5, 1_000_200]]) entryIn(dir, { id: `1-${n}`, queuedAtS, resetAtS: 1_000_400 });
-  const r = recorder(() => ({ status: 0, stderr: "" }));
-  const outcomes = retryDue(dir, { nowMs: AT(1_001_000), run: r.run, limit: 2 });
+  const recording = recorder(() => ({ status: 0, stderr: "" }));
+  const outcomes = retryDue(dir, { nowMs: AT(1_001_000), run: recording.run, limit: 2 });
   assert.deepEqual(outcomes.map((o) => o.id), ["1-4", "1-5"], "the two oldest");
   assert.deepEqual(readQueue(dir).map((c) => c.id), ["1-3"]);
 });
 
 test("#4898 END TO END: a refused `gh` write is queued by the wrapper, the gate's tick makes it after the reset from its own directory with its stdin, and clears it", () => {
   const reset = inOneHour();
-  const h = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${reset}\n` });
+  const rig = host({ reply: GRAPHQL_REFUSAL, status: 1, headers: `X-Ratelimit-Reset: ${reset}\n` });
   // The gate's `gh` is the same wrapper, first on PATH, against the same stub, and the account whose queue it is is named by the directory it was found in.
-  const home = join(h.root, "home");
+  const home = join(rig.root, "home");
   const account = join(home, "workers", "gh");
   mkdirSync(account, { recursive: true });
   writeFileSync(join(account, "hosts.yml"), "github.com:\n    user: a11ign-ai-workers\n    oauth_token: not-a-token\n");
-  const bin = join(h.root, "bin");
+  const bin = join(rig.root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\nA11Y_GH_REAL=${h.stub} A11Y_GH_READ_CACHE=off A11Y_GH_LEDGER=${join(account, "gh-calls.tsv")} exec sh ${WRAPPER} "$@"\n`);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nA11Y_GH_REAL=${rig.stub} A11Y_GH_READ_CACHE=off A11Y_GH_LEDGER=${join(account, "gh-calls.tsv")} exec sh ${WRAPPER} "$@"\n`);
   chmodSync(join(bin, "gh"), 0o755);
 
-  const first = spawnSync("sh", [WRAPPER, "issue", "comment", "7", "--body-file", "-"], { encoding: "utf8", input: "the comment", cwd: h.root,
-    env: { PATH: process.env.PATH ?? "", A11Y_GH_REAL: h.stub, GH_CONFIG_DIR: account, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(account, "gh-calls.tsv") } });
+  const first = spawnSync("sh", [WRAPPER, "issue", "comment", "7", "--body-file", "-"], { encoding: "utf8", input: "the comment", cwd: rig.root,
+    env: { PATH: process.env.PATH ?? "", A11Y_GH_REAL: rig.stub, GH_CONFIG_DIR: account, HERDR_WORKSPACE_ID: "w9", A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: join(account, "gh-calls.tsv") } });
   assert.equal(first.status, QUEUED_EXIT);
   assert.equal(readQueue(join(account, QUEUE_DIR)).length, 1);
-  const before = h.calls();
+  const before = rig.calls();
 
   const tickEnv = { PATH: `${bin}:${process.env.PATH}`, A11Y_GH_QUEUE_HOME: home };
   const saved = { ...process.env };
   Object.assign(process.env, tickEnv);
   try {
     assert.deepEqual(ghQueueTick({ home, nowMs: (reset + 4) * 1000 }), [], "before the reset: nothing is asked of GitHub");
-    assert.equal(h.calls(), before);
+    assert.equal(rig.calls(), before);
 
-    h.set({ reply: "", status: 0 }); // the limit is over
+    rig.set({ reply: "", status: 0 }); // the limit is over
     const said = ghQueueTick({ home, nowMs: (reset + 6) * 1000 });
     assert.equal(said.length, 1);
     assert.match(said[0], /completed .* \[issue comment\]/);
   } finally {
     for (const key of Object.keys(tickEnv)) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
   }
-  const made = h.calls().slice(before.length);
+  const made = rig.calls().slice(before.length);
   assert.match(made, /ARGS<issue><comment><7><--body-file><->/, "the same call");
-  assert.match(made, new RegExp(`CWD ${h.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), "from the directory it was made in");
+  assert.match(made, new RegExp(`CWD ${rig.root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), "from the directory it was made in");
   assert.match(made, /IN the comment/, "with the stdin it was given");
   assert.equal(readQueue(join(account, QUEUE_DIR)).length, 0);
   assert.equal(ghQueueTick({ home, nowMs: (reset + 600) * 1000 }).length, 0, "and it is made once");
@@ -325,9 +325,9 @@ test("#4898 END TO END: a refused `gh` write is queued by the wrapper, the gate'
 
 const NOW = Date.parse("2026-10-10T22:00:00Z");
 const ledgerLine = (minutesAgo: number, over: Partial<{ account: string; resource: string; cost: number | ""; status: number; command: string; caller: string }> = {}) => {
-  const f = { account: "a11ign-ai-workers", resource: "graphql", cost: 1 as number | "", status: 0, command: "pr list", caller: "node /x/src/work-gate.ts", ...over };
+  const fields = { account: "a11ign-ai-workers", resource: "graphql", cost: 1 as number | "", status: 0, command: "pr list", caller: "node /x/src/work-gate.ts", ...over };
   const time = new Date(NOW - minutesAgo * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  return [time, f.account, f.resource, f.cost, f.status, f.command, "w1", f.caller, "-"].join("\t");
+  return [time, fields.account, fields.resource, fields.cost, fields.status, fields.command, "w1", fields.caller, "-"].join("\t");
 };
 const spent = (points: number, over: Parameters<typeof ledgerLine>[1] = {}, minutesAgo = 10) => ledgerLine(minutesAgo, { ...over, cost: points });
 
@@ -403,17 +403,17 @@ const written = (time: string, caller: string, over: { resource?: string; cost?:
 
 /** `gh-ledger.ts <ledger> --per-hour [--top n]` as a person runs it. */
 const readHours = (ledger: string, ...flags: string[]) => {
-  const r = spawnSync(process.execPath, [LEDGER_CLI, ledger, "--per-hour", ...flags], { encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  return r.stdout;
+  const spawned = spawnSync(process.execPath, [LEDGER_CLI, ledger, "--per-hour", ...flags], { encoding: "utf8" });
+  assert.equal(spawned.status, 0, spawned.stderr);
+  return spawned.stdout;
 };
 
 test("#4148 residual: a unit started under the crash-exit preload arrives at the ledger WITH its script's name, though preload and path are over 160 characters", () => {
-  const h = host();
+  const rig = host();
   // The real shape of a unit: `node --import file:///.../src/lib/crash-exit.ts src/work-gate.ts`. The directory is padded to 110 characters so the
   // preload alone pushes the script's name past the 160th wherever the suite's temp directory is, as the ~100 characters of preload do ahead of the
   // script on the host; the script is named relative to the unit's directory, so that WITHOUT the preload the whole line stays under the cut.
-  const base = join(h.root, "units");
+  const base = join(rig.root, "units");
   const dir = join(base, "u".repeat(Math.max(1, 110 - base.length - 1)));
   mkdirSync(join(dir, "src", "lib"), { recursive: true });
   const preload = join(dir, "src", "lib", "crash-exit.ts");
@@ -424,9 +424,9 @@ test("#4148 residual: a unit started under the crash-exit preload arrives at the
   const bare = [process.execPath, "src/work-gate.ts"].join(" ");
   assert.ok(whole.length > 160 && whole.indexOf("work-gate.ts") >= 160, `POSITIVE CONTROL: the preload must push the name past the cut, or this proves nothing (${whole.indexOf("work-gate.ts")} of ${whole.length})`);
   assert.ok(bare.length < 160, "POSITIVE CONTROL: without its preload the same unit fits, so the preload is what lost the name");
-  const r = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...h.env, WRAPPER_UNDER_TEST: WRAPPER }, encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  const [entry, ...rest] = parseLedger(readFileSync(h.ledger, "utf8"));
+  const spawned = spawnSync(argv[0], argv.slice(1), { cwd: dir, env: { ...rig.env, WRAPPER_UNDER_TEST: WRAPPER }, encoding: "utf8" });
+  assert.equal(spawned.status, 0, spawned.stderr);
+  const [entry, ...rest] = parseLedger(readFileSync(rig.ledger, "utf8"));
   assert.equal(rest.length, 0, "one call, one line");
   assert.ok(entry.caller.length <= 160, "the cut is still there");
   assert.doesNotMatch(entry.caller, /--import/, "the preload is not what the ledger keeps");
@@ -446,42 +446,42 @@ const CALLERS = [
 ];
 
 test("#4148 residual: the rollup the wrapper writes carries each caller's SCRIPT, the one `callerScript` names, and `--per-hour --top` reads it", () => {
-  const h = host();
+  const rig = host();
   const hour = "2026-10-10T18";
-  writeFileSync(h.ledger, `${CALLERS.map((c, i) => written(`${hour}:${String(i).padStart(2, "0")}:00Z`, c)).join("\n")}\n`);
+  writeFileSync(rig.ledger, `${CALLERS.map((c, i) => written(`${hour}:${String(i).padStart(2, "0")}:00Z`, c)).join("\n")}\n`);
   // A bound of one byte drops EVERY line into the rollup, the one this call writes among them.
-  const r = h.run({ A11Y_GH_LEDGER_MAX_BYTES: "1", A11Y_GH_LEDGER_NOW: `${hour}:59:00Z`, LEDGER_CALLER: "node /x/src/trigger.ts" }, "", "pr", "list");
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(readFileSync(h.ledger, "utf8"), "", "POSITIVE CONTROL: the trim dropped every line, so the rollup is the only place the callers are");
-  const rollup = parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8"));
+  const result = rig.run({ A11Y_GH_LEDGER_MAX_BYTES: "1", A11Y_GH_LEDGER_NOW: `${hour}:59:00Z`, LEDGER_CALLER: "node /x/src/trigger.ts" }, "", "pr", "list");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(rig.ledger, "utf8"), "", "POSITIVE CONTROL: the trim dropped every line, so the rollup is the only place the callers are");
+  const rollup = parseRollup(readFileSync(rollupPathOf(rig.ledger), "utf8"));
   const expected = new Map<string, number>();
   for (const c of [...CALLERS, "node /x/src/trigger.ts"]) expected.set(callerScript(c), (expected.get(callerScript(c)) ?? 0) + 1);
   assert.deepEqual(new Map(rollup.map((row) => [row.caller, row.calls])), expected, "awk and `callerScript` name the same script for every shape of caller");
   assert.ok(rollup.every((row) => row.hour === hour && row.account === ACCOUNT && row.resource === "graphql" && row.floor === row.calls && row.read === 0));
   assert.equal(expected.get("work-gate.ts"), 3, "CONTROL: the shapes that carry the gate's name (past a preload, double-spaced, in an inline program) all land on it");
-  const said = readHours(h.ledger, "--top", "2");
+  const said = readHours(rig.ledger, "--top", "2");
   assert.match(said, new RegExp(`^${hour}Z +${CALLERS.length + 1} calls +0 points read +${CALLERS.length + 1} floor points$`, "m"));
   assert.match(said, /^ +3 floor points \( +0 read\) +3 calls +work-gate\.ts$/m);
-  assert.equal(said.split("\n").filter((l) => /^ {4}/.test(l)).length, 2, "--top 2 names two callers for the hour");
-  assert.doesNotMatch(readHours(h.ledger), /work-gate/, "without --top the reading is the one it always was");
+  assert.equal(said.split("\n").filter((line) => /^ {4}/.test(line)).length, 2, "--top 2 names two callers for the hour");
+  assert.doesNotMatch(readHours(rig.ledger), /work-gate/, "without --top the reading is the one it always was");
 });
 
 test("#4148 residual: a six-field rollup line is read as it always was, kept six fields by the next trim, and named for what it is: a caller nobody recorded", () => {
-  const h = host();
+  const rig = host();
   const old = `2026-10-10T17\t${ACCOUNT}\tgraphql\t400\t0\t400\n2026-10-10T17\t${ACCOUNT}\tcore\t7\t0\t0\n`;
-  writeFileSync(rollupPathOf(h.ledger), `${old}2026-10-10T17\t${ACCOUNT}\tgraphql\t40\t0\t40\twork-tick.ts\n`);
-  assert.deepEqual(parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8")).map((r) => r.caller), [undefined, undefined, "work-tick.ts"]);
-  writeFileSync(h.ledger, `${written("2026-10-10T17:30:00Z", "node /x/src/work-tick.ts")}\n${written("2026-10-10T17:31:00Z", "node /x/src/work-tick.ts")}\n`);
-  const r = h.run({ A11Y_GH_LEDGER_MAX_BYTES: "1", A11Y_GH_LEDGER_NOW: "2026-10-10T17:40:00Z", LEDGER_CALLER: "node /x/src/work-tick.ts" }, "", "pr", "list");
-  assert.equal(r.status, 0, r.stderr);
-  const lines = readFileSync(rollupPathOf(h.ledger), "utf8").split("\n").filter(Boolean).map((l) => l.split("\t"));
+  writeFileSync(rollupPathOf(rig.ledger), `${old}2026-10-10T17\t${ACCOUNT}\tgraphql\t40\t0\t40\twork-tick.ts\n`);
+  assert.deepEqual(parseRollup(readFileSync(rollupPathOf(rig.ledger), "utf8")).map((r) => r.caller), [undefined, undefined, "work-tick.ts"]);
+  writeFileSync(rig.ledger, `${written("2026-10-10T17:30:00Z", "node /x/src/work-tick.ts")}\n${written("2026-10-10T17:31:00Z", "node /x/src/work-tick.ts")}\n`);
+  const result = rig.run({ A11Y_GH_LEDGER_MAX_BYTES: "1", A11Y_GH_LEDGER_NOW: "2026-10-10T17:40:00Z", LEDGER_CALLER: "node /x/src/work-tick.ts" }, "", "pr", "list");
+  assert.equal(result.status, 0, result.stderr);
+  const lines = readFileSync(rollupPathOf(rig.ledger), "utf8").split("\n").filter(Boolean).map((line) => line.split("\t"));
   assert.deepEqual(lines.filter((f) => f.length === 6).map((f) => f.slice(2).join(" ")).sort(), ["core 7 0 0", "graphql 400 0 400"], "the six-field lines are kept as they were");
   assert.deepEqual(lines.filter((f) => f.length === 7).map((f) => f.slice(2).join(" ")), ["graphql 43 0 43 work-tick.ts"], "and the caller's own row adds to its own row only");
-  const rollup = parseRollup(readFileSync(rollupPathOf(h.ledger), "utf8"));
+  const rollup = parseRollup(readFileSync(rollupPathOf(rig.ledger), "utf8"));
   const [hour] = perHourCallers([], rollup, { account: ACCOUNT, resource: "graphql" });
   assert.deepEqual(hour.callers.map((c) => [c.caller, c.calls]), [[NO_CALLER, 400], ["work-tick.ts", 43]]);
   assert.deepEqual(perHour([], rollup, { account: ACCOUNT, resource: "graphql" }), [{ hour: "2026-10-10T17", calls: 443, read: 0, floor: 443 }], "the hour's total never depended on the caller");
-  assert.match(readHours(h.ledger, "--account", ACCOUNT, "--resource", "graphql", "--top", "5"), /^ +400 floor points \( +0 read\) +400 calls +\(caller not recorded\)$/m);
+  assert.match(readHours(rig.ledger, "--account", ACCOUNT, "--resource", "graphql", "--top", "5"), /^ +400 floor points \( +0 read\) +400 calls +\(caller not recorded\)$/m);
 });
 
 // #4148 residual (agent-org#742): --by-read. A ledger line as `plugins/github/wrapper/gh` writes it with its verdict (the 10th field); `cache` omitted = a line from before it.
@@ -580,13 +580,13 @@ function appCall(minter: string) {
   writeFileSync(script, `#!/bin/sh\ncat > /dev/null\n${minter}\n`, { mode: 0o755 });
   const ledger = join(root, "cfg", "gh-calls.tsv");
   // a manager's list is read from the gate's snapshot unless it names a short --limit and light --json (#1517): the call is that form
-  const r = spawnSync("sh", [APP_WRAPPER, "pr", "list", "--json", "number", "--limit", "30"], { encoding: "utf8", cwd: root, env: {
+  const spawned = spawnSync("sh", [APP_WRAPPER, "pr", "list", "--json", "number", "--limit", "30"], { encoding: "utf8", cwd: root, env: {
     PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: join(root, "cfg"), HERDR_WORKSPACE_ID: "w9", AGENT_ORG_GH_ROLE: "managers",
     A11Y_APP_ROLES: "managers", A11Y_APP_TOKEN_DIR: join(root, "tokens"), A11Y_APP_NODE: "sh", A11Y_APP_TOKEN_SCRIPT: script,
     A11Y_GH_READ_CACHE: "off", A11Y_GH_LEDGER: ledger,
   } });
   const incidents = existsSync(ledger) ? parseLedger(readFileSync(ledger, "utf8")).filter((e) => e.resource === "incident") : [];
-  return { stdout: r.stdout, incidents };
+  return { stdout: spawned.stdout, incidents };
 }
 
 test("a11ign#4777: a token the minter prints is used when it carries dots, as GitHub's installation tokens do, and a mint that worked is no incident", () => {
@@ -660,52 +660,52 @@ const ISSUE_CLOSERS = '{ repository(owner: "a11ign", name: "agent-org") { issue(
 const commandsOf = (ledger: string) => parseLedger(readFileSync(ledger, "utf8")).map((e) => e.command);
 
 test("agent-org#1618: the wrapper names the read an `api graphql` call made, in the command field, and the reader takes the name off it", () => {
-  const h = host();
-  assert.equal(h.run({}, "", "api", "graphql", "-f", `query=${ISSUE_CLOSERS}`).status, 0);
-  assert.equal(h.run({}, "", "api", "graphql", "-f", "query=query ClosedRows($o:String!){ repository(owner:$o){ issues(first:100){ nodes{ id } } } }", "-f", "o=a").status, 0);
-  assert.equal(h.run({}, "", "api", "graphql", "-F", "query=query{ rateLimit{cost} repositoryOwner(login:\"x\"){ projectV2(number:3){ items(first:100){ nodes{ id } } } } }").status, 0);
-  const file = join(h.root, "q.graphql");
+  const rig = host();
+  assert.equal(rig.run({}, "", "api", "graphql", "-f", `query=${ISSUE_CLOSERS}`).status, 0);
+  assert.equal(rig.run({}, "", "api", "graphql", "-f", "query=query ClosedRows($o:String!){ repository(owner:$o){ issues(first:100){ nodes{ id } } } }", "-f", "o=a").status, 0);
+  assert.equal(rig.run({}, "", "api", "graphql", "-F", "query=query{ rateLimit{cost} repositoryOwner(login:\"x\"){ projectV2(number:3){ items(first:100){ nodes{ id } } } } }").status, 0);
+  const file = join(rig.root, "q.graphql");
   writeFileSync(file, "{ viewer { login } }");
-  assert.equal(h.run({}, "", "api", "graphql", "-F", `query=@${file}`).status, 0);
-  assert.equal(h.run({}, "", "pr", "list").status, 0);
-  assert.deepEqual(commandsOf(h.ledger), [
+  assert.equal(rig.run({}, "", "api", "graphql", "-F", `query=@${file}`).status, 0);
+  assert.equal(rig.run({}, "", "pr", "list").status, 0);
+  assert.deepEqual(commandsOf(rig.ledger), [
     "api graphql repository.issue.closedByPullRequestsReferences",
     "api graphql ClosedRows",
     "api graphql repositoryOwner.projectV2.items",
     "api graphql viewer",
     "pr list",
   ]);
-  const entries = parseLedger(readFileSync(h.ledger, "utf8"));
+  const entries = parseLedger(readFileSync(rig.ledger, "utf8"));
   assert.deepEqual(entries.map((e) => e.query), ["repository.issue.closedByPullRequestsReferences", "ClosedRows", "repositoryOwner.projectV2.items", "viewer", undefined], "`pr list` carries no query key");
   assert.equal(entries[0].resource, "graphql", "naming the read leaves the call priced as the pool's");
 });
 
 test("agent-org#1618: a graphql call whose body the wrapper cannot read stays `api graphql` -- never a guess -- and a name cannot carry a tab or text of the query", () => {
-  const h = host();
-  const body = join(h.root, "body.json");
+  const rig = host();
+  const body = join(rig.root, "body.json");
   writeFileSync(body, JSON.stringify({ query: ISSUE_CLOSERS }));
-  assert.equal(h.run({}, "", "api", "graphql", "--input", body).status, 0);
-  assert.equal(h.run({}, "", "api", "graphql", "-F", "query=@/nonexistent/q.graphql").status, 0);
-  assert.equal(h.run({}, "", "api", "graphql", "-f", "query=this is not a query").status, 0);
-  assert.equal(h.run({}, "", "api", "graphql", "-f", "query={ evil\tfield\n(x:\"; rm -rf /\") { a } }").status, 0);
-  const lines = readFileSync(h.ledger, "utf8").trimEnd().split("\n");
+  assert.equal(rig.run({}, "", "api", "graphql", "--input", body).status, 0);
+  assert.equal(rig.run({}, "", "api", "graphql", "-F", "query=@/nonexistent/q.graphql").status, 0);
+  assert.equal(rig.run({}, "", "api", "graphql", "-f", "query=this is not a query").status, 0);
+  assert.equal(rig.run({}, "", "api", "graphql", "-f", "query={ evil\tfield\n(x:\"; rm -rf /\") { a } }").status, 0);
+  const lines = readFileSync(rig.ledger, "utf8").trimEnd().split("\n");
   assert.equal(lines.length, 4, "one call, one line, whatever the query held");
-  assert.deepEqual(commandsOf(h.ledger).slice(0, 3), ["api graphql", "api graphql", "api graphql"]);
-  assert.ok(commandsOf(h.ledger)[3].split(" ").every((w, i) => i < 2 || /^[A-Za-z0-9_.]*$/.test(w)), "only identifiers reach the line");
-  assert.ok(lines.every((l) => l.split("\t").length === 12), "the field count is the one every older reader expects");
+  assert.deepEqual(commandsOf(rig.ledger).slice(0, 3), ["api graphql", "api graphql", "api graphql"]);
+  assert.ok(commandsOf(rig.ledger)[3].split(" ").every((w, i) => i < 2 || /^[A-Za-z0-9_.]*$/.test(w)), "only identifiers reach the line");
+  assert.ok(lines.every((line) => line.split("\t").length === 12), "the field count is the one every older reader expects");
 });
 
 test("agent-org#1618: a line from before the name was kept still parses, as the unnamed read", () => {
   const old = ["2026-10-16T13:00:00Z", "app:scheduler", "graphql", "", "0", "api graphql", "-", "node /x/src/work-gate.ts", "-", "-", "10", "99"].join("\t");
   const fresh = ["2026-10-16T13:00:01Z", "app:scheduler", "graphql", "", "0", "api graphql repository.issues", "-", "node /x/src/work-gate.ts", "-", "-", "12", "99"].join("\t");
-  const [a, b] = parseLedger(`${old}\n${fresh}\n`);
-  assert.deepEqual([a.command, a.query, a.used, a.reset], ["api graphql", undefined, 10, 99], "the old line is the entry it always was");
-  assert.deepEqual([b.command, b.query, b.used, b.reset], ["api graphql repository.issues", "repository.issues", 12, 99], "the counter is still taken off the END of a named line");
+  const [oldEntry, freshEntry] = parseLedger(`${old}\n${fresh}\n`);
+  assert.deepEqual([oldEntry.command, oldEntry.query, oldEntry.used, oldEntry.reset], ["api graphql", undefined, 10, 99], "the old line is the entry it always was");
+  assert.deepEqual([freshEntry.command, freshEntry.query, freshEntry.used, freshEntry.reset], ["api graphql repository.issues", "repository.issues", 12, 99], "the counter is still taken off the END of a named line");
 });
 
 test("agent-org#1618: topQueries ranks the reads by points inside the window, counts a nameless call as such, and `topSpender` says which read", () => {
-  const T = (min: number) => new Date(NOW - min * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
-  const line = (min: number, command: string, cost: number | "") => [T(min), ACCOUNT, "graphql", cost, "0", command, "w1", "node /x/src/work-gate.ts", "-"].join("\t");
+  const timeAt = (min: number) => new Date(NOW - min * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  const line = (min: number, command: string, cost: number | "") => [timeAt(min), ACCOUNT, "graphql", cost, "0", command, "w1", "node /x/src/work-gate.ts", "-"].join("\t");
   const entries = parseLedger([
     line(30, "api graphql repository.issues", 4), line(29, "api graphql repository.issues", 4), line(28, "api graphql viewer", 1),
     line(27, "api graphql", 2), line(26, "pr list", 1), line(200, "api graphql repository.issues", 500),
@@ -722,9 +722,9 @@ test("agent-org#1618: topQueries ranks the reads by points inside the window, co
 });
 
 test("agent-org#1618: `--by-query` is the command that prints the table for a window", () => {
-  const h = host();
-  assert.equal(h.run({}, "", "api", "graphql", "-f", `query=${ISSUE_CLOSERS}`).status, 0);
-  const run = (...flags: string[]) => spawnSync(process.execPath, [LEDGER_CLI, h.ledger, "--by-query", ...flags], { encoding: "utf8" });
+  const rig = host();
+  assert.equal(rig.run({}, "", "api", "graphql", "-f", `query=${ISSUE_CLOSERS}`).status, 0);
+  const run = (...flags: string[]) => spawnSync(process.execPath, [LEDGER_CLI, rig.ledger, "--by-query", ...flags], { encoding: "utf8" });
   const all = run();
   assert.equal(all.status, 0, all.stderr);
   assert.match(all.stdout, /1 graphql calls, 1 points/);

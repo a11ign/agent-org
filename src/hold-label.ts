@@ -33,5 +33,5 @@ export const HOLD_PREFIX = "hold:";
  * @returns {string[]}
  */
 export function holdersOf(labels: string[]): string[] {
-  return labels.filter((l) => l.startsWith(HOLD_PREFIX));
+  return labels.filter((label) => label.startsWith(HOLD_PREFIX));
 }

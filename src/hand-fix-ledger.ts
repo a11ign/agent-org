@@ -485,12 +485,12 @@ export function ledgerLine(reading: ReturnType<typeof readLedger>): string {
     return `HAND FIXES (last ${reading.days}d, target 0): UNKNOWN -- the read was refused (${reading.why}). `
       + "This is not zero.";
   }
-  const c = reading.current;
-  const unread = c.unread.length > 0 ? `; ${c.unread.length} change(s) UNREAD (an author resolves to no account)` : "";
-  const excluded = c.excluded.length > 0 ? `; ${c.excluded.length} excluded as ${NOT_A_HAND_FIX.join("/")}` : "";
-  return `HAND FIXES (last ${reading.days}d, target 0): ${c.count} (${c.derived} derived, ${c.declared} declared, `
-    + `${c.both} both) of ${c.examined} changes, ${c.humanAuthored} of them PRs a human account authored; latest `
-    + `${c.latest?.slice(0, 10) ?? "none"}; previous ${reading.days}d: ${reading.previous}, ${reading.trend}`
+  const current = reading.current;
+  const unread = current.unread.length > 0 ? `; ${current.unread.length} change(s) UNREAD (an author resolves to no account)` : "";
+  const excluded = current.excluded.length > 0 ? `; ${current.excluded.length} excluded as ${NOT_A_HAND_FIX.join("/")}` : "";
+  return `HAND FIXES (last ${reading.days}d, target 0): ${current.count} (${current.derived} derived, ${current.declared} declared, `
+    + `${current.both} both) of ${current.examined} changes, ${current.humanAuthored} of them PRs a human account authored; latest `
+    + `${current.latest?.slice(0, 10) ?? "none"}; previous ${reading.days}d: ${reading.previous}, ${reading.trend}`
     + `${excluded}${unread}.`;
 }
 

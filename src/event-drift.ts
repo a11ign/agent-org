@@ -117,11 +117,11 @@ export function groupOf(drifts: readonly Drift[]): SharedGroup {
 /** Where the per-day count of reconciles whose tag moved over the same content is kept, under the read cache (`read-cache/`). */
 export const suppressedPath = (root: string): string => join(root, "event-drift-suppressed.json");
 
-/** Add `n` to today's count and keep the last `KEEP_DAYS` days. Written through a rename, as the generations are. */
-export function countSuppressed(path: string, nowMs: number, n: number): void {
+/** Add `count` to today's count and keep the last `KEEP_DAYS` days. Written through a rename, as the generations are. */
+export function countSuppressed(path: string, nowMs: number, count: number): void {
   const day = new Date(nowMs).toISOString().slice(0, 10);
   const tally = readSuppressed(path);
-  tally[day] = (tally[day] ?? 0) + n;
+  tally[day] = (tally[day] ?? 0) + count;
   const kept = Object.fromEntries(Object.entries(tally).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, KEEP_DAYS));
   const tmp = `${path}.${process.pid}`;
   writeFileSync(tmp, JSON.stringify(kept));

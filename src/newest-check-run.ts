@@ -79,7 +79,7 @@ export function newestPerName(rollup: { name?: string; conclusion?: string; comp
 }
 
 /**
- * IS `a` AT LEAST AS NEW AS `b`? THE ONE COMPARATOR FOR "THE NEWEST RUN OF A NAME" -- #1623.
+ * IS `subject` AT LEAST AS NEW AS `reference`? THE ONE COMPARATOR FOR "THE NEWEST RUN OF A NAME" -- #1623.
  *
  * **By workflow run, when both entries name a different one; otherwise by time.** Completion time is the wrong
  * clock when one attempt at a head supersedes another. Measured on #1617's head `84f684dd`, through the same
@@ -92,14 +92,14 @@ export function newestPerName(rollup: { name?: string; conclusion?: string; comp
  * The fallback is today's rule exactly -- `completedAt`, else `startedAt`, the ZERO_DATE read as absence, and an
  * untimed entry losing to a timed one. It applies to a MIXED pair (one run id, one not) and to two entries in the
  * SAME run (a re-run job), because neither pair has an order the ids can state.
- * @param {{completedAt?: string | null, startedAt?: string | null, detailsUrl?: string | null}} a
- * @param {{completedAt?: string | null, startedAt?: string | null, detailsUrl?: string | null}} b
+ * @param {{completedAt?: string | null, startedAt?: string | null, detailsUrl?: string | null}} subject
+ * @param {{completedAt?: string | null, startedAt?: string | null, detailsUrl?: string | null}} reference
  * @returns {boolean}
  */
-export function isAtLeastAsNew(a: { completedAt?: string | null; startedAt?: string | null; detailsUrl?: string | null; }, b: { completedAt?: string | null; startedAt?: string | null; detailsUrl?: string | null; }): boolean {
-  const [runA, runB] = [workflowRunIdOf(a), workflowRunIdOf(b)];
-  if (runA !== null && runB !== null && runA !== runB) return runA > runB;
-  return stampOf(a) >= stampOf(b);
+export function isAtLeastAsNew(subject: { completedAt?: string | null; startedAt?: string | null; detailsUrl?: string | null; }, reference: { completedAt?: string | null; startedAt?: string | null; detailsUrl?: string | null; }): boolean {
+  const [subjectRun, referenceRun] = [workflowRunIdOf(subject), workflowRunIdOf(reference)];
+  if (subjectRun !== null && referenceRun !== null && subjectRun !== referenceRun) return subjectRun > referenceRun;
+  return stampOf(subject) >= stampOf(reference);
 }
 
 /**

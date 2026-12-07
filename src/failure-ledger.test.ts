@@ -155,10 +155,11 @@ test("the six event kinds are seeded, and the index that carries them still pars
 
 // #4475: a keyed repository's red `main` is recorded beside the primary's. Each test has its negative control in the same body (the twin the comment names).
 const LEG = "checks (cross-repo)";
-const redRun = (repo: string, runId: number, keyed = true, failedJobs: string[] = []) => ({ runId, url: `https://github.com/${repo}/actions/runs/${runId}`, sha: "a1b2c3d4e5f6789012345678901234567890abcd", failedJobs, failingTests: null, recheck: "unknown" as const, parentFailingTests: null, originPr: null, ...(keyed ? { repo, repoKey: repo.split("/")[1] } : {}) });
+const primaryRedRun = (repo: string, runId: number, failedJobs: string[] = []) => ({ runId, url: `https://github.com/${repo}/actions/runs/${runId}`, sha: "a1b2c3d4e5f6789012345678901234567890abcd", failedJobs, failingTests: null, recheck: "unknown" as const, parentFailingTests: null, originPr: null });
+const keyedRedRun = (repo: string, runId: number, failedJobs: string[] = []) => ({ ...primaryRedRun(repo, runId, failedJobs), repo, repoKey: repo.split("/")[1] });
 /** A keyed scope's reading as the tick hands it over: the repository it is of, and what `readTrunkRed` said (`null` a green, `undefined` not read). */
-const keyedReading = (repo: string, red: ReturnType<typeof redRun> | null | undefined) => ({ repo, red });
-const keyedRed = (repo: string, runId: number, failedJobs: string[] = []) => keyedReading(repo, redRun(repo, runId, true, failedJobs));
+const keyedReading = (repo: string, red: ReturnType<typeof keyedRedRun> | null | undefined) => ({ repo, red });
+const keyedRed = (repo: string, runId: number, failedJobs: string[] = []) => keyedReading(repo, keyedRedRun(repo, runId, failedJobs));
 function ledgerAfter(dir: string, seen: { trunkRed?: any; keyedTrunkReds?: { repo: string | undefined, red: any }[]; now?: number }): string[] {
   const stateDir = join(dir, "state");
   // The hand-fix recorder reads `gh`; the marker makes it think it ran a moment ago, so it makes no read here.
@@ -195,11 +196,11 @@ test("a green or unreadable main and a scope with no code repository append noth
 
 test("the primary's recorded line is unchanged by the keyed readings beside it", () => {
   inScratch((dir) => {
-    const primary = redRun("a11ign/a11ign", 9, false);
+    const primary = primaryRedRun("a11ign/a11ign", 9);
     assert.deepEqual(ledgerAfter(dir, { trunkRed: primary }), ["main-red https://github.com/a11ign/a11ign/actions/runs/9"]);
   });
   inScratch((dir) => {
-    const lines = ledgerAfter(dir, { trunkRed: redRun("a11ign/a11ign", 9, false), keyedTrunkReds: [keyedRed("a11ign/agent-org", 9)] });
+    const lines = ledgerAfter(dir, { trunkRed: primaryRedRun("a11ign/a11ign", 9), keyedTrunkReds: [keyedRed("a11ign/agent-org", 9)] });
     assert.deepEqual(lines, ["main-red https://github.com/a11ign/a11ign/actions/runs/9", "main-red https://github.com/a11ign/agent-org/actions/runs/9"], "twin: the keyed line is added after it, the primary's is the same");
   });
 });
@@ -216,99 +217,99 @@ test("a keyed red with no url is still named by its repository", () => {
  * Each case below drives the tick itself (`recordTickFailures`, two ticks or more, over one state directory) and reads the ledger back, and each carries its negative control.
  */
 const NIGHTLY = 38045596539;
-const PUSH_62 = 38055200478;
-const PUSH_63 = 38056110285;
+const EARLIER_PUSH_RUN = 38055200478;
+const LATER_PUSH_RUN = 38056110285;
 const LAB_REPO = "a11ign/lab";
 
 test("a standing red is ONE ref: two red runs of the same failed job, with different run ids, record the first run only", () => {
   inScratch((dir) => {
     assert.deepEqual(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, NIGHTLY, [LEG])] }), [`main-red https://github.com/a11ign/lab/actions/runs/${NIGHTLY}`]);
-    const second = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])], now: NOW + HOUR });
+    const second = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])], now: NOW + HOUR });
     assert.deepEqual(second, [`main-red https://github.com/a11ign/lab/actions/runs/${NIGHTLY}`], "the push is the same red: still one line, and it points at the run that opened it");
-    const third = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + 2 * HOUR });
+    const third = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + 2 * HOUR });
     assert.equal(third.length, 1, "and so is the next one");
     assert.equal(repeatsIn(parseFailureLedger(readFileSync(join(dir, "state", FAILURE_LEDGER_FILE), "utf8")), { windowMs: 7 * 24 * HOUR }).length, 0, "which is no repeat for class-repeat to read");
   });
   // NEGATIVE CONTROL: the same two runs of two DIFFERENT repositories are two reds -- the rule is per repository, and a standing red of one hides nothing of another.
   inScratch((dir) => {
     ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, NIGHTLY, [LEG])] });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed("a11ign/agent-org", PUSH_62, [LEG])], now: NOW + HOUR }).length, 2);
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed("a11ign/agent-org", EARLIER_PUSH_RUN, [LEG])], now: NOW + HOUR }).length, 2);
   });
   // The primary's own `main` is read the same way: a red with no `repo` of its own is the home repository's.
   inScratch((dir) => {
-    ledgerAfter(dir, { trunkRed: redRun("a11ign/a11ign", 1, false, ["trunkBuildTest / run"]) });
-    assert.equal(ledgerAfter(dir, { trunkRed: redRun("a11ign/a11ign", 2, false, ["trunkBuildTest / run"]), now: NOW + HOUR }).length, 1);
+    ledgerAfter(dir, { trunkRed: primaryRedRun("a11ign/a11ign", 1, ["trunkBuildTest / run"]) });
+    assert.equal(ledgerAfter(dir, { trunkRed: primaryRedRun("a11ign/a11ign", 2, ["trunkBuildTest / run"]), now: NOW + HOUR }).length, 1);
   });
 });
 
 test("a standing red that went green in between is TWO refs: a green reading ends it, and the next red is a new one", () => {
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
     ledgerAfter(dir, { keyedTrunkReds: [keyedReading(LAB_REPO, null)], now: NOW + HOUR });
-    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + 2 * HOUR });
-    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${PUSH_62}`, `main-red https://github.com/a11ign/lab/actions/runs/${PUSH_63}`], "the same job again after a green is a second red");
+    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + 2 * HOUR });
+    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${EARLIER_PUSH_RUN}`, `main-red https://github.com/a11ign/lab/actions/runs/${LATER_PUSH_RUN}`], "the same job again after a green is a second red");
   });
   // NEGATIVE CONTROL: the same sequence with no green between records one.
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + 2 * HOUR }).length, 1);
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + 2 * HOUR }).length, 1);
   });
   // A green of ANOTHER repository does not end this one's.
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
-    ledgerAfter(dir, { keyedTrunkReds: [keyedReading("a11ign/agent-org", null), keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + HOUR });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedReading("a11ign/agent-org", null), keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + HOUR });
     assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, 38056840774, [LEG])], now: NOW + 2 * HOUR }).length, 1);
   });
 });
 
 test("a standing red does not hide a second red: a different failed job, while the first is still red, is a new ref", () => {
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
-    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG, "checks (own)"])], now: NOW + HOUR });
-    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${PUSH_62}`, `main-red https://github.com/a11ign/lab/actions/runs/${PUSH_63}`], "an added job is a second red");
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
+    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG, "checks (own)"])], now: NOW + HOUR });
+    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${EARLIER_PUSH_RUN}`, `main-red https://github.com/a11ign/lab/actions/runs/${LATER_PUSH_RUN}`], "an added job is a second red");
     assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, 38056840774, [LEG, "checks (own)"])], now: NOW + 2 * HOUR }).length, 2, "and it is then standing in its turn");
   });
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, ["checks (own)"])], now: NOW + HOUR }).length, 2, "a different job in place of the first is a second red too");
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, ["checks (own)"])], now: NOW + HOUR }).length, 2, "a different job in place of the first is a second red too");
   });
   // NEGATIVE CONTROL: the same job again, and fewer jobs than before (something was fixed), are the same red.
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG, "checks (own)"])] });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + HOUR }).length, 1, "one job fixed: the same red, no new ref");
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG, "checks (own)"])] });
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + HOUR }).length, 1, "one job fixed: the same red, no new ref");
     assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, 38056840774, [LEG, "checks (own)"])], now: NOW + 2 * HOUR }).length, 2, "the fixed job failing again is a new red");
   });
 });
 
 test("a standing red is not ended by an unreadable reading: a reading that was not read between two reds records one ref", () => {
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
     ledgerAfter(dir, { keyedTrunkReds: [keyedReading(LAB_REPO, undefined)], now: NOW + HOUR });
     ledgerAfter(dir, { keyedTrunkReds: [keyedReading(LAB_REPO, undefined)], now: NOW + 2 * HOUR });
-    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + 3 * HOUR });
-    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${PUSH_62}`], "an API blip is no green");
+    const lines = ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + 3 * HOUR });
+    assert.deepEqual(lines, [`main-red https://github.com/a11ign/lab/actions/runs/${EARLIER_PUSH_RUN}`], "an API blip is no green");
   });
   // NEGATIVE CONTROL: the same sequence with a GREEN where the unreadable one was is two. This is the pair the reading must keep apart.
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
     ledgerAfter(dir, { keyedTrunkReds: [keyedReading(LAB_REPO, null)], now: NOW + HOUR });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + 3 * HOUR }).length, 2);
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + 3 * HOUR }).length, 2);
   });
   // A red whose jobs could not be read (no job names) is still the same red, and names its jobs when they are read again.
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [])], now: NOW + HOUR }).length, 1, "no job named: not a different job");
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [])], now: NOW + HOUR }).length, 1, "no job named: not a different job");
   });
 });
 
 test("a standing red is kept in its own file, so the ledger's format is as it was, and a file that cannot be read costs a ref and no more", () => {
   inScratch((dir) => {
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])] });
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])] });
     const state = join(dir, "state");
-    assert.deepEqual(JSON.parse(readFileSync(join(state, mainRedEpisodesPath(FAILURE_LEDGER_FILE)), "utf8")), { [LAB_REPO]: { ref: `https://github.com/a11ign/lab/actions/runs/${PUSH_62}`, jobs: [LEG] } });
+    assert.deepEqual(JSON.parse(readFileSync(join(state, mainRedEpisodesPath(FAILURE_LEDGER_FILE)), "utf8")), { [LAB_REPO]: { ref: `https://github.com/a11ign/lab/actions/runs/${EARLIER_PUSH_RUN}`, jobs: [LEG] } });
     assert.match(readFileSync(join(state, FAILURE_LEDGER_FILE), "utf8"), /^main-red\t\d+\thttps:\/\/github\.com\/a11ign\/lab\/actions\/runs\/\d+\n$/, "one `<classKey>\\t<ts>\\t<ref>` line");
-    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_63, [LEG])], now: NOW + HOUR });
-    assert.equal(JSON.parse(readFileSync(join(state, mainRedEpisodesPath(FAILURE_LEDGER_FILE)), "utf8"))[LAB_REPO].ref, `https://github.com/a11ign/lab/actions/runs/${PUSH_62}`, "a later run of it leaves the ref at the run that opened it");
+    ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, LATER_PUSH_RUN, [LEG])], now: NOW + HOUR });
+    assert.equal(JSON.parse(readFileSync(join(state, mainRedEpisodesPath(FAILURE_LEDGER_FILE)), "utf8"))[LAB_REPO].ref, `https://github.com/a11ign/lab/actions/runs/${EARLIER_PUSH_RUN}`, "a later run of it leaves the ref at the run that opened it");
     writeFileSync(join(state, mainRedEpisodesPath(FAILURE_LEDGER_FILE)), "{ not json");
     assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, 38056840774, [LEG])], now: NOW + 2 * HOUR }).length, 2, "an unreadable file reads as no standing red: the next run is a new ref");
     assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, 38056840775, [LEG])], now: NOW + 3 * HOUR }).length, 2, "and the file is written again, so the one after is standing");
@@ -327,14 +328,14 @@ test("the standing red is saved only when the ledger took the line, so a refused
     const stderr = process.stderr.write.bind(process.stderr);
     process.stderr.write = ((line: string) => { reported.push(String(line)); return true; }) as typeof process.stderr.write;
     try {
-      recordTickFailures({ trunkRed: null, keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])], prs: [], stateDir, now: NOW, ownerOf: () => ({ source: "label" }), homeRepo: "a11ign/a11ign", say: () => {} });
+      recordTickFailures({ trunkRed: null, keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])], prs: [], stateDir, now: NOW, ownerOf: () => ({ source: "label" }), homeRepo: "a11ign/a11ign", say: () => {} });
     } finally {
       process.stderr.write = stderr;
     }
     assert.equal(existsSync(episodes), false, "nothing was recorded, so nothing is standing");
     assert.match(reported.join(""), /NOT RECORDED main-red/);
     rmSync(logPath, { recursive: true });
-    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, PUSH_62, [LEG])], now: NOW + HOUR }).length, 1, "the next tick records it");
+    assert.equal(ledgerAfter(dir, { keyedTrunkReds: [keyedRed(LAB_REPO, EARLIER_PUSH_RUN, [LEG])], now: NOW + HOUR }).length, 1, "the next tick records it");
     assert.equal(existsSync(episodes), true);
   });
 });

@@ -114,8 +114,8 @@ export function correctionsLine({ days, verdict }: ReturnType<typeof corrections
 export function correctionsPerDay(entries: FailureEntry[] | null, now: Date): { days: Day[]; verdict: string; } {
   const today = Date.parse(midnight(now));
   const first = entries === null || entries.length === 0 ? Infinity : Math.min(...entries.map((entry) => entry.at));
-  const days = Array.from({ length: DAYS_PER_WEEK }, (_, i) => {
-    const since = today - (DAYS_PER_WEEK - i) * MS_PER_DAY;
+  const days = Array.from({ length: DAYS_PER_WEEK }, (_, dayIndex) => {
+    const since = today - (DAYS_PER_WEEK - dayIndex) * MS_PER_DAY;
     return { day: new Date(since).toISOString().slice(0, DAY_LENGTH), since };
   }).map(({ day, since }): Day => {
     if (entries === null) return { day, count: "unknown" };

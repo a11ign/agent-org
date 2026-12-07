@@ -51,13 +51,13 @@ test("the bound is four hours and the line is the one the control row files, ver
 
 test("POSITIVE CONTROL: an incident open 4 h 30 min trips, names its number, box count and age, and first tripped four hours after it opened", () => {
   const opened = "2026-10-11T07:30:00Z";
-  const r = reading([incident(4410, opened)]);
-  assert.equal(r.status, "tripped");
-  assert.equal(r.signal, SIGNAL);
-  assert.equal(r.discriminator, `${SIGNAL}@4410`);
-  assert.equal(r.firstTrippedAt, Date.parse(opened) + FLEET_BUILD_MIXED_HOURS * HOUR);
-  assert.match(r.detail, /1 build incident\(s\) have stood open over 4 h/);
-  assert.match(r.detail, /#4410 \(3 boxes behind, open 5 h\)/, "4 h 30 min rounds to 5 h, as every age in the tick does");
+  const outcome = reading([incident(4410, opened)]);
+  assert.equal(outcome.status, "tripped");
+  assert.equal(outcome.signal, SIGNAL);
+  assert.equal(outcome.discriminator, `${SIGNAL}@4410`);
+  assert.equal(outcome.firstTrippedAt, Date.parse(opened) + FLEET_BUILD_MIXED_HOURS * HOUR);
+  assert.match(outcome.detail, /1 build incident\(s\) have stood open over 4 h/);
+  assert.match(outcome.detail, /#4410 \(3 boxes behind, open 5 h\)/, "4 h 30 min rounds to 5 h, as every age in the tick does");
 });
 
 test("NEGATIVE CONTROL: an incident open 3 h 50 min is clear, and so is no incident at all", () => {
@@ -73,12 +73,12 @@ test("the discriminator is the OLDEST over-bound incident, and the detail names 
   const newer = incident(4420, "2026-10-11T06:00:00Z");
   const older = incident(4419, "2026-10-11T05:00:00Z");
   const fresh = incident(4421, "2026-10-11T11:00:00Z");
-  const r = reading([newer, fresh, older]);
-  assert.equal(r.status, "tripped");
-  assert.equal(r.discriminator, `${SIGNAL}@4419`);
-  assert.equal(r.firstTrippedAt, Date.parse("2026-10-11T05:00:00Z") + FLEET_BUILD_MIXED_HOURS * HOUR);
-  assert.match(r.detail, /2 build incident\(s\) have stood open over 4 h/);
-  assert.doesNotMatch(r.detail, /#4421/, "an incident under the bound is not named");
+  const outcome = reading([newer, fresh, older]);
+  assert.equal(outcome.status, "tripped");
+  assert.equal(outcome.discriminator, `${SIGNAL}@4419`);
+  assert.equal(outcome.firstTrippedAt, Date.parse("2026-10-11T05:00:00Z") + FLEET_BUILD_MIXED_HOURS * HOUR);
+  assert.match(outcome.detail, /2 build incident\(s\) have stood open over 4 h/);
+  assert.doesNotMatch(outcome.detail, /#4421/, "an incident under the bound is not named");
 
   const many = reading(Array.from({ length: 7 }, (_, i) => incident(4500 + i, "2026-10-11T05:00:00Z")));
   assert.match(many.detail, /7 build incident\(s\)/);
@@ -86,8 +86,8 @@ test("the discriminator is the OLDEST over-bound incident, and the detail names 
 });
 
 test("a box count the title does not name says so, and does not invent one", () => {
-  const r = reading([incident(4430, "2026-10-11T05:00:00Z", "Mixed Windows build across the fleet")]);
-  assert.match(r.detail, /#4430 \(box count not in its title, open 7 h\)/);
+  const outcome = reading([incident(4430, "2026-10-11T05:00:00Z", "Mixed Windows build across the fleet")]);
+  assert.match(outcome.detail, /#4430 \(box count not in its title, open 7 h\)/);
 });
 
 test("a read it cannot make is UNKNOWN, never clear: a refused list is null, and an incident with no creation time is unknown", () => {

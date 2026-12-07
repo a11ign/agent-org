@@ -140,10 +140,10 @@ test("an idle org with nothing open is finished, not stalled, and the signal is 
 test("the line groups by reason with counts first, and a standing set is ONE order however many backlog rows are filed", () => {
   const line = idleLine(findings([row(1, ["backlog"])]).map((f) => ({ number: Number(f.split(":")[0]), reason: f.split(":")[1], kind: f.split(":")[1] })), 8);
   assert.equal(line, "1 unoffered (8 date-held, not counted): 1 BACKLOG | BACKLOG #1");
-  const a = idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"])]) });
-  const b = idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"]), row(2, ["backlog"]), row(3, ["backlog"])]) });
-  assert.equal(a.discriminator, b.discriminator);
-  assert.notEqual(a.discriminator, idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"]), row(4, ["parked"])]) }).discriminator, "a new KIND of reason is a new order");
+  const oneRow = idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"])]) });
+  const threeRows = idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"]), row(2, ["backlog"]), row(3, ["backlog"])]) });
+  assert.equal(oneRow.discriminator, threeRows.discriminator);
+  assert.notEqual(oneRow.discriminator, idleWithOpenRowsSignal({ idle: read([row(1, ["backlog"]), row(4, ["parked"])]) }).discriminator, "a new KIND of reason is a new order");
 });
 
 // --- the tick: the same SIGNALS table and escalation, and no call of its own

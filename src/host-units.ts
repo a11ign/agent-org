@@ -191,7 +191,7 @@ function agentsHostOrWhy(): string | null {
  * @param {Parameters<typeof rowReviewSkillState>[0] & { mkdir?: typeof mkdirSync, write?: typeof writeFileSync, chmod?: typeof chmodSync, rename?: typeof renameSync, out?: (line: string) => void, onlyChanged?: boolean }} [deps]
  * @returns {string[]} the paths it wrote
  */
-export function rowReviewSkillInstall({ mkdir = mkdirSync, write = writeFileSync, chmod = chmodSync, rename = renameSync, out = (l) => process.stdout.write(l), onlyChanged = false, ...where }: Parameters<typeof rowReviewSkillState>[0] & {
+export function rowReviewSkillInstall({ mkdir = mkdirSync, write = writeFileSync, chmod = chmodSync, rename = renameSync, out = (text) => process.stdout.write(text), onlyChanged = false, ...where }: Parameters<typeof rowReviewSkillState>[0] & {
   mkdir?: typeof mkdirSync; write?: typeof writeFileSync; chmod?: typeof chmodSync; rename?: typeof renameSync; out?: (line: string) => void; onlyChanged?: boolean;
 } = {}): string[] {
   const { read = readFileSync, source = ROW_REVIEW_SKILL_SOURCE } = where;
@@ -436,7 +436,7 @@ function dropInTexts(installedDir: string, unit: string, { readDir, read }: { re
  */
 export function installTmpfiles(deps: ShippedDeps & { tmpfilesDir?: string; write?: typeof writeFileSync; mkdir?: typeof mkdirSync; out?: (line: string) => void; onlyChanged?: boolean; } = {}): string[] {
   const { shippedDir = SHIPPED_DIR, readDir = readdirSync, tmpfilesDir = USER_TMPFILES_DIR, write = writeFileSync, mkdir = mkdirSync,
-    read = readFileSync, out = (l) => process.stdout.write(l), onlyChanged = false } = deps;
+    read = readFileSync, out = (text) => process.stdout.write(text), onlyChanged = false } = deps;
   const rules = namesIn(shippedDir, readDir).filter((name) => name.endsWith(TMPFILES_SUFFIX));
   if (rules.length > 0) mkdir(tmpfilesDir, { recursive: true });
   return rules.flatMap((rule) => {
@@ -458,7 +458,7 @@ export function installTmpfiles(deps: ShippedDeps & { tmpfilesDir?: string; writ
  * @param {ShippedDeps & { installedDir?: string, write?: typeof writeFileSync, out?: (line: string) => void }} deps
  */
 function writeShippedUnits(units: string[], deps: ShippedDeps & { installedDir?: string; write?: typeof writeFileSync; out?: (line: string) => void; onlyChanged?: boolean; }): UnitWrites {
-  const { installedDir = INSTALLED_DIR, write = writeFileSync, out = (l) => process.stdout.write(l), read = readFileSync, onlyChanged = false } = deps;
+  const { installedDir = INSTALLED_DIR, write = writeFileSync, out = (text) => process.stdout.write(text), read = readFileSync, onlyChanged = false } = deps;
   const writes: UnitWrites = { fresh: [], changed: [], before: new Map() };
   for (const unit of units) {
     const text = shippedUnitText(unit, deps);
@@ -489,7 +489,7 @@ function isLink(path: string): boolean {
  * after a person's `host:install`, and is not restarted here: the update restarts the ones it moved the tool under.
  */
 function reloadAndStart(writes: UnitWrites, units: string[], deps: ShippedDeps & { installedDir: string; systemctl: (args: string[]) => string; out?: (line: string) => void; write: typeof writeFileSync; rm: typeof rmSync; }): string[] {
-  const { out = (l) => process.stdout.write(l), systemctl } = deps;
+  const { out = (text) => process.stdout.write(text), systemctl } = deps;
   const { fresh, changed } = writes;
   if (fresh.length + changed.length === 0) return units;
   try {
@@ -508,7 +508,7 @@ function reloadAndStart(writes: UnitWrites, units: string[], deps: ShippedDeps &
 
 /** `enable --now` each of `units` a timer or a long-running service, unless its window ended on purpose (#3484). */
 function startUnits(units: string[], deps: ShippedDeps & { installedDir: string; systemctl: (args: string[]) => string; out?: (line: string) => void; }): void {
-  const { out = (l) => process.stdout.write(l) } = deps;
+  const { out = (text) => process.stdout.write(text) } = deps;
   for (const started of units.filter((u) => startedByEnable(u, unitPrefix(deps)))) {
     const ended = windowEndedOnPurpose(started, deps);
     if (ended !== null) {
@@ -1134,7 +1134,7 @@ export function projectUnitsLine(dir: string | null, { read = readdirSync }: { r
  * @returns {string[]} the units it installed
  */
 export function hostUnitsInstall(deps: UnitsInstallDeps = {}): string[] {
-  const { installedDir = INSTALLED_DIR, systemctl = defaultSystemctl, rm = rmSync, out = (l) => process.stdout.write(l) } = deps;
+  const { installedDir = INSTALLED_DIR, systemctl = defaultSystemctl, rm = rmSync, out = (text) => process.stdout.write(text) } = deps;
   const { shippedDir = SHIPPED_DIR, readDir = readdirSync, git = defaultGit } = deps;
   out(projectUnitsLine(projectUnitsDirOf(deps), { read: readDir }));
   const { units } = writeAllShippedUnits(deps, { onlyChanged: false });

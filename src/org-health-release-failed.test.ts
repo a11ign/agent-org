@@ -68,15 +68,15 @@ const reading = (releaseRuns: unknown) => releaseFailedReading({ releaseRuns: re
 // --- the reading
 
 test("POSITIVE CONTROL: the day's list, whose newest verdict is a failed dispatch, trips and names the job, the step, the run, the sha and what is pending", () => {
-  const r = reading(failedWith());
-  assert.equal(r.status, "tripped");
-  assert.equal(r.signal, SIGNAL);
-  assert.equal(r.discriminator, `${SIGNAL}@37643562214`);
-  assert.equal(r.firstTrippedAt, Date.parse("2026-10-07T15:23:59Z"));
-  assert.match(r.detail, /job `guards` \(step "Coverage — the whole-repo threshold"\)/);
-  assert.match(r.detail, /run 37643562214 \(workflow_dispatch\) at bcc3429b6/);
-  assert.match(r.detail, /2 changeset\(s\) pending in \.changeset\/: the-release-guards-3991\.md, consumer-gate-yml-3992\.md/);
-  assert.match(r.detail, /actions\/runs\/37643562214/);
+  const outcome = reading(failedWith());
+  assert.equal(outcome.status, "tripped");
+  assert.equal(outcome.signal, SIGNAL);
+  assert.equal(outcome.discriminator, `${SIGNAL}@37643562214`);
+  assert.equal(outcome.firstTrippedAt, Date.parse("2026-10-07T15:23:59Z"));
+  assert.match(outcome.detail, /job `guards` \(step "Coverage — the whole-repo threshold"\)/);
+  assert.match(outcome.detail, /run 37643562214 \(workflow_dispatch\) at bcc3429b6/);
+  assert.match(outcome.detail, /2 changeset\(s\) pending in \.changeset\/: the-release-guards-3991\.md, consumer-gate-yml-3992\.md/);
+  assert.match(outcome.detail, /actions\/runs\/37643562214/);
 });
 
 test("the same list with a LATER SUCCESS clears; a success older than the failure does not", () => {
@@ -111,10 +111,10 @@ test("a read it cannot make is UNKNOWN, never clear: a refused list, an empty on
 });
 
 test("a failure whose jobs or pending changesets could not be read is STILL TRIPPED, and says what it could not read", () => {
-  const r = reading({ runs: THAT_DAY, jobs: null, pending: null });
-  assert.equal(r.status, "tripped");
-  assert.match(r.detail, /the failing job could not be read/);
-  assert.match(r.detail, /the pending changesets could not be read/);
+  const outcome = reading({ runs: THAT_DAY, jobs: null, pending: null });
+  assert.equal(outcome.status, "tripped");
+  assert.match(outcome.detail, /the failing job could not be read/);
+  assert.match(outcome.detail, /the pending changesets could not be read/);
   assert.match(reading({ runs: THAT_DAY, jobs: [], pending: [] }).detail, /no job of it reports failure.*no changeset is pending/);
 });
 
@@ -144,11 +144,11 @@ test("the signal is in the readings only when the fact is given, and the order s
 
 test("the tick says an unread release on stderr and offers nothing; a cleared one is silent", () => {
   const said: string[] = [];
-  assert.deepEqual(orgHealthTick({ ...QUIET, releaseRuns: null } as never, { log: (l) => said.push(l), readAutoOff: () => undefined as never }), []);
+  assert.deepEqual(orgHealthTick({ ...QUIET, releaseRuns: null } as never, { log: (line) => said.push(line), readAutoOff: () => undefined as never }), []);
   assert.match(said.join(""), /org-health: release-run-failed UNKNOWN -- the runs of release\.yml on main could not be read/);
   const silent: string[] = [];
   const clearRuns = { runs: [run(37650000000, "push", "success", "2026-10-07T15:40:00Z")] };
-  assert.deepEqual(orgHealthTick({ ...QUIET, releaseRuns: clearRuns } as never, { log: (l) => silent.push(l), readAutoOff: () => undefined as never }), []);
+  assert.deepEqual(orgHealthTick({ ...QUIET, releaseRuns: clearRuns } as never, { log: (line) => silent.push(line), readAutoOff: () => undefined as never }), []);
   assert.deepEqual(silent, []);
 });
 

@@ -29,7 +29,7 @@ export type OpenRow = { number: number, state?: string, body?: string, labels?: 
 export type IdleFinding = { number: number, reason: string, kind: string };
 export type IdleRows = { kind: "idle", findings: IdleFinding[], dateHeld: number } | { kind: "unread", why: string } | null;
 
-const names = (row: OpenRow) => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+const names = (row: OpenRow) => (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
 
 const SHELVED_TEXT_CHARS = 100;
 
@@ -86,7 +86,7 @@ function declaredReasonOf(row: OpenRow, { now, engineers, shelved, labels }: { n
   if (waiting?.kind === "answer") return { kind: IDLE_REASONS.ANSWER_OWED, reason: `${IDLE_REASONS.ANSWER_OWED} ${waiting.session}` };
   const [wait] = parseWaits(row.body);
   if (wait !== undefined) return { kind: IDLE_REASONS.WAITING_FOR, reason: `${IDLE_REASONS.WAITING_FOR} ${wait.text}` };
-  const owner = labels.filter((l) => l.startsWith(LANE_PREFIX)).map((l) => l.slice(LANE_PREFIX.length))
+  const owner = labels.filter((label) => label.startsWith(LANE_PREFIX)).map((label) => label.slice(LANE_PREFIX.length))
     .find((o) => o !== "any" && !engineers.has(o));
   if (owner !== undefined) return { kind: IDLE_REASONS.LANE, reason: `${IDLE_REASONS.LANE} ${owner}` };
   const gate = shelved.get(row.number);
@@ -122,7 +122,7 @@ function isDateHeld(row: OpenRow, now: number) {
  * @param {OpenRow} row @param {ReadonlySet<string>} engineers
  */
 function heldByEngineer(row: OpenRow, engineers: ReadonlySet<string>) {
-  const sessions = names(row).filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length));
+  const sessions = names(row).filter((label) => label.startsWith(SESSION_PREFIX)).map((label) => label.slice(SESSION_PREFIX.length));
   if (sessions.some((s) => engineers.has(s))) return true;
   return names(row).includes(CLAIM_LABEL) && sessions.length === 0;
 }

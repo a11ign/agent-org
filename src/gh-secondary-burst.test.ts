@@ -79,8 +79,8 @@ function accountConfig(prefix: string) {
 
 test("(a) an installation refused while its pool has calls left is SECONDARY, in the wrapper's queue and in refusalKind", () => {
   const host = refusingHost({ reply: INSTALLATION_REFUSAL, headers: head(4560) });
-  const r = host.run();
-  assert.equal(r.status, 75, `a refused write is queued (exit 75), read ${r.status}: ${r.stderr}`);
+  const result = host.run();
+  assert.equal(result.status, 75, `a refused write is queued (exit 75), read ${result.status}: ${result.stderr}`);
   const [call] = readQueue(host.queue);
   assert.equal(call.kind, "secondary", "the wrapper's queue files it as secondary");
   assert.equal(refusalKind(INSTALLATION_REFUSAL, 4560), "secondary", "refusalKind reads the same reading as secondary");
@@ -178,9 +178,9 @@ function peakInFlight(events: string[]): number {
 /** The most admissions in any one window, read off the wrapper's own record (sorted): a window opens at each admission and lasts `WINDOW_MS`. */
 function mostStartsInWindow(starts: number[]): number {
   let most = 0;
-  for (let i = 0; i < starts.length; i++) {
+  for (let startIndex = 0; startIndex < starts.length; startIndex++) {
     let inWindow = 0;
-    for (let j = i; j < starts.length && starts[j] - starts[i] < WINDOW_MS; j++) inWindow++;
+    for (let j = startIndex; j < starts.length && starts[j] - starts[startIndex] < WINDOW_MS; j++) inWindow++;
     most = Math.max(most, inWindow);
   }
   return most;

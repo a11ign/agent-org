@@ -118,7 +118,7 @@ export type Agent = { label: string, status: string };
 export type IdlePr = { number?: number, repoKey?: string, reviewDecision?: string | null, labels?: ({ name?: string } | string)[], checksPending?: boolean, failingChecks?: string[] };
 
 /** @param {IdlePr} pr @returns {string[]} */
-const labelNames = (pr: IdlePr): string[] => (pr.labels ?? []).map((l) => String(typeof l === "string" ? l : l?.name));
+const labelNames = (pr: IdlePr): string[] => (pr.labels ?? []).map((label) => String(typeof label === "string" ? label : label?.name));
 
 /** @param {IdlePr} pr @returns {boolean} */
 const hasEvidenceLabel = (pr: IdlePr): boolean => labelNames(pr).includes(EVIDENCE_LABEL);

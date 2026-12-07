@@ -40,9 +40,9 @@ export function recordIgnoredChairmanLabels<T extends { number: number; actor: s
  */
 export { EMERGENCY_PRIORITY_NOT_HONOURED_KIND, EMERGENCY_PRIORITY_USED_KIND };
 
-export function recordEmergencyPriority<I extends { number: number; actor: string | null; why: string }, H extends { number: number; incident: string }>(
-  { ignored, honoured, repo, stateDir, now }: { ignored: I[]; honoured: H[]; repo: string; stateDir: string; now: number },
-): { ignored: (I & { recorded: boolean })[]; honoured: (H & { fresh: boolean; recorded: boolean })[] } {
+export function recordEmergencyPriority<Ignored extends { number: number; actor: string | null; why: string }, H extends { number: number; incident: string }>(
+  { ignored, honoured, repo, stateDir, now }: { ignored: Ignored[]; honoured: H[]; repo: string; stateDir: string; now: number },
+): { ignored: (Ignored & { recorded: boolean })[]; honoured: (H & { fresh: boolean; recorded: boolean })[] } {
   const logPath = `${stateDir}/${FAILURE_LEDGER_FILE}`;
   const write = (classKey: string, ref: string) => recordFailures({ logPath, events: [{ classKey, ref }], now });
   return {

@@ -28,26 +28,26 @@ test("the org's session is `org`", () => {
 });
 
 test("absent, every call is made in the org's session, exactly as before the move", () => {
-  const h = herdr();
-  assert.deepEqual(openPane(h.run, "worker-1", {}), { pane: "w1:p1", workspace: "w1" });
-  closedNote(h.run, "w1");
-  readAgents(h.run);
-  readAgentSessions(h.run);
+  const fakeHerdr = herdr();
+  assert.deepEqual(openPane(fakeHerdr.run, "worker-1", {}), { pane: "w1:p1", workspace: "w1" });
+  closedNote(fakeHerdr.run, "w1");
+  readAgents(fakeHerdr.run);
+  readAgentSessions(fakeHerdr.run);
   const start = agentStartArgs("worker-1", "claude", "w1:p1", ["--model", "sonnet"]);
   assert.deepEqual(start, ["--session", "org", "agent", "start", "worker-1", "--kind", "claude", "--pane", "w1:p1", "--", "--model", "sonnet"]);
-  assert.deepEqual(h.sessions(), ["org", "org", "org", "org"]);
+  assert.deepEqual(fakeHerdr.sessions(), ["org", "org", "org", "org"]);
 });
 
 test("named, every call is made in that session and never in the org's", () => {
-  const h = herdr();
+  const fakeHerdr = herdr();
   const session = "tickets";
-  assert.deepEqual(openPane(h.run, "NBF-1", {}, "/w/NBF-1", { session }), { pane: "w1:p1", workspace: "w1" });
-  closedNote(h.run, "w1", { session });
-  assert.deepEqual(readAgents(h.run, { session }), [{ label: "NBF-1", status: "idle" }]);
-  assert.deepEqual(readAgentSessions(h.run, { session }), new Map([["NBF-1", "u-1"]]));
+  assert.deepEqual(openPane(fakeHerdr.run, "NBF-1", {}, "/w/NBF-1", { session }), { pane: "w1:p1", workspace: "w1" });
+  closedNote(fakeHerdr.run, "w1", { session });
+  assert.deepEqual(readAgents(fakeHerdr.run, { session }), [{ label: "NBF-1", status: "idle" }]);
+  assert.deepEqual(readAgentSessions(fakeHerdr.run, { session }), new Map([["NBF-1", "u-1"]]));
   assert.equal(agentStartArgs("NBF-1", "claude", "w1:p1", [], { session })[1], session);
-  assert.deepEqual(h.sessions(), [session, session, session, session]);
-  assert.ok(h.calls[0].includes("--cwd") && h.calls[0].includes("/w/NBF-1"), "the cwd still reaches `workspace create`");
+  assert.deepEqual(fakeHerdr.sessions(), [session, session, session, session]);
+  assert.ok(fakeHerdr.calls[0].includes("--cwd") && fakeHerdr.calls[0].includes("/w/NBF-1"), "the cwd still reaches `workspace create`");
 });
 
 test("a workspace that names no pane is closed in the session it was opened in", () => {

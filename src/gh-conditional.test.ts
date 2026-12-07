@@ -75,11 +75,11 @@ test("(a) positive control: a path with no kept ETag is asked without one, and a
 const pr = (number: number, headRefOid: string, updatedAt: string) => ({ number, headRefOid, updatedAt, title: `PR ${number}` });
 
 test("(b) a pull request whose head and updatedAt are unchanged is not re-read", () => {
-  const tick1 = [pr(10, "aaa", "2026-10-12T01:00:00Z"), pr(11, "bbb", "2026-10-12T01:00:00Z")];
-  const seen = seenOf(tick1);
-  const tick2 = [pr(10, "aaa", "2026-10-12T01:00:00Z"), pr(11, "bbb", "2026-10-12T02:00:00Z")];
+  const firstTickPrs = [pr(10, "aaa", "2026-10-12T01:00:00Z"), pr(11, "bbb", "2026-10-12T01:00:00Z")];
+  const seen = seenOf(firstTickPrs);
+  const nextTickPrs = [pr(10, "aaa", "2026-10-12T01:00:00Z"), pr(11, "bbb", "2026-10-12T02:00:00Z")];
 
-  const { reread, unchanged } = partitionUnchanged(tick2, seen);
+  const { reread, unchanged } = partitionUnchanged(nextTickPrs, seen);
   assert.deepEqual(unchanged.map((p) => p.number), [10]);
   assert.deepEqual(reread.map((p) => p.number), [11], "updatedAt moved, so PR 11 is read again");
 });

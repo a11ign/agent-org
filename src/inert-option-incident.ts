@@ -112,9 +112,9 @@ const FIRST_REFS = 3;
 export function inertOptionSummary(reading: InertOptionReading | null | undefined): { count: number, unknown: number, first: string[], details: string[] } | null {
   if (reading === null || reading === undefined) return null;
   const foundText = (found: FoundValue) => (found.state === "absent" ? "absent" : `holds ${JSON.stringify(found.value)}`);
-  const details = reading.incidents.slice(0, FIRST_REFS).map((i) => {
-    const fix = i.switchRow === null ? "file the consumer's switch row" : `the consumer's switch row is ${i.switchRow}`;
-    return `${i.ref}: ${i.consumer}:${i.path} \`${i.key}\` must be \`${i.wanted}\`, ${foundText(i.found)}, ${i.openMinutes} minutes after the merge; ${fix}`;
+  const details = reading.incidents.slice(0, FIRST_REFS).map((incident) => {
+    const fix = incident.switchRow === null ? "file the consumer's switch row" : `the consumer's switch row is ${incident.switchRow}`;
+    return `${incident.ref}: ${incident.consumer}:${incident.path} \`${incident.key}\` must be \`${incident.wanted}\`, ${foundText(incident.found)}, ${incident.openMinutes} minutes after the merge; ${fix}`;
   });
   return { count: reading.incidents.length, unknown: reading.unknown.length, first: reading.incidents.slice(0, FIRST_REFS).map(({ ref }) => ref), details };
 }
