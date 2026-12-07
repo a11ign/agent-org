@@ -97,13 +97,15 @@ export function loadLabels(file: string | URL = LABELS_FILE): { definitions: Rec
   const sheet = JSON.parse(readFileSync(file, "utf8"));
   if (!sheet?.definitions || !Array.isArray(sheet.rows)) throw new Error(`${file} is not a labelled sheet: it needs "definitions" and "rows"`);
   const positions = new Set<number>();
-  for (const row of sheet.rows) {
-    if (positions.has(row.position)) throw new Error(`position ${row.position} is labelled twice`);
-    positions.add(row.position);
-    if (!LABELS.includes(row.label)) throw new Error(`position ${row.position}: label ${JSON.stringify(row.label)} is not one of ${LABELS.join(" | ")}`);
-    if (typeof row.cause !== "string" || row.cause === "") throw new Error(`position ${row.position} names no cause: an unreadable row is "${NO_CAUSE}", never blank`);
-  }
+  for (const row of sheet.rows) refuseBadRow(row, positions);
   return sheet;
+}
+
+function refuseBadRow(row: LabelRow, positions: Set<number>) {
+  if (positions.has(row.position)) throw new Error(`position ${row.position} is labelled twice`);
+  positions.add(row.position);
+  if (!LABELS.includes(row.label)) throw new Error(`position ${row.position}: label ${JSON.stringify(row.label)} is not one of ${LABELS.join(" | ")}`);
+  if (typeof row.cause !== "string" || row.cause === "") throw new Error(`position ${row.position} names no cause: an unreadable row is "${NO_CAUSE}", never blank`);
 }
 
 /**
@@ -168,12 +170,16 @@ function predictedBy(rows: LabelRow[], predictions: unknown): Map<number, string
   const known = new Set(rows.map((row) => row.position));
   const predicted = new Map();
   for (const entry of predictions) {
-    if (!known.has(entry?.position)) throw new Error(`position ${entry?.position} is not a row of the sheet`);
-    if (predicted.has(entry.position)) throw new Error(`position ${entry.position} is predicted twice`);
-    if (!LABELS.includes(entry.label)) throw new Error(`position ${entry.position}: label ${JSON.stringify(entry.label)} is not one of ${LABELS.join(" | ")}`);
+    refuseBadPrediction(entry, known, predicted);
     predicted.set(entry.position, entry.label);
   }
   return predicted;
+}
+
+function refuseBadPrediction(entry: any, known: Set<number>, predicted: Map<number, string>) {
+  if (!known.has(entry?.position)) throw new Error(`position ${entry?.position} is not a row of the sheet`);
+  if (predicted.has(entry.position)) throw new Error(`position ${entry.position} is predicted twice`);
+  if (!LABELS.includes(entry.label)) throw new Error(`position ${entry.position}: label ${JSON.stringify(entry.label)} is not one of ${LABELS.join(" | ")}`);
 }
 
 export function renderScore(score: ReturnType<typeof scoreTriage>): string {
@@ -291,17 +297,18 @@ export function allocate(counts: Map<string, number>, size: number): Map<string,
   if (total <= size) return new Map(counts);
   let open = [...counts.keys()];
   let spare = size - counts.size;
-  for (let capped = true; capped && open.length > 0;) {
-    const weight = open.reduce((sum, cause) => sum + wakesOf(cause), 0);
-    const full = open.filter((cause) => (wakesOf(cause) - 1) <= (spare * wakesOf(cause)) / weight);
-    capped = full.length > 0;
-    for (const cause of full) {
-      spare -= wakesOf(cause) - 1;
-      quota.set(cause, wakesOf(cause));
-    }
+  for (let full = causesWithinShare(open, spare, wakesOf); full.length > 0; full = causesWithinShare(open, spare, wakesOf)) {
+    spare -= full.reduce((sum, cause) => sum + wakesOf(cause) - 1, 0);
     open = open.filter((cause) => !full.includes(cause));
   }
+  for (const cause of counts.keys()) if (!open.includes(cause)) quota.set(cause, wakesOf(cause));
   return shareRemainder({ quota, counts, open, spare });
+}
+
+/** The `open` causes whose every wake past the first fits in their proportional part of `spare`, by `wakesOf` each. */
+function causesWithinShare(open: string[], spare: number, wakesOf: (cause: string) => number): string[] {
+  const weight = open.reduce((sum, cause) => sum + wakesOf(cause), 0);
+  return open.filter((cause) => (wakesOf(cause) - 1) <= (spare * wakesOf(cause)) / weight);
 }
 
 /** The last step of `allocate`: floor each open stratum's proportional share, then hand the leftover places to the largest remainders. */
@@ -376,9 +383,7 @@ export function parseArgs(argv: string[]): Args {
   const flags = new Map<string, string>();
   const causes: string[] = [];
   for (let argIndex = 0; argIndex < argv.length; argIndex++) {
-    const flag = argv[argIndex];
-    if (!flag.startsWith("--")) throw new Error(`unexpected argument ${flag}`);
-    const name = flag.slice(2);
+    const name = flagName(argv[argIndex]);
     if (SWITCHES.has(name)) flags.set(name, "true");
     else if (name === "cause") causes.push(argv[++argIndex] ?? "");
     else flags.set(name, argv[++argIndex]);
@@ -396,6 +401,11 @@ export function parseArgs(argv: string[]): Args {
     store: flags.get("store") ?? join(homedir(), ".cache", "a11ign", "trace", "events.ndjson"), json: flags.has("json"),
     score: flags.get("score") ?? null, labels: flags.get("labels") ?? null, causes, prompt: flags.has("prompt"),
   };
+}
+
+function flagName(flag: string) {
+  if (!flag.startsWith("--")) throw new Error(`unexpected argument ${flag}`);
+  return flag.slice(2);
 }
 
 /**

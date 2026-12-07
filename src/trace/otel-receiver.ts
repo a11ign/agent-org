@@ -37,6 +37,7 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { messageOf } from "../lib/attempt.ts";
 
 export const UNATTRIBUTED = "unattributed";
 export const DEFAULT_PORT = 4318; // OTLP/HTTP's registered port (4317 is gRPC's)
@@ -116,31 +117,42 @@ export async function createReceiver({ storePath, log = (line) => process.stderr
   return createServer(async (request, response) => {
     const reply = (status: number, body: object) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     try {
-      checkRequest(request);
-      const { events, rejected } = parseExport(await bodyOf(request, maxBodyBytes));
-      const added = append(events);
-      for (const reason of rejected) log(`otel-receiver: rejected ${reason}`);
-      log(`otel-receiver: ${events.length} api_request, ${added} new, ${rejected.length} rejected`);
-      reply(HTTP.ok, rejected.length === 0 ? {} : { partialSuccess: { rejectedLogRecords: rejected.length, errorMessage: rejected.join("; ") } });
+      reply(HTTP.ok, await acceptExport(request, { append, log, maxBodyBytes }));
     } catch (error) {
-      const status = error instanceof Refusal ? error.status : HTTP.failed;
-      log(`otel-receiver: ${status} ${error instanceof Error ? error.message : String(error)}`);
-      reply(status, { error: error instanceof Error ? error.message : String(error) });
+      replyFailure(error, { reply, log });
     }
   });
 }
 
+async function acceptExport(request: IncomingMessage, { append, log, maxBodyBytes }: { append: (events: OtelEvent[]) => number; log: (line: string) => void; maxBodyBytes: number; }): Promise<object> {
+  checkRequest(request);
+  const { events, rejected } = parseExport(await bodyOf(request, maxBodyBytes));
+  const added = append(events);
+  for (const reason of rejected) log(`otel-receiver: rejected ${reason}`);
+  log(`otel-receiver: ${events.length} api_request, ${added} new, ${rejected.length} rejected`);
+  return rejected.length === 0 ? {} : { partialSuccess: { rejectedLogRecords: rejected.length, errorMessage: rejected.join("; ") } };
+}
+
+function replyFailure(error: unknown, { reply, log }: { reply: (status: number, body: object) => unknown; log: (line: string) => void; }) {
+  const status = error instanceof Refusal ? error.status : HTTP.failed;
+  log(`otel-receiver: ${status} ${messageOf(error)}`);
+  reply(status, { error: messageOf(error) });
+}
+
 function parseExport(text: string): ReturnType<typeof eventsOfOtlpLogs> {
-  let payload: any;
-  try {
-    payload = JSON.parse(text);
-  } catch (cause) {
-    throw new Refusal(HTTP.badRequest, `body is not JSON: ${cause instanceof Error ? cause.message : String(cause)}`);
-  }
+  const payload = jsonOfBody(text);
   try {
     return eventsOfOtlpLogs(payload);
   } catch (cause) {
-    throw new Refusal(HTTP.badRequest, cause instanceof Error ? cause.message : String(cause));
+    throw new Refusal(HTTP.badRequest, messageOf(cause));
+  }
+}
+
+function jsonOfBody(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new Refusal(HTTP.badRequest, `body is not JSON: ${messageOf(cause)}`);
   }
 }
 
@@ -154,14 +166,18 @@ export function eventsOfOtlpLogs(payload: any): { events: OtelEvent[]; rejected:
   const rejected: string[] = [];
   for (const resourceLog of payload.resourceLogs) {
     const resource = attributesOf(resourceLog?.resource?.attributes);
-    const records = (resourceLog?.scopeLogs ?? []).flatMap((scope: any) => scope?.logRecords ?? []);
-    for (const record of records.filter((one: any) => one?.body?.stringValue === API_REQUEST)) {
+    for (const record of apiRequestsOf(resourceLog)) {
       const made = eventOf(record, resource);
       if ("event" in made) events.push(made.event);
       else rejected.push(made.rejected);
     }
   }
   return { events, rejected };
+}
+
+function apiRequestsOf(resourceLog: any): any[] {
+  const records = (resourceLog?.scopeLogs ?? []).flatMap((scope: any) => scope?.logRecords ?? []);
+  return records.filter((one: any) => one?.body?.stringValue === API_REQUEST);
 }
 
 /**
@@ -207,11 +223,15 @@ async function bodyOf(request: IncomingMessage, limit: number): Promise<string> 
   const chunks = [];
   let size = 0;
   for await (const chunk of request) {
-    size += chunk.length;
-    if (size > limit) throw new Refusal(HTTP.tooLarge, `body over ${limit} bytes`);
+    size = sizeWithin(size + chunk.length, limit);
     chunks.push(chunk);
   }
   return Buffer.concat(chunks).toString("utf8");
+}
+
+function sizeWithin(size: number, limit: number): number {
+  if (size > limit) throw new Refusal(HTTP.tooLarge, `body over ${limit} bytes`);
+  return size;
 }
 
 function checkRequest(request: IncomingMessage) {

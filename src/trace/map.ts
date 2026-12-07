@@ -183,18 +183,22 @@ function nodesOf(rows: RowPath[]) {
  */
 function indexEvents(events: TraceEvent[], keys: Keys) {
   const sorted = [...events].sort((a, b) => a.at - b.at || a.id.localeCompare(b.id));
-  const index = { turns: new Map(), wakes: new Map(), compactions: new Map(), ofPr: new Map(), ofRow: new Map(), bySession: new Map() };
-  for (const event of sorted) {
-    if (event.kind === "turn") pushTo(index.bySession, event.session, event);
-    if (event.source === "github") {
-      if (typeof event.pr === "number") pushTo(index.ofPr, prKey(keys, event.repo, event.pr), event);
-      else if (typeof event.row === "number") pushTo(index.ofRow, event.row, event);
-      continue;
-    }
-    const target = { turn: index.turns, wake: index.wakes, compaction: index.compactions }[event.kind as "turn"];
-    if (target) for (const row of rowsOf(event, keys)) pushTo(target, row, event);
+  const index: EventIndex = { turns: new Map(), wakes: new Map(), compactions: new Map(), ofPr: new Map(), ofRow: new Map(), bySession: new Map() };
+  for (const event of sorted) indexEvent(index, event, keys);
+  return index;
+}
+
+type EventIndex = { turns: Map<number, TraceEvent[]>; wakes: Map<number, TraceEvent[]>; compactions: Map<number, TraceEvent[]>; ofPr: Map<string, TraceEvent[]>; ofRow: Map<number, TraceEvent[]>; bySession: Map<string, TraceEvent[]> };
+
+function indexEvent(index: EventIndex, event: TraceEvent, keys: Keys) {
+  if (event.kind === "turn") pushTo(index.bySession, event.session, event);
+  if (event.source === "github") {
+    if (typeof event.pr === "number") pushTo(index.ofPr, prKey(keys, event.repo, event.pr), event);
+    else if (typeof event.row === "number") pushTo(index.ofRow, event.row, event);
+    return;
   }
-  return index as { turns: Map<number, TraceEvent[]>; wakes: Map<number, TraceEvent[]>; compactions: Map<number, TraceEvent[]>; ofPr: Map<string, TraceEvent[]>; ofRow: Map<number, TraceEvent[]>; bySession: Map<string, TraceEvent[]> };
+  const target = { turn: index.turns, wake: index.wakes, compaction: index.compactions }[event.kind as "turn"];
+  if (target) for (const row of rowsOf(event, keys)) pushTo(target, row, event);
 }
 
 function rowsOf(event: TraceEvent, keys: Keys): number[] {
@@ -388,16 +392,19 @@ function stepEdge(edge: { from: string; to: string; rows: number; }, widest: num
   const columns = Math.round((to.x - from.x) / LAYOUT.gap);
   const label = `${edge.rows}`;
   const title = `<title>${esc(edge.from)} to ${esc(edge.to)}: ${edge.rows} rows</title>`;
-  if (Math.abs(columns) === 1) {
-    const sign = Math.sign(columns);
-    const x1 = from.x + sign * (LAYOUT.width / 2);
-    const x2 = to.x - sign * (LAYOUT.width / 2);
-    return `<g class="edge" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}">${title}<line x1="${x1}" y1="${from.y}" x2="${x2}" y2="${to.y}" stroke-width="${stroke}" marker-end="url(#arrow)"/>`
-      + `<text x="${(x1 + x2) / 2}" y="${from.y - 8 + (sign < 0 ? 22 : 0)}" text-anchor="middle">${label}</text></g>`;
-  }
+  const opening = `<g class="edge" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}">${title}`;
+  if (Math.abs(columns) === 1) return neighbourEdge({ from, to, columns }, { opening, stroke, label });
   const curve = arc(from, to, columns);
-  return `<g class="edge" data-from="${esc(edge.from)}" data-to="${esc(edge.to)}">${title}<path d="${curve.d}" fill="none" stroke-width="${stroke}" marker-end="url(#arrow)"/>`
+  return `${opening}<path d="${curve.d}" fill="none" stroke-width="${stroke}" marker-end="url(#arrow)"/>`
     + `<text x="${curve.labelX}" y="${curve.labelY}" text-anchor="middle">${label}</text></g>`;
+}
+
+function neighbourEdge({ from, to, columns }: { from: { x: number; y: number; }; to: { x: number; y: number; }; columns: number; }, { opening, stroke, label }: { opening: string; stroke: string; label: string; }) {
+  const sign = Math.sign(columns);
+  const x1 = from.x + sign * (LAYOUT.width / 2);
+  const x2 = to.x - sign * (LAYOUT.width / 2);
+  return `${opening}<line x1="${x1}" y1="${from.y}" x2="${x2}" y2="${to.y}" stroke-width="${stroke}" marker-end="url(#arrow)"/>`
+    + `<text x="${(x1 + x2) / 2}" y="${from.y - 8 + (sign < 0 ? 22 : 0)}" text-anchor="middle">${label}</text></g>`;
 }
 
 /** A step that skips columns: an arc over the row (forward) or under it (back), higher the further it goes. @param span columns apart, signed */

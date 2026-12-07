@@ -439,6 +439,8 @@ const wakeRecord = (timestamp: string, session: string) => JSON.stringify({ type
 const blockRecord = (timestamp: string, id: string) => JSON.stringify({ type: "assistant", timestamp, requestId: `req_${id}`, message: { id, model: "claude-sonnet-5-5", role: "assistant", content: [{ type: "text", text: "x" }],
   usage: { input_tokens: 2, output_tokens: 50, cache_read_input_tokens: 6448, cache_creation_input_tokens: 100, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 100 } } } });
 
+type CliHome = ReturnType<typeof cliHome>;
+
 /** A scratch HOME for the CLI: a wake ledger, one transcript of one turn, and the places a run would write. */
 function cliHome() {
   const dir = mkdtempSync(join(SCRATCH, "home-"));
@@ -497,15 +499,16 @@ test("`--ingest` counts and exits on a failure of ANY source: an unreadable `gh`
     { source: "gh call ledger", path: (dir: string) => join(dir, "workers", "gh", "gh-calls.tsv") },
     { source: "deferral log", path: (dir: string) => join(dir, ".cache", "a11ign", DEFERRAL_LOG_FILE) },
   ];
-  for (const { source, path } of unreadable) {
-    const fakeHome = cliHome();
-    mkdirSync(path(fakeHome.dir), { recursive: true });
-    const ran = fakeHome.run("--ingest", ...since);
-    assert.match(ran.stdout, /^ingest: 1 transcripts read, 0 unchanged, \d+ events added, 1 failed/, `${source}: the failure is counted\n${ran.stdout}${ran.stderr}`);
-    assert.match(ran.stdout, new RegExp(`^ {2}failed: ${path(fakeHome.dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"), `${source}: and named`);
-    assert.equal(ran.status, 1, `${source}: and the exit code says so, so a unit over it shows FAILED`);
-  }
+  for (const failing of unreadable) assertCountedAsFailed(failing, cliHome(), since);
 });
+
+function assertCountedAsFailed({ source, path }: { source: string; path: (dir: string) => string }, fakeHome: CliHome, since: string[]) {
+  mkdirSync(path(fakeHome.dir), { recursive: true });
+  const ran = fakeHome.run("--ingest", ...since);
+  assert.match(ran.stdout, /^ingest: 1 transcripts read, 0 unchanged, \d+ events added, 1 failed/, `${source}: the failure is counted\n${ran.stdout}${ran.stderr}`);
+  assert.match(ran.stdout, new RegExp(`^ {2}failed: ${path(fakeHome.dir).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "m"), `${source}: and named`);
+  assert.equal(ran.status, 1, `${source}: and the exit code says so, so a unit over it shows FAILED`);
+}
 
 test("`--freshness` exits 1 for a stale store and 0 for a fresh one, and 0 for an old store nobody is owed a turn for", () => {
   const fakeHome = cliHome();

@@ -49,23 +49,29 @@ function rig(answer: (causeKey: string) => Reply, options: { delayMs?: number; r
 function fakeFetch(answer: (causeKey: string) => Reply, { delayMs = 0 }: { delayMs?: number } = {}) {
   const calls: Call[] = [];
   const flight = { now: 0, max: 0 };
+  const replyInFlight = async (causeKey: string) => {
+    try {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      return responseOf(answer(causeKey));
+    } finally {
+      flight.now -= 1;
+    }
+  };
   const fn = (async (url: string, init: any) => {
     const body = JSON.parse(init.body);
     calls.push({ url, init, body });
     flight.now += 1;
     flight.max = Math.max(flight.max, flight.now);
-    try {
-      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      const reply = answer(body.state.causeKey);
-      if ("throws" in reply) throw new Error(`connection refused ${KEY_PATH}`);
-      if ("status" in reply) return { ok: false, status: reply.status, json: async () => ({}) };
-      const answers = { label: { type: "choice", choice: reply.choice, probabilities: {}, confidence: reply.confidence } };
-      return { ok: true, status: 200, json: async () => ({ model: "jev-1.13.0", answers, ...(reply.usage === false ? {} : { usage: { input_tokens: 500, output_tokens: 40 } }) }) };
-    } finally {
-      flight.now -= 1;
-    }
+    return replyInFlight(body.state.causeKey);
   }) as unknown as typeof fetch;
   return { fn, calls, flight };
+}
+
+function responseOf(reply: Reply) {
+  if ("throws" in reply) throw new Error(`connection refused ${KEY_PATH}`);
+  if ("status" in reply) return { ok: false, status: reply.status, json: async () => ({}) };
+  const answers = { label: { type: "choice", choice: reply.choice, probabilities: {}, confidence: reply.confidence } };
+  return { ok: true, status: 200, json: async () => ({ model: "jev-1.13.0", answers, ...(reply.usage === false ? {} : { usage: { input_tokens: 500, output_tokens: 40 } }) }) };
 }
 const by = (readings: Reading[], position: number) => readings.find((r) => r.position === position) as Reading;
 const say = (choice: string, confidence: number): Say => ({ choice, confidence });

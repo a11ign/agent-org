@@ -213,12 +213,14 @@ function waitSvg(item: ReturnType<typeof layoutOf>["lanes"][number]["waits"][num
 function axisSvg(layout: ReturnType<typeof layoutOf>, axis: { start: number; }) {
   const first = Math.ceil(axis.start / layout.ticks) * layout.ticks;
   const ticks = [];
-  for (let at = first; at <= axis.start + layout.span; at += layout.ticks) {
-    const px = layout.x(at).toFixed(1);
-    const label = layout.span > 24 * 60 * MS_PER_MINUTE ? stamp(at).slice("YYYY-".length, "YYYY-MM-DD HH:MM".length) : clock(at).slice(0, "HH:MM".length);
-    ticks.push(`<line class="grid" x1="${px}" y1="${LAYOUT.top - 6}" x2="${px}" y2="${layout.height - LAYOUT.top / 2}"/><text class="tick" x="${px}" y="${LAYOUT.top - 12}" text-anchor="middle">${label}</text>`);
-  }
+  for (let at = first; at <= axis.start + layout.span; at += layout.ticks) ticks.push(tickSvg(layout, at));
   return ticks.join("");
+}
+
+function tickSvg(layout: ReturnType<typeof layoutOf>, at: number) {
+  const px = layout.x(at).toFixed(1);
+  const label = layout.span > 24 * 60 * MS_PER_MINUTE ? stamp(at).slice("YYYY-".length, "YYYY-MM-DD HH:MM".length) : clock(at).slice(0, "HH:MM".length);
+  return `<line class="grid" x1="${px}" y1="${LAYOUT.top - 6}" x2="${px}" y2="${layout.height - LAYOUT.top / 2}"/><text class="tick" x="${px}" y="${LAYOUT.top - 12}" text-anchor="middle">${label}</text>`;
 }
 
 /** An order's arrow runs from the foot of its tick on the gate lane to the head of the turn it woke. */
@@ -322,17 +324,20 @@ function recordedWaits(events: TraceEvent[], now: number): WaitSegment[] {
   const on: Map<string, TraceEvent> = new Map();
   const labels: WaitSegment[] = [];
   const close = (put: TraceEvent, to: number) => labels.push({ lane: GATE, from: put.at, to, source: "label", inferred: false, evidence: [put.id], text: `label ${put.name} on (put on by ${put.actor})` });
-  for (const event of events.filter((one) => one.source === "github" && (one.kind === "labeled" || one.kind === "unlabeled") && one.name)) {
-    const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
-    const put = on.get(key);
-    if (event.kind === "labeled" && !put) on.set(key, event);
-    else if (event.kind === "unlabeled" && put) {
-      close(put, event.at);
-      on.delete(key);
-    }
-  }
+  for (const event of events.filter((one) => one.source === "github" && (one.kind === "labeled" || one.kind === "unlabeled") && one.name)) pairLabelEvent(event, on, close);
   for (const put of on.values()) close(put, now);
   return [...deferrals, ...labels];
+}
+
+/** `event` put into `on` when it puts a label on, or `close`d against the event that did when it takes one off. */
+function pairLabelEvent(event: TraceEvent, on: Map<string, TraceEvent>, close: (put: TraceEvent, to: number) => void) {
+  const key = `${event.row ?? ""}/${event.pr ?? ""}\t${event.name}`;
+  const put = on.get(key);
+  if (event.kind === "labeled" && !put) on.set(key, event);
+  else if (event.kind === "unlabeled" && put) {
+    close(put, event.at);
+    on.delete(key);
+  }
 }
 
 /**
