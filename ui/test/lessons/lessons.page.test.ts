@@ -25,6 +25,24 @@ afterAll(async () => {
 
 const CAPTURES = join(UI_ROOT, "captures", "lessons");
 
+async function assertListsAndSavesLesson(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
+  await serveLessons(context, lessonsState());
+  const page = await context.newPage();
+  await page.goto(`${site.origin}/lessons`);
+  await page.getByRole("heading", { name: "agent-org" }).waitFor();
+  expect(await page.locator(".page-count").first().textContent()).toBe("2 lessons");
+  const lesson = page.locator(".lesson", { hasText: CHANGESET });
+  await lesson.getByRole("button", { name: "Edit" }).click();
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  expect(overflowProblem({ route: "/lessons", width: screen.width, scrollWidth, clientWidth })).toBeNull();
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, captureName("lessons-editing", screen)), await page.screenshot({ fullPage: true }));
+  await page.getByRole("textbox", { name: "Lesson text, agent-org" }).fill("Add a changeset for every change to a published package.");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByText("Add a changeset for every change to a published package.").waitFor();
+  writeFileSync(join(CAPTURES, captureName("lessons", screen)), await page.screenshot({ fullPage: true }));
+}
+
 /** Answers `/api/lessons` and its edits with the real route over `stateDir`; every other instance call as the board-sized stand-in does. Routes added later are matched first. */
 async function serveLessons(context: BrowserContext, stateDir: string): Promise<void> {
   await serveInstance(context, { stand: boardSizedStand() });
@@ -40,21 +58,7 @@ describe("the Lessons page at 1440px and at 390px", () => {
   it.each(SCREENS)("lists each repository's lessons and saves an edit, with no horizontal overflow, at $width px", async (screen) => {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      await serveLessons(context, lessonsState());
-      const page = await context.newPage();
-      await page.goto(`${site.origin}/lessons`);
-      await page.getByRole("heading", { name: "agent-org" }).waitFor();
-      expect(await page.locator(".page-count").first().textContent()).toBe("2 lessons");
-      const lesson = page.locator(".lesson", { hasText: CHANGESET });
-      await lesson.getByRole("button", { name: "Edit" }).click();
-      const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-      expect(overflowProblem({ route: "/lessons", width: screen.width, scrollWidth, clientWidth })).toBeNull();
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, captureName("lessons-editing", screen)), await page.screenshot({ fullPage: true }));
-      await page.getByRole("textbox", { name: "Lesson text, agent-org" }).fill("Add a changeset for every change to a published package.");
-      await page.getByRole("button", { name: "Save" }).click();
-      await page.getByText("Add a changeset for every change to a published package.").waitFor();
-      writeFileSync(join(CAPTURES, captureName("lessons", screen)), await page.screenshot({ fullPage: true }));
+      await assertListsAndSavesLesson(context, screen);
     } finally {
       await context.close();
     }

@@ -17,26 +17,32 @@ const MAX_TABS = 800;
 export async function tabThrough(page: Page, within = "body"): Promise<Stop[]> {
   await page.evaluate(() => document.querySelectorAll<HTMLElement>("[data-kb-seen]").forEach((element) => element.removeAttribute("data-kb-seen")));
   await fromTop(page, within);
-  const stops: Stop[] = [];
-  for (let presses = 0; presses < MAX_TABS; presses += 1) {
-    await page.keyboard.press("Tab");
-    const stop = await page.evaluate((scope) => {
-      const element = document.activeElement as HTMLElement | null;
-      if (element === null || element === document.body || element === document.documentElement) return "left" as const;
-      if (scope !== "body" && element === document.querySelector(scope)) return "round" as const;
-      if (element.dataset.kbSeen !== undefined) return "round" as const;
-      element.dataset.kbSeen = "1";
-      const style = getComputedStyle(element);
-      const outlined = style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0;
-      const named = element.getAttribute("aria-label") ?? (element as HTMLInputElement).labels?.[0]?.textContent ?? element.textContent ?? element.getAttribute("title") ?? element.tagName;
-      const words = named.trim().replace(/\s+/g, " ").slice(0, 60);
-      // An element with no words is named by what it is, so a failure says which.
-      return { name: words !== "" ? words : `<${element.tagName.toLowerCase()}${(element as HTMLInputElement).type ? ` type=${(element as HTMLInputElement).type}` : ""}${element.id ? ` id=${element.id}` : ""}${element.className ? ` class=${element.className}` : ""}>`, ringed: element.matches(":focus-visible") && (outlined || style.boxShadow !== "none") };
-    }, within);
-    if (stop === "left" || stop === "round") return stops;
-    stops.push(stop);
-  }
-  throw new Error(`the focus never came round in ${MAX_TABS} Tabs: ${stops.slice(-3).map(({ name }) => name).join(" | ")}`);
+  return tabUntilRound(page, within, []);
+}
+
+async function tabUntilRound(page: Page, within: string, stops: Stop[]): Promise<Stop[]> {
+  if (stops.length === MAX_TABS) throw new Error(`the focus never came round in ${MAX_TABS} Tabs: ${stops.slice(-3).map(({ name }) => name).join(" | ")}`);
+  const stop = await pressTab(page, within);
+  if (stop === "left" || stop === "round") return stops;
+  return tabUntilRound(page, within, [...stops, stop]);
+}
+
+/** Presses Tab once on `page` and reads where the focus went: the stop it made, `"left"` for no element, or `"round"` for an element already stopped on or the start of `within`. */
+async function pressTab(page: Page, within: string): Promise<Stop | "left" | "round"> {
+  await page.keyboard.press("Tab");
+  return page.evaluate((scope) => {
+    const element = document.activeElement as HTMLElement | null;
+    if (element === null || element === document.body || element === document.documentElement) return "left" as const;
+    if (scope !== "body" && element === document.querySelector(scope)) return "round" as const;
+    if (element.dataset.kbSeen !== undefined) return "round" as const;
+    element.dataset.kbSeen = "1";
+    const style = getComputedStyle(element);
+    const outlined = style.outlineStyle !== "none" && Number.parseFloat(style.outlineWidth) > 0;
+    const named = element.getAttribute("aria-label") ?? (element as HTMLInputElement).labels?.[0]?.textContent ?? element.textContent ?? element.getAttribute("title") ?? element.tagName;
+    const words = named.trim().replace(/\s+/g, " ").slice(0, 60);
+    // An element with no words is named by what it is, so a failure says which.
+    return { name: words !== "" ? words : `<${element.tagName.toLowerCase()}${(element as HTMLInputElement).type ? ` type=${(element as HTMLInputElement).type}` : ""}${element.id ? ` id=${element.id}` : ""}${element.className ? ` class=${element.className}` : ""}>`, ringed: element.matches(":focus-visible") && (outlined || style.boxShadow !== "none") };
+  }, within);
 }
 
 /**

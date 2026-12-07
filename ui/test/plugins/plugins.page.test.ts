@@ -151,13 +151,17 @@ const BOARDS: readonly Board[] = [
 async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { page, context } = await opened(board, screen);
   try {
-    const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
-    expect(overflowProblem({ route: `${PATH} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
-    mkdirSync(CAPTURES, { recursive: true });
-    writeFileSync(join(CAPTURES, captureName(`plugins-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
+    await assertOpenedFitsThenCapture(page, board, screen);
   } finally {
     await context.close();
   }
+}
+
+async function assertOpenedFitsThenCapture(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
+  expect(overflowProblem({ route: `${PATH} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, captureName(`plugins-${board.file}`, screen)), await page.screenshot({ fullPage: true }));
 }
 
 /** The page in `board`'s state at `screen`, opened and driven there; the caller closes the context, which is closed here when the state is not reached. */
@@ -166,19 +170,26 @@ async function opened(board: Board, screen: (typeof SCREENS)[number]): Promise<{
   const settings = pluginsSettings();
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
-    await serveInstance(context, { stand: standOn(board.connection ?? HERE) });
-    await routeSettings(context, settings);
-    await routePlugins(context, plugins);
-    const page = await context.newPage();
-    await page.goto(`${site.origin}${PATH}`);
-    await (board.drive?.(page, plugins, settings) ?? ready(page));
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    const page = await openAndDrive(context, board, { plugins, settings });
     return { page, context };
   } catch (error) {
     // A state that is never reached leaves no context open behind it.
     await context.close();
     throw error;
   }
+}
+
+type Stands = Readonly<{ plugins: PluginsStand; settings: ReturnType<typeof pluginsSettings> }>;
+
+async function openAndDrive(context: BrowserContext, board: Board, { plugins, settings }: Stands): Promise<Page> {
+  await serveInstance(context, { stand: standOn(board.connection ?? HERE) });
+  await routeSettings(context, settings);
+  await routePlugins(context, plugins);
+  const page = await context.newPage();
+  await page.goto(`${site.origin}${PATH}`);
+  await (board.drive?.(page, plugins, settings) ?? ready(page));
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  return page;
 }
 
 /** An instance sized as the boards' (37 tickets, three runs running) on a connection. */
@@ -196,17 +207,25 @@ describe("each of the eight boards' states, and the Claude plugins tab, at 1440p
 
 describe("a check row at 390px", () => {
   it("keeps the dot beside its words on the Claude plugins tab, not alone on a line above them (A11-446)", async () => {
-    const board = BOARDS.find((candidate) => candidate.file === "claude-not-loading");
-    if (board === undefined) throw new Error("no claude-not-loading board");
-    const { page, context } = await opened(board, { width: 390, height: 844 });
+    const { page, context } = await opened(boardFiled("claude-not-loading"), { width: 390, height: 844 });
     try {
-      const row = page.locator(".plugin-check").first();
-      const [dot, words] = await Promise.all([row.locator(".plugin-check-dot").boundingBox(), row.locator(".plugin-check-text").boundingBox()]);
-      if (dot === null || words === null) throw new Error("the check row is not drawn");
-      expect(dot.x + dot.width).toBeLessThanOrEqual(words.x);
-      expect(dot.y).toBeLessThan(words.y + words.height);
+      await assertDotBesideWords(page);
     } finally {
       await context.close();
     }
   });
 });
+
+function boardFiled(file: string): Board {
+  const board = BOARDS.find((candidate) => candidate.file === file);
+  if (board === undefined) throw new Error(`no ${file} board`);
+  return board;
+}
+
+async function assertDotBesideWords(page: Page): Promise<void> {
+  const row = page.locator(".plugin-check").first();
+  const [dot, words] = await Promise.all([row.locator(".plugin-check-dot").boundingBox(), row.locator(".plugin-check-text").boundingBox()]);
+  if (dot === null || words === null) throw new Error("the check row is not drawn");
+  expect(dot.x + dot.width).toBeLessThanOrEqual(words.x);
+  expect(dot.y).toBeLessThan(words.y + words.height);
+}

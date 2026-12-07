@@ -21,8 +21,8 @@ export const atFrozenTime = <T>(make: () => T): T => atTime(FROZEN_AT, make);
 /** Runs `make` as if it were `at`: `Date.now` answers `at` until `make` returns, so for an async `make` only the part before its first `await` is at `at`. */
 export function atTime<T>(at: number, make: () => T): T {
   const real = Date.now;
-  Date.now = () => at;
   try {
+    Date.now = () => at;
     return make();
   } finally {
     Date.now = real;
@@ -78,14 +78,15 @@ export function hitProblems(page: Page, scope = "body"): Promise<string[]> {
       return label !== null && (label.control === control || label.contains(control));
     };
     const controls = [...document.querySelectorAll(`${root} :is(${selector})`)].filter((element) => element.checkVisibility() && element.getBoundingClientRect().width > 0 && (element as HTMLInputElement).type !== "hidden");
-    const problems: string[] = [];
-    for (const control of controls) {
+    const missesOf = (control: Element): string[] => {
       control.scrollIntoView({ block: "center", inline: "center" });
       const box = control.getBoundingClientRect();
       const [centerX, centerY] = [box.left + box.width / 2, box.top + box.height / 2];
       const [above, below] = [document.elementFromPoint(centerX, centerY - reach), document.elementFromPoint(centerX, centerY + reach)];
-      if (!reaches(control, above) || !reaches(control, below)) problems.push(`${nameOf(control)} (${Math.round(box.height)}px): above ${above === null ? "nothing" : nameOf(above)}, below ${below === null ? "nothing" : nameOf(below)}`);
-    }
+      if (reaches(control, above) && reaches(control, below)) return [];
+      return [`${nameOf(control)} (${Math.round(box.height)}px): above ${above === null ? "nothing" : nameOf(above)}, below ${below === null ? "nothing" : nameOf(below)}`];
+    };
+    const problems = controls.flatMap((control) => missesOf(control));
     window.scrollTo(0, 0);
     return problems;
   }, { scope, selector: CONTROLS, reach: REACH });

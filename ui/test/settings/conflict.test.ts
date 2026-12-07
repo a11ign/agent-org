@@ -12,16 +12,7 @@ describe("the conflict sentence", () => {
   it("is the sentence saveEdit refuses a save with when the file changed since the page read it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "settings-conflict-"));
     try {
-      const hostPath = join(dir, "host.json");
-      writeFileSync(hostPath, HOST.replace("STATE", join(dir, "state")), { mode: 0o600 });
-      const options = { hostPath, projectPath: join(dir, "project.json"), queuePath: join(dir, "queue.json") };
-      const changes = [{ key: "tickets.drafts", value: false }];
-      const preview = await previewEdit(options, "host.json", changes);
-      writeFileSync(hostPath, HOST.replace("STATE", join(dir, "state")).replace("4747", "4749"), { mode: 0o600 });
-      const refusal = await saveEdit(options, "host.json", changes, { base: preview.base, confirmed: ["tickets.drafts"] }).catch((error: unknown) => error);
-      expect(refusal).toBeInstanceOf(SettingsEditRefusal);
-      expect((refusal as Error).message).toBe(CONFLICT_SENTENCE);
-      expect(isConflict((refusal as Error).message)).toBe(true);
+      await assertStaleSaveSaysConflict(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -32,3 +23,17 @@ describe("the conflict sentence", () => {
     expect(isConflict("")).toBe(false);
   });
 });
+
+/** A save to a host file in `dir` that changed since its preview is refused with the page's sentence. */
+async function assertStaleSaveSaysConflict(dir: string): Promise<void> {
+  const hostPath = join(dir, "host.json");
+  writeFileSync(hostPath, HOST.replace("STATE", join(dir, "state")), { mode: 0o600 });
+  const options = { hostPath, projectPath: join(dir, "project.json"), queuePath: join(dir, "queue.json") };
+  const changes = [{ key: "tickets.drafts", value: false }];
+  const preview = await previewEdit(options, "host.json", changes);
+  writeFileSync(hostPath, HOST.replace("STATE", join(dir, "state")).replace("4747", "4749"), { mode: 0o600 });
+  const refusal = await saveEdit(options, "host.json", changes, { base: preview.base, confirmed: ["tickets.drafts"] }).catch((error: unknown) => error);
+  expect(refusal).toBeInstanceOf(SettingsEditRefusal);
+  expect((refusal as Error).message).toBe(CONFLICT_SENTENCE);
+  expect(isConflict((refusal as Error).message)).toBe(true);
+}

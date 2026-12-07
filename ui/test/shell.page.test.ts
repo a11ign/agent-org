@@ -49,6 +49,22 @@ const HYDRATION_MS = 10_000;
 /** A hold on the build's scripts: they wait for `release` before they are passed on, and `held` counts the requests waiting. */
 type ScriptHold = Readonly<{ release: () => void; held: () => number }>;
 
+async function assertNamesRunOnceReleased(page: Page, hold: ScriptHold): Promise<void> {
+  await sidebarOf(page).waitFor();
+  await expect.poll(hold.held, { timeout: HYDRATION_MS }).toBeGreaterThan(0);
+  expect(await headingOf(page)).toBe("Runs");
+  expect(await page.title()).toBe("Atomaut: Runs");
+  hold.release();
+  await expectSettled(page, { h1: "A11-1", title: "Atomaut: Run detail" });
+}
+
+async function assertSendsOn(from: string, to: string): Promise<void> {
+  const { page, context } = await open(from);
+  await expectLandedOn(page, to);
+  await sidebarOf(page).waitFor();
+  await context.close();
+}
+
 /** A page of a new context at `width`, its instance calls answered by `serving`. Returns the page and the paths of the calls. */
 async function open(path: string, serving: Serving = { stand: STAND }, width = 1440): Promise<{ page: Page; asked: string[]; context: BrowserContext }> {
   const context = await browser.newContext({ viewport: { width, height: 900 } });
@@ -118,12 +134,7 @@ describe("every route renders inside the shell", () => {
   it("names the run once the island hydrates, though the page was served as the runs list", async () => {
     const { page, context, hold } = await openWithHeldScripts("/runs/A11-1");
     try {
-      await sidebarOf(page).waitFor();
-      await expect.poll(hold.held, { timeout: HYDRATION_MS }).toBeGreaterThan(0);
-      expect(await headingOf(page)).toBe("Runs");
-      expect(await page.title()).toBe("Atomaut: Runs");
-      hold.release();
-      await expectSettled(page, { h1: "A11-1", title: "Atomaut: Run detail" });
+      await assertNamesRunOnceReleased(page, hold);
     } finally {
       hold.release();
       await context.close();
@@ -131,12 +142,7 @@ describe("every route renders inside the shell", () => {
   });
 
   it("sends / to Tickets and /settings to Models", async () => {
-    for (const [from, to] of [["/", "/tickets"], ["/settings", "/settings/models"]] as const) {
-      const { page, context } = await open(from);
-      await expectLandedOn(page, to);
-      await sidebarOf(page).waitFor();
-      await context.close();
-    }
+    for (const [from, to] of [["/", "/tickets"], ["/settings", "/settings/models"]] as const) await assertSendsOn(from, to);
   });
 
   it("keeps ?connection= and the hash when it sends / on, so a link to an instance still opens on it", async () => {

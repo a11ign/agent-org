@@ -112,18 +112,12 @@ const STAGES: readonly Stage[] = [
 ];
 
 describe("the four Updating screens, in Chromium", () => {
-  it.each(STAGES)("$name fits at 1440px and at 390px, with the card the board draws", async ({ name, update, drive, heading }) => {
+  it.each(STAGES)("$name fits at 1440px and at 390px, with the card the board draws", async (stage) => {
     mkdirSync(CAPTURES, { recursive: true });
     for (const screen of SCREENS) {
-      const opened = await openOn(update, screen.width);
+      const opened = await openOn(stage.update, screen.width);
       try {
-        await drive(opened);
-        expect(await title(opened.page).textContent()).toBe(heading);
-        const card = await opened.page.locator(".updating-card").boundingBox();
-        expect(card?.width).toBe(Math.min(520, screen.width - 48));
-        expect(overflowProblem({ route: `/tickets (${name})`, width: screen.width, ...(await fits(opened.page)) })).toBeNull();
-        await opened.page.evaluate(() => document.fonts.ready.then(() => undefined));
-        writeFileSync(join(CAPTURES, `${name}-${screen.width}x${screen.height}.png`), await opened.page.screenshot({ fullPage: true }));
+        await assertStageCard(opened, stage, screen);
       } finally {
         await opened.context.close();
       }
@@ -191,24 +185,40 @@ describe("the drain banner, in Chromium", () => {
     return { page, context };
   }
 
-  it.each(PAGES)("$name fits at 1440px and at 390px, with the amber banner above the header", async ({ name, path, ready }) => {
+  it.each(PAGES)("$name fits at 1440px and at 390px, with the amber banner above the header", async (drained) => {
     mkdirSync(CAPTURES, { recursive: true });
     for (const screen of SCREENS) {
-      const { page, context } = await drainingOn(path, screen.width);
+      const { page, context } = await drainingOn(drained.path, screen.width);
       try {
-        await ready(page);
-        const banner = page.locator(".drain-banner");
-        expect(await banner.textContent()).toBe("Updating to v0.280 (breaking): no new runs start; 3 runs finishing; forced at 14:30");
-        expect(await banner.evaluate((element) => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderTopColor, style.color, style.borderTopLeftRadius]; })).toEqual(["rgb(26, 22, 8)", "rgb(90, 74, 26)", "rgb(240, 217, 138)", "8px"]);
-        expect(await page.locator(".drain-banner-dot").evaluate((dot) => getComputedStyle(dot).backgroundColor)).toBe("rgb(227, 179, 65)");
-        const [bannerBox, headingBox] = await Promise.all([banner.boundingBox(), page.getByRole("heading", { level: 1 }).boundingBox()]);
-        expect(bannerBox!.y).toBeLessThan(headingBox!.y);
-        expect(overflowProblem({ route: `${path} (${name})`, width: screen.width, ...(await fits(page)) })).toBeNull();
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        writeFileSync(join(CAPTURES, `${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+        await assertDrainBanner(page, drained, screen);
       } finally {
         await context.close();
       }
     }
   });
 });
+
+async function assertStageCard(opened: Opened, { name, drive, heading }: Stage, screen: (typeof SCREENS)[number]): Promise<void> {
+  await drive(opened);
+  expect(await title(opened.page).textContent()).toBe(heading);
+  const card = await opened.page.locator(".updating-card").boundingBox();
+  expect(card?.width).toBe(Math.min(520, screen.width - 48));
+  expect(overflowProblem({ route: `/tickets (${name})`, width: screen.width, ...(await fits(opened.page)) })).toBeNull();
+  await opened.page.evaluate(() => document.fonts.ready.then(() => undefined));
+  writeFileSync(join(CAPTURES, `${name}-${screen.width}x${screen.height}.png`), await opened.page.screenshot({ fullPage: true }));
+}
+
+type Drained = Readonly<{ name: string; path: string; ready: (page: Page) => Promise<void> }>;
+
+async function assertDrainBanner(page: Page, { name, path, ready }: Drained, screen: (typeof SCREENS)[number]): Promise<void> {
+  await ready(page);
+  const banner = page.locator(".drain-banner");
+  expect(await banner.textContent()).toBe("Updating to v0.280 (breaking): no new runs start; 3 runs finishing; forced at 14:30");
+  expect(await banner.evaluate((element) => { const style = getComputedStyle(element); return [style.backgroundColor, style.borderTopColor, style.color, style.borderTopLeftRadius]; })).toEqual(["rgb(26, 22, 8)", "rgb(90, 74, 26)", "rgb(240, 217, 138)", "8px"]);
+  expect(await page.locator(".drain-banner-dot").evaluate((dot) => getComputedStyle(dot).backgroundColor)).toBe("rgb(227, 179, 65)");
+  const [bannerBox, headingBox] = await Promise.all([banner.boundingBox(), page.getByRole("heading", { level: 1 }).boundingBox()]);
+  expect(bannerBox!.y).toBeLessThan(headingBox!.y);
+  expect(overflowProblem({ route: `${path} (${name})`, width: screen.width, ...(await fits(page)) })).toBeNull();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  writeFileSync(join(CAPTURES, `${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+}

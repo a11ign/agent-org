@@ -34,20 +34,24 @@ export type Outcome = Readonly<{ kind: "matched"; share: number }> | Readonly<{ 
  */
 export function compareWithBaseline(name: string, capture: Buffer, mode: Mode = MODE, dir: string = BASELINE_DIR): Outcome {
   const file = join(dir, name);
-  if (mode.platform !== "linux") {
-    const note = `${name}: the pixel comparison is skipped on ${mode.platform}; baselines are made and compared on Linux only (ADR 0018)`;
-    console.log(note);
-    return { kind: "skipped", note };
-  }
-  if (mode.update) {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, capture);
-    return { kind: "written" };
-  }
+  if (mode.platform !== "linux") return skipOffLinux(name, mode.platform);
+  if (mode.update) return writeBaseline(file, capture);
   if (!existsSync(file)) throw new Error(`${file} holds no baseline: run the page checks with UPDATE_CAPTURES=1 on Linux to write it`);
   const share = differingShare(readFileSync(file), capture);
   if (share > DIFFERENCE_THRESHOLD) throw new Error(`${name} differs from its baseline in ${(share * 100).toFixed(2)}% of its pixels, over the ${DIFFERENCE_THRESHOLD * 100}% allowed: look at the change, and run with UPDATE_CAPTURES=1 if it is meant`);
   return { kind: "matched", share };
+}
+
+function skipOffLinux(name: string, platform: NodeJS.Platform): Outcome {
+  const note = `${name}: the pixel comparison is skipped on ${platform}; baselines are made and compared on Linux only (ADR 0018)`;
+  console.log(note);
+  return { kind: "skipped", note };
+}
+
+function writeBaseline(file: string, capture: Buffer): Outcome {
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, capture);
+  return { kind: "written" };
 }
 
 /** The share of pixels that differ between two PNGs of the same size, or 1 when their sizes differ. */

@@ -136,12 +136,7 @@ describe("the focus ring", () => {
     const reached: string[] = [];
     // From the pill, the button is the next stop but the loop line's, which has nothing to focus.
     for (let step = 0; step < 3 && !reached.includes("Search tickets"); step++) {
-      await page.keyboard.press("Tab");
-      const state = await focused(page);
-      if (state.name === "Search tickets") {
-        expect(state).toEqual({ name: "Search tickets", width: RING.width, colour: RING.colour, style: "solid" });
-        reached.push(state.name);
-      }
+      if (await tabOntoSearchButton(page)) reached.push("Search tickets");
     }
     expect(reached).toEqual(["Search tickets"]);
     await page.keyboard.press("Enter");
@@ -163,6 +158,14 @@ describe("the focus ring", () => {
     await capture(page, "from-search", DESKTOP);
     await context.close();
   });
+
+  async function tabOntoSearchButton(page: Page): Promise<boolean> {
+    await page.keyboard.press("Tab");
+    const state = await focused(page);
+    if (state.name !== "Search tickets") return false;
+    expect(state).toEqual({ name: "Search tickets", width: RING.width, colour: RING.colour, style: "solid" });
+    return true;
+  }
 });
 
 describe("the skeleton", () => {

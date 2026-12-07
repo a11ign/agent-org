@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Browser, Page } from "playwright-core";
+import type { Browser, Locator, Page } from "playwright-core";
 import { launchBrowser, startSite, UI_ROOT, type Site } from "../site.ts";
 import { boxOf, drawn, hitProblems, LANDSCAPE, openAt, PHONE, TABLET } from "./layout.ts";
 import { bell, expectStuckUnderBar, HIT_TARGET, openScreen, projectChip, rows, runRows, scopeDialog, searchButton, TAB_BAR, tabBar, TOP_BAR, topBar } from "./screens.ts";
@@ -40,11 +40,7 @@ describe("the breakpoints and the shell", () => {
     expect([bar.x, bar.y, bar.width, bar.height]).toEqual([0, 0, TABLET.width, TOP_BAR]);
     expect(await topBar(page).evaluate((element) => getComputedStyle(element).position)).toBe("sticky");
     expect(await page.locator(".tabs .tab").allInnerTexts()).toEqual(["Tickets", "Runs", "Settings"]);
-    for (const control of [page.locator(".topbar-brand"), tabBar(page), page.getByLabel("Instance"), searchButton(page), bell(page)]) {
-      expect(await drawn(control)).toBe(true);
-      const box = await boxOf(control);
-      expect(box.y + box.height / 2).toBeCloseTo(28, -1);
-    }
+    for (const control of [page.locator(".topbar-brand"), tabBar(page), page.getByLabel("Instance"), searchButton(page), bell(page)]) await assertCentredInTopBar(control);
     expect(await page.getByRole("main").evaluate((main) => [getComputedStyle(main).paddingLeft, getComputedStyle(main).paddingRight])).toEqual(["20px", "20px"]);
     await page.mouse.wheel(0, 600);
     await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
@@ -205,3 +201,9 @@ describe("the sidebar's content at 1024px and below", () => {
     await context.close();
   });
 });
+
+async function assertCentredInTopBar(control: Locator): Promise<void> {
+  expect(await drawn(control)).toBe(true);
+  const box = await boxOf(control);
+  expect(box.y + box.height / 2).toBeCloseTo(28, -1);
+}

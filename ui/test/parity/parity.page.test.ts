@@ -164,9 +164,7 @@ describe("the restored features, captured", () => {
       const { page, context } = await open(scene, screen.width);
       try {
         await page.setViewportSize(screen);
-        expect(overflowProblem({ route: `${scene.path} (${scene.name})`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
-        mkdirSync(CAPTURES, { recursive: true });
-        writeFileSync(join(CAPTURES, `${scene.name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+        await assertFitsThenCapture(page, scene, screen);
       } finally {
         await context.close();
       }
@@ -244,34 +242,43 @@ describe("the states A11-446 designs, as their captures show them", () => {
     for (const screen of SCREENS) {
       const context = await browser.newContext({ viewport: screen });
       try {
-        await context.addInitScript(() => localStorage.setItem("ticket-mode.open", JSON.stringify(["Backlog"])));
-        await serveInstance(context, { stand: twoInstances() });
-        // This machine's tickets answer only once the switch has been made, as a slow read does.
-        let release = (): void => undefined;
-        const released = new Promise<void>((done) => { release = done; });
-        await context.route("**/c/here/api/tickets*", async (route) => {
-          await released;
-          await route.fallback();
-        });
-        const page = await context.newPage();
-        await page.goto(`${site.origin}/tickets`);
-        // The page may abort the read it no longer wants, or let it finish and drop its answer: either way it ends, and nothing of it is drawn.
-        const isHeres = (request: Request) => new URL(request.url()).pathname === "/c/here/api/tickets";
-        const ended = Promise.race([page.waitForEvent("requestfinished", isHeres), page.waitForEvent("requestfailed", isHeres)]);
-        await page.getByLabel("Instance").selectOption("personal");
-        await page.locator("[data-key=A11-9]").waitFor();
-        release();
-        await ended;
-        await page.evaluate((wait) => new Promise((done) => setTimeout(done, wait)), SETTLE_MS);
-        expect(await page.locator("[data-key=A11-1], [data-key=A11-2]").count()).toBe(0);
-        expect(await page.locator("[data-key=A11-9]").count()).toBe(1);
-        await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        expect(overflowProblem({ route: "/tickets (tickets-other-instance-dropped)", width: screen.width, ...(await widthOf(page)) })).toBeNull();
-        mkdirSync(CAPTURES, { recursive: true });
-        writeFileSync(join(CAPTURES, `tickets-other-instance-dropped-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+        await assertDropsLateAnswer(context, screen);
       } finally {
         await context.close();
       }
     }
   });
 });
+
+async function assertDropsLateAnswer(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
+  await context.addInitScript(() => localStorage.setItem("ticket-mode.open", JSON.stringify(["Backlog"])));
+  await serveInstance(context, { stand: twoInstances() });
+  // This machine's tickets answer only once the switch has been made, as a slow read does.
+  let release = (): void => undefined;
+  const released = new Promise<void>((done) => { release = done; });
+  await context.route("**/c/here/api/tickets*", async (route) => {
+    await released;
+    await route.fallback();
+  });
+  const page = await context.newPage();
+  await page.goto(`${site.origin}/tickets`);
+  // The page may abort the read it no longer wants, or let it finish and drop its answer: either way it ends, and nothing of it is drawn.
+  const isHeres = (request: Request) => new URL(request.url()).pathname === "/c/here/api/tickets";
+  const ended = Promise.race([page.waitForEvent("requestfinished", isHeres), page.waitForEvent("requestfailed", isHeres)]);
+  await page.getByLabel("Instance").selectOption("personal");
+  await page.locator("[data-key=A11-9]").waitFor();
+  release();
+  await ended;
+  await page.evaluate((wait) => new Promise((done) => setTimeout(done, wait)), SETTLE_MS);
+  expect(await page.locator("[data-key=A11-1], [data-key=A11-2]").count()).toBe(0);
+  expect(await page.locator("[data-key=A11-9]").count()).toBe(1);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await assertFitsThenCapture(page, { path: "/tickets", name: "tickets-other-instance-dropped" }, screen);
+}
+
+/** `page` fits `screen`'s width, failing as `path` (`name`), and is written as `<name>-<W>x<H>.png` in this page's captures. */
+async function assertFitsThenCapture(page: Page, { path, name }: Pick<Scene, "path" | "name">, screen: (typeof SCREENS)[number]): Promise<void> {
+  expect(overflowProblem({ route: `${path} (${name})`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
+  mkdirSync(CAPTURES, { recursive: true });
+  writeFileSync(join(CAPTURES, `${name}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+}

@@ -46,24 +46,34 @@ describe("the five Publish boards in Chromium", () => {
     const failedPost = board === "failed" ? { post: () => ({ status: 409, error: REFUSAL }) } : {};
     const { page, context } = await open(runs ? selectOf() : detailOf(board, failedPost), runs ? RUNS : detailAddress, screen.width);
     try {
-      await page.setViewportSize(screen);
-      if (runs) {
-        await page.locator(".run-row").first().waitFor();
-        for (const key of ["A11-180", "A11-29"]) await page.getByRole("checkbox", { name: `Select ${key} to publish` }).check();
-        await page.getByRole("region", { name: "Selected runs" }).waitFor();
-        // The bar sticks to the bottom of the viewport: a viewport as tall as the page shows it after the list, as the board draws it, and covers no row.
-        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-        await page.setViewportSize({ width: screen.width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
-      } else {
-        await drawn(page);
-      }
-      await page.evaluate(() => document.fonts.ready.then(() => undefined));
-      expect(overflowProblem({ route: `${runs ? RUNS : detailAddress} (${board})`, width: screen.width, ...(await widthOf(page)) })).toBeNull();
-      mkdirSync(CAPTURES, { recursive: true });
-      writeFileSync(join(CAPTURES, `publish-${board}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
+      await drawBoard(page, board, screen);
+      await assertDrawnBoardFits(page, board, screen);
     } finally {
       await context.close();
     }
+  }
+
+  async function drawBoard(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+    await page.setViewportSize(screen);
+    if (board === "select") await tickRunsToPublish(page, screen.width);
+    else await drawn(page);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  }
+
+  async function tickRunsToPublish(page: Page, width: number): Promise<void> {
+    await page.locator(".run-row").first().waitFor();
+    for (const key of ["A11-180", "A11-29"]) await page.getByRole("checkbox", { name: `Select ${key} to publish` }).check();
+    await page.getByRole("region", { name: "Selected runs" }).waitFor();
+    // The bar sticks to the bottom of the viewport: a viewport as tall as the page shows it after the list, as the board draws it, and covers no row.
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.setViewportSize({ width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
+  }
+
+  async function assertDrawnBoardFits(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+    const route = `${board === "select" ? RUNS : detailAddress} (${board})`;
+    expect(overflowProblem({ route, width: screen.width, ...(await widthOf(page)) })).toBeNull();
+    mkdirSync(CAPTURES, { recursive: true });
+    writeFileSync(join(CAPTURES, `publish-${board}-${screen.width}x${screen.height}.png`), await page.screenshot({ fullPage: true }));
   }
 
   it.each(["ready", "publishing", "published", "failed", "select"] as const)("%s fits at 1440px and at 390px", async (board) => {

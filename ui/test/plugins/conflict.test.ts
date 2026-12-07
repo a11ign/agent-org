@@ -14,15 +14,7 @@ describe("the conflict sentence of a plugin action", () => {
   it("is the sentence runAction refuses an action with when the host file changed since the page read it", async () => {
     const dir = mkdtempSync(join(tmpdir(), "plugins-conflict-"));
     try {
-      const hostPath = join(dir, "host.json");
-      const text = JSON.stringify({ ...HOST, stateDir: join(dir, "state") }, null, 2);
-      writeFileSync(hostPath, `${text}\n`, { mode: 0o600 });
-      const base = await baseOf({ hostPath }, "host.json");
-      writeFileSync(hostPath, `${text.replace("5000", "5001")}\n`, { mode: 0o600 });
-      const deps = { hostPath, catalog: defaultCatalog(), log: () => undefined, error: () => undefined };
-      const refusal = await runAction(actionRequestOf({ action: "disable", name: "tailscale", base, confirmed: false }), deps).catch((error: unknown) => error);
-      expect((refusal as Error).message).toBe(CONFLICT_SENTENCE);
-      expect(isConflict((refusal as Error).message)).toBe(true);
+      await assertStaleActionSaysConflict(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -33,3 +25,16 @@ describe("the conflict sentence of a plugin action", () => {
     expect(isConflict("linear is the only tracker, and exactly one tracker must be enabled: it cannot be disabled")).toBe(false);
   });
 });
+
+/** An action on a host file in `dir` that changed since it was read is refused with the page's sentence. */
+async function assertStaleActionSaysConflict(dir: string): Promise<void> {
+  const hostPath = join(dir, "host.json");
+  const text = JSON.stringify({ ...HOST, stateDir: join(dir, "state") }, null, 2);
+  writeFileSync(hostPath, `${text}\n`, { mode: 0o600 });
+  const base = await baseOf({ hostPath }, "host.json");
+  writeFileSync(hostPath, `${text.replace("5000", "5001")}\n`, { mode: 0o600 });
+  const deps = { hostPath, catalog: defaultCatalog(), log: () => undefined, error: () => undefined };
+  const refusal = await runAction(actionRequestOf({ action: "disable", name: "tailscale", base, confirmed: false }), deps).catch((error: unknown) => error);
+  expect((refusal as Error).message).toBe(CONFLICT_SENTENCE);
+  expect(isConflict((refusal as Error).message)).toBe(true);
+}

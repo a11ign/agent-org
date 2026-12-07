@@ -102,11 +102,7 @@ export function standFetch(stand: Stand): Fetch & Readonly<{ paths: string[]; re
 
 /** The answer to one request (a path `/api/...` or `/c/<name>/api/...`, and its method and body), as a status and a JSON body, or null for a path no instance has. */
 export function answerFor(stand: Stand, path: string, request: Readonly<{ method: string; body?: unknown }> = { method: "GET" }): { status: number; body: string } | null {
-  if (path === "/api/connections") {
-    if (stand.connectionsFail) return json({ error: "no" }, 500);
-    const view: ConnectionsView = { connections: [...(stand.connections ?? [HERE])], refusal: stand.refusal ?? null };
-    return json(view);
-  }
+  if (path === "/api/connections") return connectionsAnswer(stand);
   const [, name, route] = /^\/c\/([^/]+)(\/api\/[^?]+)/.exec(path) ?? [undefined, undefined, /^(\/api\/[^?]+)/.exec(path)?.[1]];
   const answers = (name === undefined ? undefined : stand.instances?.[decodeURIComponent(name)]) ?? stand.fallback ?? {};
   const posted = route === undefined ? null : postAnswer(answers, route, request);
@@ -137,6 +133,12 @@ export function answerFor(stand: Stand, path: string, request: Readonly<{ method
       return run === null ? null : runAnswer(answers, decodeURIComponent(run[1]));
     }
   }
+}
+
+function connectionsAnswer(stand: Stand): { status: number; body: string } {
+  if (stand.connectionsFail) return json({ error: "no" }, 500);
+  const view: ConnectionsView = { connections: [...(stand.connections ?? [HERE])], refusal: stand.refusal ?? null };
+  return json(view);
 }
 
 /** `/api/queue` as the instance lists it: each run without what only its own page draws, and of the logs only the events that opened a pull request. */
