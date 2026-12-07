@@ -28,6 +28,14 @@ let nextLedger = 0;
 /** @param {string} iso */
 const at = (iso: string) => Date.parse(iso);
 
+async function assertBuiltOnlyFrom(early: string, onTime: string) {
+  const rig = world(at(early));
+  assert.deepEqual((await rig.tick(at(early))).events, [], `${early}: before the time`);
+  assert.equal(rig.provider.sent.length, 0);
+  assert.equal((await rig.tick(at(onTime))).events.length, 1, `${onTime}: at the time`);
+  assert.equal(rig.provider.sent.length, 1);
+}
+
 /** @param {number} startMs */
 function world(startMs: number) {
   let now = startMs;
@@ -99,13 +107,7 @@ describe("the clock reads the zone's own rules (done-when 3)", () => {
   }
 
   test("the summary is BUILT at those instants and not a minute before, on both sides of the spring change", async () => {
-    for (const [early, onTime] of [["2026-03-28T07:59:00Z", "2026-03-28T08:00:00Z"], ["2026-03-30T06:59:00Z", "2026-03-30T07:00:00Z"]]) {
-      const rig = world(at(early));
-      assert.deepEqual((await rig.tick(at(early))).events, [], `${early}: before the time`);
-      assert.equal(rig.provider.sent.length, 0);
-      assert.equal((await rig.tick(at(onTime))).events.length, 1, `${onTime}: at the time`);
-      assert.equal(rig.provider.sent.length, 1);
-    }
+    for (const [early, onTime] of [["2026-03-28T07:59:00Z", "2026-03-28T08:00:00Z"], ["2026-03-30T06:59:00Z", "2026-03-30T07:00:00Z"]]) await assertBuiltOnlyFrom(early, onTime);
   });
 
   test("a time the zone skips (01:30 on the spring-forward day) is reached at the first minute after the gap", () => {

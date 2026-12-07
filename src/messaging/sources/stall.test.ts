@@ -19,14 +19,7 @@ describe("observe: a reader that cannot read yields cannot-ask and NO event", ()
   });
 
   test("a throwing and a rejecting reader are each cannot-ask: no event, one log line naming the source", async () => {
-    for (const read of [() => { throw new Error("gh: HTTP 502"); }, async () => { throw new Error("gh: HTTP 502"); }]) {
-      const lines: string[] = [];
-      const seen = await observe("incident:trunk-red", read, (line) => lines.push(line));
-      assert.deepEqual(seen.events, []);
-      assert.deepEqual(seen.cannotAsk.map(({ source }) => source), ["incident:trunk-red"]);
-      assert.equal(lines.length, 1);
-      assert.match(lines[0], /^cannot-ask incident:trunk-red: .*HTTP 502/);
-    }
+    for (const read of [() => { throw new Error("gh: HTTP 502"); }, async () => { throw new Error("gh: HTTP 502"); }]) await assertCannotAsk(read);
   });
 
   test("the logged reason has a token redacted, because a failed `gh` quotes its URL", async () => {
@@ -38,6 +31,15 @@ describe("observe: a reader that cannot read yields cannot-ask and NO event", ()
     assert.ok(!seen.cannotAsk[0].reason.includes(secret));
   });
 });
+
+async function assertCannotAsk(read: () => never | Promise<never>) {
+  const lines: string[] = [];
+  const seen = await observe("incident:trunk-red", read, (line) => lines.push(line));
+  assert.deepEqual(seen.events, []);
+  assert.deepEqual(seen.cannotAsk.map(({ source }) => source), ["incident:trunk-red"]);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^cannot-ask incident:trunk-red: .*HTTP 502/);
+}
 
 describe("instant and span", () => {
   test("instant reads epoch milliseconds and an ISO string as the same time, and refuses anything else naming the field", () => {

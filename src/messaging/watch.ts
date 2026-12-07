@@ -255,10 +255,15 @@ async function buildProvider({ config, providers, fetch: fetchImpl, err }: { con
   try {
     return await providers[config.provider](config, { fetch: fetchImpl, log: err });
   } catch (error) {
-    if (!(error instanceof SecretFileRefusal)) throw error;
-    err(`messaging:watch: ${error.message}`);
-    return null;
+    return reportRefusal(error, SecretFileRefusal, err);
   }
+}
+
+/** Says an `expected` refusal on `err` and returns null; any other `error` is thrown on. */
+function reportRefusal(error: unknown, expected: new (...args: any[]) => Error, err: (line: string) => void): null {
+  if (!(error instanceof expected)) throw error;
+  err(`messaging:watch: ${error.message}`);
+  return null;
 }
 
 /**
@@ -327,9 +332,7 @@ function loadConfig(root: string, home: string, err: (line: string) => void): Re
   try {
     return readMessagingConfig(resolve(root), { home });
   } catch (error) {
-    if (!(error instanceof MessagingConfigRefusal)) throw error;
-    err(`messaging:watch: ${error.message}`);
-    return null;
+    return reportRefusal(error, MessagingConfigRefusal, err);
   }
 }
 
@@ -409,20 +412,24 @@ function alreadyNoted(history: Record<string, any>[], note: Note): boolean {
   return history.some((line) => line.status === "invalid" && line.kind === "source-note" && line.key === note.key && line.error === note.reason);
 }
 
-async function gather(context: SourceContext, sources: readonly Source[]): Promise<{ events: Record<string, unknown>[]; notes: Note[]; failures: string[]; }> {
-  const events: Record<string, unknown>[] = [];
-  const notes: Note[] = [];
-  const failures: string[] = [];
+async function gather(context: SourceContext, sources: readonly Source[]): Promise<Gathered> {
+  const gathered: Gathered = { events: [], notes: [], failures: [] };
   for (const source of sources) {
     try {
-      const observed = await source.observe(context);
-      events.push(...observed.events);
-      notes.push(...observed.notes);
+      await observeInto(gathered, source, context);
     } catch (error) {
-      failures.push(`${source.name}: ${describeError(error)}`);
+      gathered.failures.push(`${source.name}: ${describeError(error)}`);
     }
   }
-  return { events, notes, failures };
+  return gathered;
+}
+
+type Gathered = { events: Record<string, unknown>[]; notes: Note[]; failures: string[]; };
+
+async function observeInto({ events, notes }: Gathered, source: Source, context: SourceContext) {
+  const observed = await source.observe(context);
+  events.push(...observed.events);
+  notes.push(...observed.notes);
 }
 
 /**

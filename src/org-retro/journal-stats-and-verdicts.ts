@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { brokenChecks, redChecks as redChecksOf, isBrokenRed, isHeldRed, holdsOn } from "../red-pr.ts";
+import { attempt } from "../lib/attempt.ts";
 import { gatherChanges, readLedger as readHandFixLedger } from "../hand-fix-ledger.ts";
 import { EMERGENCY_PRIORITY_NOT_HONOURED_KIND, EMERGENCY_PRIORITY_USED_KIND, FAILURE_LEDGER_FILE, SPEC_LINT_REFUSED_KIND, parseFailureLedger, type FailureEntry, type FailureEvent } from "../failure-ledger.ts";
 import { incidentSummary, type IdleClaimIncident } from "../idle-claim-incident.ts";
@@ -316,13 +317,15 @@ export function buildReport(reads: {
 /** @returns `undefined` for a record nobody read or that does not parse (`unknown`), otherwise the cycles the daily pass counts (agent-org#930) */
 function circularWaitsOf(text: string | null | undefined, now: number): DeadlockSummary | undefined {
   if (text === null || text === undefined) return undefined;
-  try { return deadlockSummary(parseBlockingRecord(text), now); } catch { return undefined; }
+  const summary = attempt(() => deadlockSummary(parseBlockingRecord(text), now));
+  return summary.ok ? summary.value : undefined;
 }
 
 /** @returns `undefined` for a record nobody read or that does not parse (`unknown`), `null` for one that read and holds nothing shelved in the window */
 function topBlockerOf(text: string | null | undefined, now: number): TopBlocker | null | undefined {
   if (text === null || text === undefined) return undefined;
-  try { return topBlocker(parseBlockingRecord(text), now); } catch { return undefined; }
+  const blocker = attempt(() => topBlocker(parseBlockingRecord(text), now));
+  return blocker.ok ? blocker.value : undefined;
 }
 
 /**
@@ -363,14 +366,12 @@ export function mergedAcross(repositories: ReturnType<typeof readMerged>, window
  * @returns {{ at: number, message: string }[]}
  */
 export function journalLines(text: string, { since, until }: { since: number; until: number; }): { at: number; message: string; }[] {
-  const lines = [];
-  for (const line of text.split("\n")) {
+  return text.split("\n").flatMap((line) => {
     const match = JOURNAL_LINE.exec(line);
-    if (match === null) continue;
+    if (match === null) return [];
     const at = Date.parse(match[1]);
-    if (at >= since && at <= until) lines.push({ at, message: match[2] });
-  }
-  return lines;
+    return at >= since && at <= until ? [{ at, message: match[2] }] : [];
+  });
 }
 
 /**
@@ -385,22 +386,21 @@ export function journalLines(text: string, { since, until }: { since: number; un
  * @returns {{ ticksWithIdleOffer: number, idleMinutes: number, ticks: number, pausedIdleMinutes: number }}
  */
 export function idleStats(lines: { at: number; message: string; }[], paused: PausedInterval[] = []): { ticksWithIdleOffer: number; idleMinutes: number; ticks: number; pausedIdleMinutes: number; } {
-  const held = (at: number) => paused.some(({ from, to }) => at >= from && at < to);
-  let index = 0; // every tick, paused or not, so each offer is read against its own tick
-  let current = -1;
-  let inPause = false;
-  let ticks = 0;
-  const idleTicks = new Set<number>();
-  const pausedIdleTicks = new Set<number>();
+  const ticks = tickOffers(lines, paused);
+  const open = ticks.filter((tick) => !tick.inPause);
+  const idle = open.filter((tick) => tick.offeredIdle).length;
+  const pausedIdle = ticks.filter((tick) => tick.inPause && tick.offeredIdle).length;
+  return { ticksWithIdleOffer: idle, idleMinutes: idle * TICK_MINUTES, ticks: open.length, pausedIdleMinutes: pausedIdle * TICK_MINUTES };
+}
+
+/** Every tick `lines` start, with whether it began inside one of `paused` and whether an idle offer followed it. An offer before the first tick belongs to none. */
+function tickOffers(lines: { at: number; message: string; }[], paused: PausedInterval[]): { inPause: boolean; offeredIdle: boolean; }[] {
+  const ticks: { inPause: boolean; offeredIdle: boolean; }[] = [];
   for (const { at, message } of lines) {
-    if (TICK_START.test(message)) {
-      index += 1;
-      current = index;
-      inPause = held(at);
-      if (!inPause) ticks += 1;
-    } else if (IDLE_OFFER.test(message) && current > 0) (inPause ? pausedIdleTicks : idleTicks).add(current);
+    if (TICK_START.test(message)) ticks.push({ inPause: paused.some(({ from, to }) => at >= from && at < to), offeredIdle: false });
+    else if (IDLE_OFFER.test(message) && ticks.length > 0) ticks[ticks.length - 1].offeredIdle = true;
   }
-  return { ticksWithIdleOffer: idleTicks.size, idleMinutes: idleTicks.size * TICK_MINUTES, ticks, pausedIdleMinutes: pausedIdleTicks.size * TICK_MINUTES };
+  return ticks;
 }
 
 /**
@@ -416,14 +416,17 @@ export function releaseStats(lines: { at: number; message: string; }[]): { voide
   const byReason = new Map<string, number>();
   const otherReleases = new Map<string, number>();
   for (const { message } of lines) {
-    const match = RELEASE.exec(message);
-    if (match === null || match[3] === "merged") continue;
-    const known = Object.hasOwn(RELEASE_REASON_KINDS, match[3]);
-    const into = !known || RELEASE_REASON_KINDS[match[3]] === "voiding" ? byReason : otherReleases;
-    into.set(match[3], (into.get(match[3]) ?? 0) + 1);
+    const reason = RELEASE.exec(message)?.[3];
+    if (reason !== undefined && reason !== "merged") countRelease({ byReason, otherReleases }, reason);
   }
   const voided = [...byReason.values()].reduce((sum, n) => sum + n, 0);
   return { voided, byReason: Object.fromEntries(byReason), otherReleases: Object.fromEntries(otherReleases) };
+}
+
+function countRelease({ byReason, otherReleases }: { byReason: Map<string, number>; otherReleases: Map<string, number>; }, reason: string): void {
+  const known = Object.hasOwn(RELEASE_REASON_KINDS, reason);
+  const into = !known || RELEASE_REASON_KINDS[reason] === "voiding" ? byReason : otherReleases;
+  into.set(reason, (into.get(reason) ?? 0) + 1);
 }
 
 /**
@@ -435,20 +438,17 @@ export function releaseStats(lines: { at: number; message: string; }[]): { voide
  */
 export function sharedFailureWakes(lines: { at: number; message: string; }[]): SharedFailureWake[] {
   const held = new Set<string>();
-  const counted = new Set<string>();
   const wakes: SharedFailureWake[] = [];
   for (const { at, message } of lines) {
-    const hold = SHARED_HOLD.exec(message);
-    if (hold !== null) for (const subject of hold[1].split(" ").filter(Boolean)) held.add(subject);
-    const release = SHARED_RELEASE.exec(message);
-    if (release === null) continue;
-    for (const [, subject] of release[1].matchAll(RELEASED_SUBJECT)) {
-      if (!held.has(subject)) continue;
-      held.delete(subject);
-      if (!counted.has(subject)) { counted.add(subject); wakes.push({ subject, at }); }
-    }
+    for (const subject of SHARED_HOLD.exec(message)?.[1].split(" ").filter(Boolean) ?? []) held.add(subject);
+    for (const [, subject] of SHARED_RELEASE.exec(message)?.[1].matchAll(RELEASED_SUBJECT) ?? []) recordRelease({ subject, at }, { held, wakes });
   }
   return wakes;
+}
+
+function recordRelease(wake: SharedFailureWake, { held, wakes }: { held: Set<string>; wakes: SharedFailureWake[]; }): void {
+  if (!held.delete(wake.subject)) return;
+  if (!wakes.some((counted) => counted.subject === wake.subject)) wakes.push(wake);
 }
 
 /**
@@ -458,13 +458,11 @@ export function sharedFailureWakes(lines: { at: number; message: string; }[]): S
  * @param {{ since: number, until: number }} window @returns {NotSameFailureClosure[]}
  */
 export function notSameFailureClosures(rows: { number: number; closedAt?: string | null; comments?: { body?: string; }[]; }[], { since, until }: { since: number; until: number; }): NotSameFailureClosure[] {
-  const closures: NotSameFailureClosure[] = [];
-  for (const row of rows) {
+  return rows.flatMap((row) => {
     const closedAt = Date.parse(row.closedAt ?? "");
-    if (!(closedAt >= since && closedAt <= until)) continue; // NaN, an unreadable time, is outside every window
-    if ((row.comments ?? []).some((comment) => /not the same failure/i.test(comment.body ?? ""))) closures.push({ number: row.number, closedAt });
-  }
-  return closures;
+    if (!(closedAt >= since && closedAt <= until)) return []; // NaN, an unreadable time, is outside every window
+    return (row.comments ?? []).some((comment) => /not the same failure/i.test(comment.body ?? "")) ? [{ number: row.number, closedAt }] : [];
+  });
 }
 
 /**
@@ -476,15 +474,13 @@ export function notSameFailureClosures(rows: { number: number; closedAt?: string
  */
 export function ledgerEntries(text: string, { since, until }: { since: number; until: number; }): { at: number; key: string; marker: string | null; }[] {
   const markers = new Set(["RESET", "ESCALATED", "VOIDED"]);
-  const entries = [];
-  for (const line of text.split("\n")) {
+  return text.split("\n").flatMap((line) => {
     const [stamp, first, second] = line.trim().split("\t");
     const at = Number(stamp);
     const isOutsideWindow = !Number.isFinite(at) || first === undefined || at < since || at > until;
-    if (isOutsideWindow) continue;
-    entries.push(markers.has(first) ? { at, key: second ?? "", marker: first } : { at, key: first, marker: null });
-  }
-  return entries;
+    if (isOutsideWindow) return [];
+    return [markers.has(first) ? { at, key: second ?? "", marker: first } : { at, key: first, marker: null }];
+  });
 }
 
 /**
@@ -497,8 +493,7 @@ export function ledgerStats(entries: { at: number; key: string; marker: string |
   let orgStalled = 0;
   let claimStalled = 0;
   const healthBySignal: Record<string, number> = {};
-  for (const { key, marker } of entries) {
-    if (marker !== null) continue;
+  for (const { key } of entries.filter((entry) => entry.marker === null)) {
     const [, cause, subject = ""] = key.split("/");
     if (cause === "org-stalled") orgStalled += 1;
     else if (cause === "claim-stalled") claimStalled += 1;
@@ -557,7 +552,8 @@ export function tokenStats(turns: { at: number; fresh: number; cacheRead: number
 /** @param {string | null | undefined} text @returns {FailureEntry[] | null} `null` when the ledger was not read or a line of it does not parse: a ledger read wrong is not a count */
 function parsedFailureLedger(text: string | null | undefined): FailureEntry[] | null {
   if (text === null || text === undefined) return null;
-  try { return parseFailureLedger(text); } catch { return null; }
+  const parsed = attempt(() => parseFailureLedger(text));
+  return parsed.ok ? parsed.value : null;
 }
 
 /** @returns {SpecLintRefusalReading | null} `null` when the ledger was not read or does not parse: a refusal count nobody could read is not a quiet day */

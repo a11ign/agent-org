@@ -99,13 +99,16 @@ export async function readSummaryCounts({ github, repo, nowMs }: { github: Summa
  */
 async function count<T>(read: () => Promise<T[]>, keep: (row: T) => boolean = () => true): Promise<Reading> {
   try {
-    const rows = await read();
-    if (!Array.isArray(rows)) return { ok: false, reason: "the reader did not return a list" };
-    if (rows.length >= SUMMARY_LIST_LIMIT) return { ok: false, reason: `${rows.length} or more, the limit of the read` };
-    return { ok: true, count: rows.filter(keep).length };
+    return countRows(await read(), keep);
   } catch (error) {
     return { ok: false, reason: reasonOf(error) };
   }
+}
+
+function countRows<T>(rows: T[], keep: (row: T) => boolean): Reading {
+  if (!Array.isArray(rows)) return { ok: false, reason: "the reader did not return a list" };
+  if (rows.length >= SUMMARY_LIST_LIMIT) return { ok: false, reason: `${rows.length} or more, the limit of the read` };
+  return { ok: true, count: rows.filter(keep).length };
 }
 
 function reasonOf(error: unknown): string {

@@ -27,10 +27,14 @@ export async function observe(source: string, read: () => Promise<Record<string,
   try {
     return { events: await read(), cannotAsk: [] };
   } catch (error) {
-    const reason = describeError(error);
-    log(`cannot-ask ${source}: ${reason}`);
-    return { events: [], cannotAsk: [{ source, reason }] };
+    return unreadSource(source, error, log);
   }
+}
+
+function unreadSource(source: string, error: unknown, log: (line: string) => void): Observation {
+  const reason = describeError(error);
+  log(`cannot-ask ${source}: ${reason}`);
+  return { events: [], cannotAsk: [{ source, reason }] };
 }
 
 export function requireReader(readers: Record<string, unknown>, name: string): Function {
@@ -80,15 +84,19 @@ export async function withMeaning(events: Record<string, unknown>[], readers: Re
  * `null` or a throw is `not known`: a duration nobody could read is never a short one.
  */
 async function lastedLine(readers: Record<string, unknown>, key: string, now: number, log: (line: string) => void): Promise<string> {
-  if (typeof readers.readEpisodeStart !== "function") return `Lasted: ${NOT_KNOWN}.`;
   try {
-    const told = await readers.readEpisodeStart(key);
-    if (told === null) return `Lasted: ${NOT_KNOWN}.`;
-    return `Lasted: at least ${span(now - instant(told, "episode start"))} (counted from the message that told you).`;
+    return await readLastedLine(readers, key, now);
   } catch (error) {
     log(`cannot-ask episode-start ${key}: ${describeError(error)}`);
     return `Lasted: ${NOT_KNOWN}.`;
   }
+}
+
+async function readLastedLine(readers: Record<string, unknown>, key: string, now: number): Promise<string> {
+  if (typeof readers.readEpisodeStart !== "function") return `Lasted: ${NOT_KNOWN}.`;
+  const told = await readers.readEpisodeStart(key);
+  if (told === null) return `Lasted: ${NOT_KNOWN}.`;
+  return `Lasted: at least ${span(now - instant(told, "episode start"))} (counted from the message that told you).`;
 }
 
 /**
@@ -134,17 +142,21 @@ function quoted(text: string): string {
  * `readers.readFixRow(key)` is optional.
  */
 async function readFix(readers: Record<string, unknown>, key: string, log: (line: string) => void): Promise<FixReading> {
-  if (typeof readers.readFixRow !== "function") return { status: "unknown" };
   try {
-    const row = await readers.readFixRow(key);
-    if (row === null) return { status: "none" };
-    const isMalformedRow = row === undefined || typeof row !== "object" || !Number.isInteger(row.number) || row.number <= 0;
-    if (isMalformedRow) throw new TypeError(`not a row: ${JSON.stringify(row)?.slice(0, 80)}`);
-    if (row.comment === undefined) return { status: "row", row: { number: row.number } };
-    const { author, at, text } = row.comment;
-    return { status: "row", row: { number: row.number, comment: { author: String(author), at: instant(at, "comment.at"), text: String(text) } } };
+    return await fixRowReading(readers, key);
   } catch (error) {
     log(`cannot-ask fix-row ${key}: ${describeError(error)}`);
     return { status: "unknown" };
   }
+}
+
+async function fixRowReading(readers: Record<string, unknown>, key: string): Promise<FixReading> {
+  if (typeof readers.readFixRow !== "function") return { status: "unknown" };
+  const row = await readers.readFixRow(key);
+  if (row === null) return { status: "none" };
+  const isMalformedRow = row === undefined || typeof row !== "object" || !Number.isInteger(row.number) || row.number <= 0;
+  if (isMalformedRow) throw new TypeError(`not a row: ${JSON.stringify(row)?.slice(0, 80)}`);
+  if (row.comment === undefined) return { status: "row", row: { number: row.number } };
+  const { author, at, text } = row.comment;
+  return { status: "row", row: { number: row.number, comment: { author: String(author), at: instant(at, "comment.at"), text: String(text) } } };
 }

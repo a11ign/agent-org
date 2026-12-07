@@ -33,6 +33,14 @@ const TOKEN = `ghp_${"a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"}`;
 /** @param {string} text @returns {string} */
 const sha256 = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
+function assertSecretRefused(field: string, { queue, path, before }: Pick<ReturnType<typeof freshQueue>, "queue" | "path"> & { before: string; }) {
+  const result = queue.add({ ref: MESSAGE, words: WORDS, ...THE_ASK, [field]: `use ${TOKEN} to log in` });
+  assert.equal(result.outcome, "refused", field);
+  assert.match(result.say, /credential/);
+  assert.ok(!result.say.includes(TOKEN), "the refusal does not repeat the secret");
+  assert.equal(readFileSync(path, "utf8"), before, `${field}: the file is byte-for-byte unchanged`);
+}
+
 /**
  * A home of its own whose ledger holds the chairman's message `MESSAGE` as the listener writes it (the receipt with its hash, then the converse line), and the queue over it.
  * Every minute the clock moves is the test's.
@@ -99,13 +107,7 @@ describe("(3) a `what` that holds a token or key shape is refused, and the file 
     const { queue, path } = freshQueue({ press: "90" });
     assert.equal(queue.add({ ref: "90", words: "", ...THE_ASK }).outcome, "done");
     const before = readFileSync(path, "utf8");
-    for (const field of ["what", "why", "resultWanted"]) {
-      const result = queue.add({ ref: MESSAGE, words: WORDS, ...THE_ASK, [field]: `use ${TOKEN} to log in` });
-      assert.equal(result.outcome, "refused", field);
-      assert.match(result.say, /credential/);
-      assert.ok(!result.say.includes(TOKEN), "the refusal does not repeat the secret");
-      assert.equal(readFileSync(path, "utf8"), before, `${field}: the file is byte-for-byte unchanged`);
-    }
+    for (const field of ["what", "why", "resultWanted"]) assertSecretRefused(field, { queue, path, before });
   });
 
   test("a deletion or a purchase is NOT refused here: the chairman's session may be asked to do either with his OK", () => {

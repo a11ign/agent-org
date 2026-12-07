@@ -86,15 +86,18 @@ export type BoardTruthOffer = { pair: string; discriminator: string; };
  */
 export function boardTruthPairStep({ pairs, present, now }: { pairs: BoardTruthPairs; present: string[]; now: number; }): { pairs: BoardTruthPairs; offers: BoardTruthOffer[]; } {
   const next: BoardTruthPairs = { ...pairs };
-  const offers: BoardTruthOffer[] = [];
-  for (const pair of new Set(present)) {
-    const seen = pairs[pair];
-    const offered = seen === undefined || now - seen.lastSeen > BOARD_TRUTH_CLEAR_MINUTES * MS_PER_MINUTE;
-    const count = offered ? (seen?.offers ?? 0) + 1 : seen.offers;
-    if (offered) offers.push({ pair, discriminator: count === 1 ? `${SIGNALS.BOARD_TRUTH}@${pair}` : `${SIGNALS.BOARD_TRUTH}@${pair}:${count}` });
-    next[pair] = { offers: count, lastSeen: now };
-  }
-  return { pairs: next, offers };
+  const sighted = [...new Set(present)];
+  const due = new Set(sighted.filter((pair) => isDueForOffer(pairs[pair], now)));
+  for (const pair of sighted) next[pair] = { offers: (pairs[pair]?.offers ?? 0) + (due.has(pair) ? 1 : 0), lastSeen: now };
+  return { pairs: next, offers: [...due].map((pair) => offerOf(pair, next[pair].offers)) };
+}
+
+function isDueForOffer(seen: BoardTruthPairs[string] | undefined, now: number): boolean {
+  return seen === undefined || now - seen.lastSeen > BOARD_TRUTH_CLEAR_MINUTES * MS_PER_MINUTE;
+}
+
+function offerOf(pair: string, count: number): BoardTruthOffer {
+  return { pair, discriminator: count === 1 ? `${SIGNALS.BOARD_TRUTH}@${pair}` : `${SIGNALS.BOARD_TRUTH}@${pair}:${count}` };
 }
 
 
@@ -136,18 +139,22 @@ const labelNames = (pr: CirclePr) => (pr.labels ?? []).map((label) => (typeof la
  * It decides on what the gate already read (the shelved map, the PRs, the open rows) and makes no call.
  */
 export function shelvedCircles({ shelved, prs, rows, trackerRepo = homeProjectDeclaration().tracker[0].repo }: { shelved: ReadonlyMap<number, string>; prs: CirclePr[]; rows: CircleRow[]; trackerRepo?: string; }): ShelvedCircle[] {
-  const circles: ShelvedCircle[] = [];
-  for (const pr of prs) {
-    const names = labelNames(pr);
-    if (holdersOf(names).length === 0 && !names.includes(PARKED_LABEL) && redSinceOf(pr) === null) continue;
-    const closed = declaredClosedRows(pr.body, { ...(pr.repo === undefined ? {} : { prRepo: pr.repo }), trackerRepo });
-    for (const [row, reason] of shelved) {
-      if (!reason.includes(`overlaps ${nameOf(pr)},`) || closed.includes(row)) continue;
-      const waits = routeBack({ pr, closed, rows, row, trackerRepo });
-      if (waits !== null) circles.push({ row, pr: nameOf(pr), waits, declared: whyNotOwnPr({ pr, row, trackerRepo }) });
-    }
-  }
-  return circles;
+  return prs.filter(isStalled).flatMap((pr) => circlesAgainst({ pr, shelved, rows, trackerRepo }));
+}
+
+/** Whether `pr` is held, parked or red: an unheld, green pull request on the same file is a real collision. */
+function isStalled(pr: CirclePr): boolean {
+  const names = labelNames(pr);
+  return holdersOf(names).length > 0 || names.includes(PARKED_LABEL) || redSinceOf(pr) !== null;
+}
+
+function circlesAgainst({ pr, shelved, rows, trackerRepo }: { pr: CirclePr; shelved: ReadonlyMap<number, string>; rows: CircleRow[]; trackerRepo: string; }): ShelvedCircle[] {
+  const closed = declaredClosedRows(pr.body, { ...(pr.repo === undefined ? {} : { prRepo: pr.repo }), trackerRepo });
+  const against = [...shelved].filter(([row, reason]) => reason.includes(`overlaps ${nameOf(pr)},`) && !closed.includes(row));
+  return against.flatMap(([row]) => {
+    const waits = routeBack({ pr, closed, rows, row, trackerRepo });
+    return waits === null ? [] : [{ row, pr: nameOf(pr), waits, declared: whyNotOwnPr({ pr, row, trackerRepo }) }];
+  });
 }
 
 /** The route from the PR back to the row -- a `Waiting-for`, a closed row's `blockedBy` edge, or its `Waits-on-done-when` -- or `null` when none leads there. */
@@ -155,10 +162,16 @@ function routeBack({ pr, closed, rows, row, trackerRepo }: { pr: CirclePr; close
   const wait = parseWaits(pr.body).find((w) => isItemWait(w) && w.number === row && (w.repo ?? trackerRepo) === trackerRepo);
   if (wait) return `\`Waiting-for: ${wait.text}\``;
   for (const number of closed) {
-    const closing = rows.find((r) => r.number === number);
-    if ((closing?.blockedBy?.nodes ?? []).some((n) => Number(n.number) === row)) return `the row it closes, #${number}, is blockedBy #${row}`;
-    if (namedDoneWhens(String(closing?.body ?? "")).some((n) => n.row === row)) return `the row it closes, #${number}, \`Waits-on-done-when: ${row}.*\``;
+    const route = routeThroughClosedRow({ number, rows, row });
+    if (route !== null) return route;
   }
+  return null;
+}
+
+function routeThroughClosedRow({ number, rows, row }: { number: number; rows: CircleRow[]; row: number; }): string | null {
+  const closing = rows.find((r) => r.number === number);
+  if ((closing?.blockedBy?.nodes ?? []).some((n) => Number(n.number) === row)) return `the row it closes, #${number}, is blockedBy #${row}`;
+  if (namedDoneWhens(String(closing?.body ?? "")).some((n) => n.row === row)) return `the row it closes, #${number}, \`Waits-on-done-when: ${row}.*\``;
   return null;
 }
 
@@ -208,16 +221,18 @@ export function toolVersionReading({ agreement }: { agreement: { result: ToolAgr
   if (agreement === null) return unknown(SIGNALS.TOOL_VERSION, "the read of which `agent-org` version every runner runs did not return");
   const { result } = agreement;
   if (result.unreadable !== null) return unknown(SIGNALS.TOOL_VERSION, result.unreadable);
-  if (result.signals.length === 0) {
-    const unsaid = result.readings.filter((r) => r.verdict === "unknown" || r.verdict === "unread");
-    if (unsaid.length === 0) return clear(SIGNALS.TOOL_VERSION);
-    return unknown(SIGNALS.TOOL_VERSION, `no runner is behind the newest release, but ${unsaid.length} could not be read: ${unsaid.slice(0, MAX_NAMED).map((r) => `${r.runner} (${r.detail})`).join("; ")}`);
-  }
+  if (result.signals.length === 0) return noRunnerBehindReading(result);
   const named = result.signals.slice(0, MAX_NAMED).map((s) => `${s.kind} ${s.runner} runs ${s.version ?? "no release"}`).join("; ");
   const more = result.signals.length > MAX_NAMED ? `; and ${result.signals.length - MAX_NAMED} more` : "";
   const firstTrippedAt = result.newestCutAt === null ? null : result.newestCutAt + result.cycleMs;
   return { signal: SIGNALS.TOOL_VERSION, status: "tripped", firstTrippedAt, discriminator: `${SIGNALS.TOOL_VERSION}@${result.newest}`,
     detail: `${result.signals.length} runner(s) are not on ${result.newest}, which was cut over one release cycle ago: ${named}${more}` };
+}
+
+function noRunnerBehindReading(result: ToolAgreement): Reading {
+  const unsaid = result.readings.filter((r) => r.verdict === "unknown" || r.verdict === "unread");
+  if (unsaid.length === 0) return clear(SIGNALS.TOOL_VERSION);
+  return unknown(SIGNALS.TOOL_VERSION, `no runner is behind the newest release, but ${unsaid.length} could not be read: ${unsaid.slice(0, MAX_NAMED).map((r) => `${r.runner} (${r.detail})`).join("; ")}`);
 }
 
 /**
@@ -298,10 +313,10 @@ function teamDifferences({ team, layer, exceptions = {}, declared, reached }: Te
   if (reached === null || reached.length === 0) return [];
   const held = new Map(reached.map(({ repo, level }) => [repo, level]));
   const found = new Map();
+  const levelOn = (repo: string) => held.get(repo) ?? "none";
   for (const repo of declared) {
-    const level = held.get(repo) ?? "none";
     const expected = exceptions[repo] ?? layer;
-    if (level !== expected) found.set(repo, `${repo}: the ${team} team holds ${level}, declared ${expected}`);
+    if (levelOn(repo) !== expected) found.set(repo, `${repo}: the ${team} team holds ${levelOn(repo)}, declared ${expected}`);
   }
   for (const [repo, level] of held) {
     if (level === "admin" && !found.has(repo)) found.set(repo, `${repo}: the ${team} team holds admin${declared.includes(repo) ? "" : " and is not declared"}`);

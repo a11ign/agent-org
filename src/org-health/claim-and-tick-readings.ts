@@ -46,17 +46,23 @@ export function claimRefusalStormReading({ now, refusals }: { now: number; refus
  */
 export function readClaimRefusals({ path, read = (file) => readFileSync(file, "utf8") }: { path?: string; read?: (path: string) => string; } = {}): ClaimRefusal[] | null {
   try {
-    const file = path ?? stateEntryPath(FAILURE_LEDGER_FILE);
-    let text: string;
-    try {
-      text = read(file);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
-      throw err;
-    }
-    return parseFailureLedger(text, file).filter((entry) => entry.classKey === CLAIM_REFUSED_KIND || entry.classKey === CLAIM_GUARD_HELD_KIND).map(({ at, ref }) => ({ at, reason: ref }));
+    return claimRefusalsIn(path ?? stateEntryPath(FAILURE_LEDGER_FILE), read);
   } catch {
     return null;
+  }
+}
+
+function claimRefusalsIn(file: string, read: (path: string) => string): ClaimRefusal[] {
+  return parseFailureLedger(textOrEmpty(file, read), file).filter((entry) => entry.classKey === CLAIM_REFUSED_KIND || entry.classKey === CLAIM_GUARD_HELD_KIND).map(({ at, ref }) => ({ at, reason: ref }));
+}
+
+/** The text `read` gives for `file`, empty when the file is not there. Any other failure is thrown. */
+function textOrEmpty(file: string, read: (path: string) => string): string {
+  try {
+    return read(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return "";
+    throw err;
   }
 }
 
@@ -142,25 +148,16 @@ const RERUN_LEDGER_LINE = /^(\d+)\tchecks rerun on 5xx: (\S+) run (\d+) head \S+
  */
 export function readRerunsOn5xx({ path, read = (file) => readFileSync(file, "utf8") }: { path?: string; read?: (path: string) => string; } = {}): RerunOn5xx[] | null {
   try {
-    const file = path ?? stateEntryPath(CI_RERUN_LEDGER_FILE);
-    let text: string;
-    try {
-      text = read(file);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | null)?.code === "ENOENT") return [];
-      throw err;
-    }
-    const entries: RerunOn5xx[] = [];
-    for (const line of text.split("\n")) {
-      if (line.trim() === "") continue;
-      const match = RERUN_LEDGER_LINE.exec(line);
-      if (match === null) return null;
-      entries.push({ at: Number(match[1]), repo: match[2], runId: Number(match[3]) });
-    }
-    return entries;
+    return rerunsIn(path ?? stateEntryPath(CI_RERUN_LEDGER_FILE), read);
   } catch {
     return null;
   }
+}
+
+function rerunsIn(file: string, read: (path: string) => string): RerunOn5xx[] | null {
+  const matches = textOrEmpty(file, read).split("\n").filter((line) => line.trim() !== "").map((line) => RERUN_LEDGER_LINE.exec(line));
+  if (!matches.every((match) => match !== null)) return null;
+  return matches.map((match) => ({ at: Number(match[1]), repo: match[2], runId: Number(match[3]) }));
 }
 
 /**

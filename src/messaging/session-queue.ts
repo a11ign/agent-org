@@ -78,23 +78,32 @@ const USAGE = "usage: chairman:queue add --message=<ref> --what=... --why=... --
  * Returns the exit code.
  */
 export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
-  const { root, home, now, stdin, out, err } = { ...DEFAULT_DEPS(), ...deps };
+  const resolved = { ...DEFAULT_DEPS(), ...deps };
   try {
-    const { values, positionals } = parseArgs({
-      args: argv, allowPositionals: true,
-      options: { message: { type: "string" }, what: { type: "string" }, why: { type: "string" }, "result-wanted": { type: "string" }, result: { type: "string" }, "hand-fix": { type: "boolean" } },
-    });
-    const [verb = "", ...rest] = positionals;
-    if (verb === "add" && !readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
-    const queue = createSessionQueue({ path: defaultQueuePath(home), ledger: createLedger({ path: defaultLedgerPath(home), now }), now });
-    const { lines, code } = await perform(queue, { verb, positionals: rest, values, stdin });
-    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:queue: ${line}`);
-    return code;
+    return await runVerb(argv, resolved);
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    err(`chairman:queue: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
-    return exitCodeFor(error);
+    return reportError(error, resolved.err);
   }
+}
+
+const OPTIONS = {
+  message: { type: "string" }, what: { type: "string" }, why: { type: "string" }, "result-wanted": { type: "string" }, result: { type: "string" }, "hand-fix": { type: "boolean" },
+} as const;
+
+async function runVerb(argv: string[], { root, home, now, stdin, out, err }: ReturnType<typeof DEFAULT_DEPS>): Promise<number> {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
+  const [verb = "", ...rest] = positionals;
+  if (verb === "add" && !readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
+  const queue = createSessionQueue({ path: defaultQueuePath(home), ledger: createLedger({ path: defaultLedgerPath(home), now }), now });
+  const { lines, code } = await perform(queue, { verb, positionals: rest, values, stdin });
+  for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:queue: ${line}`);
+  return code;
+}
+
+function reportError(error: unknown, err: (line: string) => void): number {
+  if (!(error instanceof Error)) throw error;
+  err(`chairman:queue: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
+  return exitCodeFor(error);
 }
 
 export function createSessionQueue({ path, ledger, now, newId = () => `q-${randomBytes(ID_BYTES).toString("hex")}` }: { path: string; ledger: { append: (entry: Record<string, unknown>) => Record<string, any>; read: () => Record<string, any>[]; }; now: () => number; newId?: () => string; }) {
@@ -155,11 +164,13 @@ function outcomes(lines: Record<string, any>[]): Map<string, { taken: boolean; d
   const folded = new Map();
   for (const line of lines.filter((candidate) => candidate.direction === QUEUE_DIRECTION && typeof candidate.id === "string")) {
     const state = folded.get(line.id) ?? { taken: false, done: null };
-    if (line.op === "take") state.taken = true;
-    if (line.op === "done") state.done = line;
-    folded.set(line.id, state);
+    folded.set(line.id, stateAfter(state, line));
   }
   return folded;
+}
+
+function stateAfter(state: { taken: boolean; done: Record<string, any> | null; }, line: Record<string, any>): { taken: boolean; done: Record<string, any> | null; } {
+  return { taken: state.taken || line.op === "take", done: line.op === "done" ? line : state.done };
 }
 
 /**
@@ -189,15 +200,19 @@ function secretProblem(text: string): string | null {
 /** Why the ask is refused, or null. */
 function refusalOf({ lines, asks, fields, ref, words }: { lines: Record<string, any>[]; asks: Ask[]; fields: Record<string, string>; ref: string; words: string | null; }): string | null {
   for (const name of TEXT_FIELDS) {
-    const value = fields[name];
-    if (typeof value !== "string" || value.trim() === "") return `--${name === "resultWanted" ? "result-wanted" : name} is required`;
-    if (value.length > MAX_FIELD) return `--${name} is over ${MAX_FIELD} characters; one line says what, why and what result is wanted`;
-    const secret = secretProblem(value);
-    if (secret !== null) return `--${name}: ${secret}`;
+    const problem = fieldProblem(name, fields[name]);
+    if (problem !== null) return problem;
   }
   const approval = verifyApproval(lines, { ref, words });
   if (!approval.ok) return approval.why;
   return asks.some((ask) => ask.approvedByMessage === ref) ? `message ${ref} already has an ask: one OK is one ask, so ask the chairman again` : null;
+}
+
+function fieldProblem(name: string, value: string): string | null {
+  if (typeof value !== "string" || value.trim() === "") return `--${name === "resultWanted" ? "result-wanted" : name} is required`;
+  if (value.length > MAX_FIELD) return `--${name} is over ${MAX_FIELD} characters; one line says what, why and what result is wanted`;
+  const secret = secretProblem(value);
+  return secret === null ? null : `--${name}: ${secret}`;
 }
 
 /**
@@ -224,17 +239,21 @@ function modeProblem(path: string): string | null {
 /** Every ask, oldest first; none when there is no file. A line that is not an ask is a refusal and not a skip: a queue read past its own damage lies. */
 export function readAsks(path: string): Ask[] {
   if (!existsSync(path)) return [];
-  return readFileSync(path, "utf8").split("\n").flatMap((text, index) => {
-    if (text.trim() === "") return [];
-    let parsed;
-    try {
-      parsed = JSON.parse(text);
-    } catch (cause) {
-      throw new Error(`queue ${path}: line ${index + 1} is not JSON`, { cause });
-    }
-    if (!isAsk(parsed)) throw new Error(`queue ${path}: line ${index + 1} is not exactly ${ASK_FIELDS.join(", ")}`);
-    return [parsed];
-  });
+  return readFileSync(path, "utf8").split("\n").flatMap((text, index) => (text.trim() === "" ? [] : [askFrom(text, `queue ${path}: line ${index + 1}`)]));
+}
+
+function askFrom(text: string, where: string): Ask {
+  const parsed = jsonFrom(text, where);
+  if (!isAsk(parsed)) throw new Error(`${where} is not exactly ${ASK_FIELDS.join(", ")}`);
+  return parsed;
+}
+
+function jsonFrom(text: string, where: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch (cause) {
+    throw new Error(`${where} is not JSON`, { cause });
+  }
 }
 
 /** Whether a parsed line is exactly the closed schema, every field a string. */

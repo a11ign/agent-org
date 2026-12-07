@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { attempt } from "../lib/attempt.ts";
 import { sandboxGitEnv } from "../lib/git-env.ts";
 import { HOME_CHECKOUT } from "../project-config.ts";
 import { rows } from "../plugins/rows.ts";
@@ -26,18 +27,20 @@ export function sweepOverdueReading({ now, sweeps }: { now: number; sweeps: Swee
   const limit = (sweeps.sweepMinutes + MINUTES_PER_TICK) * MS_PER_MINUTE;
   const late = sweeps.repos.flatMap((r) => (r.readAtMs !== undefined && now - r.readAtMs > limit
     ? [{ name: r.name, text: `${r.name} (last whole read ${ageText(r.readAtMs, now)} ago)` }] : []));
-  if (late.length > 0) {
-    const named = late.slice(0, MAX_NAMED).map((lateRepo) => lateRepo.text).join("; ");
-    const more = late.length > MAX_NAMED ? `, and ${late.length - MAX_NAMED} more` : "";
-    return { signal: SIGNALS.SWEEP_OVERDUE, status: "tripped", firstTrippedAt: null,
-      discriminator: `${SIGNALS.SWEEP_OVERDUE}@${late.map((lateRepo) => lateRepo.name).sort().join(",")}`,
-      detail: `${late.length} repositor${late.length === 1 ? "y" : "ies"} unread for longer than the sweep plus one tick: ${named}${more}` };
-  }
+  if (late.length > 0) return lateSweepReading(late);
   const unstamped = sweeps.repos.filter((r) => r.readAtMs === undefined).map((r) => r.name);
   if (unstamped.length > 0) {
     return unknown(SIGNALS.SWEEP_OVERDUE, `CANNOT_TELL: no whole read is stamped for ${unstamped.slice(0, MAX_NAMED).join(", ")}, so its age is not known`);
   }
   return clear(SIGNALS.SWEEP_OVERDUE);
+}
+
+function lateSweepReading(late: { name: string; text: string; }[]): Reading {
+  const named = late.slice(0, MAX_NAMED).map((lateRepo) => lateRepo.text).join("; ");
+  const more = late.length > MAX_NAMED ? `, and ${late.length - MAX_NAMED} more` : "";
+  return { signal: SIGNALS.SWEEP_OVERDUE, status: "tripped", firstTrippedAt: null,
+    discriminator: `${SIGNALS.SWEEP_OVERDUE}@${late.map((lateRepo) => lateRepo.name).sort().join(",")}`,
+    detail: `${late.length} repositor${late.length === 1 ? "y" : "ies"} unread for longer than the sweep plus one tick: ${named}${more}` };
 }
 
 function teamDeclarationOf(file: any, where: string): ReturnType<typeof readTeamDeclaration> {
@@ -94,15 +97,19 @@ export function readTeamAccess(run: (args: string[]) => string, { root = HOME_CH
 function readTeamDeclaration(root: string, read: (path: string) => string): { declaration: undefined; } | { unreadable: string; } | { org: string; declared: string[]; teams: { team: string; layer: string; exceptions: Record<string, string>; }[]; } {
   const project = `${root}/.agent-org/project.json`;
   try {
-    const key = JSON.parse(read(project)).teamAccess;
-    if (key === undefined) return { declaration: undefined };
-    if (typeof key?.declaration !== "string" || key.declaration === "" || resolve(root, key.declaration).startsWith(`${resolve(root)}/`) === false) {
-      return { unreadable: `${project}: teamAccess.declaration must be a path inside the project (CANNOT_TELL)` };
-    }
-    return teamDeclarationOf(JSON.parse(read(resolve(root, key.declaration))), key.declaration);
+    return namedTeamDeclaration({ project, root, read });
   } catch (err) {
     return { unreadable: `the team declaration could not be read: ${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)} (CANNOT_TELL)` };
   }
+}
+
+function namedTeamDeclaration({ project, root, read }: { project: string; root: string; read: (path: string) => string; }): ReturnType<typeof readTeamDeclaration> {
+  const key = JSON.parse(read(project)).teamAccess;
+  if (key === undefined) return { declaration: undefined };
+  if (typeof key?.declaration !== "string" || key.declaration === "" || resolve(root, key.declaration).startsWith(`${resolve(root)}/`) === false) {
+    return { unreadable: `${project}: teamAccess.declaration must be a path inside the project (CANNOT_TELL)` };
+  }
+  return teamDeclarationOf(JSON.parse(read(resolve(root, key.declaration))), key.declaration);
 }
 
 function readTeamRepositories(run: (args: string[]) => string, org: string, team: string): { reached: TeamRepository[] | null; why: string; } {
@@ -116,13 +123,14 @@ function readTeamRepositories(run: (args: string[]) => string, org: string, team
 
 /** @returns `null` for a line that is not six fields: a partial listing is not a reading */
 export function parseTeamListing(text: string): TeamRepository[] | null {
-  const rows = [];
-  for (const line of text.split("\n").filter((listed) => listed.trim() !== "")) {
-    const [repo, ...flags] = line.split("\t");
-    if (!repo || flags.length !== TEAM_LEVELS.length) return null;
-    rows.push({ repo, level: TEAM_LEVELS.find((_, i) => flags[i] === "true") ?? "none" });
-  }
-  return rows;
+  const listed = text.split("\n").filter((line) => line.trim() !== "").map(teamRepositoryOf);
+  return listed.every((repository) => repository !== null) ? listed : null;
+}
+
+function teamRepositoryOf(line: string): TeamRepository | null {
+  const [repo, ...flags] = line.split("\t");
+  if (!repo || flags.length !== TEAM_LEVELS.length) return null;
+  return { repo, level: TEAM_LEVELS.find((_, i) => flags[i] === "true") ?? "none" };
 }
 
 /**
@@ -205,29 +213,29 @@ function linesWithoutCounterpart(lines: string[], against: string[]): number {
  * under it); `toolRoot` is where the copies themselves are.
  */
 export function readDeclaredCopies({ root = DEFAULT_ROOT, toolRoot = TOOL_ROOT, list = (dir) => readdirSync(dir), read = (path) => readFileSync(path, "utf8") }: { root?: string; toolRoot?: string; list?: (dir: string) => string[]; read?: (path: string) => string; } = {}): CopyPair[] | null {
-  let names;
-  try {
-    names = list(`${toolRoot}/${COPIES_DIR}`).sort();
-  } catch {
-    return null; // an unlistable directory is not an empty one
-  }
-  const pairs: CopyPair[] = [];
-  for (const name of names) {
-    const copy = `${COPIES_DIR}/${name}`;
-    let copyText;
-    try {
-      copyText = read(`${toolRoot}/${copy}`);
-    } catch {
-      continue; // a directory or a file that vanished between the list and the read is not a copy
-    }
-    const original = copyText.split("\n").map((line) => COPY_HEADER_START.exec(line)?.[1]).find(Boolean);
-    if (original === undefined) continue;
-    const changed = COPY_HEADER_CHANGES.exec(copyText);
-    const installed = isInstalledOriginal(original);
-    pairs.push({ original, copy, originalText: installed ? readInstalledOriginal(read, root, original) : readOrNull(read, `${root}/${original}`), copyText,
-      ...(installed ? { comparedIn: comparerOf(read, toolRoot, copy, copyText) } : {}), allowedLines: changed === null ? null : Number(changed[1] ?? (/ONE LINE/.test(changed[0]) ? 1 : 0)) });
-  }
-  return pairs;
+  const names = attempt(() => list(`${toolRoot}/${COPIES_DIR}`).sort());
+  if (!names.ok) return null; // an unlistable directory is not an empty one
+  return names.value.flatMap((name) => declaredCopiesNamed(name, { root, toolRoot, read }));
+}
+
+/** Where a copy and its original are read from. */
+type CopyRoots = { root: string; toolRoot: string; read: (path: string) => string; };
+
+/** The pair for the file `name` of `COPIES_DIR`, read through `roots`, or none when it is not a declared copy. */
+function declaredCopiesNamed(name: string, roots: CopyRoots): CopyPair[] {
+  const copy = `${COPIES_DIR}/${name}`;
+  const { toolRoot, read } = roots;
+  const copyText = attempt(() => read(`${toolRoot}/${copy}`));
+  if (!copyText.ok) return []; // a directory or a file that vanished between the list and the read is not a copy
+  const original = copyText.value.split("\n").map((line) => COPY_HEADER_START.exec(line)?.[1]).find(Boolean);
+  return original === undefined ? [] : [copyPairOf({ original, copy, copyText: copyText.value }, roots)];
+}
+
+function copyPairOf({ original, copy, copyText }: { original: string; copy: string; copyText: string; }, { root, toolRoot, read }: CopyRoots): CopyPair {
+  const changed = COPY_HEADER_CHANGES.exec(copyText);
+  const installed = isInstalledOriginal(original);
+  return { original, copy, originalText: installed ? readInstalledOriginal(read, root, original) : readOrNull(read, `${root}/${original}`), copyText,
+    ...(installed ? { comparedIn: comparerOf(read, toolRoot, copy, copyText) } : {}), allowedLines: changed === null ? null : Number(changed[1] ?? (/ONE LINE/.test(changed[0]) ? 1 : 0)) };
 }
 
 /**
@@ -254,13 +262,14 @@ function readInstalledOriginal(read: (path: string) => string, root: string, spe
   const dir = `${root}/node_modules/${scope}/${name}`;
   const manifest = readOrNull(read, `${dir}/package.json`);
   if (manifest === null) return null;
-  try {
-    const entry = JSON.parse(manifest).exports?.[`./${subpath.join("/")}`];
-    const target = typeof entry === "string" ? entry : entry?.default;
-    return typeof target === "string" ? readOrNull(read, `${dir}/${target.replace(/^\.\//, "")}`) : null;
-  } catch {
-    return null;
-  }
+  const target = attempt(() => exportTargetOf(manifest, `./${subpath.join("/")}`));
+  return target.ok && typeof target.value === "string" ? readOrNull(read, `${dir}/${target.value.replace(/^\.\//, "")}`) : null;
+}
+
+/** What the `exports` map of the package.json text `manifest` gives for `subpath`; throws when `manifest` is not JSON. */
+function exportTargetOf(manifest: string, subpath: string): unknown {
+  const entry = JSON.parse(manifest).exports?.[subpath];
+  return typeof entry === "string" ? entry : entry?.default;
 }
 
 /**
@@ -271,15 +280,15 @@ function readInstalledOriginal(read: (path: string) => string, root: string, spe
 export function primaryStandingSince(drift: { behind: number; dirty: string[]; } | null, { root, run = (args) => execFileSync("git", args, { cwd: root, env: sandboxGitEnv(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }),
   mtimeOf = (path) => statSync(`${root}/${path}`).mtimeMs }: { root: string; run?: (args: string[]) => string; mtimeOf?: (path: string) => number; }): number | null {
   if (drift === null) return null;
-  const times = [];
-  try {
-    if (drift.behind > 0) times.push(Date.parse(run(["log", "--reverse", "--max-count=1", "--format=%cI", "HEAD..refs/remotes/origin/main"]).trim()));
-    for (const path of drift.dirty) times.push(mtimeOf(path));
-  } catch {
-    return null; // a read that failed is not an age
-  }
-  const known = times.filter(Number.isFinite);
+  const times = attempt(() => divergedTimes(drift, { run, mtimeOf }));
+  if (!times.ok) return null; // a read that failed is not an age
+  const known = times.value.filter(Number.isFinite);
   return known.length > 0 ? Math.min(...known) : null;
+}
+
+function divergedTimes(drift: { behind: number; dirty: string[]; }, { run, mtimeOf }: { run: (args: string[]) => string; mtimeOf: (path: string) => number; }): number[] {
+  const behind = drift.behind > 0 ? [Date.parse(run(["log", "--reverse", "--max-count=1", "--format=%cI", "HEAD..refs/remotes/origin/main"]).trim())] : [];
+  return [...behind, ...drift.dirty.map((path) => mtimeOf(path))];
 }
 
 /**
@@ -297,14 +306,17 @@ export function readLastMergedAt(run: (args: string[]) => string, repo: string):
  */
 function askLastMerge(run: (args: string[]) => string, repo: string): { at: number | null; } | null {
   try {
-    const out = rows().lastMergeTextOf({ repo, window: MERGED_WINDOW, run });
-    // `gh --jq` prints a string RAW (no quotes) and the word `null` for an empty list, both of which `Date.parse` reads as NaN or a time.
-    if (out.trim() === "null") return { at: null };
-    const at = Date.parse(out.trim());
-    return Number.isFinite(at) ? { at } : null;
+    return lastMergeOf(rows().lastMergeTextOf({ repo, window: MERGED_WINDOW, run }));
   } catch {
     return null;
   }
+}
+
+/** `out` is what `gh --jq` prints: a string RAW (no quotes) and the word `null` for an empty list, both of which `Date.parse` reads as NaN or a time. */
+function lastMergeOf(out: string): { at: number | null; } | null {
+  if (out.trim() === "null") return { at: null };
+  const at = Date.parse(out.trim());
+  return Number.isFinite(at) ? { at } : null;
 }
 
 /**
@@ -421,11 +433,9 @@ export function readReleaseFailures(run: (args: string[]) => string, repos: read
 
 function readFirstError(run: (args: string[]) => string, repo: string, job: FailedJob | undefined): FirstError {
   if (job?.id === undefined) return { unread: "the failed job's id was not read" };
-  try {
-    return firstErrorLine(jobLogOf(repo, job.id, run)); // the colour codes the log carries are stripped by `firstErrorLine`
-  } catch {
-    return { unread: "the failed job's log could not be read" };
-  }
+  const id = job.id;
+  const found = attempt(() => firstErrorLine(jobLogOf(repo, id, run))); // the colour codes the log carries are stripped by `firstErrorLine`
+  return found.ok ? found.value : { unread: "the failed job's log could not be read" };
 }
 
 /**
@@ -497,25 +507,33 @@ const firstErrorText = (error: FirstError | undefined): string => (error === und
 export function releaseFailureReadings({ failures }: { failures: ReleaseFailureRead[] | null; }): Reading[] {
   const signal = SIGNALS.RELEASE_FAILED;
   if (failures === null) return [unknown(signal, "the repositories the org releases could not be listed, so no release is known to have succeeded")];
-  const tripped: Reading[] = [];
-  const unread: string[] = [];
-  for (const { repo, runs, firstError } of failures) {
-    if (runs === null) { unread.push(`${repo}: the runs of release.yml on main could not be read`); continue; }
-    const verdict = newestReleaseVerdict(runs.runs);
-    if (verdict === undefined) { unread.push(`${repo}: none of the newest ${runs.runs.length} release.yml run(s) on main concluded success or failure`); continue; }
-    if (verdict.conclusion === "success") continue;
-    const { failures: streak, ended } = failureStreak(runs.runs);
-    const first = streak[streak.length - 1];
-    const startedAt = Date.parse(first.updatedAt);
-    const times = streak.length;
-    const running = times >= RELEASE_FAILURES_TO_WAKE ? ` ${times}${ended ? "" : " or more"} times running (since run ${first.id})` : "";
-    tripped.push({ signal, status: "tripped", firstTrippedAt: Number.isFinite(startedAt) ? startedAt : null, discriminator: `${signal}@${repo}@${first.id}`,
-      ...(times < RELEASE_FAILURES_TO_WAKE && { incidentOnly: true as const }),
-      detail: `release.yml on ${repo}'s main FAILED${running} and no later run succeeded: run ${verdict.id} (${verdict.event}) at ${verdict.sha.slice(0, 9)}, ${failedJobsText(runs.jobs)}; ${firstErrorText(firstError)}; ${pendingText(runs.pending)}; ${verdict.url}` });
-  }
+  const outcomes = failures.map(releaseOutcomeOf);
+  const tripped = outcomes.filter((outcome) => outcome !== null && typeof outcome !== "string");
+  const unread = outcomes.filter((outcome) => typeof outcome === "string");
   const gap = unread.length === 0 ? [] : [unknown(signal, `${unread.join("; ")}, so those repositories are not known to have released`)];
   if (tripped.length === 0 && gap.length === 0) return [{ ...clear(signal), detail: `${failures.map(({ repo }) => repo).join(", ")}: the newest release run of each succeeded` }];
   return [...tripped, ...gap];
+}
+
+/** One repository's release read (`repo`, `runs`, `firstError`): a tripped reading, why it is unread, or `null` when its newest verdict is a success. */
+function releaseOutcomeOf({ repo, runs, firstError }: ReleaseFailureRead): Reading | string | null {
+  if (runs === null) return `${repo}: the runs of release.yml on main could not be read`;
+  const verdict = newestReleaseVerdict(runs.runs);
+  if (verdict === undefined) return `${repo}: none of the newest ${runs.runs.length} release.yml run(s) on main concluded success or failure`;
+  if (verdict.conclusion === "success") return null;
+  return failedReleaseReading({ repo, runs, firstError }, verdict);
+}
+
+function failedReleaseReading({ repo, runs, firstError }: ReleaseFailureRead & { runs: ReleaseRuns }, verdict: ReleaseRun): Reading {
+  const signal = SIGNALS.RELEASE_FAILED;
+  const { failures: streak, ended } = failureStreak(runs.runs);
+  const first = streak[streak.length - 1];
+  const startedAt = Date.parse(first.updatedAt);
+  const times = streak.length;
+  const running = times >= RELEASE_FAILURES_TO_WAKE ? ` ${times}${ended ? "" : " or more"} times running (since run ${first.id})` : "";
+  return { signal, status: "tripped", firstTrippedAt: Number.isFinite(startedAt) ? startedAt : null, discriminator: `${signal}@${repo}@${first.id}`,
+    ...(times < RELEASE_FAILURES_TO_WAKE && { incidentOnly: true as const }),
+    detail: `release.yml on ${repo}'s main FAILED${running} and no later run succeeded: run ${verdict.id} (${verdict.event}) at ${verdict.sha.slice(0, 9)}, ${failedJobsText(runs.jobs)}; ${firstErrorText(firstError)}; ${pendingText(runs.pending)}; ${verdict.url}` };
 }
 
 /**
@@ -549,41 +567,64 @@ const releaseFailureOf = (body: string): { repo: string; episode: number } | nul
 export function fileReleaseIncidents(failures: ReleaseFailureRead[], { run, tracker, say = (line: string) => { process.stderr.write(line); } }:
   { run: (args: string[]) => string; tracker: string; say?: (line: string) => void; }): { filed: string[]; closed: number[] } {
   const out = { filed: [] as string[], closed: [] as number[] };
-  try {
-    const failed: { repo: string; episode: number; title: string; body: string }[] = [];
-    for (const failure of failures) {
-      const incident = failure.runs === null ? null : releaseIncidentOf({ ...failure, runs: failure.runs });
-      if (incident !== null) failed.push({ repo: failure.repo, ...incident });
-    }
-    const released = new Set(failures.flatMap(({ repo, runs }) => (runs !== null && newestReleaseVerdict(runs.runs)?.conclusion === "success" ? [repo] : [])));
-    if (failed.length === 0 && released.size === 0) return out;
-    const open = openIncidentsOf(tracker, run);
-    if (open === null) {
-      say(`org-health: ${SIGNALS.RELEASE_FAILED} could not read the open incidents of ${tracker}, so none is filed or closed this tick.\n`);
-      return out;
-    }
-    const openFor = (repo: string) => open.some((item) => releaseFailureOf(item.body)?.repo === repo);
-    for (const item of open) {
-      const named = releaseFailureOf(item.body);
-      if (named === null || !released.has(named.repo)) continue;
-      closeIncident(tracker, item.number, `release.yml on ${named.repo}'s main succeeded again, so the failure this was raised for is over.`, run);
-      out.closed.push(item.number);
-    }
-    for (const { repo, episode, title, body } of failed) {
-      if (openFor(repo)) continue;
-      const closed = closedIncidentsOf(tracker, run);
-      if (closed === null) {
-        say(`org-health: ${SIGNALS.RELEASE_FAILED} could not read the closed incidents of ${tracker}, so the incident of ${repo} is not filed this tick.\n`);
-        continue;
-      }
-      if (closed.some((item) => { const named = releaseFailureOf(String(item?.body ?? "")); return named?.repo === repo && named.episode === episode; })) continue;
-      createIncident(tracker, { title, body }, run);
-      out.filed.push(title);
-    }
-  } catch (err) {
-    say(`org-health: ${SIGNALS.RELEASE_FAILED} could not file its incident (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)}).\n`);
-  }
+  const synced = attempt(() => syncReleaseIncidents(failures, { run, tracker, say, out }));
+  if (!synced.ok) say(`org-health: ${SIGNALS.RELEASE_FAILED} could not file its incident (${String((synced.error as any)?.message ?? synced.error).split("\n")[0].slice(0, MAX_REASON_CHARS)}).\n`);
   return out;
+}
+
+/** What filing incidents reads and writes through; `out` collects what was done, so a failure part-way keeps it. */
+type IncidentFiling = { run: (args: string[]) => string; tracker: string; say: (line: string) => void; out: { filed: string[]; closed: number[] }; };
+type OpenIncidents = NonNullable<ReturnType<typeof openIncidentsOf>>;
+type FailedRelease = { repo: string; episode: number; title: string; body: string };
+
+function syncReleaseIncidents(failures: ReleaseFailureRead[], filing: IncidentFiling): void {
+  const failed = failedReleasesOf(failures);
+  const released = new Set(failures.flatMap(({ repo, runs }) => (runs !== null && newestReleaseVerdict(runs.runs)?.conclusion === "success" ? [repo] : [])));
+  if (failed.length === 0 && released.size === 0) return;
+  const { tracker, run, say } = filing;
+  const open = openIncidentsOf(tracker, run);
+  if (open === null) {
+    say(`org-health: ${SIGNALS.RELEASE_FAILED} could not read the open incidents of ${tracker}, so none is filed or closed this tick.\n`);
+    return;
+  }
+  closeReleasedIncidents({ open, released }, filing);
+  fileUnopenedIncidents({ open, failed }, filing);
+}
+
+function failedReleasesOf(failures: ReleaseFailureRead[]): FailedRelease[] {
+  return failures.flatMap((failure) => {
+    const incident = failure.runs === null ? null : releaseIncidentOf({ ...failure, runs: failure.runs });
+    return incident === null ? [] : [{ repo: failure.repo, ...incident }];
+  });
+}
+
+function closeReleasedIncidents({ open, released }: { open: OpenIncidents; released: Set<string> }, filing: IncidentFiling): void {
+  for (const item of open) {
+    const named = releaseFailureOf(item.body);
+    if (named !== null && released.has(named.repo)) closeReleasedIncident({ number: item.number, repo: named.repo }, filing);
+  }
+}
+
+function closeReleasedIncident({ number, repo }: { number: number; repo: string }, { tracker, run, out }: IncidentFiling): void {
+  closeIncident(tracker, number, `release.yml on ${repo}'s main succeeded again, so the failure this was raised for is over.`, run);
+  out.closed.push(number);
+}
+
+function fileUnopenedIncidents({ open, failed }: { open: OpenIncidents; failed: FailedRelease[] }, filing: IncidentFiling): void {
+  for (const release of failed) {
+    if (!open.some((item) => releaseFailureOf(item.body)?.repo === release.repo)) fileUnlessClosed(release, filing);
+  }
+}
+
+function fileUnlessClosed({ repo, episode, title, body }: FailedRelease, { tracker, run, say, out }: IncidentFiling): void {
+  const closed = closedIncidentsOf(tracker, run);
+  if (closed === null) {
+    say(`org-health: ${SIGNALS.RELEASE_FAILED} could not read the closed incidents of ${tracker}, so the incident of ${repo} is not filed this tick.\n`);
+    return;
+  }
+  if (closed.some((item) => { const named = releaseFailureOf(String(item?.body ?? "")); return named?.repo === repo && named.episode === episode; })) return;
+  createIncident(tracker, { title, body }, run);
+  out.filed.push(title);
 }
 
 /**

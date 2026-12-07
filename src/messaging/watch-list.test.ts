@@ -144,9 +144,7 @@ describe("(5) a thing the readers cannot read is refused at add, not at the firs
   test("a thing already in its final state is refused: nothing will change, so there is nothing to watch", async () => {
     const { ledger, watches } = listOver({ "pr:1": "merged", "row:2": "closed", "pr:3": "closed", "row:4": "open" });
     for (const [kind, id, state] of [["pr", "1", "merged"], ["row", "2", "closed"], ["pr", "3", "closed"]]) {
-      const refused = await watches.add({ kind, id, ref: MESSAGE });
-      assert.equal(refused.outcome, "refused");
-      assert.match(refused.say, new RegExp(`already ${state}`));
+      await assertRefusedAsEnded(watches, { kind, id }, new RegExp(`already ${state}`));
     }
     assert.equal(watchLines(ledger), 0);
     assert.equal((await watches.add({ kind: "row", id: "4", ref: MESSAGE })).outcome, "done", "the control: an open row is watched");
@@ -155,9 +153,7 @@ describe("(5) a thing the readers cannot read is refused at add, not at the firs
   test("a run that has already concluded is still refused, whatever its conclusion: nothing will change", async () => {
     const { ledger, watches } = listOver({ "run:9": "success", "run:10": "failure", "run:11": "cancelled", "run:12": "in_progress" });
     for (const [id, conclusion] of [["9", "success"], ["10", "failure"], ["11", "cancelled"]]) {
-      const refused = await watches.add({ kind: "run", id, ref: MESSAGE });
-      assert.equal(refused.outcome, "refused");
-      assert.match(refused.say, new RegExp(`Run ${id} is already ${conclusion}`));
+      await assertRefusedAsEnded(watches, { kind: "run", id }, new RegExp(`Run ${id} is already ${conclusion}`));
     }
     assert.equal(watchLines(ledger), 0);
     assert.equal((await watches.add({ kind: "run", id: "12", ref: MESSAGE })).outcome, "done", "the control: the same add for a run still going is accepted");
@@ -165,6 +161,20 @@ describe("(5) a thing the readers cannot read is refused at add, not at the firs
 });
 
 describe("(7) a run in progress can be watched, and ends with its conclusion", () => {
+  async function assertDoesNotEnd(status: string) {
+    const { provider, watches } = await movedFromInProgress(status);
+    assert.equal(provider.sent.length, 1, `the control: ${status} is a change and is told`);
+    assert.equal(watches.list().length, 1, `${status} is not an end`);
+  }
+
+  async function movedFromInProgress(state: string) {
+    const ticking = tickingOver({ "run:5": "in_progress" });
+    await ticking.watches.add({ kind: "run", id: "5", ref: MESSAGE });
+    ticking.fixture.states["run:5"] = state;
+    await ticking.tick();
+    return ticking;
+  }
+
   /** @param {Record<string, string>} states */
   function tickingOver(states: Record<string, string>) {
     const fixture = world(states);
@@ -202,20 +212,10 @@ describe("(7) a run in progress can be watched, and ends with its conclusion", (
   test("every conclusion GitHub names ends a watch, and no status does", async () => {
     const conclusions = ["success", "failure", "cancelled", "skipped", "neutral", "timed_out", "action_required", "stale", "startup_failure"];
     for (const conclusion of conclusions) {
-      const { fixture, watches, tick } = tickingOver({ "run:5": "in_progress" });
-      await watches.add({ kind: "run", id: "5", ref: MESSAGE });
-      fixture.states["run:5"] = conclusion;
-      await tick();
+      const { watches } = await movedFromInProgress(conclusion);
       assert.deepEqual(watches.list(), [], conclusion);
     }
-    for (const status of ["queued", "waiting"]) {
-      const { fixture, provider, watches, tick } = tickingOver({ "run:5": "in_progress" });
-      await watches.add({ kind: "run", id: "5", ref: MESSAGE });
-      fixture.states["run:5"] = status;
-      await tick();
-      assert.equal(provider.sent.length, 1, `the control: ${status} is a change and is told`);
-      assert.equal(watches.list().length, 1, `${status} is not an end`);
-    }
+    for (const status of ["queued", "waiting"]) await assertDoesNotEnd(status);
   });
 });
 
@@ -252,6 +252,12 @@ describe("(6) remove ends a watch without a message", () => {
 });
 
 describe("chairman:watch as a command", () => {
+  async function assertCannotStart(name: string, argv: string[], options: object) {
+    const result = await run(place(), argv, options);
+    assert.equal(result.code, 2, name);
+    assert.deepEqual(result.asked, [], `${name}: nothing was read`);
+  }
+
   /**
    * The command with everything injected, over a project with messaging on and a ledger that holds the chairman's message. `home` persists across calls of one case.
    * @param {{ home: string, root: string }} place @param {string[]} argv @param {{ messaging?: boolean, env?: Record<string, string | undefined>, states?: Record<string, string> }} [options]
@@ -303,11 +309,7 @@ describe("chairman:watch as a command", () => {
       ["messaging off", good, { messaging: false }], ["no declared account", good, { env: {} }],
       ["an unknown verb", ["frobnicate"], {}], ["an unknown flag", [...good, "--force"], {}],
     ]);
-    for (const [name, argv, options] of cases) {
-      const result = await run(place(), argv, options);
-      assert.equal(result.code, 2, name);
-      assert.deepEqual(result.asked, [], `${name}: nothing was read`);
-    }
+    for (const [name, argv, options] of cases) await assertCannotStart(name, argv, options);
   });
 });
 
@@ -373,3 +375,9 @@ describe("(#3646) the listener's readers name the fleet-watch files and the gate
     assert.match(String(files.gateRecordPath), new RegExp(`/${COMPLETION_FILE}$`));
   });
 });
+
+async function assertRefusedAsEnded(watches: ReturnType<typeof createWatchList>, thing: { kind: string; id: string; }, said: RegExp) {
+  const refused = await watches.add({ ...thing, ref: MESSAGE });
+  assert.equal(refused.outcome, "refused");
+  assert.match(refused.say, said);
+}

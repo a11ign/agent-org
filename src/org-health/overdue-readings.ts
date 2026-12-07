@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { brokenChecks } from "../red-pr.ts";
+import { attempt } from "../lib/attempt.ts";
 import { MANUAL_WAIT_HOURS, STALE_WAIT_GRACE_MINUTES, pastGrace } from "../wait-condition.ts";
 import { AUTO_OFF_MIRROR_PATH, AUTO_OFF_MIRROR_STALE_MINUTES, AUTO_OFF_RECORD_STALE_MINUTES, AUTO_OFF_REFUSAL_MINUTES, DEFAULT_ROOT, FLEET_IDLE_HOURS, HOURS_FROM_MINUTES, MAX_NAMED, MAX_QUOTED_CHARS, MAX_REASON_CHARS, MINUTES_PER_TICK, MS_PER_HOUR, MS_PER_MINUTE, ORDER_STALL_MINUTES, OVERDUE_PR_MINUTES, OVERDUE_ROW_MINUTES, PANE_PROMPT_MINUTES, PRIMARY_STALE_MINUTES, RED_PR_MINUTES, REFUSED_TICKS, SIGNALS, ageText, clear, hourOf, hoursOf, isoOf, type Reading, type RedPr, type ReviewGatedPr, unknown } from "./thresholds.ts";
 
@@ -176,12 +177,7 @@ export function overdueReading({ now, items, unread = [] }: { now: number; items
   if (items === null) return unknown(SIGNALS.OVERDUE, "the open pull requests could not be read");
   const crossedAt = (item: OverdueCandidate) => (item.since as number) + boundOf(item) * MS_PER_MINUTE;
   const overdue = items.filter((item) => item.since !== null && now >= crossedAt(item)).sort((a, b) => crossedAt(a) - crossedAt(b));
-  if (overdue.length === 0) {
-    const undated = items.filter((item) => item.since === null).length;
-    const doubts = [...(undated > 0 ? [`${undated} open item(s) carried no opening time, so how long they have been open is not known`] : []),
-      ...unread.map((what) => `${what} could not be read, so how long those items have been open is not known`)];
-    return doubts.length === 0 ? clear(SIGNALS.OVERDUE) : unknown(SIGNALS.OVERDUE, doubts.join("; "));
-  }
+  if (overdue.length === 0) return noneOverdueReading(items, unread);
   const named = overdue.slice(0, MAX_NAMED).map((item) => `#${item.number} (${item.kind === "pr" ? "PR" : "row"}, ${item.reason}, open `
     + `${openFor(Math.round((now - (item.since as number)) / MS_PER_MINUTE))}, ${item.owner === null ? "NO OWNER" : `owner ${item.owner}`}`
     + `${item.boundMinutes === undefined ? "" : `, bound ${item.boundMinutes} min`})`);
@@ -189,6 +185,13 @@ export function overdueReading({ now, items, unread = [] }: { now: number; items
   const key = overdue.map((item) => `${item.kind}#${item.number}:${item.reason}`).sort().join(",");
   return { signal: SIGNALS.OVERDUE, status: "tripped", firstTrippedAt: crossedAt(overdue[0]), discriminator: `${SIGNALS.OVERDUE}@${key}`,
     detail: `${overdue.length} open item(s) not merged or closed within ${OVERDUE_PR_MINUTES} min (a PR) or ${OVERDUE_ROW_MINUTES} min (a claimed row): ${named.join("; ")}${more}` };
+}
+
+function noneOverdueReading(items: OverdueCandidate[], unread: string[]): Reading {
+  const undated = items.filter((item) => item.since === null).length;
+  const doubts = [...(undated > 0 ? [`${undated} open item(s) carried no opening time, so how long they have been open is not known`] : []),
+    ...unread.map((what) => `${what} could not be read, so how long those items have been open is not known`)];
+  return doubts.length === 0 ? clear(SIGNALS.OVERDUE) : unknown(SIGNALS.OVERDUE, doubts.join("; "));
 }
 
 /**
@@ -362,12 +365,12 @@ export function readAutoOffRefusal({ root = DEFAULT_ROOT, read = (path) => readF
  */
 export function parseAutoOffMirror(text: string | null, path: string): AutoOffFact {
   if (text === null) return { unreadable: `\`${path}\` could not be read, so whether fleet auto-off is refusing is not known` };
-  let mirror;
-  try {
-    mirror = JSON.parse(text);
-  } catch (err) {
-    return { unreadable: `\`${path}\` is not JSON (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)})` };
-  }
+  const parsed = attempt(() => JSON.parse(text));
+  if (!parsed.ok) return { unreadable: `\`${path}\` is not JSON (${String((parsed.error as any)?.message ?? parsed.error).split("\n")[0].slice(0, MAX_REASON_CHARS)})` };
+  return autoOffFactOf(parsed.value, path);
+}
+
+function autoOffFactOf(mirror: unknown, path: string): AutoOffFact {
   if (!isObject(mirror) || !isTime(mirror.readAt) || !isObject(mirror.record)) return { unreadable: `\`${path}\` is not \`{ readAt, record }\`` };
   const refusal = mirror.record.refusal ?? null;
   if (refusal === null) return { refusal: null, readAt: mirror.readAt };
