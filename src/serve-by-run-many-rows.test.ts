@@ -79,59 +79,59 @@ function portOver(items: Map<number, TicketItem>) {
 // --- POSITIVE CONTROL
 
 test("POSITIVE CONTROL: three posts, each on a different row the class named, are served and each row is applied once through applyDecision", async () => {
-  const t = await serve([post(11), change(11), post(12), change(12), post(13), change(13)], { named: () => [ref(12), ref(13)] });
-  assert.equal(t.result.outcome, "served", JSON.stringify(t.result));
-  assert.deepEqual(t.applied, [11, 12, 13], "applyDecision was given each row, in order, once");
-  assert.deepEqual(t.log.posts.map((p) => p.id), [11, 12, 13]);
-  assert.deepEqual(t.log.changes, [11, 12, 13].map((id) => ({ id, change: { state: "ready" } })));
+  const served = await serve([post(11), change(11), post(12), change(12), post(13), change(13)], { named: () => [ref(12), ref(13)] });
+  assert.equal(served.result.outcome, "served", JSON.stringify(served.result));
+  assert.deepEqual(served.applied, [11, 12, 13], "applyDecision was given each row, in order, once");
+  assert.deepEqual(served.log.posts.map((p) => p.id), [11, 12, 13]);
+  assert.deepEqual(served.log.changes, [11, 12, 13].map((id) => ({ id, change: { state: "ready" } })));
 });
 
 test("POSITIVE CONTROL: a row the class named that has no change is posted and changes nothing", async () => {
-  const t = await serve([post(11), change(11), post(12)], { named: () => [ref(12)] });
-  assert.equal(t.result.outcome, "served", JSON.stringify(t.result));
-  assert.deepEqual(t.log.posts.map((p) => p.id), [11, 12]);
-  assert.deepEqual(t.log.changes.map((c) => c.id), [11]);
+  const served = await serve([post(11), change(11), post(12)], { named: () => [ref(12)] });
+  assert.equal(served.result.outcome, "served", JSON.stringify(served.result));
+  assert.deepEqual(served.log.posts.map((p) => p.id), [11, 12]);
+  assert.deepEqual(served.log.changes.map((c) => c.id), [11]);
 });
 
 test("POSITIVE CONTROL: one post and one change on the served row still serves exactly as before", async () => {
-  const t = await serve([post(11), change(11)]);
-  assert.equal(t.result.outcome, "served", JSON.stringify(t.result));
-  assert.deepEqual(t.applied, [11]);
-  assert.deepEqual(t.log.posts.map((p) => p.id), [11]);
+  const served = await serve([post(11), change(11)]);
+  assert.equal(served.result.outcome, "served", JSON.stringify(served.result));
+  assert.deepEqual(served.applied, [11]);
+  assert.deepEqual(served.log.posts.map((p) => p.id), [11]);
 });
 
 // --- NEGATIVE CONTROL
 
 test("NEGATIVE CONTROL: a post on a row the class did not name is refused before ANY row is written, and the order is the seat's", async () => {
   // Row 14 is posted and changed, but nothing named it. Rows 11 and 12 come before it in the answer and must not be written either.
-  const t = await serve([post(11), change(11), post(12), change(12), post(14), change(14)], { named: () => [ref(12)] });
-  assert.deepEqual(t.result, { outcome: "fallback", reason: "no-action" });
-  assert.deepEqual(t.applied, [], "applyDecision was never called");
-  assert.deepEqual(t.log, { posts: [], changes: [] }, "nothing was written");
+  const served = await serve([post(11), change(11), post(12), change(12), post(14), change(14)], { named: () => [ref(12)] });
+  assert.deepEqual(served.result, { outcome: "fallback", reason: "no-action" });
+  assert.deepEqual(served.applied, [], "applyDecision was never called");
+  assert.deepEqual(served.log, { posts: [], changes: [] }, "nothing was written");
 });
 
 test("NEGATIVE CONTROL: a row the class named, with a post on it and a change elsewhere, is refused", async () => {
-  const t = await serve([post(11), change(11), change(12)], { named: () => [ref(12)] });
-  assert.deepEqual(t.result, { outcome: "fallback", reason: "no-action" });
-  assert.deepEqual(t.log, { posts: [], changes: [] });
+  const served = await serve([post(11), change(11), change(12)], { named: () => [ref(12)] });
+  assert.deepEqual(served.result, { outcome: "fallback", reason: "no-action" });
+  assert.deepEqual(served.log, { posts: [], changes: [] });
 });
 
 test("NEGATIVE CONTROL: a stale row part-way stops the batch, falls back with apply:stale, and names how many rows were already written", async () => {
   // Row 12 gained an event after the brief was read, so the real apply finds it stale. Row 11 is written before it; row 13 is never reached.
   const items = rows();
   items.set(12, row(12, [OPENED, { at: "2026-10-12T10:00:01.000Z", actor: "someone", kind: "flag-added" }] as TicketItem["events"]));
-  const t = await serve([post(11), change(11), post(12), change(12), post(13), change(13)], { named: () => [ref(12), ref(13)], items });
-  assert.equal(t.result.outcome, "fallback", JSON.stringify(t.result));
-  assert.deepEqual(t.result, { outcome: "fallback", reason: "apply:stale, 1 of 3 written" });
-  assert.deepEqual(t.applied, [11, 12], "row 13 was never handed to applyDecision");
-  assert.deepEqual(t.log.posts.map((p) => p.id), [11], "only the row written before the stale one is on the tracker");
+  const served = await serve([post(11), change(11), post(12), change(12), post(13), change(13)], { named: () => [ref(12), ref(13)], items });
+  assert.equal(served.result.outcome, "fallback", JSON.stringify(served.result));
+  assert.deepEqual(served.result, { outcome: "fallback", reason: "apply:stale, 1 of 3 written" });
+  assert.deepEqual(served.applied, [11, 12], "row 13 was never handed to applyDecision");
+  assert.deepEqual(served.log.posts.map((p) => p.id), [11], "only the row written before the stale one is on the tracker");
 });
 
 test("NEGATIVE CONTROL: a stale first row names that none were written", async () => {
   const items = rows();
   items.set(11, row(11, [OPENED, { at: "2026-10-12T10:00:01.000Z", actor: "someone", kind: "flag-added" }] as TicketItem["events"]));
-  const t = await serve([post(11), change(11), post(12)], { named: () => [ref(12)], items });
-  assert.equal(t.result.outcome, "fallback", JSON.stringify(t.result));
-  assert.deepEqual(t.result, { outcome: "fallback", reason: "apply:stale, 0 of 2 written" });
-  assert.deepEqual(t.log, { posts: [], changes: [] });
+  const served = await serve([post(11), change(11), post(12)], { named: () => [ref(12)], items });
+  assert.equal(served.result.outcome, "fallback", JSON.stringify(served.result));
+  assert.deepEqual(served.result, { outcome: "fallback", reason: "apply:stale, 0 of 2 written" });
+  assert.deepEqual(served.log, { posts: [], changes: [] });
 });

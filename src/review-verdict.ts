@@ -128,9 +128,9 @@ export function refusalLiftedAt(pr: any, oid: string | null | undefined): boolea
  */
 export function headMatches(stated: string | null, actual: string) {
   if (!stated || !actual) return false;
-  const a = stated.toLowerCase();
-  const b = actual.toLowerCase();
-  return a.startsWith(b) || b.startsWith(a);
+  const statedLower = stated.toLowerCase();
+  const actualLower = actual.toLowerCase();
+  return statedLower.startsWith(actualLower) || actualLower.startsWith(statedLower);
 }
 
 /**
@@ -202,9 +202,9 @@ export function verdictAtHead({ comments, head, prAuthor = null }: { comments: {
   // NEWEST WINS. `reviewer.md` settles a re-review by the LAST verdict at the head ("a PR you reviewed
   // earlier whose head has moved since is not done"), and a reviewer who writes `not-convinced` and then
   // `convinced` at the same head has changed their mind, not written two verdicts.
-  for (let i = comments.length - 1; i >= 0; i -= 1) {
-    const c = comments[i];
-    const parsed = verdictHereAt(c, head, prAuthor);
+  for (let commentIndex = comments.length - 1; commentIndex >= 0; commentIndex -= 1) {
+    const comment = comments[commentIndex];
+    const parsed = verdictHereAt(comment, head, prAuthor);
     if (!parsed) continue;
     return {
       verdict: parsed.verdict as "convinced" | "not-convinced" | null,
@@ -212,7 +212,7 @@ export function verdictAtHead({ comments, head, prAuthor = null }: { comments: {
       // `null`, NOT `false`, when the opener named nobody -- see the header. This is the field callers get
       // wrong, so it is the one that refuses to guess.
       byIsAuthor: parsed.author === null || prAuthor === null ? null : parsed.author === prAuthor,
-      id: c?.id ?? null,
+      id: comment?.id ?? null,
       examined,
     };
   }
@@ -274,13 +274,13 @@ export function reviewVerdict(body: string): {
   const opener = openerLine(text);
   const head = opener ? firstCapture(opener, [HEAD_AFTER_AT, HEAD]) : null;
   const author = opener ? firstCapture(opener, [AUTHOR_IN_CONVENTION, AUTHOR]) : null;
-  const m = WORDS.exec(text);
-  if (m) {
-    const word = m[0].toLowerCase().replace(/\s+/g, " ");
+  const match = WORDS.exec(text);
+  if (match) {
+    const word = match[0].toLowerCase().replace(/\s+/g, " ");
     // NEGATION IS A SEPARATE MECHANISM FROM THE BOUNDARY, and conflating them is how one gets fixed by
     // breaking the other. `\bconvinced\b` is TRUE for "not convinced yet" and correctly so -- the word IS
     // present. What decides the verdict is which of the three alternatives above matched.
-    return { verdict: word === "convinced" ? "convinced" : "not-convinced", word: m[0], head, author };
+    return { verdict: word === "convinced" ? "convinced" : "not-convinced", word: match[0], head, author };
   }
   return OPENER.test(text)
     ? { verdict: "unrecognised", word: null, head, author }
@@ -290,8 +290,8 @@ export function reviewVerdict(body: string): {
 /** @param {string} line @param {RegExp[]} patterns @returns {string | null} the first pattern's capture that matches */
 function firstCapture(line: string, patterns: RegExp[]): string | null {
   for (const pattern of patterns) {
-    const m = pattern.exec(line);
-    if (m) return m[1];
+    const match = pattern.exec(line);
+    if (match) return match[1];
   }
   return null;
 }

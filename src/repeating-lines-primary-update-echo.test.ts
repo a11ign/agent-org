@@ -20,10 +20,10 @@ const row = (i: number, unit: string, message: string) => `${at(i)} agents ${uni
 
 /** `count` complete ticks each printing `line`, as `journalctl -o short-iso` would. */
 function ticksOf(line: string, count = TICKS) {
-  return parseTicks(Array.from({ length: count }, (_, i) => [
-    row(i, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
-    row(i, "node", line),
-    row(i, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
+  return parseTicks(Array.from({ length: count }, (_, tickIndex) => [
+    row(tickIndex, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
+    row(tickIndex, "node", line),
+    row(tickIndex, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
   ].join("\n")).join("\n"));
 }
 

@@ -83,31 +83,31 @@ const DELIVERED_AT = 1_791_000_000_000;
 // --- POSITIVE CONTROL
 
 test("POSITIVE CONTROL: a class set to `run` is served, the seat is NOT prompted, and the trace line carries servedBy run and the run id", async () => {
-  const t = await tick();
-  const record = t.served.get(ORDER.causeKey);
-  assert.ok(record, `the order is served: ${t.said.join(" | ")}`);
+  const ticked = await tick();
+  const record = ticked.served.get(ORDER.causeKey);
+  assert.ok(record, `the order is served: ${ticked.said.join(" | ")}`);
   assert.deepEqual({ ...record }, { servedBy: "run", at: NOW, session: "ceo", cause: "answer-owed", causeKey: ORDER.causeKey, runId: "run-abc", tier: "haiku", outcome: "wrote" });
   // The run was asked once, at the default tier, and its decision was written once under the run's own id.
-  assert.equal(t.exec.calls.length, 1, "the run was started once");
-  assert.equal(t.exec.calls[0][t.exec.calls[0].indexOf("--model") + 1], "haiku", "at the default tier: the class has no tier question");
-  assert.deepEqual(t.log.posts, [{ role: "ceo", runId: "run-abc", kind: "decision", text: "It may start." }]);
-  assert.deepEqual(t.log.changes, [{ state: "ready" }]);
+  assert.equal(ticked.exec.calls.length, 1, "the run was started once");
+  assert.equal(ticked.exec.calls[0][ticked.exec.calls[0].indexOf("--model") + 1], "haiku", "at the default tier: the class has no tier question");
+  assert.deepEqual(ticked.log.posts, [{ role: "ceo", runId: "run-abc", kind: "decision", text: "It may start." }]);
+  assert.deepEqual(ticked.log.changes, [{ state: "ready" }]);
   // THE SEAT IS NOT PROMPTED, and the delivery is recorded so the gate does not derive the cause again for the wake window.
-  assert.deepEqual(t.rec.ordered("ceo"), []);
-  assert.deepEqual(t.recorded, [ORDER.causeKey]);
-  assert.ok(t.result.sent.some((line) => line.includes("SERVED BY RUN run-abc")), t.result.sent.join("\n"));
+  assert.deepEqual(ticked.rec.ordered("ceo"), []);
+  assert.deepEqual(ticked.recorded, [ORDER.causeKey]);
+  assert.ok(ticked.result.sent.some((line) => line.includes("SERVED BY RUN run-abc")), ticked.result.sent.join("\n"));
   // The lease the run held is gone, and the `served-by-run` line is what the trace reads.
-  assert.equal(existsSync(leasePath(t.stateDir, REF)), false, "the lease is released");
-  const lines = readFileSync(servedByRunPathFrom(t.ledgerPath), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(existsSync(leasePath(ticked.stateDir, REF)), false, "the lease is released");
+  const lines = readFileSync(servedByRunPathFrom(ticked.ledgerPath), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(lines, [record]);
-  const events = servedWakeEvents({ files: [servedByRunPathFrom(t.ledgerPath)], held: new Map() });
+  const events = servedWakeEvents({ files: [servedByRunPathFrom(ticked.ledgerPath)], held: new Map() });
   assert.deepEqual(events.failed, []);
   assert.equal(events.events.length, 1);
   assert.deepEqual({ kind: events.events[0].kind, session: events.events[0].session, outcome: events.events[0].outcome, runId: events.events[0].runId, causeKey: events.events[0].causeKey, servedBy: (events.events[0] as { servedBy?: string }).servedBy },
     { kind: "wake", session: "ceo", outcome: "wrote", runId: "run-abc", causeKey: ORDER.causeKey, servedBy: "run" });
   // A line the store already holds is not built twice, and a second read of the file adds nothing new.
   const held = new Map([[events.events[0].id, 0]]);
-  assert.deepEqual(servedWakeEvents({ files: [servedByRunPathFrom(t.ledgerPath)], held }).events, []);
+  assert.deepEqual(servedWakeEvents({ files: [servedByRunPathFrom(ticked.ledgerPath)], held }).events, []);
 });
 
 test("POSITIVE CONTROL: the executor is called once with the brief on stdin and the tier question's pick starts the run at Sonnet", async () => {
@@ -162,15 +162,15 @@ test("NEGATIVE CONTROL: the class on `seat` is byte-identical to the delivery wi
   assert.ok(Buffer.byteLength(ORDER_TEXT, "utf8") > 100, "the pinned order is longer than 100 bytes");
   assert.ok(before.typed[0].includes(ORDER_TEXT), "the order text is typed whole");
   for (const [name, seats] of [["seat", JSON.stringify({ "answer-owed": "seat" })], ["no file", null], ["malformed", "{ not json"], ["empty", "{}"]] as const) {
-    const t = await tick({ seats });
-    assert.equal(t.served.size, 0, name);
-    assert.equal(t.log.posts.length + t.log.changes.length, 0, `${name}: nothing was written`);
-    assert.deepEqual(t.rec.calls, before.calls, `${name}: every herdr call is the one the seam-less delivery makes`);
-    assert.deepEqual(t.rec.ordered("ceo"), before.typed, name);
-    assert.deepEqual(t.recorded, before.recorded, name);
-    assert.deepEqual(t.result.sent, before.sent, name);
-    assert.equal(Buffer.byteLength(t.rec.ordered("ceo")[0], "utf8"), Buffer.byteLength(before.typed[0], "utf8"), `${name}: the flag-off order's byte length`);
-    assert.equal(existsSync(servedByRunPathFrom(t.ledgerPath)), false, `${name}: no served-by-run line`);
+    const ticked = await tick({ seats });
+    assert.equal(ticked.served.size, 0, name);
+    assert.equal(ticked.log.posts.length + ticked.log.changes.length, 0, `${name}: nothing was written`);
+    assert.deepEqual(ticked.rec.calls, before.calls, `${name}: every herdr call is the one the seam-less delivery makes`);
+    assert.deepEqual(ticked.rec.ordered("ceo"), before.typed, name);
+    assert.deepEqual(ticked.recorded, before.recorded, name);
+    assert.deepEqual(ticked.result.sent, before.sent, name);
+    assert.equal(Buffer.byteLength(ticked.rec.ordered("ceo")[0], "utf8"), Buffer.byteLength(before.typed[0], "utf8"), `${name}: the flag-off order's byte length`);
+    assert.equal(existsSync(servedByRunPathFrom(ticked.ledgerPath)), false, `${name}: no served-by-run line`);
   }
 });
 
@@ -196,25 +196,25 @@ test("NEGATIVE CONTROL: serveByRun itself reads `seat` for a class the file does
 test("NEGATIVE CONTROL: a `serve` that is absent and one that answers null are the same delivery", () => {
   const without = recorder();
   const withNull = recorder();
-  const a = deliverWith([ORDER], { run: without.run });
-  const b = deliverWith([ORDER], { run: withNull.run, serve: () => null });
+  const serveAbsent = deliverWith([ORDER], { run: without.run });
+  const serveNull = deliverWith([ORDER], { run: withNull.run, serve: () => null });
   assert.deepEqual(withNull.calls, without.calls);
-  assert.deepEqual(b, a);
+  assert.deepEqual(serveNull, serveAbsent);
 });
 
 /** A fallback: the reason it names, nothing written, and the seat IS prompted with the original order, exactly as the seam-less delivery prompts it. */
 async function assertFalls(name: string, scenario: Scenario, reason: RegExp) {
   const before = baseline();
-  const t = await tick(scenario);
-  assert.equal(t.served.size, 0, `${name}: not served`);
-  assert.ok(t.said.some((line) => reason.test(line)), `${name}: the fallback says why (${reason}): ${t.said.join(" | ")}`);
-  assert.deepEqual(t.log.posts, [], `${name}: no decision was posted`);
-  assert.deepEqual(t.log.changes, [], `${name}: nothing was changed`);
-  assert.deepEqual(t.rec.ordered("ceo"), before.typed, `${name}: the seat is prompted with the original order`);
-  assert.ok(t.rec.ordered("ceo")[0].includes(ORDER_TEXT), `${name}: the order text is typed whole`);
-  assert.deepEqual(t.recorded, before.recorded, name);
-  assert.equal(existsSync(servedByRunPathFrom(t.ledgerPath)), false, `${name}: no served-by-run line`);
-  return t;
+  const ticked = await tick(scenario);
+  assert.equal(ticked.served.size, 0, `${name}: not served`);
+  assert.ok(ticked.said.some((line) => reason.test(line)), `${name}: the fallback says why (${reason}): ${ticked.said.join(" | ")}`);
+  assert.deepEqual(ticked.log.posts, [], `${name}: no decision was posted`);
+  assert.deepEqual(ticked.log.changes, [], `${name}: nothing was changed`);
+  assert.deepEqual(ticked.rec.ordered("ceo"), before.typed, `${name}: the seat is prompted with the original order`);
+  assert.ok(ticked.rec.ordered("ceo")[0].includes(ORDER_TEXT), `${name}: the order text is typed whole`);
+  assert.deepEqual(ticked.recorded, before.recorded, name);
+  assert.equal(existsSync(servedByRunPathFrom(ticked.ledgerPath)), false, `${name}: no served-by-run line`);
+  return ticked;
 }
 
 /** What the seat is sent when nothing is served: the order, through `deliver`, with no seam at all. */
@@ -285,8 +285,8 @@ test("NEGATIVE CONTROL: a runDecision failure falls back and the seat is prompte
 test("NEGATIVE CONTROL: a stale apply falls back and the seat is prompted", async () => {
   // The REAL apply: the item gained an event after the brief was read (`NOW`), so it is `stale` and nothing is written.
   const moved: TicketItem = { ...ITEM, events: [...ITEM.events, { at: "2026-10-12T10:00:01.000Z", actor: "someone", kind: "flag-added" }] };
-  const t = await assertFalls("stale (real apply)", { item: moved, apply: undefined }, /apply:stale/);
-  assert.equal(t.exec.calls.length, 1, "the run answered, and the apply's re-read is what found the item had moved");
+  const ticked = await assertFalls("stale (real apply)", { item: moved, apply: undefined }, /apply:stale/);
+  assert.equal(ticked.exec.calls.length, 1, "the run answered, and the apply's re-read is what found the item had moved");
   // An injected apply that says `stale`, as a port that changed between the read and the write would.
   await assertFalls("stale (injected apply)", { apply: () => ({ outcome: "stale", newestAt: "2026-10-12T10:00:01.000Z" }) }, /apply:stale/);
   await assertFalls("unreadable apply", { apply: () => ({ outcome: "unreadable" }) }, /apply:unreadable/);
@@ -294,16 +294,16 @@ test("NEGATIVE CONTROL: a stale apply falls back and the seat is prompted", asyn
 });
 
 test("NEGATIVE CONTROL: a held lease falls back and the seat is prompted, and the holder's lease is left alone", async () => {
-  const t = await assertFalls("held", { heldBy: "another-run" }, /lease-held/);
-  assert.equal(existsSync(leasePath(t.stateDir, REF)), true, "another run's lease is not released by this one");
-  assert.equal(JSON.parse(readFileSync(leasePath(t.stateDir, REF), "utf8")).runId, "another-run");
+  const ticked = await assertFalls("held", { heldBy: "another-run" }, /lease-held/);
+  assert.equal(existsSync(leasePath(ticked.stateDir, REF)), true, "another run's lease is not released by this one");
+  assert.equal(JSON.parse(readFileSync(leasePath(ticked.stateDir, REF), "utf8")).runId, "another-run");
 });
 
 test("NEGATIVE CONTROL: a class absent from the registry falls back and the seat is prompted", async () => {
   // The file says `run` for a cause nothing registers: the registry is the authority, and an empty directory is no classes.
-  const t = await tick({ classes: fresh() });
-  assert.equal(t.served.size, 0);
-  assert.deepEqual(t.rec.ordered("ceo"), baseline().typed);
+  const ticked = await tick({ classes: fresh() });
+  assert.equal(ticked.served.size, 0);
+  assert.deepEqual(ticked.rec.ordered("ceo"), baseline().typed);
   // And at the single-order level the reason is named.
   const { port } = stubPort();
   const result = await serveByRun(ORDER, {

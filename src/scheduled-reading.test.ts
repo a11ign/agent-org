@@ -87,8 +87,8 @@ test("the allowlist is one entry to start, and a script outside it is refused wi
   for (const script of outsiders) {
     const { run, spawned } = fakeRun("a\n");
     const { post, posted } = recorder();
-    const b = body(`Reading-script: ${script}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`);
-    const result = await takeDueReading(row(b), { now: AFTER_R1, run, post, reposRoot: ROOT });
+    const issueBody = body(`Reading-script: ${script}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`);
+    const result = await takeDueReading(row(issueBody), { now: AFTER_R1, run, post, reposRoot: ROOT });
     assert.equal(result.kind, "refused", script);
     assert.match((result as { reason: string }).reason, /not on the allowlist/, script);
     assert.match((result as { reason: string }).reason, /nothing was run/, script);
@@ -101,8 +101,8 @@ test("the allowlist matches the declared command with whitespace folded and one 
   for (const written of [`\`${SCRIPT}\``, "git  worktree list  |  wc -l", `\t${SCRIPT}  `]) {
     const { run, spawned } = fakeRun("a\n");
     const { post } = recorder();
-    const b = body(`Reading-script: ${written}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`);
-    const result = await takeDueReading(row(b), { now: AFTER_R1, run, post, reposRoot: ROOT });
+    const issueBody = body(`Reading-script: ${written}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`);
+    const result = await takeDueReading(row(issueBody), { now: AFTER_R1, run, post, reposRoot: ROOT });
     assert.equal(result.kind, "posted", written);
     assert.equal(spawned.length, 1, written);
   }
@@ -133,8 +133,8 @@ test("a row that names no Reading-script is not a scheduled row: ignored, never 
 test("a script with no `Reading:` line is SAID, not silently idle: there is nothing to run it for", async () => {
   const { run } = fakeRun("a\n");
   const { post } = recorder();
-  const b = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: a11y-witness");
-  const result = await takeDueReading(row(b), { now: AFTER_R1, run, post, reposRoot: ROOT });
+  const issueBody = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: a11y-witness");
+  const result = await takeDueReading(row(issueBody), { now: AFTER_R1, run, post, reposRoot: ROOT });
   assert.equal(result.kind, "refused");
   assert.match((result as { reason: string }).reason, /no `Reading: <n> at <time>` line/);
 });
@@ -169,8 +169,8 @@ test("Reading-expect is only SAID on the row: met, not met, and a bound nobody c
   for (const [line, stdout, said] of cases) {
     const { run } = fakeRun(stdout);
     const { post, posted } = recorder();
-    const b = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`, line);
-    const result = await takeDueReading(row(b), { now: AFTER_R1, run, post, reposRoot: ROOT });
+    const issueBody = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: a11y-witness", `Reading: 1 at ${R1}`, line);
+    const result = await takeDueReading(row(issueBody), { now: AFTER_R1, run, post, reposRoot: ROOT });
     assert.equal(result.kind, "posted", line);
     assert.match(posted[0].comment, said, line);
     assert.match(posted[0].comment, /^Reading 1 posted$/m, line);
@@ -196,8 +196,8 @@ test("the default runner against real git: a repository with one linked worktree
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x");
     git("worktree", "add", "-q", "--detach", join(root, "linked"));
     const { post, posted } = recorder();
-    const b = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: fixture", `Reading: 1 at ${R1}`);
-    const result = await takeDueReading(row(b), { now: AFTER_R1, post, reposRoot: root });
+    const issueBody = body(`Reading-script: ${SCRIPT}`, "Reading-checkout: fixture", `Reading: 1 at ${R1}`);
+    const result = await takeDueReading(row(issueBody), { now: AFTER_R1, post, reposRoot: root });
     assert.equal(result.kind, "posted");
     assert.equal((result as { value: number }).value, 2);
     assert.match(posted[0].comment, /^Reading 1: 2 \(/m);

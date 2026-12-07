@@ -54,7 +54,7 @@ const circlesOf = (prs: Pr[], rows: Rows = [], shelved = shelvedBy(4372, prs)) =
 /** B4's own refusal for row `number` against `prs`, exactly as the gate would shelve it: the PR's `closes` and `held` as `comparablePrFiles` reads them. */
 function shelvedBy(number: number, prs: Pr[], blockedBy: Record<number, number[]> = {}): Map<number, string> {
   const others = prs.map((pr) => ({ number: pr.number, repo: pr.repo as string, repoKey: "lab", files: ["tests/a.test.ts"], changedFiles: 1,
-    closes: declaredClosedRows(pr.body, { prRepo: pr.repo as string, trackerRepo: TRACKER }), held: (pr.labels as string[]).some((l) => l.startsWith("hold:")) }));
+    closes: declaredClosedRows(pr.body, { prRepo: pr.repo as string, trackerRepo: TRACKER }), held: (pr.labels as string[]).some((label) => label.startsWith("hold:")) }));
   const { reason } = fileOverlapReason(REGION, others, { rowNumber: number, blockersOf: (row) => blockedBy[row] ?? [] });
   return reason === null ? new Map() : new Map([[number, reason]]);
 }
@@ -133,7 +133,7 @@ const ROW_4372 = { number: 4372, labels: [{ name: "ready" }], blockedBy: { nodes
 function gateTick(pr: Pr) {
   rmSync(GH_LOG, { force: true });
   const prFile = { number: pr.number, repo: LAB, repoKey: "lab", files: ["tests/a.test.ts"], changedFiles: 1,
-    closes: declaredClosedRows(pr.body, { prRepo: LAB, trackerRepo: TRACKER }), held: (pr.labels as string[]).some((l) => l.startsWith("hold:")) };
+    closes: declaredClosedRows(pr.body, { prRepo: LAB, trackerRepo: TRACKER }), held: (pr.labels as string[]).some((label) => label.startsWith("hold:")) };
   const decideArgs = { prs: [], required: [], readyRows: [ROW_4372], prFiles: [prFile], rowBranches: [], openRows: [ROW_4372], primaryDrift: null, claimRefusals: [] };
   const orders = orgHealthNow({ prsRead: [], keyedPrsRead: [pr], readyRead: [ROW_4372], openRowsRead: [ROW_4372], decideArgs, decided: [] } as never,
     { now: NOW, lastMergedAt: () => NOW, readCaptures: () => undefined, readLabJobs: () => [], log: () => {}, teamAccess: () => undefined } as never) as { subject: string; session: string; prompt: string }[];

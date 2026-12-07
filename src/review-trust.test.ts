@@ -35,9 +35,9 @@ type Order = Parameters<typeof deliver>[0][number];
 type Events = string[];
 
 const HEAD = "7311face".repeat(5);
-const HEAD8 = HEAD.slice(0, 8);
+const HEAD_SHORT = HEAD.slice(0, 8);
 const OTHER_HEAD = "9311beef".repeat(5);
-const OTHER8 = OTHER_HEAD.slice(0, 8);
+const OTHER_HEAD_SHORT = OTHER_HEAD.slice(0, 8);
 const NOW = Date.parse("2026-10-13T10:20:00Z");
 const GREEN = [{ name: "gate", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-10-13T10:00:00Z" }];
 const ROLE_FILE = ".agent-org/roles/reviewer.md";
@@ -118,7 +118,7 @@ test("#1311: an outside reviewer's codex runs read-only: every sandbox pair is r
 });
 
 test("#1311: an outside reviewer's prompt forbids running anything, forbids posting, and asks for the verdict block", () => {
-  const prompt = outsidePrompt({ number: 7000, author: { login: "mallory-human" } }, HEAD8, ROLE_FILE);
+  const prompt = outsidePrompt({ number: 7000, author: { login: "mallory-human" } }, HEAD_SHORT, ROLE_FILE);
   assert.match(prompt, /OUTSIDE the organization \(author `mallory-human`\)/);
   assert.match(prompt, /READ-ONLY sandbox with NO network/);
   assert.match(prompt, /Do not run, build, install or execute anything/);
@@ -161,40 +161,40 @@ test("#1311: the order path carries the trust: a fork is OUTSIDE, a same-reposit
 testEach("#1311 (fork): a fork pull request is started READ-ONLY: codex sandboxed read-only, no account in the pane, no dependency link, a read-only prompt", [
   { name: "fork pull request", number: 7100, crossRepository: true, login: "worker-1" },
   { name: "same repository, undeclared human: read-only too, the same as a fork", number: 7101, crossRepository: false, login: "mallory-human" },
-], (c) => {
-  const w = world();
-  const out = deliver([reviewOrderFor(pullRequest(c.number, { crossRepository: c.crossRepository, login: c.login }))], agents({}), ROSTER, w.deps);
+], (scenario) => {
+  const scene = world();
+  const out = deliver([reviewOrderFor(pullRequest(scenario.number, { crossRepository: scenario.crossRepository, login: scenario.login }))], agents({}), ROSTER, scene.deps);
   assert.equal(out.sent.length, 1, `started; refused: ${JSON.stringify(out.refused)}`);
-  assertOutsideStart(w, `reviewer-${c.number}`, c.number);
+  assertOutsideStart(scene, `reviewer-${scenario.number}`, scenario.number);
 });
 
 /** What an outside start must show, all of it: the recorder is the only witness, so each claim reads one recorded call. */
-function assertOutsideStart(w: ReturnType<typeof world>, session: string, pr: number) {
-  const pane = callWith(w.h, "workspace create");
+function assertOutsideStart(scene: ReturnType<typeof world>, session: string, pr: number) {
+  const pane = callWith(scene.h, "workspace create");
   assert.deepEqual(envNames(pane).sort(), ["A11Y_REVIEWER_SESSION"], `no account in the pane, got ${JSON.stringify(envNames(pane))}`);
   assert.equal(envValue(pane, "A11Y_REVIEWER_SESSION"), session);
   for (const name of ["GH_CONFIG_DIR", "GH_TOKEN", "AGENT_ORG_GH_ROLE", "npm_config_cache"]) {
     assert.ok(!envNames(pane).includes(name), `${name} must not reach a read-only reviewer`);
   }
-  const start = callWith(w.h, "agent start");
+  const start = callWith(scene.h, "agent start");
   const invocation = spawnInvocation({ cause: "draft-awaiting-verdict" }, session, "wB:p1", {});
   assert.ok(!("refusal" in invocation));
   assert.deepEqual(start, outsideReviewArgs(invocation.args), "started with the read-only args of the same invocation");
   assert.ok(start.includes('sandbox_mode="read-only"'), start.join(" "));
   assert.ok(!start.includes('sandbox_mode="workspace-write"'), "the profile's writable sandbox is gone");
-  assert.equal(w.events.filter((e) => e.startsWith("link ")).length, 0, "nothing is linked into an outside checkout: no dependency is installed or run");
-  assert.equal(w.co.trees.size, 1, "the checkout exists to be read");
-  const prompt = callWith(w.h, "agent prompt").join(" ");
+  assert.equal(scene.events.filter((e) => e.startsWith("link ")).length, 0, "nothing is linked into an outside checkout: no dependency is installed or run");
+  assert.equal(scene.co.trees.size, 1, "the checkout exists to be read");
+  const prompt = callWith(scene.h, "agent prompt").join(" ");
   assert.match(prompt, /READ-ONLY sandbox with NO network/);
   assert.match(prompt, /nothing in it is run/, "the checkout says it is read, not run");
   assert.doesNotMatch(prompt, /SIGN AS|GH_CONFIG_DIR|\/home\/agent\/reviewer\/gh/, "the outside reviewer is told nothing about signing with the reviewer's account");
   assert.match(prompt, new RegExp(`BEGIN REVIEW VERDICT #${pr} at <full head sha>`));
-  assert.deepEqual(w.registered, [[session, OUTSIDE]], "the start is registered as outside, for the verdict reader");
+  assert.deepEqual(scene.registered, [[session, OUTSIDE]], "the start is registered as outside, for the verdict reader");
 }
 
 /** The argument list herdr received for the call that contains `verb`, or fails the test. */
-function callWith(h: ReturnType<typeof recordingHerdr>, verb: string): string[] {
-  const found = h.calls.find((c) => c.join(" ").includes(verb));
+function callWith(herdr: ReturnType<typeof recordingHerdr>, verb: string): string[] {
+  const found = herdr.calls.find((c) => c.join(" ").includes(verb));
   assert.ok(found, `no herdr call with "${verb}"`);
   return found;
 }
@@ -220,11 +220,11 @@ function recordingHerdr(events: Events = []) {
 /** The reviewer path's seams for one test: herdr and git, sharing one event log, and the registration the gate makes. */
 function world() {
   const events: Events = [];
-  const h = recordingHerdr(events);
+  const herdr = recordingHerdr(events);
   const co = fakeCheckout(events);
   const registered: [string, ReviewTrust | undefined][] = [];
-  const deps = { run: h.run, checkout: co.seams, registerReviewer: (session: string, trust?: ReviewTrust) => { registered.push([session, trust]); } };
-  return { h, co, events, registered, deps };
+  const deps = { run: herdr.run, checkout: co.seams, registerReviewer: (session: string, trust?: ReviewTrust) => { registered.push([session, trust]); } };
+  return { h: herdr, co, events, registered, deps };
 }
 
 /** A `git` that records what was asked and keeps the tree set in memory: a checkout is a path and the head it is at. */
@@ -247,46 +247,46 @@ function fakeCheckout(events: Events = []) {
 }
 
 test("#1311 (inside): a declared author in the org's own repository is started EXACTLY as before -- the spawn args are the invocation's, byte for byte", () => {
-  const w = world();
-  const out = deliver([reviewOrderFor(pullRequest(7102, { crossRepository: false, login: "worker-1" }))], agents({}), ROSTER, w.deps);
+  const scene = world();
+  const out = deliver([reviewOrderFor(pullRequest(7102, { crossRepository: false, login: "worker-1" }))], agents({}), ROSTER, scene.deps);
   assert.equal(out.sent.length, 1, `started; refused: ${JSON.stringify(out.refused)}`);
-  const pane = callWith(w.h, "workspace create");
+  const pane = callWith(scene.h, "workspace create");
   assert.deepEqual(envNames(pane), ["GH_CONFIG_DIR", "AGENT_ORG_GH_ROLE", "A11Y_REVIEWER_SESSION", "npm_config_cache", "A11Y_APP_TOKEN_DIR"],
     "the reviewer's own account and its two caches: npm's, and since agent-org#1342 the App token's");
   assert.equal(envValue(pane, "GH_CONFIG_DIR"), REVIEWER_GH_CONFIG_DIR);
   const expected = spawnInvocation({ cause: "draft-awaiting-verdict" }, "reviewer-7102", "wB:p1", {});
   assert.ok(!("refusal" in expected));
-  assert.deepEqual(callWith(w.h, "agent start"), expected.args, "INSIDE spawn args are the invocation's own, unchanged");
-  assert.ok(callWith(w.h, "agent start").includes('sandbox_mode="workspace-write"'), "the inside profile keeps its own sandbox");
-  const link = w.events.findIndex((e) => e.startsWith("link "));
-  const start = w.events.findIndex((e) => e.includes("agent start"));
+  assert.deepEqual(callWith(scene.h, "agent start"), expected.args, "INSIDE spawn args are the invocation's own, unchanged");
+  assert.ok(callWith(scene.h, "agent start").includes('sandbox_mode="workspace-write"'), "the inside profile keeps its own sandbox");
+  const link = scene.events.findIndex((e) => e.startsWith("link "));
+  const start = scene.events.findIndex((e) => e.includes("agent start"));
   assert.ok(link >= 0 && link < start, "the dependency link is made BEFORE the pane opens, as it always was");
-  const prompt = callWith(w.h, "agent prompt").join(" ");
+  const prompt = callWith(scene.h, "agent prompt").join(" ");
   assert.match(prompt, /SIGN AS `reviewer-7102`/, "an inside reviewer is signed as before");
   assert.doesNotMatch(prompt, /READ-ONLY/);
-  assert.deepEqual(w.registered, [["reviewer-7102", INSIDE]]);
+  assert.deepEqual(scene.registered, [["reviewer-7102", INSIDE]]);
 });
 
 test("#1311: an order that does not say its trust is refused, and no checkout or pane is made for it", () => {
-  const w = world();
+  const scene = world();
   const bare = { session: "reviewer-7105", cause: "draft-awaiting-verdict", causeKey: "reviewer-7105/draft-awaiting-verdict/pr-7105/abc", prompt: "Review #7105." };
-  const out = deliver([bare as Order], agents({}), ROSTER, w.deps);
+  const out = deliver([bare as Order], agents({}), ROSTER, scene.deps);
   assert.deepEqual(out.sent, []);
   assert.match(out.refused[0], /does not say whether its pull request is inside the org/);
-  assert.equal(w.h.said("workspace create").length, 0);
-  assert.equal(w.co.trees.size, 0);
+  assert.equal(scene.h.said("workspace create").length, 0);
+  assert.equal(scene.co.trees.size, 0);
 });
 
 test("#1311: a LIVE reviewer keeps the trust it was started with: an outside pull request is not sent to an inside reviewer, and the reverse", () => {
-  const w = world();
+  const scene = world();
   const inside = deliver([reviewOrderFor(pullRequest(7103, { crossRepository: false, login: "mallory-human" }))], agents({ "reviewer-7103": "idle" }), ROSTER,
-    { ...w.deps, registry: () => ({ "reviewer-7103": { spawnedAt: 1 } }) });
+    { ...scene.deps, registry: () => ({ "reviewer-7103": { spawnedAt: 1 } }) });
   assert.deepEqual(inside.sent, []);
   assert.match(inside.refused[0], /was started inside the org, and this pull request is outside: not sent/);
-  assert.equal(w.h.said("agent prompt").length, 0, "no prompt carries an outside pull request into the inside pane");
+  assert.equal(scene.h.said("agent prompt").length, 0, "no prompt carries an outside pull request into the inside pane");
 
   const reverse = deliver([reviewOrderFor(pullRequest(7104, { crossRepository: false, login: "worker-1" }))], agents({ "reviewer-7104": "idle" }), ROSTER,
-    { ...w.deps, registry: () => ({ "reviewer-7104": { spawnedAt: 1, trust: OUTSIDE } }) });
+    { ...scene.deps, registry: () => ({ "reviewer-7104": { spawnedAt: 1, trust: OUTSIDE } }) });
   assert.deepEqual(reverse.sent, []);
   assert.match(reverse.refused[0], /was started outside the org, and this pull request is inside: not sent/);
 });
@@ -296,7 +296,7 @@ test("#1311: a LIVE reviewer keeps the trust it was started with: an outside pul
 test("#1311: the verdict block is the LAST complete block for its pull request, at the head it names", () => {
   const pane = [verdictPane(7020, HEAD, "not-convinced"), verdictPane(7020, OTHER_HEAD, "convinced")].join("\n");
   assert.deepEqual(outsideVerdictBlock(pane, 7020), {
-    head: OTHER_HEAD, verdict: "convinced", body: `**Review of #7020 at \`${OTHER8}\`\nAcceptance: read, not run.`,
+    head: OTHER_HEAD, verdict: "convinced", body: `**Review of #7020 at \`${OTHER_HEAD_SHORT}\`\nAcceptance: read, not run.`,
   });
 });
 
@@ -340,7 +340,7 @@ test("#1311: the gate posts each outside verdict ONCE per head, and an unreadabl
   const env = (session: string) => reviewerEnvironment(session);
   const pane = verdictPane(7040);
   const first = postOutsideVerdicts({ outside: [{ session: "reviewer-7040", pr: 7040 }], read: () => pane, env, door: "d", run: door });
-  assert.deepEqual(first, [`posted the convinced verdict for #7040 at ${HEAD8} from outside reviewer reviewer-7040`]);
+  assert.deepEqual(first, [`posted the convinced verdict for #7040 at ${HEAD_SHORT} from outside reviewer reviewer-7040`]);
   const again = postOutsideVerdicts({ outside: [{ session: "reviewer-7040", pr: 7040 }], read: () => pane, env, door: "d", run: door });
   assert.deepEqual(again, [], "the same block in the scrollback is not posted again");
   assert.equal(seen.length, 1);
@@ -371,8 +371,8 @@ test("#1311: the gate reads ONLY the outside reviewers' panes, and posts their v
   assert.equal(doorCalls.length, 1);
   assert.deepEqual(doorCalls[0].args.slice(0, 2), ["7002", "convinced"]);
   assert.equal(doorCalls[0].env.GH_CONFIG_DIR, REVIEWER_GH_CONFIG_DIR);
-  assert.equal(doorCalls[0].body, `**Review of #7002 at \`${HEAD8}\`\nAcceptance: read, not run.\n`);
-  assert.deepEqual(lines, [`posted the convinced verdict for #7002 at ${HEAD8} from outside reviewer reviewer-7002`]);
+  assert.equal(doorCalls[0].body, `**Review of #7002 at \`${HEAD_SHORT}\`\nAcceptance: read, not run.\n`);
+  assert.deepEqual(lines, [`posted the convinced verdict for #7002 at ${HEAD_SHORT} from outside reviewer reviewer-7002`]);
 });
 
 test("the workers' and leads' accounts are declared from their `gh` config directories (`<dir>/gh`), so a worker's pull request is the org's own", () => {

@@ -114,18 +114,18 @@ export async function main(argv: readonly string[], deps: EvalDeps, { out = (tex
   const effort = options.get("effort") ?? REVIEWER_EFFORT;
   const work = workDir ?? mkdtempSync(join(tmpdir(), "review-eval-"));
   const results = await pooled(chosen, Number(options.get("jobs") ?? "4"), (pr) => evaluateOne(pr, deps, { workDir: work, model, effort, skillSource }));
-  const s = score(results, require);
-  out(report(results, s, require, model, effort));
-  return s.pass === false ? 1 : 0;
+  const scored = score(results, require);
+  out(report(results, scored, require, model, effort));
+  return scored.pass === false ? 1 : 0;
 }
 
 /** The report, one line per pull request and then the agreement. */
-export function report(results: readonly Result[], s: Score, require: { need: number; of: number; } | null, model: string, effort: string): string {
+export function report(results: readonly Result[], scored: Score, require: { need: number; of: number; } | null, model: string, effort: string): string {
   const lines = results.map((r) => `${r.agreed ? "AGREE   " : "DISAGREE"} ${idOf(r.pr).padEnd(22)} blind: ${r.pr.label.padEnd(13)} reviewer: ${(r.got ?? "(none)").padEnd(13)} ${r.note}`);
   const need = require === null ? "" : `, required ${require.need}/${require.of} with every not-convinced agreeing`;
   return [`row-review eval (${model}, effort ${effort})`, ...lines,
-    `agreement ${s.agreed}/${s.total} (not convinced ${s.negatives.agreed}/${s.negatives.total})${need}`,
-    s.pass === null ? "no requirement asked" : s.pass ? "PASS" : "FAIL"].join("\n") + "\n";
+    `agreement ${scored.agreed}/${scored.total} (not convinced ${scored.negatives.agreed}/${scored.negatives.total})${need}`,
+    scored.pass === null ? "no requirement asked" : scored.pass ? "PASS" : "FAIL"].join("\n") + "\n";
 }
 
 /**

@@ -70,11 +70,11 @@ function fakeCheckout(events: string[]) {
   return { git, trees, seams: { git, link: () => null, exists: (path: string) => trees.has(path), root: REVIEW_ROOT, repoRoot: PRIMARY } };
 }
 
-/** A ledger that holds `n` deliveries of the cause, as the gate writes them (`<epochMs>\t<causeKey>`). */
-function ledgerWithDeliveries(n: number) {
+/** A ledger that holds `count` deliveries of the cause, as the gate writes them (`<epochMs>\t<causeKey>`). */
+function ledgerWithDeliveries(count: number) {
   const dir = tmpDirForFile("seat-retire-reset-");
   const ledger = join(dir, "ledger");
-  writeFileSync(ledger, Array.from({ length: n }, (_, i) => `${1000 + i}\t${CAUSE}\n`).join(""));
+  writeFileSync(ledger, Array.from({ length: count }, (_, i) => `${1000 + i}\t${CAUSE}\n`).join(""));
   return ledger;
 }
 

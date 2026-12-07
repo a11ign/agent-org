@@ -120,8 +120,8 @@ function main() {
  * @returns {string[]}
  */
 export function linesGained(before: string, after: string): string[] {
-  const seen = new Set(before.split("\n").map((l) => l.trim()));
-  return after.split("\n").map((l) => l.trim()).filter((l) => l.length > 0 && !seen.has(l));
+  const seen = new Set(before.split("\n").map((line) => line.trim()));
+  return after.split("\n").map((line) => line.trim()).filter((line) => line.length > 0 && !seen.has(line));
 }
 
 /**

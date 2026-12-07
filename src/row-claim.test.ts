@@ -449,10 +449,10 @@ test("a keyed claim that throws AFTER its labels landed is undone in the same ca
     const gh = fakeGithub();
     const run = (cmd: string, args: string[]) => (cmd === "git" ? git(fx.keyed, ...args.filter((a, at) => !(a === "-C" || args[at - 1] === "-C"))) : noGh(cmd));
     // The claim writes its labels through the fake, then fails at the claim record -- the half-way the row names. The refusal is the CLAIM's alone: the release that undoes it posts its own record.
-    const claim = ((n: number, s: string, deps: object) => {
+    const claim = ((issueNumber: number, mySession: string, deps: object) => {
       gh.world.failures.set("postRowComment", new Error("HTTP 502 posting the claim record"));
       try {
-        return claimRow(n, s, { ...deps, ...CLAIM_DEPS } as never);
+        return claimRow(issueNumber, mySession, { ...deps, ...CLAIM_DEPS } as never);
       } finally {
         gh.world.failures.delete("postRowComment");
       }

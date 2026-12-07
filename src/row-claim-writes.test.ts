@@ -231,10 +231,10 @@ test("a11ign/a11ign#4737: a DECLARED board moves THAT board's card (its own owne
 test("a11ign/a11ign#4737: a half-finished keyed claim (labels written, then the worktree or record failed) is ROLLED BACK in the same call, and says so", () => {
   const fake = twoRepos();
   const git: string[][] = [];
-  const failingClaim = ((n: number, s: string, deps: object) => {
+  const failingClaim = ((issueNumber: number, mySession: string, deps: object) => {
     fake.world.failures.set("postRowComment", new Error("HTTP 502 posting the claim record"));
     try {
-      return claimRow(n, s, { ...deps, drained: [], instance: { spare: false, rows: [] }, persistent: false, run: noGh } as never);
+      return claimRow(issueNumber, mySession, { ...deps, drained: [], instance: { spare: false, rows: [] }, persistent: false, run: noGh } as never);
     } finally {
       fake.world.failures.delete("postRowComment");
     }
