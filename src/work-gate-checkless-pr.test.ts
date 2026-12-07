@@ -95,9 +95,9 @@ const KEYED_REPO_CHECKS: { name: string; check: (order: Order) => void }[] = [
   },
 ];
 
-testEach("done-when 2: a PR in a KEYED repository is ordered, keyed by its repository, and the remedy aims at it", KEYED_REPO_CHECKS, (c) => {
+testEach("done-when 2: a PR in a KEYED repository is ordered, keyed by its repository, and the remedy aims at it", KEYED_REPO_CHECKS, (testCase) => {
   const [order] = checkless(prOf({ number: 7, repoKey: "agent-org", repo: "a11ign/agent-org" }));
-  c.check(order);
+  testCase.check(order);
 });
 
 test("an owner whose session is gone falls back to product-manager, with words that say the remedy is its own to apply", () => {

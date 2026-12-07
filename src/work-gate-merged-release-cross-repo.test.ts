@@ -51,12 +51,12 @@ const BYSTANDERS: Tree[] = [{ path: CLONE, branch: null }, { path: "/home/agent/
 
 const NO_AGENTS = null;
 const readingOf = (world: World = {}, input: { open?: object[]; elsewhereOpen?: object[]; merged?: import("./claim-stall/stall-causes-and-claim-readings.ts").MergedPr[] } = {}) => {
-  const h = host(world);
+  const fakeHost = host(world);
   const facts = claimFactsFrom({ row: 3390, session: "worker-3390", waiting: null, blockedBy: [], comments: [comment], openPrs: input.open ?? [],
-    mergedPrs: [], elsewhere: { open: input.elsewhereOpen ?? [], merged: input.merged ?? [PR_134] }, repo: REPO, trackerRepo: "a11ign/a11ign", sessionRows: 1 }, h.io);
+    mergedPrs: [], elsewhere: { open: input.elsewhereOpen ?? [], merged: input.merged ?? [PR_134] }, repo: REPO, trackerRepo: "a11ign/a11ign", sessionRows: 1 }, fakeHost.io);
   assert.ok(!("skip" in facts), "the fixture's claim record reads");
   const reading = readClaim(facts, { now: NOW, restartAt: null, agents: NO_AGENTS, nudge: null, goneSince: null, idleSince: null });
-  return { facts, reading, h };
+  return { facts, reading, fakeHost };
 };
 
 /** A fake host for two repositories: a home tree that is clean and a clone whose worktrees `world` describes. */
@@ -81,7 +81,7 @@ function host(world: World = {}) {
 
 /** Everything a release reaches, in ONE trace, so the ORDER the close, the decline and the comment happen in is assertable. */
 function releaseHost(world: World, { spare = true } = {}) {
-  const h = host(world);
+  const fakeHost = host(world);
   const trace: string[] = [];
   const execs: { args: string[]; cwd: string }[] = [];
   const run = (args: string[]) => {
@@ -98,14 +98,14 @@ function releaseHost(world: World, { spare = true } = {}) {
     }
     return { status: 0, output: "" };
   };
-  const gh = (a: string[]) => {
-    if (a[1] === "comment") { trace.push("comment"); return ""; }
-    return a[1] === "view" ? JSON.stringify({ labels: [{ name: "in-progress" }, { name: "session:worker-3390" }] }) : "";
+  const gh = (args: string[]) => {
+    if (args[1] === "comment") { trace.push("comment"); return ""; }
+    return args[1] === "view" ? JSON.stringify({ labels: [{ name: "in-progress" }, { name: "session:worker-3390" }] }) : "";
   };
-  const deps = { run, exec, io: h.io, now: NOW, agents: [{ label: "worker-3390", status: "idle" }], isSpare: () => spare,
+  const deps = { run, exec, io: fakeHost.io, now: NOW, agents: [{ label: "worker-3390", status: "idle" }], isSpare: () => spare,
     host: { worktreesDir: "/home/agent/repos", primary: REPO, exists: () => true }, env: {}, warn: () => {}, gh,
     cycle: () => {}, dropInstance: () => ({ spawnedAt: 1, rows: [3390] }), remember: () => {} } as unknown as Parameters<typeof performRelease>[1];
-  return { deps, trace, decline: () => execs[0], h };
+  return { deps, trace, decline: () => execs[0], fakeHost };
 }
 
 /** The order the gate would send for a reading, and the release it carries: what `performRelease` is handed. */
@@ -124,26 +124,26 @@ test("#3453 (1) the #3390 fixture: a clean, fully pushed worktree on #134's head
   const release = releaseOf()!;
   assert.deepEqual([release.why, release.mergedPr, release.mergedPrRepoKey, release.answer], ["merged", 134, "agent-org", "product-manager"]);
 
-  const r = releaseHost({});
-  const got = performRelease(release, r.deps);
+  const scene = releaseHost({});
+  const got = performRelease(release, scene.deps);
   assert.equal(got.released, true, JSON.stringify(got));
-  assert.deepEqual(r.trace, ["close", "decline", "comment"], "the workspace is closed first, then the decline, then the comment");
-  assert.ok(r.decline()!.args.includes("--answer=product-manager"), "and the decline carries the answer");
+  assert.deepEqual(scene.trace, ["close", "decline", "comment"], "the workspace is closed first, then the decline, then the comment");
+  assert.ok(scene.decline()!.args.includes("--answer=product-manager"), "and the decline carries the answer");
 });
 
 test("#3453 (1) the trees READ are the holder's alone: another row's dirty worktree in the same clone does not hold the release, and the clone's own checkout is not read", () => {
-  const { h } = readingOf();
-  const work = holderWorkAtRisk(h.io, { worktree: HOME_TREE, branch: CLAIMED_BRANCH, repo: REPO,
+  const { fakeHost } = readingOf();
+  const work = holderWorkAtRisk(fakeHost.io, { worktree: HOME_TREE, branch: CLAIMED_BRANCH, repo: REPO,
     merged: { repoKey: "agent-org", head: PR_HEAD, claimant: { row: 3390, branch: CLAIMED_BRANCH, session: "worker-3390" } } });
   assert.deepEqual(work, { state: "none", dirty: 0, unpushed: 0, trees: [PR_TREE] });
-  assert.equal(h.calls.some((c) => c.startsWith("/home/agent/repos/agent-org-wt-3399")), false, "another row's tree was never even asked");
+  assert.equal(fakeHost.calls.some((c) => c.startsWith("/home/agent/repos/agent-org-wt-3399")), false, "another row's tree was never even asked");
 });
 
 test("#3453 (1) the holder's other branches in the clone are read by the SAME test the pull request was found by: one ending `-<row>`, or the claimed branch", () => {
   const trees = [...BYSTANDERS, HOLDER_TREE, { path: "/home/agent/repos/agent-org-wt-3390b", branch: "agent/a-second-change-3390", dirty: 1 },
     { path: "/home/agent/repos/agent-org-wt-3390c", branch: CLAIMED_BRANCH, unpushed: 1 }];
-  const { h } = readingOf({ trees });
-  const work = workAtRiskInPrRepo(h.io, { repoKey: "agent-org", head: PR_HEAD, claimant: { row: 3390, branch: CLAIMED_BRANCH, session: "worker-3390" } });
+  const { fakeHost } = readingOf({ trees });
+  const work = workAtRiskInPrRepo(fakeHost.io, { repoKey: "agent-org", head: PR_HEAD, claimant: { row: 3390, branch: CLAIMED_BRANCH, session: "worker-3390" } });
   assert.deepEqual([work.state, work.dirty, work.unpushed, work.trees!.length], ["at-risk", 1, 1, 3]);
 });
 
@@ -184,8 +184,8 @@ test("#3453 (5) FAILS CLOSED: a `git worktree list` that fails, and a key with n
 
 test("#3453 (5) a clone that LISTED and holds no tree of the holder's is `none`; a tree that cannot be read is `unknown`, never `none`", () => {
   assert.equal(readingOf({ trees: BYSTANDERS }).reading.kind, "release", "listed, nothing of the holder's there: an answer, not a failure");
-  const h = host({});
-  const unreadable = { ...h.io, git: (dir: string, args: string[]) => (args[0] === "status" && dir === PR_TREE ? { status: 128, out: "" } : h.io.git(dir, args)) };
+  const fakeHost = host({});
+  const unreadable = { ...fakeHost.io, git: (dir: string, args: string[]) => (args[0] === "status" && dir === PR_TREE ? { status: 128, out: "" } : fakeHost.io.git(dir, args)) };
   const work = holderWorkAtRisk(unreadable, { worktree: HOME_TREE, branch: CLAIMED_BRANCH, repo: REPO,
     merged: { repoKey: "agent-org", head: PR_HEAD, claimant: { row: 3390, branch: CLAIMED_BRANCH, session: "worker-3390" } } });
   assert.equal(work.state, "unknown");
@@ -209,11 +209,11 @@ test("#3453 (5) `host.json`'s clones: a declared key answers, an undeclared one 
 test("#3453 (6) `performRelease` re-reads the PULL REQUEST'S repository too: the gate read `none`, the tree has since gone dirty, and the release is REFUSED before anything closes", () => {
   const release = releaseOf()!;
   assert.equal(release.mergedPrHead, PR_HEAD, "the order carries the head, so the performer can find the same trees");
-  const r = releaseHost({ trees: [...BYSTANDERS, { ...HOLDER_TREE, dirty: 1 }] });
-  const got = performRelease(release, r.deps);
+  const scene = releaseHost({ trees: [...BYSTANDERS, { ...HOLDER_TREE, dirty: 1 }] });
+  const got = performRelease(release, scene.deps);
   assert.equal(got.released, false);
   assert.match(got.why, /the holder now holds work \(at-risk: 1 dirty, 0 unpushed\)/);
-  assert.deepEqual(r.trace, [], "no workspace closed, no decline, no comment");
+  assert.deepEqual(scene.trace, [], "no workspace closed, no decline, no comment");
 
   const unread = releaseHost({ listFails: 128 });
   const refused = performRelease(release, unread.deps);
@@ -225,11 +225,11 @@ test("#3453 (6) `performRelease` re-reads the PULL REQUEST'S repository too: the
 // --- (7) a standing seat is kept
 
 test("#3453 (7) a STANDING SEAT is `kept`: its release declines and comments, and its process is NOT closed", () => {
-  const r = releaseHost({}, { spare: false });
-  const got = performRelease(releaseOf()!, r.deps);
+  const scene = releaseHost({}, { spare: false });
+  const got = performRelease(releaseOf()!, scene.deps);
   assert.equal(got.released, true, JSON.stringify(got));
-  assert.deepEqual(r.trace, ["decline", "comment"], "no `close`: only a spare's workspace is ended");
-  assert.equal(r.decline()!.args.includes("--predecessor-gone"), false, "and it does not attest the process gone");
+  assert.deepEqual(scene.trace, ["decline", "comment"], "no `close`: only a spare's workspace is ended");
+  assert.equal(scene.decline()!.args.includes("--predecessor-gone"), false, "and it does not attest the process gone");
 });
 
 // --- (8) whose merge it is

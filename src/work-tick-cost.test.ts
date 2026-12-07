@@ -391,7 +391,7 @@ test("#3566: the census preload keeps `promisify(execFile)` and `promisify(exec)
     assert.equal(run.status, 0, run.stderr);
     assert.deepEqual(JSON.parse(run.stdout), [{ stdout: "file\n", stderr: "" }, { stdout: "shell\n", stderr: "" }]);
     const lines = readFileSync(census, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line));
-    assert.equal(lines.filter((l) => l.cmd === "echo").length, 2, "each promisified spawn is counted once");
+    assert.equal(lines.filter((entry) => entry.cmd === "echo").length, 2, "each promisified spawn is counted once");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

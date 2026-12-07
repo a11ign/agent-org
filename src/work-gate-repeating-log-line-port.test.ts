@@ -31,7 +31,7 @@ function tickText(index: number, lines: string[]) {
   const at = `2026-10-01T${pad(Math.floor((index * 2) / 60))}:${pad((index * 2) % 60)}:00+01:00`;
   const row = (unit: string, message: string) => `${at} agents ${unit}[1]: ${message}`;
   return [row("systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
-    ...lines.map((l) => row("node", l)),
+    ...lines.map((line) => row("node", line)),
     row("systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work.")].join("\n");
 }
 
@@ -52,8 +52,8 @@ function tick({ count = 30, lines = LINE, rows, held, env = {} }: { count?: numb
   const ports = fakePorts(held);
   const said: string[] = [];
   const orders = repeatingLinesTick({
-    run: () => journalOf(count, (i) => [lines(2600 + i)]), allow: [], log: (l) => said.push(l),
-    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: rows, portFor: ports.portFor, env, log: (l) => said.push(l), now: 1_790_000_000_000 }),
+    run: () => journalOf(count, (i) => [lines(2600 + i)]), allow: [], log: (line) => said.push(line),
+    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: rows, portFor: ports.portFor, env, log: (line) => said.push(line), now: 1_790_000_000_000 }),
   });
   return { orders, said, ...ports };
 }
@@ -92,7 +92,7 @@ test("a repeating line cited by an open row produces no order and one row write"
   assert.equal(writes[0].decision.kind, "repeating-line-count");
   assert.match(writes[0].decision.text, /repeated at least 30 consecutive ticks/);
   assert.match(writes[0].decision.text, /NOT RELEASED decline of #2629 as worker-2629/, "the line is quoted as the newest tick wrote it");
-  assert.ok(said.some((l) => /^repeating-lines: 30 ticks, cited by open row a11ign\/a11ign#4001 -- no order, count written to the row/.test(l)), said.join(""));
+  assert.ok(said.some((line) => /^repeating-lines: 30 ticks, cited by open row a11ign\/a11ign#4001 -- no order, count written to the row/.test(line)), said.join(""));
 });
 
 test("a line no open row cites produces the order as today", () => {
@@ -179,16 +179,16 @@ test("a write that fails is said and the cite still holds; a lookup that throws 
   const ports = fakePorts(held);
   const failing = (scope: string): TicketPort => ({ ...ports.portFor(scope), postDecision() { throw new Error("HTTP 502\nbad gateway"); } });
   const said: string[] = [];
-  const orders = repeatingLinesTick({ run: () => journalOf(30, (i) => [LINE(2600 + i)]), allow: [], log: (l) => said.push(l),
-    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: CITING, portFor: failing, env: {}, log: (l) => said.push(l) }) });
+  const orders = repeatingLinesTick({ run: () => journalOf(30, (i) => [LINE(2600 + i)]), allow: [], log: (line) => said.push(line),
+    settle: (groups) => settleCitedRepeatingLines(groups, { openRows: CITING, portFor: failing, env: {}, log: (line) => said.push(line) }) });
   assert.deepEqual(orders, []);
-  assert.ok(said.some((l) => /cited by open row a11ign\/a11ign#4001 -- no order, COULD NOT WRITE THE COUNT \(HTTP 502\)/.test(l)), said.join(""));
+  assert.ok(said.some((line) => /cited by open row a11ign\/a11ign#4001 -- no order, COULD NOT WRITE THE COUNT \(HTTP 502\)/.test(line)), said.join(""));
   // the detector fails OPEN when the lookup itself throws, so a defect here is a wake and never a silence.
   const thrown: string[] = [];
-  const offered = repeatingLinesTick({ run: () => journalOf(30, (i) => [LINE(2600 + i)]), allow: [], log: (l) => thrown.push(l),
+  const offered = repeatingLinesTick({ run: () => journalOf(30, (i) => [LINE(2600 + i)]), allow: [], log: (line) => thrown.push(line),
     settle: () => { throw new Error("port exploded"); } });
   assert.equal(offered.length, 1);
-  assert.ok(thrown.some((l) => /^repeating-lines: could not look for rows citing these lines \(port exploded\) -- every line is offered\./.test(l)), thrown.join(""));
+  assert.ok(thrown.some((line) => /^repeating-lines: could not look for rows citing these lines \(port exploded\) -- every line is offered\./.test(line)), thrown.join(""));
 });
 
 test("two lines, one cited: the cited one is settled and the other is still offered, without it in its `ALSO REPEATING`", () => {

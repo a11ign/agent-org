@@ -97,8 +97,8 @@ export function readDeclarations(dir: string): { byClaimant: Map<string, Declara
 }
 
 function isDeclaration(value: unknown, session: string): value is Declaration {
-  const v = value as Declaration | null;
-  return typeof v === "object" && v !== null && v.session === session && (DECLARED_STATES as readonly string[]).includes(v.state) && Number.isFinite(v.at);
+  const declaration = value as Declaration | null;
+  return typeof declaration === "object" && declaration !== null && declaration.session === session && (DECLARED_STATES as readonly string[]).includes(declaration.state) && Number.isFinite(declaration.at);
 }
 
 // --- THE READING
@@ -385,8 +385,8 @@ export function splitArgs(argv: string[]): { words: string[]; flags: Record<stri
   const words: string[] = [];
   const flags: Record<string, string> = {};
   const unknown: string[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    const arg = argv[i];
+  for (let index = 0; index < argv.length; index++) {
+    const arg = argv[index];
     const named = /^--([a-z-]+)(?:=(.*))?$/.exec(arg);
     if (named === null) {
       words.push(arg);
@@ -398,7 +398,7 @@ export function splitArgs(argv: string[]): { words: string[]; flags: Record<stri
       continue;
     }
     if (named[2] !== undefined) flags[named[1]] = named[2];
-    else if (i + 1 < argv.length) flags[named[1]] = argv[++i];
+    else if (index + 1 < argv.length) flags[named[1]] = argv[++index];
     else unknown.push(arg);
   }
   return { words, flags, unknown };
@@ -486,9 +486,9 @@ export function ghRowLook(gh: Gh): RowLook {
  * @param {string} session @param {string[]} items the Done-when texts, in order @param {DoneWhenReading[]} met
  */
 export function closingComment(session: string, items: string[], met: DoneWhenReading[]): string {
-  const lines = items.map((text, i) => {
-    const read = met.find((one) => one.item === i + 1);
-    return `${i + 1}. ${text} — read as met in ${read?.comment ?? "(no reading)"}`;
+  const lines = items.map((text, index) => {
+    const read = met.find((one) => one.item === index + 1);
+    return `${index + 1}. ${text} — read as met in ${read?.comment ?? "(no reading)"}`;
   });
   return [`Closed by \`${session}\`: its claim names no pull request (\`Claimed-nothing:\`), and every Done-when item is read as met:`, ...lines].join("\n");
 }

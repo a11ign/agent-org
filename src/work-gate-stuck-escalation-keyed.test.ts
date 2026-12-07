@@ -44,7 +44,7 @@ function escalate(keys: string[], { open = [] as { number: number, title: string
   const { world, held } = hostHolding(open);
   const before = JSON.stringify([...world.rows.values()]);
   const log: string[] = [];
-  const labelled = escalateStuck(keys.map((k) => `${k}: delivered ${MAX_DELIVERIES} times`), noRun, (l: string) => log.push(l), { repoOf });
+  const labelled = escalateStuck(keys.map((k) => `${k}: delivered ${MAX_DELIVERIES} times`), noRun, (line: string) => log.push(line), { repoOf });
   const edits = NAMED_ROWS.filter((number) => world.rows.get(number)!.labels.includes(ESCALATION_LABEL));
   const filed = [...world.rows.values()].filter((row) => !held.has(row.number));
   return { world, filed, edits, written: JSON.stringify([...world.rows.values()]) !== before, log: log.join(""), labelled };
@@ -121,7 +121,7 @@ test("a refused read is reported and NOT recorded, so the next tick tries again"
   const recorded: string[] = [];
   const log: string[] = [];
   hostHolding().world.failures.set("readRowsByLabel", new Error("HTTP 502"));
-  escalateStuck([`${MERGED}: x`], noRun, (l: string) => log.push(l), { repoOf: declared, record: (k: string) => recorded.push(k) });
+  escalateStuck([`${MERGED}: x`], noRun, (line: string) => log.push(line), { repoOf: declared, record: (k: string) => recorded.push(k) });
   assert.match(log.join(""), /COULD NOT ESCALATE agent-org#56: HTTP 502/);
   assert.deepEqual<string[]>(recorded, []); // typed, or the assertion narrows `recorded` to `never[]` for the push that follows
   hostHolding();

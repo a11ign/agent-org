@@ -43,88 +43,88 @@ const CYCLE = resolverFor({ waits: [884] });
 const PLAIN = resolverFor({ waits: [] });
 
 test("the #878 shape: the holder is woken ONCE, with both ways out, and the row it names is #884 only", () => {
-  const w = world();
-  const first = w.tick(CYCLE, { at: T0 });
+  const scene = world();
+  const first = scene.tick(CYCLE, { at: T0 });
   assert.equal(first.length, 1, `one order for the one cycle, not one per shelved row: ${JSON.stringify(first.map((o) => o.subject))}`);
   assert.equal(first[0].session, HOLDER);
   assert.equal(first[0].subject, "row-884");
   for (const part of ["#862, which waits on #884", "narrow agent-org#878 to drop the overlapping file", "take it into agent-org#878", ".github/workflows/ci.yml", DEADLOCK_ESCALATION_SESSION]) {
     assert.ok(first[0].prompt.includes(part), `the wake says ${part}: ${first[0].prompt}`);
   }
-  assert.equal(w.seen.log.filter((line) => line.includes("DEADLOCK #884")).length, 1, "the tick still prints the line");
-  assert.deepEqual(w.seen.ledger, [], "the first tick is a wake, not an incident");
-  assert.deepEqual(w.seen.comments, []);
+  assert.equal(scene.seen.log.filter((line) => line.includes("DEADLOCK #884")).length, 1, "the tick still prints the line");
+  assert.deepEqual(scene.seen.ledger, [], "the first tick is a wake, not an incident");
+  assert.deepEqual(scene.seen.comments, []);
 });
 
 test("a plain B4 shelf with no reverse wait is not called a deadlock, and nobody is woken", () => {
-  const w = world();
-  for (let i = 0; i < 4; i += 1) assert.deepEqual(w.tick(PLAIN, { at: T0 + i * TICK }), []);
-  assert.deepEqual(w.seen.log.filter((line) => line.includes("DEADLOCK")), []);
-  assert.equal(w.record().deadlocks, undefined, "no cycle is remembered");
-  assert.deepEqual(w.seen.ledger, []);
+  const scene = world();
+  for (let i = 0; i < 4; i += 1) assert.deepEqual(scene.tick(PLAIN, { at: T0 + i * TICK }), []);
+  assert.deepEqual(scene.seen.log.filter((line) => line.includes("DEADLOCK")), []);
+  assert.equal(scene.record().deadlocks, undefined, "no cycle is remembered");
+  assert.deepEqual(scene.seen.ledger, []);
 });
 
 test("a cycle still standing on the second tick escalates: the incident names both rows and wakes orchestrator, once", () => {
-  const w = world();
-  w.tick(CYCLE, { at: T0 });
-  const second = w.tick(CYCLE, { at: T0 + TICK });
+  const scene = world();
+  scene.tick(CYCLE, { at: T0 });
+  const second = scene.tick(CYCLE, { at: T0 + TICK });
   assert.equal(second.length, 1, "the holder is not woken a second time: only the escalation");
   assert.equal(second[0].session, DEADLOCK_ESCALATION_SESSION);
   for (const part of ["agent-org#878", "#862", "#884", HOLDER]) assert.ok(second[0].prompt.includes(part), `the escalation names ${part}: ${second[0].prompt}`);
-  assert.deepEqual(w.seen.ledger.map((e) => e.classKey), [B4_DEADLOCK_KIND]);
-  assert.deepEqual(w.seen.comments.map((c) => [c.row, c.repo]), [[862, KEYED], [884, KEYED]], "a row write on each of the two rows, in the tracker they are in");
-  assert.deepEqual(w.tick(CYCLE, { at: T0 + 2 * TICK }), [], "a third tick in the same cycle adds nothing");
-  assert.deepEqual(w.tick(CYCLE, { at: T0 + 3 * TICK }), []);
-  assert.equal(w.seen.ledger.length, 1);
-  assert.equal(w.seen.comments.length, 2);
+  assert.deepEqual(scene.seen.ledger.map((e) => e.classKey), [B4_DEADLOCK_KIND]);
+  assert.deepEqual(scene.seen.comments.map((c) => [c.row, c.repo]), [[862, KEYED], [884, KEYED]], "a row write on each of the two rows, in the tracker they are in");
+  assert.deepEqual(scene.tick(CYCLE, { at: T0 + 2 * TICK }), [], "a third tick in the same cycle adds nothing");
+  assert.deepEqual(scene.tick(CYCLE, { at: T0 + 3 * TICK }), []);
+  assert.equal(scene.seen.ledger.length, 1);
+  assert.equal(scene.seen.comments.length, 2);
 });
 
 test("a cycle the holder broke is counted with how long it stood, and is not escalated", () => {
-  const w = world();
-  w.tick(CYCLE, { at: T0 });
-  assert.deepEqual(w.tick(PLAIN, { at: T0 + TICK }), [], "the wait is gone on the second tick: nothing is escalated");
-  assert.deepEqual(w.seen.ledger, []);
-  const summary = deadlockSummary(w.record(), T0 + TICK);
+  const scene = world();
+  scene.tick(CYCLE, { at: T0 });
+  assert.deepEqual(scene.tick(PLAIN, { at: T0 + TICK }), [], "the wait is gone on the second tick: nothing is escalated");
+  assert.deepEqual(scene.seen.ledger, []);
+  const summary = deadlockSummary(scene.record(), T0 + TICK);
   assert.deepEqual(summary, { found: 1, standing: [], broken: [{ key: `${KEYED}#884<-agent-org#878`, minutes: 2, escalated: false }] });
-  assert.equal(w.record().deadlocks, undefined);
+  assert.equal(scene.record().deadlocks, undefined);
 });
 
 test("the daily count reads a standing cycle by its age, and a broken one for 24 hours only", () => {
-  const w = world();
-  w.tick(CYCLE, { at: T0 });
-  w.tick(CYCLE, { at: T0 + TICK });
-  assert.deepEqual(deadlockSummary(w.record(), T0 + 10 * MINUTE).standing.map((s) => s.minutes), [10]);
-  w.tick(PLAIN, { at: T0 + 3 * TICK });
-  assert.deepEqual(deadlockSummary(w.record(), T0 + 3 * TICK).broken.map((b) => [b.minutes, b.escalated]), [[6, true]]);
-  assert.equal(deadlockSummary(w.record(), T0 + 25 * 60 * MINUTE).found, 0, "past the window it is not counted");
+  const scene = world();
+  scene.tick(CYCLE, { at: T0 });
+  scene.tick(CYCLE, { at: T0 + TICK });
+  assert.deepEqual(deadlockSummary(scene.record(), T0 + 10 * MINUTE).standing.map((s) => s.minutes), [10]);
+  scene.tick(PLAIN, { at: T0 + 3 * TICK });
+  assert.deepEqual(deadlockSummary(scene.record(), T0 + 3 * TICK).broken.map((b) => [b.minutes, b.escalated]), [[6, true]]);
+  assert.equal(deadlockSummary(scene.record(), T0 + 25 * 60 * MINUTE).found, 0, "past the window it is not counted");
   assert.deepEqual(deadlockSummary({ at: T0, episodes: {}, samples: [] }, T0), { found: 0, standing: [], broken: [] }, "a record with no cycle reads found: 0");
 });
 
 test("a pull request nobody is known to hold goes straight to the escalation, once", () => {
-  const w = world();
+  const scene = world();
   const unheld = resolverFor({ waits: [884], session: null });
-  const first = w.tick(unheld, { at: T0 });
+  const first = scene.tick(unheld, { at: T0 });
   assert.deepEqual(first.map((o) => o.session), [DEADLOCK_ESCALATION_SESSION]);
   assert.ok(first[0].prompt.includes("No session is known to hold agent-org#878"), first[0].prompt);
-  assert.equal(w.seen.ledger.length, 1);
-  assert.deepEqual(w.tick(unheld, { at: T0 + TICK }), []);
-  assert.equal(w.seen.ledger.length, 1);
+  assert.equal(scene.seen.ledger.length, 1);
+  assert.deepEqual(scene.tick(unheld, { at: T0 + TICK }), []);
+  assert.equal(scene.seen.ledger.length, 1);
 });
 
 test("a gap in observation starts the cycle afresh, as it does an episode: the holder is woken, not escalated", () => {
-  const w = world();
-  w.tick(CYCLE, { at: T0 });
-  const after = w.tick(CYCLE, { at: T0 + MAX_TICK_GAP_MS + MINUTE });
+  const scene = world();
+  scene.tick(CYCLE, { at: T0 });
+  const after = scene.tick(CYCLE, { at: T0 + MAX_TICK_GAP_MS + MINUTE });
   assert.deepEqual(after.map((o) => o.session), [HOLDER]);
-  assert.deepEqual(w.seen.ledger, []);
+  assert.deepEqual(scene.seen.ledger, []);
 });
 
 test("a record that cannot be kept makes no order, because it could never be a second tick, and says so", () => {
   const control = world();
   assert.equal(control.tick(CYCLE, { at: T0 }).length, 1, "positive control: the same tick with a writable record does wake");
-  const w = world({ unwritable: true });
-  assert.deepEqual(w.tick(CYCLE, { at: T0 }), []);
-  assert.ok(w.seen.log.some((line) => line.includes("no circular-wait order was made")), w.seen.log.join(" | "));
+  const scene = world({ unwritable: true });
+  assert.deepEqual(scene.tick(CYCLE, { at: T0 }), []);
+  assert.ok(scene.seen.log.some((line) => line.includes("no circular-wait order was made")), scene.seen.log.join(" | "));
 });
 
 test("a wait that has cleared (a CLOSED edge) is no cycle", () => {

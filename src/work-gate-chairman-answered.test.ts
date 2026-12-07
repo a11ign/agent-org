@@ -48,11 +48,11 @@ const answeredOrders = (rows: Row[]) => {
 function fakeWorld(rows: Row[], { refuse = [] as number[], listRefused = false } = {}) {
   const host = createFakeCodeHost();
   const { rowsWorld: world } = host;
-  for (const r of rows) {
-    world.rows.set(r.number, fakeRow(world, r.number, { title: `row ${r.number}`, labels: ["needs:chairman"], updatedAt: T1,
-      comments: r.comments.map((c, id) => ({ id: id + 1, body: c.body, createdAt: c.at, author: c.author })) }));
-    world.gate.events.set(r.number, refuse.includes(r.number) ? new Error("gh: HTTP 403") : r.labelled.map((at) => ({ event: "labeled" as const, label: "needs:chairman", actor: null, at })));
-    if (refuse.includes(r.number)) world.gate.commentsRefused.add(r.number);
+  for (const row of rows) {
+    world.rows.set(row.number, fakeRow(world, row.number, { title: `row ${row.number}`, labels: ["needs:chairman"], updatedAt: T1,
+      comments: row.comments.map((c, id) => ({ id: id + 1, body: c.body, createdAt: c.at, author: c.author })) }));
+    world.gate.events.set(row.number, refuse.includes(row.number) ? new Error("gh: HTTP 403") : row.labelled.map((at) => ({ event: "labeled" as const, label: "needs:chairman", actor: null, at })));
+    if (refuse.includes(row.number)) world.gate.commentsRefused.add(row.number);
   }
   if (listRefused) world.failures.set("readRowsByLabel", new Error("gh: HTTP 403"));
   substituteCodeHost(host);

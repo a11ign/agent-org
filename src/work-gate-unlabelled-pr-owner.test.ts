@@ -82,9 +82,9 @@ const CLOSED_ROW_ROUTES: { name: string; openRows: Fixture[]; closes?: number[];
   },
 ];
 
-testEach("the same PR whose closed row nobody holds is owner-gone to product-manager, a released claim too; no read at all or no row named still falls to ceo", CLOSED_ROW_ROUTES, (c) => {
-  const [order] = failingOrders([pr(c.closes ?? [2875])], c.openRows);
-  c.check(order);
+testEach("the same PR whose closed row nobody holds is owner-gone to product-manager, a released claim too; no read at all or no row named still falls to ceo", CLOSED_ROW_ROUTES, (testCase) => {
+  const [order] = failingOrders([pr(testCase.closes ?? [2875])], testCase.openRows);
+  testCase.check(order);
 });
 
 test("two rows naming two different sessions are a question, so ceo keeps it; two naming the SAME one are an answer", () => {
@@ -137,9 +137,9 @@ const SUFFIX_ROW_CHECKS: { name: string; check: (order: Order, rest: Order[]) =>
   },
 ];
 
-testEach("a PR with no label and no closing row, on a branch whose suffix names a held row, goes to that row's session", SUFFIX_ROW_CHECKS, (c) => {
+testEach("a PR with no label and no closing row, on a branch whose suffix names a held row, goes to that row's session", SUFFIX_ROW_CHECKS, (testCase) => {
   const [order, ...rest] = failingOrders([onBranch("agent/finish-the-move-to-2892")], [claimed(2892, "worker-2892")]);
-  c.check(order, rest);
+  testCase.check(order, rest);
 });
 
 /** #5201: a suffix naming a row nobody holds (open, or closed and absent from the open list) is owner-gone, `product-manager`, as above. */
@@ -183,9 +183,9 @@ const BRANCH_ROUTES: { name: string; headRefName: string; openRows: Fixture[]; c
   },
 ];
 
-testEach("a branch whose suffix names a row nobody holds is owner-gone to product-manager; an unread row list, no numeric suffix or no `agent/` branch still falls to ceo", BRANCH_ROUTES, (c) => {
-  const [order] = failingOrders([onBranch(c.headRefName)], c.openRows);
-  c.check(order);
+testEach("a branch whose suffix names a row nobody holds is owner-gone to product-manager; an unread row list, no numeric suffix or no `agent/` branch still falls to ceo", BRANCH_ROUTES, (testCase) => {
+  const [order] = failingOrders([onBranch(testCase.headRefName)], testCase.openRows);
+  testCase.check(order);
 });
 
 test("a closing row naming a different session than the suffix keeps the closing row's; a closing split stays a question", () => {

@@ -261,12 +261,12 @@ export function isSlowTick(line: CostLine, thresholdSeconds: number = TICK_SLOW_
 }
 
 /**
- * Nearest-rank percentile of an ASCENDING list: the smallest value with at least `p` percent of the list at or below it. `null` for an empty list, never 0.
- * @param {number[]} ascending @param {number} p 0..100
+ * Nearest-rank percentile of an ASCENDING list: the smallest value with at least `percent` percent of the list at or below it. `null` for an empty list, never 0.
+ * @param {number[]} ascending @param {number} percent 0..100
  */
-export function percentile(ascending: number[], p: number): number | null {
+export function percentile(ascending: number[], percent: number): number | null {
   if (ascending.length === 0) return null;
-  return ascending[Math.max(0, Math.ceil((p / 100) * ascending.length) - 1)];
+  return ascending[Math.max(0, Math.ceil((percent / 100) * ascending.length) - 1)];
 }
 
 /**

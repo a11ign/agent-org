@@ -22,8 +22,8 @@ import { WORKER_STATE_DIR } from "./worker-state.ts";
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-10-11T09:00:00Z");
-const M = STOPPED_CLAIMANT_MINUTES;
-const N = IDLE_CLAIMANT_MINUTES;
+const stoppedMinutes = STOPPED_CLAIMANT_MINUTES;
+const idleMinutes = IDLE_CLAIMANT_MINUTES;
 const STANDING = [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }];
 const SESSION = "worker-agent-org-476";
 const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime: () => null };
@@ -55,11 +55,11 @@ const eventsOf = (dir: string) => {
  * after it was ordered (the wake ledger gets its line from that tick on). Returns the minute the nudge was ordered, the minute each ledger line first appeared
  * and the release orders seen.
  */
-function run(dir: string, s: Scenario) {
+function run(dir: string, scenario: Scenario) {
   const memory: Record<string, unknown> = {};
-  // a state directory whose declarations cannot be READ turns the declaration regime off (absence is not proof), and a holder with a PR is then on N and not on M
-  if (s.regimeOff === true) writeFileSync(join(dir, WORKER_STATE_DIR), "a file where the directory should be");
-  const keyed = s.keyed ?? true;
+  // a state directory whose declarations cannot be READ turns the declaration regime off (absence is not proof), and a holder with a PR is then on `idleMinutes` and not on `stoppedMinutes`
+  if (scenario.regimeOff === true) writeFileSync(join(dir, WORKER_STATE_DIR), "a file where the directory should be");
+  const keyed = scenario.keyed ?? true;
   const row = rowOf(476, SESSION);
   const comments = [claimedRow(476, SESSION)];
   const tracker: TrackerClaims = { key: "agent-org", repo: "a11ign/agent-org", rows: [row], claimedComments: comments };
@@ -67,103 +67,103 @@ function run(dir: string, s: Scenario) {
   let ledger = "";
   const appeared: number[] = [];
   const releases: number[] = [];
-  for (let m = 0; m <= s.until; m++) {
-    const orders = claimStallTick({ rows: keyed ? [] : [row], claimedComments: keyed ? [] : comments, openPrs: s.prs ?? [], mergedPrs: null, io: noGit, repo: "/repo",
-      now: T0 + m * MIN, restartAt: null, agents: [...STANDING, { label: SESSION, status: (s.status ?? (() => "idle"))(m) }], agentSessions: null, stateDir: dir,
+  for (let minute = 0; minute <= scenario.until; minute++) {
+    const orders = claimStallTick({ rows: keyed ? [] : [row], claimedComments: keyed ? [] : comments, openPrs: scenario.prs ?? [], mergedPrs: null, io: noGit, repo: "/repo",
+      now: T0 + minute * MIN, restartAt: null, agents: [...STANDING, { label: SESSION, status: (scenario.status ?? (() => "idle"))(minute) }], agentSessions: null, stateDir: dir,
       ledger: () => ledger, log: () => undefined, trackers: keyed ? [tracker] : [],
       read: () => JSON.parse(JSON.stringify(memory)), write: (_path: string, state: object) => { for (const k of Object.keys(memory)) delete memory[k]; Object.assign(memory, state); },
     } as never) as unknown as Order[];
     for (const order of orders) {
-      if (order.release !== undefined) { releases.push(m); continue; }
+      if (order.release !== undefined) { releases.push(minute); continue; }
       if (nudgedMinute === null) {
-        nudgedMinute = m;
-        const at = T0 + (m + (s.deliverAfter ?? 1)) * MIN;
+        nudgedMinute = minute;
+        const at = T0 + (minute + (scenario.deliverAfter ?? 1)) * MIN;
         ledger = ledgerLine(at, order.causeKey);
       }
     }
     const count = eventsOf(dir).length;
-    while (appeared.length < count) appeared.push(m);
+    while (appeared.length < count) appeared.push(minute);
   }
   return { nudgedMinute, appeared, releases, events: eventsOf(dir) };
 }
 
 test("the figures: the idle bound for a holder with a pull request is 30 minutes, the stopped holder's stays 10, and the release interval stays 120 (a11ign#4957 cause 3)", () => {
-  assert.equal(N, 30);
-  assert.equal(M, 10);
+  assert.equal(idleMinutes, 30);
+  assert.equal(stoppedMinutes, 10);
   assert.equal(STALL_INTERVAL_MS, 120 * MIN);
 });
 
 test("KEYED ROW, no PR: nudged at T, idle again one period after the nudge was DELIVERED, exactly one event; the release later adds none", () => withDir((dir) => {
-  const r = run(dir, { until: 140 });
-  assert.equal(r.nudgedMinute, M, "the control: the nudge IS sent, at the stopped holder's figure");
-  const delivered = M + 1;
-  assert.deepEqual(r.appeared, [delivered + M], "one event, the tick one period after delivery and not a tick before");
-  assert.deepEqual(r.events.map((e) => e.ref), [`${SESSION}/#476/${T0 + M * MIN}`], "the ref is the one a release writes: <session>/#<row>/<nudgedAt>");
-  assert.ok(r.releases.length > 0, "the control: the row IS released later (delivery + the 120-minute interval), so 'a release adds none' is tested and not vacuous");
-  assert.equal(r.events.length, 1, "the release read two hours on is the same episode: the ledger's skip-if-present keeps it from counting twice");
+  const result = run(dir, { until: 140 });
+  assert.equal(result.nudgedMinute, stoppedMinutes, "the control: the nudge IS sent, at the stopped holder's figure");
+  const delivered = stoppedMinutes + 1;
+  assert.deepEqual(result.appeared, [delivered + stoppedMinutes], "one event, the tick one period after delivery and not a tick before");
+  assert.deepEqual(result.events.map((e) => e.ref), [`${SESSION}/#476/${T0 + stoppedMinutes * MIN}`], "the ref is the one a release writes: <session>/#<row>/<nudgedAt>");
+  assert.ok(result.releases.length > 0, "the control: the row IS released later (delivery + the 120-minute interval), so 'a release adds none' is tested and not vacuous");
+  assert.equal(result.events.length, 1, "the release read two hours on is the same episode: the ledger's skip-if-present keeps it from counting twice");
 }));
 
 test("HOME ROW, no PR: the same, so the writer is not the second tracker's alone", () => withDir((dir) => {
-  const r = run(dir, { keyed: false, until: 60 });
-  assert.deepEqual(r.appeared, [M + 1 + M]);
+  const result = run(dir, { keyed: false, until: 60 });
+  assert.deepEqual(result.appeared, [stoppedMinutes + 1 + stoppedMinutes]);
 }));
 
 test("POSITIVE CONTROL: the same keyed row WITHOUT the second idle period writes none -- a holder that WORKED after the nudge starts the period over", () => withDir((dir) => {
   // working from the tick after delivery to the tick before one period elapsed: the run of idle ticks is broken, so the period restarts when it goes idle again
-  const worked = run(dir, { until: M + 1 + M + 5, status: (m) => (m > M + 1 && m < M + 1 + M ? "working" : "idle") });
-  assert.equal(worked.nudgedMinute, M);
+  const worked = run(dir, { until: stoppedMinutes + 1 + stoppedMinutes + 5, status: (m) => (m > stoppedMinutes + 1 && m < stoppedMinutes + 1 + stoppedMinutes ? "working" : "idle") });
+  assert.equal(worked.nudgedMinute, stoppedMinutes);
   assert.deepEqual(worked.appeared, [], "idle again for 5 minutes only: no incident yet");
   withDir((other) => {
-    const idle = run(other, { until: M + 1 + M + 5 });
-    assert.deepEqual(idle.appeared, [M + 1 + M], "the twin: the same fixture idle throughout writes its one event");
+    const idle = run(other, { until: stoppedMinutes + 1 + stoppedMinutes + 5 });
+    assert.deepEqual(idle.appeared, [stoppedMinutes + 1 + stoppedMinutes], "the twin: the same fixture idle throughout writes its one event");
   });
 }));
 
 test("a nudge the holder was NEVER TOLD of is not 'idle again': no event until it is delivered, and the period runs from the delivery", () => withDir((dir) => {
-  const late = run(dir, { until: M + 30, deliverAfter: 20 });
-  assert.equal(late.nudgedMinute, M);
-  assert.deepEqual(late.appeared, [M + 20 + M], "delivered 20 minutes after the order: the period runs from there");
+  const late = run(dir, { until: stoppedMinutes + 30, deliverAfter: 20 });
+  assert.equal(late.nudgedMinute, stoppedMinutes);
+  assert.deepEqual(late.appeared, [stoppedMinutes + 20 + stoppedMinutes], "delivered 20 minutes after the order: the period runs from there");
   withDir((other) => {
-    const never = run(other, { until: M + 15, deliverAfter: 1000 });
+    const never = run(other, { until: stoppedMinutes + 15, deliverAfter: 1000 });
     assert.deepEqual(never.appeared, [], "the twin: a delivery that has not happened inside the run writes nothing");
   });
 }));
 
 test("a holder with an open PR is never nudged, so no incident follows it, pending or not (agent-org#805); it is never released either", () => withDir((dir) => {
-  const r = run(dir, { prs: [prOf(476)], until: M + 1 + M + 10 });
-  assert.equal(r.nudgedMinute, null, "agent-org#805: an open PR of the holder's is never a nudge, whatever is declared or pending");
-  assert.deepEqual(r.appeared, [], "so no nudge is delivered and no idle-again incident is written");
-  assert.deepEqual(r.releases, [], "and it is not released");
+  const result = run(dir, { prs: [prOf(476)], until: stoppedMinutes + 1 + stoppedMinutes + 10 });
+  assert.equal(result.nudgedMinute, null, "agent-org#805: an open PR of the holder's is never a nudge, whatever is declared or pending");
+  assert.deepEqual(result.appeared, [], "so no nudge is delivered and no idle-again incident is written");
+  assert.deepEqual(result.releases, [], "and it is not released");
   withDir((other) => {
-    const waiting = run(other, { prs: [prOf(476, { pending: true })], until: M + 1 + M + 10 });
+    const waiting = run(other, { prs: [prOf(476, { pending: true })], until: stoppedMinutes + 1 + stoppedMinutes + 10 });
     assert.equal(waiting.nudgedMinute, null, "agent-org#805: the pending check changes nothing for an open PR");
     withDir((noPr) => {
-      const twin = run(noPr, { until: M + 1 + M + 10 });
-      assert.equal(twin.nudgedMinute, M, "CONTROL: the holder with NO open PR IS nudged at M under the regime, so the nulls above are not a holder nobody nudged");
-      assert.deepEqual(twin.appeared, [M + 1 + M], "and the incident follows one period after the delivery");
+      const twin = run(noPr, { until: stoppedMinutes + 1 + stoppedMinutes + 10 });
+      assert.equal(twin.nudgedMinute, stoppedMinutes, "CONTROL: the holder with NO open PR IS nudged at `stoppedMinutes` under the regime, so the nulls above are not a holder nobody nudged");
+      assert.deepEqual(twin.appeared, [stoppedMinutes + 1 + stoppedMinutes], "and the incident follows one period after the delivery");
     });
   });
 }));
 
 test("REGIME OFF: a holder with an open PR is never nudged (agent-org#805), on the 30-minute bound or not; with NO open PR it is nudged at 30 and an incident follows one period after delivery", () => withDir((dir) => {
-  const r = run(dir, { prs: [prOf(476)], regimeOff: true, until: N + 1 + N + 10 });
-  assert.equal(r.nudgedMinute, null, "agent-org#805: no nudge at the 30-minute bound or at 45 for an open PR of the holder's");
-  assert.deepEqual(r.appeared, [], "so no incident");
-  assert.deepEqual(r.releases, [], "never released (#2999)");
+  const result = run(dir, { prs: [prOf(476)], regimeOff: true, until: idleMinutes + 1 + idleMinutes + 10 });
+  assert.equal(result.nudgedMinute, null, "agent-org#805: no nudge at the 30-minute bound or at 45 for an open PR of the holder's");
+  assert.deepEqual(result.appeared, [], "so no incident");
+  assert.deepEqual(result.releases, [], "never released (#2999)");
   withDir((other) => {
-    const waiting = run(other, { prs: [prOf(476, { pending: true })], regimeOff: true, until: N + 1 + N + 10 });
+    const waiting = run(other, { prs: [prOf(476, { pending: true })], regimeOff: true, until: idleMinutes + 1 + idleMinutes + 10 });
     assert.equal(waiting.nudgedMinute, null, "the pending check changes nothing for an open PR: no nudge");
     assert.deepEqual(waiting.appeared, [], "and no incident");
     withDir((noPr) => {
-      const twin = run(noPr, { regimeOff: true, until: N + 1 + N + 10 });
-      assert.equal(twin.nudgedMinute, M, "CONTROL: with NO open PR the holder IS nudged (on the stopped bound, which a holder with no PR has whatever the regime), so the nulls above are not a holder nobody nudged");
-      assert.deepEqual(twin.appeared, [M + 1 + M], "and the incident follows one period after the delivery");
+      const twin = run(noPr, { regimeOff: true, until: idleMinutes + 1 + idleMinutes + 10 });
+      assert.equal(twin.nudgedMinute, stoppedMinutes, "CONTROL: with NO open PR the holder IS nudged (on the stopped bound, which a holder with no PR has whatever the regime), so the nulls above are not a holder nobody nudged");
+      assert.deepEqual(twin.appeared, [stoppedMinutes + 1 + stoppedMinutes], "and the incident follows one period after the delivery");
     });
   });
 }));
 
 test("a holder that is WORKING the whole time is not nudged and writes nothing", () => withDir((dir) => {
-  const r = run(dir, { until: 60, status: () => "working" });
-  assert.equal(r.nudgedMinute, null);
-  assert.deepEqual(r.appeared, []);
+  const result = run(dir, { until: 60, status: () => "working" });
+  assert.equal(result.nudgedMinute, null);
+  assert.deepEqual(result.appeared, []);
 }));

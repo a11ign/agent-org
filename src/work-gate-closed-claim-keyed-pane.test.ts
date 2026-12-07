@@ -140,10 +140,10 @@ test("agent-org#757 (1) both spellings of ONE number are two rows: each is asked
 test("agent-org#757 (1) one tracker's refused read is said, and does NOT hold the other tracker's closed row", () => {
   const log: string[] = [];
   const rows = [issueRow(4877, "CLOSED", BARE)];
-  const { orders, read } = ordersOf([{ label: BARE, status: "idle" }, { label: KEYED, status: "idle" }], rows, { refuse: [AGENT_ORG], log: (l) => log.push(l) });
+  const { orders, read } = ordersOf([{ label: BARE, status: "idle" }, { label: KEYED, status: "idle" }], rows, { refuse: [AGENT_ORG], log: (line) => log.push(line) });
   assert.deepEqual(orders.map((o) => o.release?.row), [4877]);
   assert.notEqual(read?.rows, null, "partly read is not 'unread'");
-  assert.equal(log.filter((l) => /tracker `agent-org` were NOT read/.test(l)).length, 1, "said once, naming the tracker");
+  assert.equal(log.filter((line) => /tracker `agent-org` were NOT read/.test(line)).length, 1, "said once, naming the tracker");
   const every = ordersOf([{ label: KEYED, status: "idle" }], rows, { refuse: [AGENT_ORG] });
   assert.equal(every.read?.rows, null, "every read refused: null, never an empty list (#1286)");
   assert.deepEqual(every.orders, []);
@@ -151,7 +151,7 @@ test("agent-org#757 (1) one tracker's refused read is said, and does NOT hold th
 
 test("agent-org#757 (3) a keyed label naming a tracker the project does NOT declare yields no read, and SAYS so", () => {
   const log: string[] = [];
-  const { asked, read, orders } = ordersOf([{ label: "worker-capture-2407", status: "working" }], [], { unasked: true, log: (l) => log.push(l) });
+  const { asked, read, orders } = ordersOf([{ label: "worker-capture-2407", status: "working" }], [], { unasked: true, log: (line) => log.push(line) });
   assert.deepEqual(asked, [], "no read: nothing says whose row it holds");
   assert.equal(read, null, "not asked");
   assert.deepEqual(orders, []);

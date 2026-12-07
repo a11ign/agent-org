@@ -110,17 +110,17 @@ test("the first three keys write RESET when they stop being emitted", () => {
       const keys = ordersOf(dir, [pr], rows).map((o) => o.causeKey);
       return { keys, reset: endedRuns(keys, emittedFile) };
     };
-    const A = "worker-4278/pr-checks-failing/pr-lab#49/a5b63eaf";
-    const B = "worker-4278/pr-checks-failing/pr-lab#49/b6c74fb0";
+    const KEY_AT_HEAD_A = "worker-4278/pr-checks-failing/pr-lab#49/a5b63eaf";
+    const KEY_AT_HEAD_B = "worker-4278/pr-checks-failing/pr-lab#49/b6c74fb0";
     // 1. red and ordered, then the worker adds the edge: the key stops being emitted
-    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [NO_EDGE]), { keys: [A], reset: [] });
-    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [OPEN_EDGE]), { keys: [], reset: [A] });
+    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [NO_EDGE]), { keys: [KEY_AT_HEAD_A], reset: [] });
+    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [OPEN_EDGE]), { keys: [], reset: [KEY_AT_HEAD_A] });
     // 2. the edge closes at the same head: the key is emitted again, from nothing (the RESET above made its count start over)
-    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [CLOSED_EDGE]), { keys: [A], reset: [] });
+    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [CLOSED_EDGE]), { keys: [KEY_AT_HEAD_A], reset: [] });
     // 3. waiting again, then a push: the old head's key stops, the new head's starts
-    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [OPEN_EDGE]), { keys: [], reset: [A] });
-    assert.deepEqual(tick(labPr(49, HEAD_B, 4278), [OPEN_EDGE]), { keys: [B], reset: [] });
-    assert.deepEqual(tick(labPr(49, HEAD_B, 4278), [CLOSED_EDGE]), { keys: [B], reset: [] });
+    assert.deepEqual(tick(labPr(49, HEAD_A, 4278), [OPEN_EDGE]), { keys: [], reset: [KEY_AT_HEAD_A] });
+    assert.deepEqual(tick(labPr(49, HEAD_B, 4278), [OPEN_EDGE]), { keys: [KEY_AT_HEAD_B], reset: [] });
+    assert.deepEqual(tick(labPr(49, HEAD_B, 4278), [CLOSED_EDGE]), { keys: [KEY_AT_HEAD_B], reset: [] });
   });
 });
 

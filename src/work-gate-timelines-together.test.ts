@@ -30,11 +30,11 @@ const claimedRow = (n: number, updatedAt = "2026-10-05T07:14:32Z") => ({ number:
 const rows = (count: number) => Array.from({ length: count }, (_, i) => claimedRow(FIRST_ROW + i));
 const liveAll = (count: number) => () => rows(count).map((row) => claimantOf(row.number));
 
-/** An answered question on row `n`: asked 06:32, answered by a comment at 07:14:20 and the label off at 07:14:32 (#3566's own shape). */
-const answeredTimeline = (n: number) => [
-  { event: "labeled", label: { name: `session:${claimantOf(n)}` }, actor: "a11ign-ai-workers", created_at: "2026-10-05T06:00:00Z" },
+/** An answered question on `row`: asked 06:32, answered by a comment at 07:14:20 and the label off at 07:14:32 (#3566's own shape). */
+const answeredTimeline = (row: number) => [
+  { event: "labeled", label: { name: `session:${claimantOf(row)}` }, actor: "a11ign-ai-workers", created_at: "2026-10-05T06:00:00Z" },
   { event: "labeled", label: { name: "answer:product-manager" }, actor: "a11ign-ai-workers", created_at: "2026-10-05T06:32:28Z" },
-  { event: "commented", actor: ANSWERER, id: n, created_at: "2026-10-05T07:14:20Z" },
+  { event: "commented", actor: ANSWERER, id: row, created_at: "2026-10-05T07:14:20Z" },
   { event: "unlabeled", label: { name: "answer:product-manager" }, actor: ANSWERER, created_at: "2026-10-05T07:14:32Z" },
 ];
 const silentTimeline = (n: number) => answeredTimeline(n).filter((event) => event.event === "labeled");

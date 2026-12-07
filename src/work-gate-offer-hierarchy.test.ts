@@ -148,21 +148,21 @@ test("priority beats the floor, and the floor still holds among plain rows", () 
 });
 
 test("tiers order chairman, then priority, then plain; a primary-milestone row beats a later one of the SAME tier; no milestone goes last; then oldest", () => {
-  const m = (number: number, title: string) => ({ number, title });
+  const milestoneOf = (number: number, title: string) => ({ number, title });
   const ranking = ["10", "11"];
   const rows = [
     ready(1), // plain, no milestone
-    ready(2, { milestone: m(11, "Haiku") }),
-    ready(3, { milestone: m(10, "v3") }),
-    ready(4, { labels: ["priority"], milestone: m(11, "Haiku") }),
-    ready(5, { labels: ["priority"], milestone: m(10, "v3") }),
+    ready(2, { milestone: milestoneOf(11, "Haiku") }),
+    ready(3, { milestone: milestoneOf(10, "v3") }),
+    ready(4, { labels: ["priority"], milestone: milestoneOf(11, "Haiku") }),
+    ready(5, { labels: ["priority"], milestone: milestoneOf(10, "v3") }),
     ready(6, { labels: [LABEL] }), // chairman, no milestone
-    ready(7, { milestone: m(99, "unranked") }),
+    ready(7, { milestone: milestoneOf(99, "unranked") }),
   ];
   const { subjects } = offered(rows, { engineerStarts: starts(6), offerHierarchy: { ...chairmanOf(6), milestoneRanking: ranking } });
   assert.deepEqual(subjects, ["row-6", "row-5", "row-4", "row-3", "row-2", "row-1", "row-7"]);
   assert.deepEqual(offered(rows, { engineerStarts: starts(6) }).subjects.slice(0, 3), ["row-4", "row-5", "row-1"], "control: with no hierarchy, `priority` first and then the lowest number, as before");
-  assert.equal(milestoneRank({ milestone: m(11, "Haiku") }, ["Haiku", "10"]), 0, "a ranking entry may name the title");
+  assert.equal(milestoneRank({ milestone: milestoneOf(11, "Haiku") }, ["Haiku", "10"]), 0, "a ranking entry may name the title");
   assert.equal(milestoneRank({}, ranking), ranking.length);
 });
 

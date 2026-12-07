@@ -77,73 +77,73 @@ function fakePort({ failWrites = false }: { failWrites?: boolean } = {}) {
 // --- the row's Acceptance, one test per named case
 
 test("an overdue list that has not changed since the last write produces no order and no write", () => {
-  const s = scenario();
+  const scene = scenario();
   try {
-    const first = s.tick(overdueOrders([pr(4001), pr(4002, "no-owner")]));
+    const first = scene.tick(overdueOrders([pr(4001), pr(4002, "no-owner")]));
     assert.equal(first.writes.length, 1, "the first sight of the list is a write");
     // the same items, an hour later: the clock ticked, the list did not change.
-    const later = s.tick(overdueOrders([pr(4001, "red", 300), pr(4002, "no-owner", 300)], NOW + 60 * MIN), { at: NOW + 60 * MIN });
+    const later = scene.tick(overdueOrders([pr(4001, "red", 300), pr(4002, "no-owner", 300)], NOW + 60 * MIN), { at: NOW + 60 * MIN });
     assert.deepEqual(later.delivered, [], "no order");
     assert.equal(later.writes.length, 0, "and no write");
     // and the member order in the list is not a change: the detector sorts the key, and so does this reading of it.
-    const reordered = s.tick(overdueOrders([pr(4002, "no-owner", 10_000), pr(4001, "red", 10_000)]));
+    const reordered = scene.tick(overdueOrders([pr(4002, "no-owner", 10_000), pr(4001, "red", 10_000)]));
     assert.deepEqual([reordered.delivered, reordered.writes.length], [[], 0]);
-    assert.deepEqual(s.said.filter((line) => /overdue/.test(line)).length, 1, "only the change is said on stderr: a line written every tick is a repeating-log-line of its own");
-  } finally { s.done(); }
+    assert.deepEqual(scene.said.filter((line) => /overdue/.test(line)).length, 1, "only the change is said on stderr: a line written every tick is a repeating-log-line of its own");
+  } finally { scene.done(); }
 });
 
 test("a changed overdue list is written once through a fake port and produces no order", () => {
-  const s = scenario();
+  const scene = scenario();
   try {
-    const a = s.tick(overdueOrders([pr(4001)]));
-    assert.deepEqual(a.delivered, []);
-    assert.equal(a.writes.length, 1);
-    assert.deepEqual(a.writes[0].ref, { tracker: "github", scope: HOME, id: 928 }, "the standing row the org-health prompts name, of the gate's own repository");
-    assert.equal(a.writes[0].decision.role, "work-gate");
-    assert.equal(a.writes[0].decision.kind, "overdue-list");
-    assert.match(a.writes[0].decision.text, /pr#4001:red/);
-    assert.match(a.writes[0].decision.text, /#4001 \(PR, red, open 4 h, owner worker-1\)/, "the detector's own wording of the item rides the comment");
-    assert.deepEqual(a.scopesAsked, [HOME]);
+    const first = scene.tick(overdueOrders([pr(4001)]));
+    assert.deepEqual(first.delivered, []);
+    assert.equal(first.writes.length, 1);
+    assert.deepEqual(first.writes[0].ref, { tracker: "github", scope: HOME, id: 928 }, "the standing row the org-health prompts name, of the gate's own repository");
+    assert.equal(first.writes[0].decision.role, "work-gate");
+    assert.equal(first.writes[0].decision.kind, "overdue-list");
+    assert.match(first.writes[0].decision.text, /pr#4001:red/);
+    assert.match(first.writes[0].decision.text, /#4001 \(PR, red, open 4 h, owner worker-1\)/, "the detector's own wording of the item rides the comment");
+    assert.deepEqual(first.scopesAsked, [HOME]);
 
     // a merge takes #4001 out and a new item comes in: a different list, so a second write, and still no order.
-    const b = s.tick(overdueOrders([pr(4003, "needs-review")]));
-    assert.deepEqual(b.delivered, []);
-    assert.equal(b.writes.length, 1);
-    assert.match(b.writes[0].decision.text, /pr#4003:needs-review/);
-    assert.doesNotMatch(b.writes[0].decision.text, /4001/);
+    const second = scene.tick(overdueOrders([pr(4003, "needs-review")]));
+    assert.deepEqual(second.delivered, []);
+    assert.equal(second.writes.length, 1);
+    assert.match(second.writes[0].decision.text, /pr#4003:needs-review/);
+    assert.doesNotMatch(second.writes[0].decision.text, /4001/);
 
     // a reason that moved is a change: who owes the next move has changed (`overdueReading`'s own rule).
-    const c = s.tick(overdueOrders([pr(4003, "red")]));
-    assert.equal(c.writes.length, 1);
-    assert.deepEqual(c.delivered, []);
-  } finally { s.done(); }
+    const third = scene.tick(overdueOrders([pr(4003, "red")]));
+    assert.equal(third.writes.length, 1);
+    assert.deepEqual(third.delivered, []);
+  } finally { scene.done(); }
 });
 
 test("a stuck-link number produces the order as today", () => {
-  const s = scenario();
+  const scene = scenario();
   try {
     for (const reading of STUCK_LINKS) {
       const orders = orgHealthOrders([reading]);
       assert.equal(orders.length, 1);
-      const { delivered, writes } = s.tick(orders);
+      const { delivered, writes } = scene.tick(orders);
       assert.deepEqual(delivered, orders, `${reading.signal}: the order is delivered untouched, text and key and session`);
       assert.equal(writes.length, 0, "and no row is written for it");
     }
     // all three tripped together with an overdue list: the three numbers wake, the list does not, and the numbers' prompts are byte-identical to what they were.
     const together = orgHealthOrders([...STUCK_LINKS, overdueReading({ now: NOW, items: [pr(4001)] })]);
-    const { delivered, writes } = s.tick(together);
+    const { delivered, writes } = scene.tick(together);
     assert.deepEqual(delivered, together.filter((order) => !/org-health\/overdue@/.test(order.causeKey)));
     assert.equal(delivered.length, 3);
     assert.equal(writes.length, 1, "the list is recorded in the same tick");
     for (const order of delivered) assert.match(order.prompt, /ALSO TRIPPED \(3\): .*overdue/, "the numbers still name the other signals tripped, as before");
-  } finally { s.done(); }
+  } finally { scene.done(); }
 });
 
 test("negative control: with the switch off, the overdue list produces today's order", () => {
-  const s = scenario({ [OVERDUE_LIST_SWITCH_ENV]: "off" });
+  const scene = scenario({ [OVERDUE_LIST_SWITCH_ENV]: "off" });
   try {
     const orders = overdueOrders([pr(4001)]);
-    const { delivered, writes, scopesAsked } = s.tick(orders);
+    const { delivered, writes, scopesAsked } = scene.tick(orders);
     assert.equal(orders.length, 1, "the control is a tick that does make the order");
     assert.deepEqual(delivered, orders, "the order comes back untouched");
     assert.deepEqual([writes.length, scopesAsked.length], [0, 0], "with no write and no port asked");
@@ -152,27 +152,27 @@ test("negative control: with the switch off, the overdue list produces today's o
     // the control is real: the same tick with the switch unset records the list instead.
     const on = scenario();
     try { assert.deepEqual(on.tick(orders).delivered, []); } finally { on.done(); }
-  } finally { s.done(); }
+  } finally { scene.done(); }
 });
 
 // --- what the four cases do not say
 
 test("a write that fails keeps the order and records nothing, so the next tick writes the list", () => {
-  const s = scenario();
+  const scene = scenario();
   try {
     const orders = overdueOrders([pr(4001)]);
-    const failed = s.tick(orders, { port: fakePort({ failWrites: true }) });
+    const failed = scene.tick(orders, { port: fakePort({ failWrites: true }) });
     assert.deepEqual(failed.delivered, orders, "a list that could not be recorded still wakes: every doubt is a wake");
-    assert.ok(s.said.some((line) => /COULD NOT WRITE the overdue list to #928 \(HTTP 502/.test(line)), s.said.join(""));
-    assert.throws(() => readFileSync(join(s.dir, OVERDUE_LAST_WRITTEN_FILE), "utf8"), /ENOENT/, "no key was kept for a comment that did not land");
-    const retried = s.tick(orders);
+    assert.ok(scene.said.some((line) => /COULD NOT WRITE the overdue list to #928 \(HTTP 502/.test(line)), scene.said.join(""));
+    assert.throws(() => readFileSync(join(scene.dir, OVERDUE_LAST_WRITTEN_FILE), "utf8"), /ENOENT/, "no key was kept for a comment that did not land");
+    const retried = scene.tick(orders);
     assert.deepEqual(retried.delivered, []);
     assert.equal(retried.writes.length, 1, "and the retry is the one write");
-  } finally { s.done(); }
+  } finally { scene.done(); }
 });
 
 test("an order that is not the overdue list is left alone, whoever it is for", () => {
-  const s = scenario();
+  const scene = scenario();
   try {
     const others = [
       ...orgHealthOrders([{ signal: SIGNALS.TOOL_VERSION, status: "tripped", detail: "a runner is behind", discriminator: `${SIGNALS.TOOL_VERSION}@node` }]),
@@ -180,10 +180,10 @@ test("an order that is not the overdue list is left alone, whoever it is for", (
       // an order that merely names `overdue` in its key, but is not of that cause.
       { session: "ceo", cause: "claim-stall", prompt: "p", causeKey: "ceo/org-health/overdue@pr#1:red" },
     ];
-    const { delivered, writes } = s.tick(others);
+    const { delivered, writes } = scene.tick(others);
     assert.deepEqual(delivered, others);
     assert.equal(writes.length, 0);
-  } finally { s.done(); }
+  } finally { scene.done(); }
 });
 
 test("the gate's `main` passes its orders through the settle, after the dead man's switch and before the suppression", () => {

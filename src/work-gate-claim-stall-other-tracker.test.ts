@@ -28,7 +28,7 @@ afterEach(() => forgetActivation());
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-10-11T09:00:00Z");
-const M = STOPPED_CLAIMANT_MINUTES;
+const stoppedMinutes = STOPPED_CLAIMANT_MINUTES;
 const STANDING = [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }];
 const listing = (workers: Record<string, string>) => [...STANDING, ...Object.entries(workers).map(([label, status]) => ({ label, status }))];
 const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime: () => null };
@@ -50,13 +50,13 @@ type World = { home?: { rows: object[]; comments: object[] }; trackers?: Tracker
   io?: object; labelEventsOf?: (row: number, repo: string) => null; agentSessions?: Map<string, string> | null };
 
 /** The minutes, one tick a minute apart from 0 to `until`, at which a fixture orders a nudge (releases are not nudges). */
-function nudgedAt(w: World, until = 30): { at: number[]; first: Order | undefined; memory: Record<string, any> } {
+function nudgedAt(world: World, until = 30): { at: number[]; first: Order | undefined; memory: Record<string, any> } {
   const memory = new StallMemory();
   const at: number[] = [];
   let first: Order | undefined;
-  for (let m = 0; m <= until; m++) {
-    const orders = tickAt(m, w, memory).filter((o) => o.release === undefined);
-    if (orders.length > 0) { at.push(m); first ??= orders[0]; }
+  for (let minute = 0; minute <= until; minute++) {
+    const orders = tickAt(minute, world, memory).filter((o) => o.release === undefined);
+    if (orders.length > 0) { at.push(minute); first ??= orders[0]; }
   }
   return { at, first, memory: remembered(memory) };
 }
@@ -65,12 +65,12 @@ function nudgedAt(w: World, until = 30): { at: number[]; first: Order | undefine
 const remembered = (memory: StallMemory): Record<string, any> => memory.read();
 
 /** One tick `minutes` after T0, with the nudge memory in `memory`, which survives between calls as the state file does. */
-function tickAt(minutes: number, w: World, memory: StallMemory, log: string[] = []): Order[] {
-  const home = w.home ?? { rows: [], comments: [] };
-  return claimStallTick({ rows: home.rows, claimedComments: home.comments, openPrs: [], mergedPrs: null, io: w.io ?? noGit, repo: "/repo",
-    now: T0 + minutes * MIN, restartAt: null, agents: listing(w.workers ?? {}), agentSessions: w.agentSessions ?? null, stateDir: w.stateDir ?? "/state",
-    ledger: () => w.ledger ?? "", log: (line: string) => log.push(line), trackers: w.trackers ?? [],
-    ...(w.labelEventsOf === undefined ? {} : { labelEventsOf: w.labelEventsOf }),
+function tickAt(minutes: number, world: World, memory: StallMemory, log: string[] = []): Order[] {
+  const home = world.home ?? { rows: [], comments: [] };
+  return claimStallTick({ rows: home.rows, claimedComments: home.comments, openPrs: [], mergedPrs: null, io: world.io ?? noGit, repo: "/repo",
+    now: T0 + minutes * MIN, restartAt: null, agents: listing(world.workers ?? {}), agentSessions: world.agentSessions ?? null, stateDir: world.stateDir ?? "/state",
+    ledger: () => world.ledger ?? "", log: (line: string) => log.push(line), trackers: world.trackers ?? [],
+    ...(world.labelEventsOf === undefined ? {} : { labelEventsOf: world.labelEventsOf }),
     read: () => memory.read(), write: (_path: string, state: object) => memory.write(state),
   } as never) as unknown as Order[];
 }
@@ -81,13 +81,13 @@ const homeRow = (over: Partial<World> = {}): World => ({ home: { rows: [rowOf(47
   workers: { "worker-476": "idle" }, ...over });
 
 test("the figure: an idle holder with no PR is nudged at 10 minutes, and the 120-minute interval is the no-progress clock's, not this one's", () => {
-  assert.equal(M, 10);
+  assert.equal(stoppedMinutes, 10);
   assert.equal(STALL_INTERVAL_MS, 120 * MIN);
 });
 
 test("POSITIVE: an idle holder of a claimed row in a SECOND declared tracker, with no PR, is nudged `continue` at the figure (the home row is, as before)", () => {
   const other = nudgedAt(agentOrgRow());
-  assert.equal(other.at[0], M, "nudged at the figure, and not before");
+  assert.equal(other.at[0], stoppedMinutes, "nudged at the figure, and not before");
   assert.equal(other.first?.cause, "claim-stalled");
   assert.equal(other.first?.session, "worker-agent-org-476");
   assert.match(other.first?.prompt ?? "", /CONTINUE NOW/);
@@ -95,7 +95,7 @@ test("POSITIVE: an idle holder of a claimed row in a SECOND declared tracker, wi
   assert.match(other.first?.causeKey ?? "", /^worker-agent-org-476\/claim-stalled\/row-agent-org#476\/nudge-\d+$/, "and so is the key the wake ledger records its delivery under");
   assert.match(other.first?.prompt ?? "", /agent-org#476/, "and the prompt says WHICH repository its number is of");
   const home = nudgedAt(homeRow());
-  assert.equal(home.at[0], M, "the control: the home tracker's row, which the pass always read");
+  assert.equal(home.at[0], stoppedMinutes, "the control: the home tracker's row, which the pass always read");
   assert.equal(home.first?.subject, "row-476", "and its order is spelled as it was");
   assert.doesNotMatch(home.first?.prompt ?? "", /agent-org#/);
 });
@@ -105,40 +105,40 @@ test("NEGATIVE: a holder whose row is NOT claimed (no `in-progress`) in the seco
   const { at, memory } = nudgedAt(unclaimed);
   assert.deepEqual(at, []);
   assert.deepEqual(memory, {}, "nothing is remembered about it");
-  assert.equal(nudgedAt(agentOrgRow()).at[0], M, "twin: the same row carrying the claim label is nudged");
+  assert.equal(nudgedAt(agentOrgRow()).at[0], stoppedMinutes, "twin: the same row carrying the claim label is nudged");
 });
 
 test("`agent-org#476` and the home tracker's `476` keep SEPARATE memory entries and separate order subjects (twin: one entry would be shared)", () => {
-  const w: World = { ...homeRow(), ...agentOrgRow(), home: homeRow().home, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" } };
-  const { memory, first } = nudgedAt(w, 1);
+  const world: World = { ...homeRow(), ...agentOrgRow(), home: homeRow().home, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" } };
+  const { memory, first } = nudgedAt(world, 1);
   assert.deepEqual(Object.keys(memory).sort(), ["476", "agent-org#476"], "two entries, one per tracker");
   assert.equal(memory["476"].session, "worker-476");
   assert.equal(memory["agent-org#476"].session, "worker-agent-org-476");
-  const orders = tickAt(M, w, new StallMemory(memory));
+  const orders = tickAt(stoppedMinutes, world, new StallMemory(memory));
   assert.deepEqual(orders.map((o) => o.subject).sort(), ["row-476", "row-agent-org#476"], "one nudge each");
   assert.notEqual(orders[0].causeKey, orders[1].causeKey);
   assert.ok(first === undefined, "and neither was nudged before the figure");
 });
 
 test("the second tracker's nudge memory is READ BACK: the nudge is not re-sent once the wake ledger shows it delivered (twin: undelivered is offered again)", () => {
-  const w = agentOrgRow();
+  const world = agentOrgRow();
   const memory = new StallMemory();
-  tickAt(0, w, memory);
-  const [nudge] = tickAt(M, w, memory);
+  tickAt(0, world, memory);
+  const [nudge] = tickAt(stoppedMinutes, world, memory);
   assert.ok(nudge, "nudged");
-  assert.equal(remembered(memory)["agent-org#476"].nudgedAt, T0 + M * MIN, "and remembered under the namespaced slot");
-  assert.equal(tickAt(M + 1, w, memory).filter((o) => o.release === undefined).length, 1, "twin: not delivered, so it is offered again");
-  const delivered = { ...w, ledger: ledgerLine(T0 + M * MIN + 1000, nudge.causeKey) };
-  assert.deepEqual(tickAt(M + 2, delivered, memory).filter((o) => o.release === undefined), [], "delivered under the NAMESPACED key, so it is not sent a second time");
+  assert.equal(remembered(memory)["agent-org#476"].nudgedAt, T0 + stoppedMinutes * MIN, "and remembered under the namespaced slot");
+  assert.equal(tickAt(stoppedMinutes + 1, world, memory).filter((o) => o.release === undefined).length, 1, "twin: not delivered, so it is offered again");
+  const delivered = { ...world, ledger: ledgerLine(T0 + stoppedMinutes * MIN + 1000, nudge.causeKey) };
+  assert.deepEqual(tickAt(stoppedMinutes + 2, delivered, memory).filter((o) => o.release === undefined), [], "delivered under the NAMESPACED key, so it is not sent a second time");
 });
 
 test("a release of a second tracker's row IS ordered, carrying the tracker's key so the performer reads that tracker (agent-org#834; twin: the home row's carries none)", () => {
-  const later = M + STALL_INTERVAL_MS / MIN + 1;
-  const run = (w: World) => {
+  const later = stoppedMinutes + STALL_INTERVAL_MS / MIN + 1;
+  const run = (world: World) => {
     const memory = new StallMemory();
-    tickAt(0, w, memory);
-    const [nudge] = tickAt(M, w, memory);
-    const delivered = { ...w, ledger: ledgerLine(T0 + M * MIN + 1000, nudge.causeKey) };
+    tickAt(0, world, memory);
+    const [nudge] = tickAt(stoppedMinutes, world, memory);
+    const delivered = { ...world, ledger: ledgerLine(T0 + stoppedMinutes * MIN + 1000, nudge.causeKey) };
     const log: string[] = [];
     const orders = tickAt(later, delivered, memory, log);
     return { orders, log: log.join(""), memory: remembered(memory) };
@@ -162,27 +162,27 @@ test("an UNREADABLE second tracker yields no order and says why, and its memory 
   for (const [what, tracker] of [["its open rows", trackerOf(null, null)], ["the comments on its claimed rows", trackerOf(rows, null)]] as const) {
     const log: string[] = [];
     const memory = new StallMemory(seeded);
-    const orders = tickAt(M, { trackers: [tracker], workers }, memory, log);
+    const orders = tickAt(stoppedMinutes, { trackers: [tracker], workers }, memory, log);
     assert.deepEqual(orders, [], `${what} could not be read: no order`);
     assert.match(log.join(""), /tracker `agent-org` \(a11ign\/agent-org\): .*could not be read.*UNREAD, which is not "no claim"/, `${what}: said as unread, with the reason`);
     assert.ok("agent-org#476" in remembered(memory), `${what}: the tracker's memory is kept (an unread tracker is not an empty one)`);
   }
-  const [order] = tickAt(M, { trackers: [trackerOf(rows, comments)], workers }, new StallMemory(seeded));
+  const [order] = tickAt(stoppedMinutes, { trackers: [trackerOf(rows, comments)], workers }, new StallMemory(seeded));
   assert.equal(order?.subject, "row-agent-org#476", "twin: the same tracker, read, nudges the same holder");
   const gone = new StallMemory(seeded);
-  tickAt(M, { trackers: [trackerOf([], [])], workers }, gone);
+  tickAt(stoppedMinutes, { trackers: [trackerOf([], [])], workers }, gone);
   assert.ok(!("agent-org#476" in remembered(gone)), "and a tracker READ as having no claim does forget it: the unread case is not that");
 });
 
 test("a home tracker that could not be read does not stop a second tracker's evaluation, and the second tracker's unread does not stop the home's", () => {
-  const w: World = { ...agentOrgRow(), home: { rows: [rowOf(476, "worker-476")], comments: null as never }, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" } };
+  const world: World = { ...agentOrgRow(), home: { rows: [rowOf(476, "worker-476")], comments: null as never }, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" } };
   const log: string[] = [];
   const memory = new StallMemory();
-  tickAt(0, w, memory, log);
-  const orders = tickAt(M, w, memory, log);
+  tickAt(0, world, memory, log);
+  const orders = tickAt(stoppedMinutes, world, memory, log);
   assert.deepEqual(orders.map((o) => o.subject), ["row-agent-org#476"], "the second tracker is nudged");
   assert.match(log.join(""), /the comments on the claimed rows could not be read -- NO claim was evaluated/, "and the home tracker's refusal is said as it was");
-  const both = tickAt(M, { ...w, trackers: [trackerOf(null, null)] }, new StallMemory(), []);
+  const both = tickAt(stoppedMinutes, { ...world, trackers: [trackerOf(null, null)] }, new StallMemory(), []);
   assert.deepEqual(both, [], "twin: with both unread nothing is ordered");
 });
 
@@ -191,7 +191,7 @@ test("a session's label history is read from ITS tracker: the home `labelEvents`
   const homeAsked: number[] = [];
   const io = { ...noGit, labelEvents: (row: number) => { homeAsked.push(row); return null; } };
   const old = { ...agentOrgRow(), trackers: [trackerOf([rowOf(476, "worker-agent-org-476")], [claimed(476, "worker-agent-org-476", { minutesBefore: STALL_INTERVAL_MS / MIN * 3 })])] };
-  tickAt(M, { ...old, io, labelEventsOf: (row: number, repo: string) => { asked.push([row, repo]); return null; } }, new StallMemory());
+  tickAt(stoppedMinutes, { ...old, io, labelEventsOf: (row: number, repo: string) => { asked.push([row, repo]); return null; } }, new StallMemory());
   assert.deepEqual(homeAsked, [], "the home reader is not asked about an agent-org row (it would read the HOME row of that number)");
   assert.deepEqual(asked, [[476, "a11ign/agent-org"]], "the tracker's own reader is, with its repository");
 });
@@ -201,16 +201,16 @@ test("a restart notice for a second tracker's holder is namespaced the same way:
   try {
     const slot = "agent-org#worker-agent-org-476/476";
     writeFileSync(`${dir}/agent-sessions.json`, JSON.stringify({ "worker-476/476": "old-home", [slot]: "old" }));
-    const w: World = { ...agentOrgRow(), home: homeRow().home, stateDir: dir, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" },
+    const world: World = { ...agentOrgRow(), home: homeRow().home, stateDir: dir, workers: { "worker-476": "idle", "worker-agent-org-476": "idle" },
       agentSessions: new Map([["worker-476", "old-home"], ["worker-agent-org-476", "new"]]) };
-    const orders = tickAt(0, w, new StallMemory());
+    const orders = tickAt(0, world, new StallMemory());
     assert.equal(orders.length, 1);
     assert.equal(orders[0].subject, "row-agent-org#476");
     assert.match(orders[0].causeKey, /^worker-agent-org-476\/claim-stalled\/row-agent-org#476\/restart-new$/);
     const acked = JSON.parse(readFileSync(`${dir}/agent-sessions.json`, "utf8"));
     assert.equal(acked["worker-476/476"], "old-home", "the home tracker's slot is left as it was");
     assert.equal(acked[slot], "old", "and the notice is remembered only once delivered (twin below)");
-    const delivered = tickAt(1, { ...w, ledger: ledgerLine(T0, orders[0].causeKey) }, new StallMemory());
+    const delivered = tickAt(1, { ...world, ledger: ledgerLine(T0, orders[0].causeKey) }, new StallMemory());
     assert.deepEqual(delivered, [], "delivered under the namespaced key: not sent again");
     assert.equal(JSON.parse(readFileSync(`${dir}/agent-sessions.json`, "utf8"))[slot], "new");
   } finally {
@@ -280,10 +280,10 @@ test("`claimStallsNow` hands the pass the trackers only once the home rows and p
   const tick = ((input: { trackers?: TrackerClaims[] }) => { seen.push(input); return []; }) as never;
   const trackers = () => { asked += 1; return [trackerOf([rowOf(476, "worker-agent-org-476")], [claimed(476, "worker-agent-org-476")])]; };
   const log: string[] = [];
-  claimStallsNow(null, null, [], { tick, trackers, log: (l) => log.push(l), merged: () => [], elsewhere: () => ({ open: [], merged: [] }) });
+  claimStallsNow(null, null, [], { tick, trackers, log: (line) => log.push(line), merged: () => [], elsewhere: () => ({ open: [], merged: [] }) });
   assert.equal(seen.length, 0, "home rows unread: nothing is evaluated, for any tracker");
   assert.equal(asked, 0, "and no tracker's comments were read for nothing");
-  claimStallsNow([], [], [], { tick, trackers, log: (l) => log.push(l), merged: () => [], elsewhere: () => ({ open: [], merged: [] }) });
+  claimStallsNow([], [], [], { tick, trackers, log: (line) => log.push(line), merged: () => [], elsewhere: () => ({ open: [], merged: [] }) });
   assert.equal(asked, 1);
   assert.equal(seen[0].trackers?.[0].key, "agent-org");
   assert.equal(Object.hasOwn(seen[0], "trackers"), true);
