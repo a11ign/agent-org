@@ -40,31 +40,34 @@ function fakeGh(world: World) {
     [STACKED]: { base: world.base, state: world.state ?? "OPEN" },
     [OTHER]: { base: world.base, state: "OPEN" },
   };
+  const viewOf = (target: string): string => {
+    if (world.unreadable?.includes(target)) throw new Error("gh: could not resolve (HTTP 502)");
+    const pull = pulls[target];
+    return JSON.stringify({ baseRefName: pull.base, state: pull.state });
+  };
+  const branchHeadOf = (subcommand: string): string => {
+    const branch = decodeURIComponent(subcommand.split("/branches/")[1]);
+    if (world.branches?.includes(branch)) return headOf(world, branch);
+    throw new Error("gh: Not Found (HTTP 404)");
+  };
+  const editBase = (args: string[], target: string): string => {
+    if (world.editRefused !== undefined) throw new Error(world.editRefused);
+    pulls[target].base = valueAfter(args, "--base");
+    return "";
+  };
   const gh: Gh = (args) => {
     calls.push(args);
     // `gh pr <verb> <url>` and `gh api <path>`: the URL or path is the third word of a pull request call and the second of `api`.
     const [command, subcommand, target] = args;
-    if (command === "pr" && subcommand === "view") {
-      if (world.unreadable?.includes(target)) throw new Error("gh: could not resolve (HTTP 502)");
-      const pull = pulls[target];
-      return JSON.stringify({ baseRefName: pull.base, state: pull.state });
-    }
+    if (command === "pr" && subcommand === "view") return viewOf(target);
     if (command === "repo" && subcommand === "view") return `${world.defaultBranch ?? "main"}\n`;
     if (command === "pr" && subcommand === "list") return JSON.stringify((world.heads?.[valueAfter(args, "--head")] ?? []).map((state) => ({ state, headRefOid: mergedOid(valueAfter(args, "--head")) })));
     if (command === "api" && subcommand.includes("/compare/")) {
       const commit = subcommand.split("...")[1];
       return world.onDefault?.includes(commit) ? "behind" : "diverged";
     }
-    if (command === "api") {
-      const branch = decodeURIComponent(subcommand.split("/branches/")[1]);
-      if (world.branches?.includes(branch)) return headOf(world, branch);
-      throw new Error("gh: Not Found (HTTP 404)");
-    }
-    if (command === "pr" && subcommand === "edit") {
-      if (world.editRefused !== undefined) throw new Error(world.editRefused);
-      pulls[target].base = valueAfter(args, "--base");
-      return "";
-    }
+    if (command === "api") return branchHeadOf(subcommand);
+    if (command === "pr" && subcommand === "edit") return editBase(args, target);
     throw new Error(`unexpected gh ${args.join(" ")}`);
   };
   return { gh, calls, pulls };
@@ -153,12 +156,13 @@ test("A11-106: a base an open pull request builds on, a long-lived branch no pul
     { base: "release/2", heads: {}, branches: ["release/2"] },
     { base: "main", heads: {} },
   ];
-  for (const world of worlds) {
+  const assertLeavesBaseAlone = (world: World): void => {
     const fake = fakeGh(world);
     const { notes, said } = sweep([STACKED], fake.gh);
     assert.deepEqual([notes, said], [{}, []], JSON.stringify(world));
     assert.equal(fake.calls.some((args) => args[1] === "edit"), false, JSON.stringify(world));
-  }
+  };
+  for (const world of worlds) assertLeavesBaseAlone(world);
 });
 
 test("A11-106: a refused edit keeps its reason on the pull request, and the next sweep asks again", () => {
@@ -284,14 +288,17 @@ for (const [name, world] of Object.entries(WORLDS)) {
 test("A11-282: the branch is looked for, and compared with the default branch, exactly when the kind of the base depends on it", () => {
   for (const base of ["main", "nbf-1-fit"]) {
     for (const states of [[], ["OPEN"], ["MERGED"], ["CLOSED"], ["OPEN", "MERGED"]]) {
-      for (const moved of [false, true]) {
-        const heads = states.map((state) => ({ state, oid: "c1" }));
-        const calls: string[] = [];
-        const branchHead = branchDecides({ base, defaultBranch: "main", heads }) ? (moved ? "c2" : "c1") : undefined;
-        baseKindOf({ base, defaultBranch: "main", heads, branchHead, headOnDefault: () => { calls.push("compared"); return false; } });
-        const label = `${base} ${states.join("+")} moved=${moved}`;
-        assert.equal(ancestryDecides({ heads, branchHead }), calls.length > 0, label);
-      }
+      for (const moved of [false, true]) assertComparedExactlyWhenDecisive({ base, states, moved });
     }
   }
 });
+
+/** Asserts that a base `base` whose pull requests are in `states`, and whose branch has `moved` on or not, is compared with the default branch exactly when `ancestryDecides` says it matters. */
+function assertComparedExactlyWhenDecisive({ base, states, moved }: { base: string; states: string[]; moved: boolean }): void {
+  const heads = states.map((state) => ({ state, oid: "c1" }));
+  const calls: string[] = [];
+  const branchHead = branchDecides({ base, defaultBranch: "main", heads }) ? (moved ? "c2" : "c1") : undefined;
+  baseKindOf({ base, defaultBranch: "main", heads, branchHead, headOnDefault: () => { calls.push("compared"); return false; } });
+  const label = `${base} ${states.join("+")} moved=${moved}`;
+  assert.equal(ancestryDecides({ heads, branchHead }), calls.length > 0, label);
+}

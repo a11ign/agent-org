@@ -179,15 +179,22 @@ test("the closed answer reads are under the SAME memory as the by-label ones: a 
     if (readsClosedAnswerRows(args) !== null) { refused = true; throw new Error(LIMIT_TEXT); }
     throw new Error("unexpected call after the refusal");
   };
-  const quiet = process.stderr.write.bind(process.stderr);
-  process.stderr.write = (() => true) as typeof process.stderr.write;
-  try {
+  withSilencedStderr(() => {
     assert.throws(() => rows().closedRowsCarryingLabels({ names: ["answer:ceo"], kind: "issues", run }), /rate limit already exceeded/);
     const asked = calls.length;
     assert.throws(() => rows().readRowsByLabel({ label: "needs:chairman", state: "OPEN", select: "number", run }), /not asked again this tick/, "and the by-label read, which would have thrown `unexpected call`, was never sent");
     assert.equal(calls.length, asked);
+  });
+  assert.ok(refused, "control: the closed read was the one that was refused");
+});
+
+/** Runs `body` with nothing written to standard error, and standard error as it was after it. */
+function withSilencedStderr(body: () => void): void {
+  const quiet = process.stderr.write.bind(process.stderr);
+  try {
+    process.stderr.write = (() => true) as typeof process.stderr.write;
+    body();
   } finally {
     process.stderr.write = quiet;
   }
-  assert.ok(refused, "control: the closed read was the one that was refused");
-});
+}

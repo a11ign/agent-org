@@ -26,12 +26,22 @@ const commentPathOf = (repo: string, id: number): string => `repos/${repo}/issue
  */
 export function commentBodyOf({ repo, id, run }: { repo: string; id: number; run: RowsRun }): CommentBodyRead {
   const raw = run(["api", commentPathOf(repo, id)]);
-  let parsed: any;
+  const read = parseJson(raw);
+  if (read === undefined) return { kind: "not-json", head: raw.slice(0, SHOWN_CHARS) };
+  return commentBodyRead(read.parsed);
+}
+
+/** What `raw` parses to, wrapped so a document that is the JSON `null` is told from text that is not JSON at all, for which there is nothing (`undefined`). */
+function parseJson(raw: string): { parsed: any } | undefined {
   try {
-    parsed = JSON.parse(raw);
+    return { parsed: JSON.parse(raw) };
   } catch {
-    return { kind: "not-json", head: raw.slice(0, SHOWN_CHARS) };
+    return undefined;
   }
+}
+
+/** What the JSON document `parsed` is as a comment: its `body`, or what it is instead. */
+function commentBodyRead(parsed: any): CommentBodyRead {
   const isBodyRecord = parsed && typeof parsed === "object" && !Array.isArray(parsed) && "body" in parsed && typeof parsed.body === "string";
   if (isBodyRecord) return { kind: "body", body: parsed.body };
   const looksLikeAnError = parsed && typeof parsed === "object" && typeof parsed.message === "string";

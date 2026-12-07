@@ -64,15 +64,21 @@ const REQUIRED_SOURCES: RequiredSource[] = [
 export function readRequiredContexts({ run, repo = "{owner}/{repo}" }: { run: RowsRun; repo?: string }): RequiredContexts {
   const reports: string[] = [];
   for (const source of REQUIRED_SOURCES) {
-    const endpoint = `repos/${repo}/${source.path}`;
-    // ONE CALL SITE for both sources: they differ only in path and parse, and `gh-call-ratchet` counts sites.
-    const read = attempt(run, ["api", endpoint]);
-    const parsed = read.answer === undefined ? null : parsedOrNull(read.answer);
-    const names = usableNames(source.names(parsed));
+    const names = namesOfSource(source, { run, repo, reports });
     if (names) return { contexts: names };
-    reports.push(describeAttempt(endpoint, read, source.shown?.(parsed)));
   }
   return { contexts: null, diagnosis: `${reports.join("; ")}.` };
+}
+
+/** The usable names `source` gives for `repo`, read by `run`; when it gives none, `null`, and what it said goes onto `reports`. */
+function namesOfSource(source: RequiredSource, { run, repo, reports }: { run: RowsRun; repo: string; reports: string[] }): string[] | null {
+  const endpoint = `repos/${repo}/${source.path}`;
+  // ONE CALL SITE for both sources: they differ only in path and parse, and `gh-call-ratchet` counts sites.
+  const read = attempt(run, ["api", endpoint]);
+  const parsed = read.answer === undefined ? null : parsedOrNull(read.answer);
+  const names = usableNames(source.names(parsed));
+  if (!names) reports.push(describeAttempt(endpoint, read, source.shown?.(parsed)));
+  return names;
 }
 
 /** One source's contribution to the "CANNOT READ" report; `shown` replaces the raw answer where one is smaller. */

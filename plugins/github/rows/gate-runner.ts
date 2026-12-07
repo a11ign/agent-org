@@ -67,12 +67,15 @@ Promise.all(JSON.parse(process.argv[1]).map(one)).then((answers) => process.stdo
 export function runGhTogether(deps: Pick<PluginDeps, "exec" | "log">, { calls, env, callMs, graceMs, maxBuffer }: { calls: BatchCall[]; env: NodeJS.ProcessEnv; callMs: number; graceMs: number; maxBuffer: number }): BatchAnswer[] {
   const result = deps.exec(process.execPath, ["-e", batchWorker(maxBuffer), JSON.stringify(calls), String(callMs)], { timeoutMs: callMs + graceMs, killSignal: "SIGKILL", maxBuffer, env: definedOnly(env) });
   if (result.stderr !== "" && result.spawnError === undefined) deps.log(result.stderr.replace(/\n$/, ""));
-  if (result.status !== 0) {
-    const reason = result.spawnError ?? (result.stderr.trim().split("\n")[0] || `status ${result.status}`);
-    const code = SPAWN_CODE.exec(result.spawnError ?? "")?.[1];
-    throw Object.assign(new Error(`the batch of ${calls.length} gh calls did not finish: ${reason}`), code === undefined ? {} : { code });
-  }
+  if (result.status !== 0) throw batchFailure(calls.length, result);
   return JSON.parse(result.stdout);
+}
+
+/** The error for a batch of `count` calls whose worker ended with a status other than 0, as its `result` says: why it did not finish, and its spawn `code` when it had one. */
+function batchFailure(count: number, result: { status: number | null; stderr: string; spawnError?: string }): Error {
+  const reason = result.spawnError ?? (result.stderr.trim().split("\n")[0] || `status ${result.status}`);
+  const code = SPAWN_CODE.exec(result.spawnError ?? "")?.[1];
+  return Object.assign(new Error(`the batch of ${count} gh calls did not finish: ${reason}`), code === undefined ? {} : { code });
 }
 
 /** The variables an environment holds, without the ones set to nothing: `ExecOptions.env` is laid over this process's and takes text only. */

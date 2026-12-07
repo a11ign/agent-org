@@ -25,27 +25,37 @@ export function probeOf({ path, etag, run }: { path: string; etag: string | unde
  */
 export function factsOf(stdout: string): ProbeFacts | undefined {
   const split = stdout.match(/\r?\n\r?\n/);
-  if (split === null || split.index === undefined) return undefined;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(stdout.slice(split.index + split[0].length));
-  } catch {
-    return undefined;
-  }
+  return split === null || split.index === undefined ? undefined : factsOfBody(stdout.slice(split.index + split[0].length));
+}
+
+/** What the JSON `body` of a 200 says: see {@link factsOf}. */
+function factsOfBody(body: string): ProbeFacts | undefined {
+  const parsed = jsonOrNull(body);
   const items: unknown = Array.isArray(parsed) ? parsed : (parsed as { workflow_runs?: unknown } | null)?.workflow_runs;
-  if (!Array.isArray(items)) return undefined;
-  let newest: string | null = null;
-  let newestMs = -Infinity;
-  for (const item of items) {
-    const at: unknown = (item as { updated_at?: unknown } | null)?.updated_at;
-    const ms = typeof at === "string" ? Date.parse(at) : NaN;
-    if (!Number.isFinite(ms)) return undefined;
-    if (ms > newestMs) {
-      newestMs = ms;
-      newest = at as string;
-    }
+  return Array.isArray(items) ? newestUpdate(items) : undefined;
+}
+
+/** `text` parsed, or `null` when it is not JSON. */
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
   }
-  return { newest, count: items.length };
+}
+
+/** The newest `updated_at` of `items` and their count; `undefined` when an item has no readable `updated_at`. */
+function newestUpdate(items: unknown[]): ProbeFacts | undefined {
+  const times = items.map((item) => Date.parse(updatedAtOf(item) ?? ""));
+  if (!times.every(Number.isFinite)) return undefined;
+  const newestMs = times.reduce((newest, ms) => Math.max(newest, ms), -Infinity);
+  return { newest: updatedAtOf(items[times.indexOf(newestMs)]) ?? null, count: items.length };
+}
+
+/** The `updated_at` of `item` when it is a string, else `undefined`. */
+function updatedAtOf(item: unknown): string | undefined {
+  const at: unknown = (item as { updated_at?: unknown } | null)?.updated_at;
+  return typeof at === "string" ? at : undefined;
 }
 
 /** The status and the tag of the `-i` header block of a `gh api` answer. */

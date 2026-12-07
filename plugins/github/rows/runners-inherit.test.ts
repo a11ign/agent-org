@@ -24,23 +24,33 @@ test("a runner with `inherit` and `env` hands the process the terminal and the v
 
 test("#4898 AND #4397 THROUGH THE REAL PROCESS: the child carries the variable and this process does not; the wrapper's exit 75 comes back as a failure with that status", () => {
   const root = mkdtempSync(join(tmpdir(), "runners-inherit-"));
-  const seen = join(root, "seen");
-  writeFileSync(join(root, "gh"), `#!/bin/sh\necho "\${A11Y_PR_OPEN:-unset} \${A11Y_GH_QUEUED_TO:-unset} $*" > "${seen}"\nexit 75\n`, { mode: 0o755 });
-  chmodSync(join(root, "gh"), 0o755);
   const { PATH, A11Y_PR_OPEN: before } = process.env;
-  const logged: string[] = [];
   try {
-    delete process.env.A11Y_PR_OPEN;
-    process.env.PATH = `${root}:${PATH ?? ""}`;
-    const run = runnerWith({ exec: realExec, execAsync: () => Promise.reject(new Error("not asked")), log: (line) => { logged.push(line); }, env: process.env },
-      { inherit: true, env: { A11Y_PR_OPEN: "1", A11Y_GH_QUEUED_TO: "/tmp/entry" } });
-    assert.throws(() => run(["pr", "create", "--draft"]), (error: Error & { status?: number }) => error.status === 75);
-    assert.equal(readFileSync(seen, "utf8").trim(), "1 /tmp/entry pr create --draft");
-    assert.equal(process.env.A11Y_PR_OPEN, undefined, "the variable is on the child only, so the row's Acceptance command never inherits it");
-    assert.deepEqual(logged, [], "the terminal is the child's own: nothing is re-printed");
+    assertChildCarriesVariable(root);
   } finally {
-    process.env.PATH = PATH;
-    if (before !== undefined) process.env.A11Y_PR_OPEN = before;
+    restoreEnvironment({ PATH, before });
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+/** Runs `gh pr create` through a runner that hands the child two variables, with a stub `gh` in `root` that writes what it saw and exits 75, and asserts what the child saw and that this process saw none of it. */
+function assertChildCarriesVariable(root: string): void {
+  const seen = join(root, "seen");
+  writeFileSync(join(root, "gh"), `#!/bin/sh\necho "\${A11Y_PR_OPEN:-unset} \${A11Y_GH_QUEUED_TO:-unset} $*" > "${seen}"\nexit 75\n`, { mode: 0o755 });
+  chmodSync(join(root, "gh"), 0o755);
+  const logged: string[] = [];
+  delete process.env.A11Y_PR_OPEN;
+  process.env.PATH = `${root}:${process.env.PATH ?? ""}`;
+  const run = runnerWith({ exec: realExec, execAsync: () => Promise.reject(new Error("not asked")), log: (line) => { logged.push(line); }, env: process.env },
+    { inherit: true, env: { A11Y_PR_OPEN: "1", A11Y_GH_QUEUED_TO: "/tmp/entry" } });
+  assert.throws(() => run(["pr", "create", "--draft"]), (error: Error & { status?: number }) => error.status === 75);
+  assert.equal(readFileSync(seen, "utf8").trim(), "1 /tmp/entry pr create --draft");
+  assert.equal(process.env.A11Y_PR_OPEN, undefined, "the variable is on the child only, so the row's Acceptance command never inherits it");
+  assert.deepEqual(logged, [], "the terminal is the child's own: nothing is re-printed");
+}
+
+/** Puts `PATH` back, and `A11Y_PR_OPEN` as it was `before` when it was set. */
+function restoreEnvironment({ PATH, before }: { PATH: string | undefined; before: string | undefined }): void {
+  process.env.PATH = PATH;
+  if (before !== undefined) process.env.A11Y_PR_OPEN = before;
+}

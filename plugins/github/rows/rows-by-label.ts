@@ -83,16 +83,22 @@ function readPages(ask: Ask, run: Run): any[] {
   const rows: any[] = [];
   let after: string | null = null;
   for (let page = 0; page < MAX_PAGES; page += 1) {
-    const parsed = JSON.parse(run(pageArgs(ask, after)));
-    const issues = parsed?.data?.repository?.issues;
-    if (!Array.isArray(issues?.nodes)) throw new Error(`the rows labelled ${ask.label} did not come back as a connection: ${String(parsed?.errors?.[0]?.message ?? "no `data`")}`);
-    rows.push(...issues.nodes);
-    if (ask.newest !== undefined && rows.length >= ask.newest) return rows.slice(0, ask.newest);
-    if (!issues.pageInfo?.hasNextPage) return rows;
-    after = String(issues.pageInfo.endCursor);
+    const step = collectPage(rows, { ask, run, after });
+    if ("after" in step) after = step.after;
+    else return step.rows;
   }
   // A MISSING ROW IS A FILE NOBODY HOLDS: a population this reader cannot hold whole is refused, never compared in part.
   throw new Error(`more than ${MAX_PAGES * PAGE_SIZE} rows labelled ${ask.label}: the list may be cut short`);
+}
+
+/** Adds the rows of the page of `ask` that starts `after` the cursor, read by `run`, to `rows`, and answers the `rows` the read is done with (the newest asked for, or all of them at the last page), or the `after` cursor of the next page. THROWS when the page is not a connection. */
+function collectPage(rows: any[], { ask, run, after }: { ask: Ask; run: Run; after: string | null }): { rows: any[] } | { after: string } {
+  const parsed = JSON.parse(run(pageArgs(ask, after)));
+  const issues = parsed?.data?.repository?.issues;
+  if (!Array.isArray(issues?.nodes)) throw new Error(`the rows labelled ${ask.label} did not come back as a connection: ${String(parsed?.errors?.[0]?.message ?? "no `data`")}`);
+  rows.push(...issues.nodes);
+  if (ask.newest !== undefined && rows.length >= ask.newest) return { rows: rows.slice(0, ask.newest) };
+  return issues.pageInfo?.hasNextPage ? { after: String(issues.pageInfo.endCursor) } : { rows };
 }
 
 function pageArgs(ask: Ask, after: string | null): string[] {
@@ -113,10 +119,18 @@ function queryOf({ state, select, newest }: Pick<Ask, "state" | "select" | "newe
  * are not by-label reads but spend the same account's resource, so one of them refused for a limit must stop the rest of the tick's asking and name the resource exactly as a
  * by-label read does. `read` is the call; a refusal that is not a limit is thrown on and remembered by nobody.
  *
- * @param ask `what` names the rows in the line a refusal leaves
+ * @param attempt `what` names the rows in the line a refusal leaves
  */
-export function readUnlessRefused<T>({ what, run, log, read, pool }: { what: string; run: Run; log?: (line: string) => void; read: () => T; pool: Pool; }): T {
+export function readUnlessRefused<T>(attempt: RefusableRead<T>): T {
   if (refusal !== null) throw new Error(`not asked again this tick: an earlier read was ${refusal}`);
+  return readNotingRefusal(attempt);
+}
+
+/** A `read` of rows named `what`, made by `run`, and what a refusal of it is noted with: `log` and `pool`. */
+type RefusableRead<T> = { what: string; run: Run; log?: (line: string) => void; read: () => T; pool: Pool; };
+
+/** What `read` answers; a refusal for a limit that it throws is remembered, with `what` it read, `run`, `log` and `pool`, and thrown on all the same. */
+function readNotingRefusal<T>({ what, run, log, read, pool }: RefusableRead<T>): T {
   try {
     return read();
   } catch (error) {

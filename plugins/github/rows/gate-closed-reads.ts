@@ -17,11 +17,17 @@ export function closedClaimedRowsOf({ repo, aim, numbers, claimLabel, run }: { r
   const api = (path: string, flags: string[] = []) => json(run(["api", ...flags, `repos/${repo}/${path}`], aim));
   const rows: ClosedClaimedRead[] = [];
   for (const number of numbers) {
-    const issue = absentIsNull(() => api(`issues/${number}`));
-    if (issue === null || issue.state !== "closed" || !issue.labels.some((label: { name: string }) => label.name === claimLabel)) continue;
-    rows.push({ number, labels: issue.labels, comments: commentsOf(api, number, issue.comments), closedByPullRequestsReferences: closingPullRequestsOf(api, number) });
+    const row = closedClaimedRowOf(number, claimLabel, api);
+    if (row !== null) rows.push(row);
   }
   return rows;
+}
+
+/** Row `number` as a closed row that still carries `claimLabel`, or `null` for one `api` answers 404 for, that is not closed, or that does not carry the label. */
+function closedClaimedRowOf(number: number, claimLabel: string, api: (path: string, flags?: string[]) => any): ClosedClaimedRead | null {
+  const issue = absentIsNull(() => api(`issues/${number}`));
+  if (issue === null || issue.state !== "closed" || !issue.labels.some((label: { name: string }) => label.name === claimLabel)) return null;
+  return { number, labels: issue.labels, comments: commentsOf(api, number, issue.comments), closedByPullRequestsReferences: closingPullRequestsOf(api, number) };
 }
 
 /**

@@ -35,13 +35,8 @@ export function closingRowsOf(runners: RowsRunners, _helpers: () => RowsHelpers)
 
 /** One call for the row's state, labels, comments and body; "no such issue" is `null` and any other failure is thrown. */
 export function rowWithCommentsOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): WorkerStateRow | null {
-  let out: string;
-  try {
-    out = run(["issue", "view", String(number), "--repo", repo, "--json", "state,labels,comments,body"]);
-  } catch (err: any) {
-    if (NO_SUCH_ISSUE.test(String(err?.stderr ?? err?.message ?? ""))) return null;
-    throw err;
-  }
+  const out = issueViewOutput(repo, number, run);
+  if (out === null) return null;
   const parsed = JSON.parse(out) as { state: string; body?: string; labels?: { name: string }[]; comments?: { id: string; url: string; body: string; createdAt: string }[] };
   // A reply with no comments cannot answer the ruling check, and "no comments" would read as "no ruling": so it THROWS (the row is unreadable, nothing is labelled).
   if (!Array.isArray(parsed.comments)) throw new Error(`gh issue view of #${number} of ${repo} carried no comments field, so no ruling can be read`);
@@ -51,6 +46,16 @@ export function rowWithCommentsOf({ repo, number, run }: { repo: string; number:
     comments: parsed.comments.map(({ id, url, body, createdAt }) => ({ id, url, body, createdAt })),
     body: parsed.body ?? "",
   };
+}
+
+/** What `run` makes of `gh issue view` for row `number` of `repo`: what it prints, or `null` for "no such issue"; any other failure is thrown. */
+function issueViewOutput(repo: string, number: number, run: RowsRun): string | null {
+  try {
+    return run(["issue", "view", String(number), "--repo", repo, "--json", "state,labels,comments,body"]);
+  } catch (err: any) {
+    if (NO_SUCH_ISSUE.test(String(err?.stderr ?? err?.message ?? ""))) return null;
+    throw err;
+  }
 }
 
 /** ONE file of `repo`, raw: with no `ref` GitHub answers from the default branch (agent-org#839: the detector reads a file AS A MERGE LEFT IT, and a caller's `ref` is a validated commit oid). */

@@ -72,14 +72,17 @@ test("#5020: neither source gives a list -> null, and the report names BOTH read
     "a rule that lists no check": { rules: rulesAnswer([]), branch: CLASSIC_GONE },
     "both refused": { rules: new Error("HTTP 404"), branch: new Error("HTTP 404") },
     "ruleset not JSON": { rules: "<html>", branch: "not json" },
-  })) {
-    const { result, calls } = read(routedGh(answers));
-    assert.equal(result.contexts, null, `${name}: unknown, never [] (which would read as "nothing blocks")`);
-    assert.match(result.diagnosis ?? "", /rules\/branches\/main/, `${name}: the ruleset read is named`);
-    assert.match(result.diagnosis ?? "", /\/branches\/main`/, `${name}: the classic read is named`);
-    assert.equal(calls.length, 2, name);
-  }
+  })) assertUnknownNamingBothReads(name, answers);
 });
+
+/** Asserts that the `answers` of the two sources in the case `name` give no list: the contexts are `null`, and the report names both reads. */
+function assertUnknownNamingBothReads(name: string, answers: Parameters<typeof routedGh>[0]): void {
+  const { result, calls } = read(routedGh(answers));
+  assert.equal(result.contexts, null, `${name}: unknown, never [] (which would read as "nothing blocks")`);
+  assert.match(result.diagnosis ?? "", /rules\/branches\/main/, `${name}: the ruleset read is named`);
+  assert.match(result.diagnosis ?? "", /\/branches\/main`/, `${name}: the classic read is named`);
+  assert.equal(calls.length, 2, name);
+}
 
 test("#2331: the required checks are read through `branches/main` and never the ADMIN endpoint, which a non-admin credential is refused with a 404", () => {
   const nonAdmin = (args: string[]) => {

@@ -42,11 +42,9 @@ export function isSinceRead(args: readonly string[]): boolean {
  */
 export async function readRowsSinceAsync({ ask, run }: { ask: SinceRead; run: AsyncRun }, { WindowCutShort }: { WindowCutShort: CutShort }): Promise<any[]> {
   const walk = pageWalk(ask, WindowCutShort);
-  for (let args = walk.first; ; ) {
-    const step = walk.fold(await run(args));
-    if ("rows" in step) return step.rows.map(asListJson);
-    args = step.args;
-  }
+  let step: { rows: any[] } | { args: string[] } = { args: walk.first };
+  while ("args" in step) step = walk.fold(await run(step.args));
+  return step.rows.map(asListJson);
 }
 
 /**
@@ -73,19 +71,23 @@ function pageWalk(ask: SinceRead, WindowCutShort: CutShort): { first: string[]; 
  */
 export function foldPage({ ask, rows, page, pagesRead }: { ask: SinceRead; rows: any[]; page: Page; pagesRead: number; }, WindowCutShort: CutShort): { rows: any[]; next: string | null; } {
   const all = [...rows, ...page.nodes];
-  if (ask.newest !== undefined) {
-    if (all.length >= ask.newest) return { rows: all.slice(0, ask.newest), next: null };
-  } else if (ask.since !== undefined) {
-    const from = Date.parse(ask.since);
-    const field = orderField(ask);
-    const cut = all.findIndex((row) => Date.parse(row?.[field]) < from);
-    if (cut >= 0) return { rows: all.slice(0, cut), next: null };
-  }
+  const cut = windowCut(ask, all);
+  if (cut !== null) return { rows: cut, next: null };
   if (!page.hasNextPage) return { rows: all, next: null };
   if (pagesRead >= (ask.maxPages ?? SINCE_MAX_PAGES)) {
     throw new WindowCutShort(`the ${ask.kind} of ${ask.repo} since ${ask.since ?? "the newest"}: more than ${pagesRead * SINCE_PAGE_SIZE} rows, so the window may be cut short`);
   }
   return { rows: all, next: page.endCursor };
+}
+
+/** The rows of `all` that are inside the window of `ask` when `all` reaches past it (the `newest` asked for, or those before the first row older than `since`), or `null` when it does not. */
+function windowCut(ask: SinceRead, all: any[]): any[] | null {
+  if (ask.newest !== undefined) return all.length >= ask.newest ? all.slice(0, ask.newest) : null;
+  if (ask.since === undefined) return null;
+  const from = Date.parse(ask.since);
+  const field = orderField(ask);
+  const cut = all.findIndex((row) => Date.parse(row?.[field]) < from);
+  return cut >= 0 ? all.slice(0, cut) : null;
 }
 
 /** One page, parsed. A payload that is not a connection THROWS: "could not read" is never an empty page. */
@@ -160,10 +162,8 @@ export function readRowsSince({ ask, run, log }: { ask: SinceRead; run: Run; log
   const what = `the ${ask.kind} of ${ask.repo} (${ask.states.join("/")}), ${ask.since === undefined ? `${ask.newest} newest` : `since ${ask.since}`}`;
   return readUnlessRefused({ what, run, pool, ...(log === undefined ? {} : { log }), read: () => {
     const walk = pageWalk(ask, WindowCutShort);
-    for (let args = walk.first; ; ) {
-      const step = walk.fold(run(args));
-      if ("rows" in step) return step.rows;
-      args = step.args;
-    }
+    let step: { rows: any[] } | { args: string[] } = { args: walk.first };
+    while ("args" in step) step = walk.fold(run(step.args));
+    return step.rows;
   } });
 }

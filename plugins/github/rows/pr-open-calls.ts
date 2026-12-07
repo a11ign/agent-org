@@ -91,14 +91,20 @@ const LOGIN_READS: readonly (readonly [string, readonly string[]])[] = [
 
 export function authoringLoginOf({ run }: { run: RowsRun }): AuthoringLogin {
   const failures: string[] = [];
-  for (const [name, args] of LOGIN_READS) {
-    try {
-      const login = run([...args]).trim();
-      if (login) return { login };
-      failures.push(`${name} answered no login`);
-    } catch (error) {
-      failures.push(`${name}: ${failureLine(error)}`);
-    }
+  for (const read of LOGIN_READS) {
+    const answer = loginRead(read, run);
+    if ("failure" in answer) failures.push(answer.failure);
+    else return answer;
   }
   return { failures };
+}
+
+/** What the read called `name` with the `args` of its `gh` call, made by `run`, answers: the login, or the `failure` that says why it gave none. */
+function loginRead([name, args]: readonly [string, readonly string[]], run: RowsRun): { login: string } | { failure: string } {
+  try {
+    const login = run([...args]).trim();
+    return login ? { login } : { failure: `${name} answered no login` };
+  } catch (error) {
+    return { failure: `${name}: ${failureLine(error)}` };
+  }
 }

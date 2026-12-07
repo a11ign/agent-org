@@ -76,18 +76,6 @@ test("the answering runner never throws: it answers the status and what was prin
 
 // --- the real seams over a stub gh
 
-/** A directory with a `gh` first on PATH that records its arguments, its directory and its standard input, and answers `answer`. */
-function stubGh(answer: string, { exitCode = 0, sleepSeconds = 0 }: { exitCode?: number; sleepSeconds?: number } = {}) {
-  const scratch = mkdtempSync(join(tmpdir(), "runners-test-"));
-  mkdirSync(join(scratch, "bin"));
-  const log = join(scratch, "log");
-  writeFileSync(join(scratch, "bin", "gh"), ["#!/bin/sh", `echo "args: $*" >> "${log}"`, `echo "cwd: $(pwd)" >> "${log}"`, `echo "git: \${GIT_DIR:-unset}" >> "${log}"`,
-    `case "$*" in *"--body-file -"*) printf 'stdin: ' >> "${log}"; cat >> "${log}"; echo >> "${log}";; esac`, sleepSeconds > 0 ? `exec sleep ${sleepSeconds}` : ":", exitCode === 0 ? `echo '${answer}'` : `echo '${answer}' >&2`, `exit ${exitCode}`].join("\n"));
-  chmodSync(join(scratch, "bin", "gh"), 0o755);
-  const env = { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, GIT_DIR: "/not/a/repo" };
-  return { scratch, log, env, read: () => (existsSync(log) ? readFileSync(log, "utf8") : ""), done: () => rmSync(scratch, { recursive: true, force: true }) };
-}
-
 const realDeps = (env: Record<string, string>) => ({ exec: (file: string, args: readonly string[], options?: ExecOptions) => realExec(file, args, { ...options, env: { ...env, ...options?.env } }),
   execAsync: (file: string, args: readonly string[], options?: ExecOptions) => realExecAsync(file, args, { ...options, env: { ...env, ...options?.env } }), log: () => undefined, env });
 
@@ -96,13 +84,7 @@ test("REAL SEAMS: the process runs in the directory asked with the hook's git va
   try {
     const here = mkdtempSync(join(tmpdir(), "runners-cwd-"));
     try {
-      assert.equal(runnerWith(realDeps(gh.env), { cwd: here, withoutGitEnv: true, echo: false })(["api", "x"]).trim(), "ok");
-      assert.equal(answeringRunnerWith(realDeps(gh.env), { echo: false })(["issue", "comment", "928", "--repo", "o/r", "--body-file", "-"], { input: "a body with a secret-looking 192.0.2.1 in it" }).status, 0);
-      const log = gh.read();
-      assert.match(log, /args: api x\ncwd: .*runners-cwd-.*\ngit: unset/, "the checkout is the directory and the hook's GIT_DIR is not seen");
-      assert.match(log, /args: issue comment 928 --repo o\/r --body-file -\n/);
-      assert.match(log, /stdin: a body with a secret-looking 192\.0\.2\.1 in it\n/);
-      assert.ok(!/args:.*secret-looking/.test(log), "the body is not in the argument list");
+      assertDirectoryAndInputAreReal(gh, here);
     } finally {
       rmSync(here, { recursive: true, force: true });
     }
@@ -111,19 +93,35 @@ test("REAL SEAMS: the process runs in the directory asked with the hook's git va
   }
 });
 
+/** Asserts that `gh`, the stub, ran in the directory `here` with no git variable of the hook's, and that a body went to it on standard input and not in an argument. */
+function assertDirectoryAndInputAreReal(gh: ReturnType<typeof stubGh>, here: string): void {
+  assert.equal(runnerWith(realDeps(gh.env), { cwd: here, withoutGitEnv: true, echo: false })(["api", "x"]).trim(), "ok");
+  assert.equal(answeringRunnerWith(realDeps(gh.env), { echo: false })(["issue", "comment", "928", "--repo", "o/r", "--body-file", "-"], { input: "a body with a secret-looking 192.0.2.1 in it" }).status, 0);
+  const log = gh.read();
+  assert.match(log, /args: api x\ncwd: .*runners-cwd-.*\ngit: unset/, "the checkout is the directory and the hook's GIT_DIR is not seen");
+  assert.match(log, /args: issue comment 928 --repo o\/r --body-file -\n/);
+  assert.match(log, /stdin: a body with a secret-looking 192\.0\.2\.1 in it\n/);
+  assert.ok(!/args:.*secret-looking/.test(log), "the body is not in the argument list");
+}
+
 test("REAL SEAMS: a call that runs past its bound is cut, and the async runner does not hold the event loop while it runs", async () => {
   const gh = stubGh("late", { sleepSeconds: 5 });
   try {
-    assert.throws(() => runnerWith(realDeps(gh.env), { timeoutMs: 300, echo: false })(["api", "x"]), (error: unknown) => (error as { code?: string }).code === "ETIMEDOUT");
-    let ticked = 0;
-    const timer = setInterval(() => { ticked += 1; }, 20);
-    await assert.rejects(() => asyncRunnerWith(realDeps(gh.env), { timeoutMs: 400, echo: false })(["api", "y"]), (error: unknown) => (error as { code?: string }).code === "ETIMEDOUT");
-    clearInterval(timer);
-    assert.ok(ticked >= 3, `the event loop ran while the call was out (${ticked} ticks)`);
+    await assertBoundCutsAndLoopRuns(gh);
   } finally {
     gh.done();
   }
 });
+
+/** Asserts that the sync runner cuts the call of the slow stub `gh` at its bound, and that the async runner does so while the event loop keeps ticking. */
+async function assertBoundCutsAndLoopRuns(gh: ReturnType<typeof stubGh>): Promise<void> {
+  assert.throws(() => runnerWith(realDeps(gh.env), { timeoutMs: 300, echo: false })(["api", "x"]), (error: unknown) => (error as { code?: string }).code === "ETIMEDOUT");
+  let ticked = 0;
+  const timer = setInterval(() => { ticked += 1; }, 20);
+  await assert.rejects(() => asyncRunnerWith(realDeps(gh.env), { timeoutMs: 400, echo: false })(["api", "y"]), (error: unknown) => (error as { code?: string }).code === "ETIMEDOUT");
+  clearInterval(timer);
+  assert.ok(ticked >= 3, `the event loop ran while the call was out (${ticked} ticks)`);
+}
 
 test("REAL SEAMS: a failed async call rejects with what gh printed on stderr and the status, so a caller that tests for a message in it finds it", async () => {
   const gh = stubGh("gh: Label does not exist (HTTP 404)", { exitCode: 1 });
@@ -138,25 +136,35 @@ test("REAL SEAMS: a failed async call rejects with what gh printed on stderr and
 test("REAL SEAMS: a child that printed more than its buffer is reported as out of room and not as a timeout; a child stopped by a signal from outside has neither", async () => {
   const gh = stubGh("x".repeat(5000));
   try {
-    const crowded = await realExecAsync("gh", ["api", "x"], { env: gh.env, maxBuffer: 100 });
-    assert.equal(crowded.status, null);
-    assert.match(crowded.spawnError ?? "", /ENOBUFS/);
-    assert.doesNotMatch(crowded.spawnError ?? "", /ETIMEDOUT/);
-    const slow = stubGh("late", { sleepSeconds: 5 });
-    try {
-      assert.match((await realExecAsync("gh", ["api", "x"], { env: slow.env, timeoutMs: 200 })).spawnError ?? "", /ETIMEDOUT/);
-    } finally {
-      slow.done();
-    }
-    writeFileSync(join(gh.scratch, "bin", "gh"), "#!/bin/sh\nkill -9 $$\n");
-    const stopped = await realExecAsync("gh", ["api", "x"], { env: gh.env });
-    assert.equal(stopped.status, null);
-    assert.equal(stopped.spawnError, undefined, "no spawn error: the child started and was stopped from outside");
-    assert.equal(stopped.signal, "SIGKILL");
+    await assertOutOfRoomAndStoppedReports(gh);
   } finally {
     gh.done();
   }
 });
+
+/** Asserts how an async exec of the stub `gh` reports a child that printed more than its buffer, one that ran past its bound, and one that a signal from outside stopped. */
+async function assertOutOfRoomAndStoppedReports(gh: ReturnType<typeof stubGh>): Promise<void> {
+  const crowded = await realExecAsync("gh", ["api", "x"], { env: gh.env, maxBuffer: 100 });
+  assert.equal(crowded.status, null);
+  assert.match(crowded.spawnError ?? "", /ENOBUFS/);
+  assert.doesNotMatch(crowded.spawnError ?? "", /ETIMEDOUT/);
+  await assertSlowChildTimesOut();
+  writeFileSync(join(gh.scratch, "bin", "gh"), "#!/bin/sh\nkill -9 $$\n");
+  const stopped = await realExecAsync("gh", ["api", "x"], { env: gh.env });
+  assert.equal(stopped.status, null);
+  assert.equal(stopped.spawnError, undefined, "no spawn error: the child started and was stopped from outside");
+  assert.equal(stopped.signal, "SIGKILL");
+}
+
+/** Asserts that an async exec of a stub `gh` that sleeps reports the child as timed out when it is cut at 200 ms. */
+async function assertSlowChildTimesOut(): Promise<void> {
+  const slow = stubGh("late", { sleepSeconds: 5 });
+  try {
+    assert.match((await realExecAsync("gh", ["api", "x"], { env: slow.env, timeoutMs: 200 })).spawnError ?? "", /ETIMEDOUT/);
+  } finally {
+    slow.done();
+  }
+}
 
 test("a runner that names no bound passes none on, so the process's own default of ten minutes applies (A11-160, step 9)", () => {
   const { called, deps } = injected({ status: 0, stdout: "answer", stderr: "" });
@@ -167,3 +175,15 @@ test("a runner that names no bound passes none on, so the process's own default 
   assert.match(source, /const DEFAULT_EXEC_MS = 600_000;/);
   assert.match(source, /options\.timeoutMs \?\? DEFAULT_EXEC_MS/);
 });
+
+/** A directory with a `gh` first on PATH that records its arguments, its directory and its standard input, and answers `answer`. */
+function stubGh(answer: string, { exitCode = 0, sleepSeconds = 0 }: { exitCode?: number; sleepSeconds?: number } = {}) {
+  const scratch = mkdtempSync(join(tmpdir(), "runners-test-"));
+  mkdirSync(join(scratch, "bin"));
+  const log = join(scratch, "log");
+  writeFileSync(join(scratch, "bin", "gh"), ["#!/bin/sh", `echo "args: $*" >> "${log}"`, `echo "cwd: $(pwd)" >> "${log}"`, `echo "git: \${GIT_DIR:-unset}" >> "${log}"`,
+    `case "$*" in *"--body-file -"*) printf 'stdin: ' >> "${log}"; cat >> "${log}"; echo >> "${log}";; esac`, sleepSeconds > 0 ? `exec sleep ${sleepSeconds}` : ":", exitCode === 0 ? `echo '${answer}'` : `echo '${answer}' >&2`, `exit ${exitCode}`].join("\n"));
+  chmodSync(join(scratch, "bin", "gh"), 0o755);
+  const env = { PATH: `${join(scratch, "bin")}:${process.env.PATH}`, GIT_DIR: "/not/a/repo" };
+  return { scratch, log, env, read: () => (existsSync(log) ? readFileSync(log, "utf8") : ""), done: () => rmSync(scratch, { recursive: true, force: true }) };
+}

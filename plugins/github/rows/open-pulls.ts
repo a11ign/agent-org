@@ -11,11 +11,15 @@ import type { OpenPullRead, RowsRun } from "../../../src/plugins/contracts/code-
  */
 export function openPullsOf(repo: string, run: RowsRun): OpenPullRead[] | null {
   try {
-    const pulls: OpenPullRead[] = JSON.parse(run(["pr", "list", "--repo", repo, "--state", "open", "--limit", String(OPEN_PULLS_LIMIT), "--json", "number,body"]));
-    if (!Array.isArray(pulls)) return null;
-    return pulls.length < OPEN_PULLS_LIMIT ? pulls : null;
+    return withinLimit(JSON.parse(run(["pr", "list", "--repo", repo, "--state", "open", "--limit", String(OPEN_PULLS_LIMIT), "--json", "number,body"])));
   } catch (error) {
     void error; // no list is "cannot say", which the caller refuses on
     return null;
   }
+}
+
+/** The `pulls` answered, or `null` when they are not a list or fill `OPEN_PULLS_LIMIT`. */
+function withinLimit(pulls: OpenPullRead[]): OpenPullRead[] | null {
+  if (!Array.isArray(pulls)) return null;
+  return pulls.length < OPEN_PULLS_LIMIT ? pulls : null;
 }

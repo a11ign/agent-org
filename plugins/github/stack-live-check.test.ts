@@ -23,49 +23,54 @@ function fakeGitHub(options: { mergeRefused?: string; deleteOnMerge?: boolean; d
     return pull;
   };
   const viewOf = (pull: Pull) => JSON.stringify({ url: `https://github.com/${REPO}/pull/${pull.number}`, state: pull.state, baseRefName: pull.base, headRefName: pull.head, headRefOid: refs.get(pull.head) ?? "" });
+  const shaOfRef = (name: string): string => {
+    const sha0 = refs.get(name);
+    if (sha0 === undefined) throw notFound();
+    return `${sha0}\n`;
+  };
+  const commitTo = (args: string[]): string => {
+    const branch = args[args.length - 1].slice("branch=".length);
+    if (!refs.has(branch)) throw notFound();
+    refs.set(branch, `s${++sha}`);
+    return "{}";
+  };
+  const deleteRef = (args: string[]): string => {
+    if (options.deleteFails) throw new Error("gh: Forbidden (HTTP 403)");
+    const branch = args[3].slice(`repos/${REPO}/git/refs/heads/`.length);
+    if (!refs.delete(branch)) throw notFound();
+    return "";
+  };
+  const createPull = (args: string[]): string => {
+    const base = args[args.indexOf("--base") + 1];
+    const head = args[args.indexOf("--head") + 1];
+    if (!refs.has(head)) throw notFound();
+    const pull = { number: pulls.length + 1, base, head, state: "OPEN" };
+    pulls.push(pull);
+    return `https://github.com/${REPO}/pull/${pull.number}\n`;
+  };
+  const mergePull = (args: string[]): string => {
+    if (options.mergeRefused !== undefined) throw new Error(options.mergeRefused);
+    const pull = pullAt(args[2]);
+    pull.state = "MERGED";
+    if (options.deleteOnMerge) refs.delete(pull.head);
+    return "";
+  };
   // A refused step rejects, as the async `gh` the command hands in does.
   const gh: AsyncGh = async (args) => {
     calls.push(args);
     const [command, verb] = args;
     if (command === "api" && args[1] === `repos/${REPO}`) return "main\n";
     const lookup = /^repos\/[^/]+\/[^/]+\/(?:git\/ref\/heads|branches)\/(.+)$/.exec(args[1]);
-    if (command === "api" && lookup !== null) {
-      const sha0 = refs.get(decodeURIComponent(lookup[1]));
-      if (sha0 === undefined) throw notFound();
-      return `${sha0}\n`;
-    }
+    if (command === "api" && lookup !== null) return shaOfRef(decodeURIComponent(lookup[1]));
     // `gh api -X <method> <path> [-f key=value ...]`: the method is the third word, the path the fourth.
     if (command === "api" && args[2] === "POST") {
       refs.set(args[5].slice("ref=refs/heads/".length), args[7].slice("sha=".length));
       return "{}";
     }
-    if (command === "api" && args[2] === "PUT" && args[3].startsWith(`repos/${REPO}/contents/`)) {
-      const branch = args[args.length - 1].slice("branch=".length);
-      if (!refs.has(branch)) throw notFound();
-      refs.set(branch, `s${++sha}`);
-      return "{}";
-    }
-    if (command === "api" && args[2] === "DELETE") {
-      if (options.deleteFails) throw new Error("gh: Forbidden (HTTP 403)");
-      const branch = args[3].slice(`repos/${REPO}/git/refs/heads/`.length);
-      if (!refs.delete(branch)) throw notFound();
-      return "";
-    }
-    if (command === "pr" && verb === "create") {
-      const base = args[args.indexOf("--base") + 1];
-      const head = args[args.indexOf("--head") + 1];
-      if (!refs.has(head)) throw notFound();
-      const pull = { number: pulls.length + 1, base, head, state: "OPEN" };
-      pulls.push(pull);
-      return `https://github.com/${REPO}/pull/${pull.number}\n`;
-    }
-    if (command === "pr" && verb === "merge") {
-      if (options.mergeRefused !== undefined) throw new Error(options.mergeRefused);
-      const pull = pullAt(args[2]);
-      pull.state = "MERGED";
-      if (options.deleteOnMerge) refs.delete(pull.head);
-      return "";
-    }
+    if (command === "api" && args[2] === "PUT" && args[3].startsWith(`repos/${REPO}/contents/`)) return commitTo(args);
+    if (command === "api" && args[2] === "DELETE") return deleteRef(args);
+    if (command === "pr" && verb === "create") return createPull(args);
+    if (command === "pr" && verb === "merge") return mergePull(args);
     if (command === "pr" && verb === "view") return viewOf(pullAt(args[2]));
     if (command === "pr" && verb === "list") {
       const head = args[args.indexOf("--head") + 1];

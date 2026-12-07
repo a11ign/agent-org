@@ -77,6 +77,10 @@ function world(scenario: World = {}) {
   const state = { armed: false };
   const writes: string[] = [];
   const calls: string[][] = [];
+  const recorded = (line: string): string => {
+    writes.push(line);
+    return "";
+  };
   const run = (args: string[]): string => {
     calls.push(args);
     const line = args.join(" ");
@@ -90,11 +94,10 @@ function world(scenario: World = {}) {
       return JSON.stringify({ labels: view.labels.map((name) => ({ name })), body: view.body, state: view.state, author: { login: view.author } });
     }
     if (args[0] === "pr" && args[1] === "merge") {
-      writes.push(line);
       if (!args.includes("--disable-auto")) state.armed = true;
-      return "";
+      return recorded(line);
     }
-    if (args[0] === "pr" && (args[1] === "ready" || args[1] === "comment")) { writes.push(line); return ""; }
+    if (args[0] === "pr" && (args[1] === "ready" || args[1] === "comment")) return recorded(line);
     if (args[0] === "api" && args[2]?.endsWith("/files")) return (scenario.files ?? []).join("\n");
     if (args[0] === "api" && args[1] === `repos/${repo}/pulls/7`) {
       return JSON.stringify({ state: view.state.toLowerCase(), user: { login: view.author }, labels: view.labels.map((name) => ({ name })), body: view.body,

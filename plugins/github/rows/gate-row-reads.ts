@@ -76,15 +76,16 @@ export function rowBodyOf({ number, run }: { number: number; run: RowsRun }): st
  * row that could not be read whole, which is unknown and never "open with a question".
  */
 export function rowStateAndNewestComment({ repo, number, run }: { repo: string; number: number; run: RowsRun }): { state: string; lastComment: { body: string; createdAt: string } | null } | null {
-  try {
-    const { state, comments } = JSON.parse(run(["api", `repos/${repo}/issues/${number}`, "--jq", "{state: .state, comments: .comments}"]));
-    if (typeof state !== "string" || !Number.isInteger(comments)) return null;
-    if (comments === 0) return { state, lastComment: null };
-    const page = JSON.parse(run(["api", `repos/${repo}/issues/${number}/comments?per_page=1&page=${comments}`, "--jq", ".[0] | {body: .body, createdAt: .created_at}"]));
-    return typeof page?.body === "string" ? { state, lastComment: { body: page.body, createdAt: page.createdAt } } : null;
-  } catch {
-    return null;
-  }
+  return orNull(() => stateAndNewestCommentOf({ repo, number, run }));
+}
+
+/** The state of row `number` of `repo` and its newest comment, read by `run`: `null` for a row whose answers are not whole. THROWS when `run` is refused or an answer is not JSON. */
+function stateAndNewestCommentOf({ repo, number, run }: { repo: string; number: number; run: RowsRun }): { state: string; lastComment: { body: string; createdAt: string } | null } | null {
+  const { state, comments } = JSON.parse(run(["api", `repos/${repo}/issues/${number}`, "--jq", "{state: .state, comments: .comments}"]));
+  if (typeof state !== "string" || !Number.isInteger(comments)) return null;
+  if (comments === 0) return { state, lastComment: null };
+  const page = JSON.parse(run(["api", `repos/${repo}/issues/${number}/comments?per_page=1&page=${comments}`, "--jq", ".[0] | {body: .body, createdAt: .created_at}"]));
+  return typeof page?.body === "string" ? { state, lastComment: { body: page.body, createdAt: page.createdAt } } : null;
 }
 
 /** A row as the promotion reads it: its labels, state, body and blocked-by edges. */
@@ -122,13 +123,23 @@ export function tagExistsOn({ repo, tag, run }: { repo: string; tag: string; run
 export function newestCommentsOf({ repo, numbers, last, run }: { repo: string; numbers: number[]; last: number; run: RowsRun }): Map<number, any[]> | null {
   const [owner, name] = repo.split("/");
   const fields = numbers.map((n) => `r${n}: issue(number: ${Number(n)}) { number comments(last: ${last}) { nodes { id body createdAt author { login } } } }`);
+  return orNull(() => commentsOfRepository(run, { owner, name, fields }));
+}
+
+/** The comments the single GraphQL call for `fields` of repository `owner`/`name` answers, by row number; `null` for an answer that is not whole. THROWS when `run` is refused or the answer is not JSON. */
+function commentsOfRepository(run: RowsRun, { owner, name, fields }: { owner: string; name: string; fields: string[] }): Map<number, any[]> | null {
+  const parsed = JSON.parse(run(["api", "graphql", "-f", `query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
+    "-F", `owner=${owner}`, "-F", `name=${name}`]));
+  const repository = parsed?.errors ? null : parsed?.data?.repository;
+  if (repository === null || typeof repository !== "object") return null;
+  const read = Object.values(repository).filter((issue) => Array.isArray((issue as any)?.comments?.nodes));
+  return new Map(read.map((issue: any) => [Number(issue.number), issue.comments.nodes]));
+}
+
+/** What `attempt` returns, or `null` when it throws. */
+function orNull<T>(attempt: () => T): T | null {
   try {
-    const parsed = JSON.parse(run(["api", "graphql", "-f", `query=query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`,
-      "-F", `owner=${owner}`, "-F", `name=${name}`]));
-    const repository = parsed?.errors ? null : parsed?.data?.repository;
-    if (repository === null || typeof repository !== "object") return null;
-    const read = Object.values(repository).filter((issue) => Array.isArray((issue as any)?.comments?.nodes));
-    return new Map(read.map((issue: any) => [Number(issue.number), issue.comments.nodes]));
+    return attempt();
   } catch {
     return null;
   }

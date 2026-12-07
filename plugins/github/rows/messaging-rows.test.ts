@@ -132,12 +132,13 @@ test("removeLabelAsync resolves when the label is already absent, and ONLY then:
 
 test("a repository or number that is not a row builds no path and runs nothing, for each of the four calls", async () => {
   const gh = fixtureGh(new Map());
-  for (const row of [{ repo: "a11ign/a11ign/../../user", number: 1 }, { repo: "a11ign", number: 1 }, { repo: REPO, number: 0 }, { repo: REPO, number: 1.5 }]) {
+  const assertEveryCallRefused = async (row: { repo: string; number: number }): Promise<void> => {
     await assert.rejects(commentOnRowAsync({ ...row, body: "x", run: gh.run }), TypeError);
     await assert.rejects(removeLabelAsync({ ...row, label: "x", run: gh.run }), TypeError);
     await assert.rejects(addLabelAsync({ ...row, label: "x", run: gh.run }), TypeError);
     await assert.rejects(readRowAsync({ ...row, run: gh.run }), TypeError);
-  }
+  };
+  for (const row of [{ repo: "a11ign/a11ign/../../user", number: 1 }, { repo: "a11ign", number: 1 }, { repo: REPO, number: 0 }, { repo: REPO, number: 1.5 }]) await assertEveryCallRefused(row);
   assert.deepEqual(gh.calls, []);
 });
 

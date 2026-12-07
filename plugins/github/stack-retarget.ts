@@ -58,39 +58,55 @@ export function sweepRetargets({ gh, ...sweep }: SyncRetargetSweep): Record<stri
 }
 
 /**
- * The steps of one sweep (see the note above): the note each open pull request in `urls` needs, by URL, after the retargets that are due are made. A merged base is moved
+ * The steps of one `sweep` (see the note above): the note each open pull request in `urls` needs, by URL, after the retargets that are due are made. A merged base is moved
  * to the default branch, and so is a base whose branch is gone with nothing merged from it (A11-501): a pull request cannot merge into a deleted branch, and nothing is lost, since its
  * diff against the default branch carries the gone branch's commits for its own review to read. A retarget that fails is a note, tried again on the next sweep. A pull request
  * whose base is not one of `stacked` is none of the board's to move, and is left alone. A pull request
  * that cannot be read keeps the note it had (`previous`), and is asked again on the next sweep. A pull request with no note needs nothing said. Its head is never touched.
  * Each repository's default branch is read once and kept in `defaults`; each move is written to `log`.
  */
-function* retargetSteps({ urls, previous, stacked, defaults, log }: RetargetSweep): Step<Record<string, string>> {
+function* retargetSteps(sweep: RetargetSweep): Step<Record<string, string>> {
   const notes: Record<string, string> = {};
-  for (const url of urls) {
-    const pull = pullOf(url);
-    if (pull === null) continue;
-    const repo = `${pull.owner}/${pull.repo}`;
-    try {
-      const current = yield* readPull(url);
-      if (current.state !== "OPEN") continue;
-      if (!stacked.has(current.base)) continue;
-      const defaultBranch = defaults.get(repo) ?? (yield* defaultBranchOf(repo));
-      defaults.set(repo, defaultBranch);
-      const heads = current.base === defaultBranch ? [] : yield* headPulls(repo, current.base);
-      const branchHead = branchDecides({ base: current.base, defaultBranch, heads }) ? yield* branchHeadOf(repo, current.base) : undefined;
-      const onDefault = ancestryDecides({ heads, branchHead }) && branchHead !== undefined ? yield* onDefaultBranch(repo, defaultBranch, branchHead) : false;
-      const kind = baseKindOf({ base: current.base, defaultBranch, heads, branchHead, headOnDefault: () => onDefault });
-      if (kind === "current" || kind === "kept" || kind === "ahead") continue;
-      const note = yield* moveOff({ url, base: current.base, defaultBranch, ...(kind === "gone" ? GONE : MERGED) }, log);
-      if (note !== undefined) notes[url] = note;
-    } catch (err) {
-      const kept = previous[url];
-      if (kept !== undefined) notes[url] = kept;
-      log(`${url}: its base could not be checked, so the next sweep asks again (${firstLine(err)})`);
-    }
+  for (const url of sweep.urls) {
+    const note = yield* noteOfUrl(url, sweep);
+    if (note !== undefined) notes[url] = note;
   }
   return notes;
+}
+
+/** The note the pull request at `url` needs in the `sweep`, or undefined for one that is not a GitHub pull request or needs none. */
+function* noteOfUrl(url: string, sweep: RetargetSweep): Step<string | undefined> {
+  const pull = pullOf(url);
+  return pull === null ? undefined : yield* noteOrKept(url, pull, sweep);
+}
+
+/** The pull request's address, as `pullOf` reads it. */
+type PullAddress = NonNullable<ReturnType<typeof pullOf>>;
+
+/** The note of the pull request at `url`, which is `pull`, in the `sweep`; for one that cannot be read, the note it had (`previous`), and a line to `log` that the next sweep asks again. */
+function* noteOrKept(url: string, pull: PullAddress, sweep: RetargetSweep): Step<string | undefined> {
+  try {
+    return yield* noteOfOpenPull(url, pull, sweep);
+  } catch (err) {
+    sweep.log(`${url}: its base could not be checked, so the next sweep asks again (${firstLine(err)})`);
+    return sweep.previous[url];
+  }
+}
+
+/** The note of the pull request at `url`, which is `pull`, once its base is moved off a merged or gone branch: undefined for one that is not open, not on a stacked base, whose base needs no move, or whose move worked. Throws when a read is refused. The sweep's `stacked` bases, its `defaults` and its `log` are the ones of {@link retargetSteps}. */
+function* noteOfOpenPull(url: string, pull: PullAddress, { stacked, defaults, log }: RetargetSweep): Step<string | undefined> {
+  const repo = `${pull.owner}/${pull.repo}`;
+  const current = yield* readPull(url);
+  if (current.state !== "OPEN") return undefined;
+  if (!stacked.has(current.base)) return undefined;
+  const defaultBranch = defaults.get(repo) ?? (yield* defaultBranchOf(repo));
+  defaults.set(repo, defaultBranch);
+  const heads = current.base === defaultBranch ? [] : yield* headPulls(repo, current.base);
+  const branchHead = branchDecides({ base: current.base, defaultBranch, heads }) ? yield* branchHeadOf(repo, current.base) : undefined;
+  const onDefault = ancestryDecides({ heads, branchHead }) && branchHead !== undefined ? yield* onDefaultBranch(repo, defaultBranch, branchHead) : false;
+  const kind = baseKindOf({ base: current.base, defaultBranch, heads, branchHead, headOnDefault: () => onDefault });
+  if (kind === "current" || kind === "kept" || kind === "ahead") return undefined;
+  return yield* moveOff({ url, base: current.base, defaultBranch, ...(kind === "gone" ? GONE : MERGED) }, log);
 }
 
 /**
@@ -166,27 +182,37 @@ function* moveOff(off: Readonly<{ url: string; base: string; defaultBranch: stri
 function* retarget(url: string, branch: string): Step<string | undefined> {
   try {
     yield ["pr", "edit", url, "--base", branch];
-    const after = (yield* readPull(url)).base;
-    return after === branch ? undefined : `GitHub still says the base is ${after}`;
+    return yield* unmovedReason(url, branch);
   } catch (err) {
     return firstLine(err);
   }
 }
 
+/** Reads the base of the pull request at `url` back: the reason it is not `branch`, or undefined when it is. */
+function* unmovedReason(url: string, branch: string): Step<string | undefined> {
+  const after = (yield* readPull(url)).base;
+  return after === branch ? undefined : `GitHub still says the base is ${after}`;
+}
+
 /** Runs `steps` against a synchronous `gh`. */
 function driven<T>(steps: Step<T>, gh: Gh): T {
   let next = steps.next();
-  while (!next.done) {
-    let printed: string;
-    try {
-      printed = gh(next.value);
-    } catch (err) {
-      next = steps.throw(err);
-      continue;
-    }
-    next = steps.next(printed);
-  }
+  while (!next.done) next = resumed(steps, answerOf(next.value, gh));
   return next.value;
+}
+
+/** What `gh` printed for `args`, or the `failure` it threw. */
+function answerOf(args: string[], gh: Gh): { printed: string } | { failure: unknown } {
+  try {
+    return { printed: gh(args) };
+  } catch (err) {
+    return { failure: err };
+  }
+}
+
+/** The `steps` after `answer`: they are handed what `gh` printed, or the error it threw, at the call they waited on. */
+function resumed<T>(steps: Step<T>, answer: { printed: string } | { failure: unknown }): IteratorResult<string[], T> {
+  return "failure" in answer ? steps.throw(answer.failure) : steps.next(answer.printed);
 }
 
 /** {@link sweepRetargets} without holding the process still (A11-282): the same rules, asked of GitHub through an asynchronous `gh`. */
@@ -197,15 +223,15 @@ export function sweepRetargetsAsync(sweep: RetargetSweep, gh: AsyncGh): Promise<
 /** Runs `steps` against an asynchronous `gh`, so the process is not held still while it runs. */
 async function drivenAsync<T>(steps: Step<T>, gh: AsyncGh): Promise<T> {
   let next = steps.next();
-  while (!next.done) {
-    let printed: string;
-    try {
-      printed = await gh(next.value);
-    } catch (err) {
-      next = steps.throw(err);
-      continue;
-    }
-    next = steps.next(printed);
-  }
+  while (!next.done) next = resumed(steps, await answerOfAsync(next.value, gh));
   return next.value;
+}
+
+/** {@link answerOf} for `args`, through an asynchronous `gh`. */
+async function answerOfAsync(args: string[], gh: AsyncGh): Promise<{ printed: string } | { failure: unknown }> {
+  try {
+    return { printed: await gh(args) };
+  } catch (err) {
+    return { failure: err };
+  }
 }

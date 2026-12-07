@@ -98,12 +98,13 @@ test("A11-356, A11-395: the reads the board's sweeps make and the operations it 
     exec: (file, args) => { sync.push([file, ...args]); return refused; },
     execAsync: (file, args) => { asynchronous.push([file, ...args]); return Promise.resolve(refused); },
   }));
-  for (const [name, call] of Object.entries({ ...ASYNCHRONOUS_READS, ...ASYNCHRONOUS_EVENT_OPERATIONS })) {
+  const assertAsksThroughExecAsync = async (name: string, call: (host: ReturnType<typeof hostOf>) => Promise<unknown>): Promise<void> => {
     const before = asynchronous.length;
     // A write the place refuses rejects with the refusal: the asking is what is seen.
     await call(hostOf()).catch(() => undefined);
     assert.ok(asynchronous.length > before, `${name} asks GitHub through deps.execAsync`);
-  }
+  };
+  for (const [name, call] of Object.entries({ ...ASYNCHRONOUS_READS, ...ASYNCHRONOUS_EVENT_OPERATIONS })) await assertAsksThroughExecAsync(name, call);
   assert.deepEqual(sync, [], "none of them ran a program through deps.exec, which holds the process still");
 });
 
