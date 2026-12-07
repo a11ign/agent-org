@@ -25,6 +25,9 @@ function machine() {
   return { root, codexHome, clones, file, seams, write };
 }
 
+/** What {@link machine} makes. */
+type Workstation = ReturnType<typeof machine>;
+
 const ROOMY = `# my settings
 model = "gpt-5"   # the one I like
 
@@ -82,27 +85,31 @@ test("a config that is a symlink is written through, and stays a symlink", () =>
 });
 
 test("an existing entry is left alone: trusted, untrusted and one with no trust_level are byte-identical afterwards, and the file is not rewritten", () => {
-  for (const [level, body] of [["trusted", 'trust_level = "trusted"'], ["untrusted", 'trust_level = "untrusted"'], ["unset", "# decided later"]] as const) {
-    const workstation = machine();
-    const text = `${ROOMY}\n[projects."${workstation.clones.alpha}"]\n${body}\n`;
-    workstation.write(text);
-    const past = new Date("2020-01-01T00:00:00Z");
-    utimesSync(workstation.file, past, past);
-    const answer = ensureTrusted(workstation.clones.alpha, workstation.seams);
-    assert.deepEqual(answer, { kind: "present", root: workstation.clones.alpha, file: workstation.file, level }, level);
-    assert.equal(readFileSync(workstation.file, "utf8"), text, level);
-    assert.equal(statSync(workstation.file).mtimeMs, past.getTime(), `${level}: not rewritten`);
-  }
+  for (const [level, body] of [["trusted", 'trust_level = "trusted"'], ["untrusted", 'trust_level = "untrusted"'], ["unset", "# decided later"]] as const) assertEntryLeftAlone(machine(), level, body);
 });
 
+/** Asserts that on `workstation` an entry whose table holds `body` is found as `level`, and that the file is byte-identical and not rewritten. */
+function assertEntryLeftAlone(workstation: Workstation, level: string, body: string): void {
+  const text = `${ROOMY}\n[projects."${workstation.clones.alpha}"]\n${body}\n`;
+  workstation.write(text);
+  const past = new Date("2020-01-01T00:00:00Z");
+  utimesSync(workstation.file, past, past);
+  const answer = ensureTrusted(workstation.clones.alpha, workstation.seams);
+  assert.deepEqual(answer, { kind: "present", root: workstation.clones.alpha, file: workstation.file, level }, level);
+  assert.equal(readFileSync(workstation.file, "utf8"), text, level);
+  assert.equal(statSync(workstation.file).mtimeMs, past.getTime(), `${level}: not rewritten`);
+}
+
 test("an entry written as an inline table, or as a dotted key, is found and not duplicated", () => {
-  for (const text of [(alpha: string) => `projects = { "${alpha}" = { trust_level = "trusted" } }\n`, (alpha: string) => `[projects]\n"${alpha}".trust_level = "trusted"\n`]) {
-    const workstation = machine();
-    workstation.write(text(workstation.clones.alpha));
-    assert.equal(ensureTrusted(workstation.clones.alpha, workstation.seams).kind, "present");
-    assert.equal(readFileSync(workstation.file, "utf8"), text(workstation.clones.alpha));
-  }
+  for (const text of [(alpha: string) => `projects = { "${alpha}" = { trust_level = "trusted" } }\n`, (alpha: string) => `[projects]\n"${alpha}".trust_level = "trusted"\n`]) assertFoundNotDuplicated(machine(), text);
 });
+
+/** Asserts that the config `text` writes for the clone `alpha` of `workstation` has that entry found, and the file is as it was. */
+function assertFoundNotDuplicated(workstation: Workstation, text: (alpha: string) => string): void {
+  workstation.write(text(workstation.clones.alpha));
+  assert.equal(ensureTrusted(workstation.clones.alpha, workstation.seams).kind, "present");
+  assert.equal(readFileSync(workstation.file, "utf8"), text(workstation.clones.alpha));
+}
 
 test("a path outside the host file is never trusted: a root not in clones, a folder under a clone, and a symlink to a folder outside clones leave the file untouched", () => {
   const workstation = machine();
@@ -137,16 +144,18 @@ test("a host that names no clones trusts nothing", () => {
 });
 
 test("a config that does not parse, or that defines projects as something that cannot take a table, is a refusal that names the file, and nothing is written", () => {
-  for (const [text, why] of [["model = \n[projects\n", /does not parse/], ["projects = 3\n", /`projects`/]] as const) {
-    const workstation = machine();
-    workstation.write(text);
-    const answer = ensureTrusted(workstation.clones.alpha, workstation.seams);
-    assert.ok(answer.kind === "refused");
-    assert.ok(answer.reason.includes(workstation.file), answer.reason);
-    assert.match(answer.reason, why);
-    assert.equal(readFileSync(workstation.file, "utf8"), text);
-  }
+  for (const [text, why] of [["model = \n[projects\n", /does not parse/], ["projects = 3\n", /`projects`/]] as const) assertRefusedAndUnwritten(machine(), text, why);
 });
+
+/** Asserts that on `workstation` the config `text` is refused with a reason that names the file and matches `why`, and that the file is left as it was. */
+function assertRefusedAndUnwritten(workstation: Workstation, text: string, why: RegExp): void {
+  workstation.write(text);
+  const answer = ensureTrusted(workstation.clones.alpha, workstation.seams);
+  assert.ok(answer.kind === "refused");
+  assert.ok(answer.reason.includes(workstation.file), answer.reason);
+  assert.match(answer.reason, why);
+  assert.equal(readFileSync(workstation.file, "utf8"), text);
+}
 
 test("a config that is a folder cannot be read, and is a refusal naming the file", () => {
   const workstation = machine();

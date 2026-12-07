@@ -56,25 +56,30 @@ async function blockedPort(workstation: ReturnType<typeof machine>, { status = "
   const state = { status, pane };
   const run = (args: string[]): string => {
     if (herdrDown && args.includes("list")) throw new Error("herdr is not answering");
-    if (args.includes("agent") && args.includes("read")) {
-      read.push(args);
-      if (state.pane === UNREADABLE) throw new Error("pane_not_found");
-      return state.pane;
-    }
-    if (args.includes("send-keys")) {
-      tried.push(args);
-      if (pressRefused) throw new Error("agent_not_found");
-      sent.push(args);
-      return JSON.stringify({ type: "ok" });
-    }
+    if (args.includes("agent") && args.includes("read")) return readPane(args);
+    if (args.includes("send-keys")) return sendKeys(args);
     if (args.includes("list")) return JSON.stringify({ result: { workspaces: [{ label: "reviewer-7", workspace_id: "w7", agent_status: state.status }] } });
     return JSON.stringify({ type: "ok" });
   };
+  function readPane(args: string[]): string {
+    read.push(args);
+    if (state.pane === UNREADABLE) throw new Error("pane_not_found");
+    return state.pane;
+  }
+  function sendKeys(args: string[]): string {
+    tried.push(args);
+    if (pressRefused) throw new Error("agent_not_found");
+    sent.push(args);
+    return JSON.stringify({ type: "ok" });
+  }
   const deps = { env: workstation.env, clones: workstation.clones, execAsync: async () => ({ status: 1, stdout: "", stderr: "" }), log: (line: string) => logged.push(line) } as unknown as PluginDeps;
   const helpers = reviewingHelpers({ session: "tickets", run, runAsync: async (args) => run(args), codeHost: () => createFakeCodeHost(), clones: workstation.clones, instance: "work", heads: new Map([["reviewer-7", "h1"]]) });
   const port = atomicReviewerPort(helpers, { codexTrust: codexTrustSeam(deps) });
   return { port, sent, tried, read, logged, state };
 }
+
+/** What {@link blockedPort} makes. */
+type BlockedPort = Awaited<ReturnType<typeof blockedPort>>;
 
 /** A machine: a CODEX_HOME, two clones the host file names, and a directory it does not. */
 function machine() {
@@ -106,15 +111,17 @@ test("A11-221: a blocked reviewer on the trust dialog of a host repository is an
 test("A11-221: a trust dialog for a root the host file does not name sends no key, writes nothing and is stuck on its first line", async () => {
   const workstation = machine();
   workstation.write("");
-  for (const root of [workstation.stranger, join(workstation.clones.alpha, "src"), "/etc"]) {
-    const { port, sent } = await blockedPort(workstation, { pane: trustPane(root) });
-    const answer = await port.unblock!(REF);
-    assert.ok(answer !== null && "stuck" in answer && answer.stuck.startsWith("Trust this folder?"), root);
-    assert.equal(answer !== null && "stuck" in answer && answer.trust, true, "a trust dialog left stuck says so, so the board starts no fresh reviewer for it (A11-496)");
-    assert.deepEqual(sent, [], root);
-  }
+  for (const root of [workstation.stranger, join(workstation.clones.alpha, "src"), "/etc"]) await assertStuckOnRoot(await blockedPort(workstation, { pane: trustPane(root) }), root);
   assert.equal(readFileSync(workstation.file, "utf8"), "", "and nothing was trusted");
 });
+
+/** Asserts that the trust dialog for `root`, shown to the blocked reviewer behind `port`, is left stuck on its first line, with its trust flagged and no key in `sent`. */
+async function assertStuckOnRoot({ port, sent }: BlockedPort, root: string): Promise<void> {
+  const answer = await port.unblock!(REF);
+  assert.ok(answer !== null && "stuck" in answer && answer.stuck.startsWith("Trust this folder?"), root);
+  assert.equal(answer !== null && "stuck" in answer && answer.trust, true, "a trust dialog left stuck says so, so the board starts no fresh reviewer for it (A11-496)");
+  assert.deepEqual(sent, [], root);
+}
 
 test("A11-221: a trust dialog whose root cannot be read, or whose first option is not the selected one, is left alone", async () => {
   const workstation = machine();
@@ -143,15 +150,17 @@ test("A11-221: a trust dialog is answered at most twice for a head, and then it 
 
 test("A11-221: a reviewer that is not blocked has its pane left unread, and so has one started for another head", async () => {
   const workstation = machine();
-  for (const status of ["working", "idle", "done"]) {
-    const { port, read } = await blockedPort(workstation, { status });
-    assert.equal(await port.unblock!(REF), null, status);
-    assert.deepEqual(read, [], status);
-  }
+  for (const status of ["working", "idle", "done"]) await assertPaneUnread(await blockedPort(workstation, { status }), status);
   const { port, read } = await blockedPort(workstation);
   assert.equal(await port.unblock!({ pr: PR_URL, head: "h2" }), null);
   assert.deepEqual(read, []);
 });
+
+/** Asserts that the reviewer behind `port`, whose agent has `status`, gets no answer and has its pane left unread, so `read` is empty. */
+async function assertPaneUnread({ port, read }: BlockedPort, status: string): Promise<void> {
+  assert.equal(await port.unblock!(REF), null, status);
+  assert.deepEqual(read, [], status);
+}
 
 test("A11-221: a look that cannot be made is unread, not a look that found no dialog: herdr not listing the session, and a pane that cannot be read", async () => {
   const workstation = machine();

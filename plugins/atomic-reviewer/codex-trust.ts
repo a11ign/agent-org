@@ -34,7 +34,10 @@ export function hostRepositories(clones: TrustSeams["clones"]): string[] {
 }
 
 /** Codex's config as it can be read: its text, what it parses to and what it holds under `projects`, or the refusal that names why it cannot be used. A file that does not exist reads as empty. */
-export type TrustConfig = Readonly<{ file: string; text: string; parsed: Readonly<Record<string, unknown>>; projects: Readonly<Record<string, unknown>> }> | Readonly<{ file: string; refusal: string }>;
+export type TrustConfig = Readonly<{ file: string; text: string; parsed: Readonly<Record<string, unknown>>; projects: Readonly<Record<string, unknown>> }> | TrustRefusal;
+
+/** The refusal that names the config file and why it cannot be used. */
+type TrustRefusal = Readonly<{ file: string; refusal: string }>;
 
 /** A TOML table as `smol-toml` parses it: a plain object with no prototype (a date or an array is not one). */
 const isTable = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && [null, Object.prototype].includes(Object.getPrototypeOf(value));
@@ -74,19 +77,34 @@ export function codexConfigFile(env: TrustSeams["env"]): string {
 
 /** Reads and parses Codex's config. A missing file is an empty config; one that cannot be read or does not parse is a refusal naming the file. */
 export function readTrustConfig(file: string): TrustConfig {
-  let text = "";
+  const text = readConfigText(file);
+  return typeof text === "string" ? parsedTrustConfig(file, text) : text;
+}
+
+/** The text of the config at `file`, empty when the file does not exist, or the refusal when it cannot be read. */
+function readConfigText(file: string): string | TrustRefusal {
   try {
-    text = readFileSync(file, "utf8");
+    return readFileSync(file, "utf8");
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { file, refusal: `${file} could not be read (${(error as Error).message})` };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+    return { file, refusal: `${file} could not be read (${(error as Error).message})` };
   }
+}
+
+/** The config that `text`, read from `file`, parses to, or the refusal when it does not parse as TOML. */
+function parsedTrustConfig(file: string, text: string): TrustConfig {
   try {
     const parsed = parse(text);
-    const projects = projectsOf(parsed, file);
-    return "refusal" in projects ? { file, refusal: projects.refusal } : { file, text, parsed, projects: projects.projects };
+    return withProjects({ file, text, parsed });
   } catch (error) {
     return { file, refusal: `${file} does not parse as TOML (${(error as Error).message}), so Codex could not start on it either` };
   }
+}
+
+/** The config of `parsed`, the parse of `text` read from `file`, with its `projects` table, or the refusal when `projects` cannot take a trust entry. */
+function withProjects({ file, text, parsed }: Readonly<{ file: string; text: string; parsed: Record<string, unknown> }>): TrustConfig {
+  const projects = projectsOf(parsed, file);
+  return "refusal" in projects ? { file, refusal: projects.refusal } : { file, text, parsed, projects: projects.projects };
 }
 
 /** The `projects` table of a parsed config, or the refusal when `projects` is something else (an inline value, an array). */
@@ -122,27 +140,37 @@ export function ensureTrusted(root: string, seams: TrustSeams): Ensured {
   const appended = trustEntryAppended(config.text, canonical);
   const unsafe = unsafeAppend({ before: config.parsed, appended, root: canonical, file: config.file });
   if (unsafe !== null) return { kind: "refused", file: config.file, reason: unsafe };
+  return writeTrustEntry({ file: config.file, text: appended, root: canonical });
+}
+
+/** Replaces `file` with `text`, which trusts `root`: the host file's `added`, or the `refused` that names why the file could not be written. */
+function writeTrustEntry({ file, text, root }: Readonly<{ file: string; text: string; root: string }>): Ensured {
   try {
-    replaceFile(config.file, appended);
+    replaceFile(file, text);
+    return { kind: "added", root, file };
   } catch (error) {
-    return { kind: "refused", file: config.file, reason: `${config.file} could not be written (${(error as Error).message})` };
+    return { kind: "refused", file, reason: `${file} could not be written (${(error as Error).message})` };
   }
-  return { kind: "added", root: canonical, file: config.file };
 }
 
 /** Why the text with the new entry is not safe to write, or null when it parses with the entry trusted and every other key as it was. */
 function unsafeAppend({ before, appended, root, file }: Readonly<{ before: Readonly<Record<string, unknown>>; appended: string; root: string; file: string }>): string | null {
-  let after: Record<string, unknown>;
-  try {
-    after = parse(appended);
-  } catch (error) {
-    return `${file} would not parse with the trust entry added (${(error as Error).message})`;
-  }
+  const after = parseWithEntry(appended, file);
+  if (typeof after === "string") return after;
   const projects = projectsOf(after, file);
   if ("refusal" in projects) return projects.refusal;
   if (trustLevelOf(projects.projects, root) !== "trusted") return `${file} would not read ${root} as trusted with the entry added`;
   const others = Object.fromEntries(Object.entries(projects.projects).filter(([key]) => key !== root));
   return isDeepStrictEqual(plain(others), plain(before.projects ?? {})) && isDeepStrictEqual(plain(withoutProjects(after)), plain(withoutProjects(before))) ? null : `${file} would change a key besides the new entry`;
+}
+
+/** The `appended` text, written for `file`, with the new entry as it parses, or the reason it does not parse. */
+function parseWithEntry(appended: string, file: string): Record<string, unknown> | string {
+  try {
+    return parse(appended);
+  } catch (error) {
+    return `${file} would not parse with the trust entry added (${(error as Error).message})`;
+  }
 }
 
 /** A copy of the parsed `config` without its `projects` table, which the trust entry is added to. */

@@ -17,7 +17,7 @@ import type { CloseAnswer, PromptAnswer, RepostAnswer, RetireAnswer, ReviewBrief
 import type { DoorRunAsync, ReviewDiff, ReviewerBoard, ReviewerGate, ReviewerHelpers } from "../../src/plugins/manifest.ts";
 import type { Ensured } from "./codex-trust.ts";
 import { approvalOnlyRedWords, reviewDiffWords, reviewWords, rereviewWords } from "./prompt.ts";
-import { answerDialog, readPaneDialog } from "./reviewer-dialog.ts";
+import { answerDialog, readPaneDialog, type PaneDialog } from "./reviewer-dialog.ts";
 
 /** The cause the reviewer is started for: the gate's `draft-awaiting-verdict`, the one a ready pull request is reviewed under. */
 export const REVIEW_CAUSE = "draft-awaiting-verdict";
@@ -177,21 +177,37 @@ function cloneKeysOf(context: Context): ReadonlyMap<string, string> {
  * when there is none.
  */
 export function verdictFileIn(tree: string, number: number, head: string, verdict: ReviewerBoard["verdict"]): string | null {
-  let found: { path: string; at: number } | null = null;
-  for (const path of [...filesIn(tree), ...foldersIn(tree).flatMap(filesIn)]) {
-    const line = firstLineOfFile(path);
-    if (line === null || !line.startsWith(`**Review of #${number} at `)) continue;
-    const read = verdict.reviewVerdict(line);
-    if ((read.verdict !== "convinced" && read.verdict !== "not-convinced") || !verdict.headMatches(read.head, head)) continue;
-    let at: number;
-    try {
-      at = statSync(path).mtimeMs;
-    } catch {
-      continue;  // removed since it was listed: not a file to post
-    }
-    if (found === null || at > found.at) found = { path, at };
-  }
+  let found: VerdictFile | null = null;
+  for (const path of [...filesIn(tree), ...foldersIn(tree).flatMap(filesIn)]) found = newerOf(found, verdictFileOf(path, { number, head, verdict }));
   return found?.path ?? null;
+}
+
+/** A verdict file and when it was last written, in milliseconds. */
+type VerdictFile = { path: string; at: number };
+
+/** The verdict file at `path` for pull request `number` at `head`, read through `verdict`, or null when it is not one, or has been removed since it was listed (not a file to post). */
+function verdictFileOf(path: string, { number, head, verdict }: { number: number; head: string; verdict: ReviewerBoard["verdict"] }): VerdictFile | null {
+  const line = firstLineOfFile(path);
+  if (line === null || !line.startsWith(`**Review of #${number} at `)) return null;
+  const read = verdict.reviewVerdict(line);
+  if ((read.verdict !== "convinced" && read.verdict !== "not-convinced") || !verdict.headMatches(read.head, head)) return null;
+  const at = modifiedAt(path);
+  return at === null ? null : { path, at };
+}
+
+/** The newer of the verdict files `known` and `candidate`, either of which may be null: `known` when they are as new. */
+function newerOf(known: VerdictFile | null, candidate: VerdictFile | null): VerdictFile | null {
+  if (candidate === null) return known;
+  return known === null || candidate.at > known.at ? candidate : known;
+}
+
+/** When the file at `path` was last modified, in milliseconds, or null when it cannot be read. */
+function modifiedAt(path: string): number | null {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return null;
+  }
 }
 
 /** The first line of a file, read from its first 512 bytes, or null when it cannot be read. */
@@ -199,13 +215,18 @@ function firstLineOfFile(path: string): string | null {
   let fd: number | null = null;
   try {
     fd = openSync(path, "r");
-    const buffer = Buffer.alloc(512);
-    return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8").split("\n", 1)[0];
+    return firstLineOfDescriptor(fd);
   } catch {
     return null;
   } finally {
     if (fd !== null) closeSync(fd);
   }
+}
+
+/** The first line of the open file `fd`, read from its first 512 bytes. */
+function firstLineOfDescriptor(fd: number): string {
+  const buffer = Buffer.alloc(512);
+  return buffer.subarray(0, readSync(fd, buffer, 0, buffer.length, 0)).toString("utf8").split("\n", 1)[0];
 }
 
 /** The files directly in `dir`, by path, and none when it cannot be listed. */
@@ -271,6 +292,11 @@ async function startReviewerOnce(context: Context, ref: ReviewerRef, brief: Revi
  */
 async function holdingSeat<T>(context: Context, label: string, doing: SeatWork, work: () => Promise<T>): Promise<T> {
   context.holding.set(label, doing);
+  return runReleasingSeat(context, label, work);
+}
+
+/** Runs `work`, then lets the seat `label` go from `context`'s `holding`, whether `work` returned or threw. */
+async function runReleasingSeat<T>(context: Context, label: string, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } finally {
@@ -340,9 +366,13 @@ async function trustCodexFor(context: Context, { pr, tree }: { pr: string; tree:
  */
 async function releaseClaim(context: Context, seat: Seat, { pr, head, tree }: { pr: string; head: string; tree: string }): Promise<void> {
   const pull = pullOf(pr);
-  if (pull === null) return;
+  if (pull !== null) await writeClaimRelease(context, seat, { repo: pull.repository, sha: head, tree });
+}
+
+/** Writes the release of this instance's claim for `seat` under `context`, on the `target`'s `sha` in its `repo`, as its `tree` mints the token. A release that cannot be written is left to expire with its lease. */
+async function writeClaimRelease(context: Context, seat: Seat, target: { repo: string; sha: string; tree: string }): Promise<void> {
   try {
-    await claimWriterOf(context, seat, { repo: pull.repository, sha: head, tree })(boardOf(context).claims.releasedDescriptionOf({ instance: boardOf(context).instance, now: nowOf(context) }));
+    await claimWriterOf(context, seat, target)(boardOf(context).claims.releasedDescriptionOf({ instance: boardOf(context).instance, now: nowOf(context) }));
   } catch {
     // Left to expire with its lease, as the comment above says.
   }
@@ -536,21 +566,30 @@ async function unblockReviewer(context: Context, { pr, head }: ReviewerRef): Pro
   const agents = await listedOf(context);
   if (agents === null) return { unread: `herdr did not list the ${board.session} session` };
   if (!agents.some((agent) => agent.label === seat.label && agent.status === BLOCKED_STATUS)) return null;
-  let pane: string;
-  try {
-    pane = await board.runAsync(["--session", board.session, "agent", "read", board.herdr.agentName(seat.label), "--source", "visible"]);
-  } catch (err) {
-    return { unread: `${seat.label}'s pane could not be read (${board.herdr.firstLine(err)})` };
-  }
+  const pane = await readPane(board, seat.label);
+  if (typeof pane !== "string") return pane;
   const seen = readPaneDialog(pane, board.herdr.readDialogLines);
-  if (seen === null) return null;
-  const key = `${seat.label}@${head}`;
+  return seen === null ? null : answerSeenDialog(context, { board, label: seat.label, head, seen });
+}
+
+/** What herdr shows, through `board`, of the visible pane of the agent `label`, or the `unread` that says why it could not be read. */
+async function readPane(board: ReviewerBoard, label: string): Promise<string | { unread: string }> {
+  try {
+    return await board.runAsync(["--session", board.session, "agent", "read", board.herdr.agentName(label), "--source", "visible"]);
+  } catch (err) {
+    return { unread: `${label}'s pane could not be read (${board.herdr.firstLine(err)})` };
+  }
+}
+
+/** Answers the dialog `seen` in the pane of the seat `label` at `head`, pressing through `board`, and counts the answer in `context` when a key was tried. */
+async function answerSeenDialog(context: Context, { board, label, head, seen }: { board: ReviewerBoard; label: string; head: string; seen: PaneDialog }): Promise<ReviewerDialog> {
+  const key = `${label}@${head}`;
   const answers = context.trustAnswers.get(key) ?? 0;
   const codex = context.seams.codexTrust;
   let pressed = false;
   const answer = await answerDialog({ seen, answers,
     ensure: codex?.ensure ?? (() => ({ kind: "refused", file: "", reason: "the port is given no Codex trust to ask" })),
-    press: () => { pressed = true; return pressEnter(board, seat.label); } });
+    press: () => { pressed = true; return pressEnter(board, label); } });
   // An answer is counted when a key was tried, so a press herdr keeps refusing does not go on for ever.
   if (pressed) context.trustAnswers.set(key, answers + 1);
   return answer;
@@ -575,6 +614,11 @@ async function repostReviewerVerdict(context: Context, { pr, head }: ReviewerRef
   // The token first: the door posts as the reviewer App, and a token that is stale or missing is the failure this repost is for.
   const minted = await mintOf(context, tree);
   if (minted !== null) return { refusal: minted, final: false };
+  return postThroughDoor(context, { seat, pr, word, file, tree });
+}
+
+/** Posts the verdict `word` in `file` for the pull request `pr` through `context`'s reviewer door, run in the checkout `tree` as the reviewer of `seat`. */
+async function postThroughDoor(context: Context, { seat, pr, word, file, tree }: { seat: Seat; pr: string; word: string; file: string; tree: string }): Promise<RepostAnswer> {
   const { wake, doorPath } = gateOf(context);
   try {
     await doorOf(context)(doorPath.reviewerDoorPath(), [String(seat.number), word, file], wake.reviewerEnvironment(seat.label, repostEnvOf(context, seat, pr), tree));
@@ -677,6 +721,11 @@ async function retireHeld(context: Context, seat: Seat, pr: string): Promise<Ret
 /** The uncommitted paths in a checkout, none when it is gone. A `status` that fails is a refusal: a tree that could not be read is kept, never removed. */
 async function uncommittedOf(context: Context, path: string): Promise<{ paths: string[] } | { refusal: string }> {
   if (!existsOf(context)(path)) return { paths: [] };
+  return readUncommittedPaths(context, path);
+}
+
+/** The uncommitted paths in the checkout at `path`, asked through `context`, or the refusal when `status` fails. */
+async function readUncommittedPaths(context: Context, path: string): Promise<{ paths: string[] } | { refusal: string }> {
   try {
     return { paths: await uncommittedPathsOf(context)(path) };
   } catch (err) {
