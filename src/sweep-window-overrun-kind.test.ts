@@ -198,7 +198,7 @@ function claimGhWorld(comments: { body: string; createdAt: string; author?: { lo
   return { world, run: (cmd: string): string => { throw new Error(`a claim reached \`${cmd}\` through its run: GitHub is the code host's`); } };
 }
 /** The claim on the swept Region, on a cleared default ledger: its verdict, and the ledger text it left. */
-function claimOnSweep(comments: { body: string; createdAt: string; author?: { login: string } }[], noticeRefused = false) {
+function claimOnSweep(comments: { body: string; createdAt: string; author?: { login: string } }[], { noticeRefused = false }: { noticeRefused?: boolean } = {}) {
   freshLedger();
   const result = claimLive(comments, { noticeRefused });
   return { result, text: readBack(LEDGER) };
@@ -213,7 +213,7 @@ test("(3) THROUGH claimRow: a claim REFUSED on the swept Region after the overru
 });
 
 test("(3) CONTROL: the same refused claim with NO overrun notice on the sweep writes no ledger line", () => {
-  const { result, text } = claimOnSweep([liveClaim(200)], true);
+  const { result, text } = claimOnSweep([liveClaim(200)], { noticeRefused: true });
   assert.equal(result.claimed, false, "the refusal is the same");
   assert.match(result.reason ?? "", new RegExp(`overlaps the Region of #${SWEEP}`));
   // The claim reports the overrun it finds (one release, and the holder is told); here the notice cannot be WRITTEN (the code host refuses the comment, which the claim reports and goes on past), so the refusal that

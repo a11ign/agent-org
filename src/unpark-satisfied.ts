@@ -85,7 +85,7 @@ export type FreshRow = { labels: string[], state: string };
 export type UnparkIo = { readLabels: (number: number) => FreshRow, setLabels: (number: number, labels: string[]) => void, promote: (number: number) => { ok: true } | { ok: false, refusal: string }, mergedClosers: (number: number) => { number: number, mergedAt: string }[], closedAt: (number: number) => number | null, comment: (number: number, body: string) => void };
 
 /** @param {any} row @returns {string[]} */
-const labelsOf = (row: any): string[] => (row?.labels ?? []).map((l: any) => String(l?.name ?? l));
+const labelsOf = (row: any): string[] => (row?.labels ?? []).map((label: any) => String(label?.name ?? label));
 
 /** @param {string} reason @returns {Satisfaction} */
 const untouched = (reason: string): Satisfaction => ({ verdict: "untouched", reason });
@@ -309,7 +309,7 @@ function transition(row: any, conditions: Condition[], io: UnparkIo, now: number
   const number = Number(row.number);
   const fresh = io.readLabels(number);
   if (fresh.state !== "OPEN" || notOurs(fresh.labels) !== null) return null;
-  const kept = fresh.labels.filter((l) => l !== PARKED && l !== BACKLOG_LABEL);
+  const kept = fresh.labels.filter((label) => label !== PARKED && label !== BACKLOG_LABEL);
   let why = ineligibility(row, fresh.labels, io.mergedClosers);
   io.setLabels(number, [BACKLOG_LABEL, ...kept]);
   let after = [BACKLOG_LABEL, ...kept];
@@ -347,8 +347,8 @@ export function commentFor({ to, conditions, why, now }: { to: string; condition
  */
 export function ineligibility(row: any, labels: string[], mergedClosers: UnparkIo["mergedClosers"]): string | null {
   const number = Number(row.number);
-  const blocking = NOT_PICKABLE_BESIDE_READY.filter((l) => labels.includes(l));
-  if (blocking.length > 0) return `it carries ${blocking.map((l) => `\`${l}\``).join(", ")}, which already mean "not pickable" beside \`${READY_LABEL}\``;
+  const blocking = NOT_PICKABLE_BESIDE_READY.filter((label) => labels.includes(label));
+  if (blocking.length > 0) return `it carries ${blocking.map((label) => `\`${label}\``).join(", ")}, which already mean "not pickable" beside \`${READY_LABEL}\``;
   const incomplete = templateFieldsReason(String(row.body ?? ""), number);
   if (incomplete) return incomplete;
   const [merged] = mergedClosers(number);

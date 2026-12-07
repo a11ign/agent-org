@@ -57,11 +57,11 @@ const FENCE = /^[ \t]*(```|~~~)/;
 /** A line OPENING `Tier: sonnet -- ` and then at least one non-blank character: the reason the chairman's direction asks for. */
 const TIER_LINE = /^[ \t]*Tier:[ \t]+sonnet[ \t]+--[ \t]+\S/i;
 
-const labelNames = (row: ReadyRow): string[] => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+const labelNames = (row: ReadyRow): string[] => (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
 const textOf = (entry: { body?: string | null } | string): string => (typeof entry === "string" ? entry : String(entry?.body ?? ""));
 
 /** @param {ReadyRow} row @returns {boolean} a label the Haiku rule already excludes the row by */
-const isExcluded = (row: ReadyRow): boolean => labelNames(row).some((l) => EXCLUDED_LABELS.includes(l) || l.startsWith(HOLD_LABEL_PREFIX));
+const isExcluded = (row: ReadyRow): boolean => labelNames(row).some((label) => EXCLUDED_LABELS.includes(label) || label.startsWith(HOLD_LABEL_PREFIX));
 
 /** @param {unknown} err @returns {string} the first line, so a refusal is named and a stack is not printed */
 const firstLine = (err: unknown): string => String((err as any)?.message ?? err).split("\n")[0];
@@ -134,11 +134,11 @@ export function parseUntieredMemory(kept: unknown): UntieredMemory {
   return { count: typeof count === "number" && Number.isInteger(count) && count >= 0 ? count : null };
 }
 
-/** @param {UntieredRow} a @param {UntieredRow} b @returns {number} by tracker (the project's own first), then row number */
-const byTrackerThenNumber = (a: UntieredRow, b: UntieredRow): number => {
+/** @param {UntieredRow} left @param {UntieredRow} right @returns {number} by tracker (the project's own first), then row number */
+const byTrackerThenNumber = (left: UntieredRow, right: UntieredRow): number => {
   const trackerOf = (row: UntieredRow) => row.name.slice(0, row.name.lastIndexOf("#"));
-  const [x, y] = [trackerOf(a), trackerOf(b)];
-  return x === y ? a.number - b.number : x < y ? -1 : 1;
+  const [leftTracker, rightTracker] = [trackerOf(left), trackerOf(right)];
+  return leftTracker === rightTracker ? left.number - right.number : leftTracker < rightTracker ? -1 : 1;
 };
 
 /** @param {UntieredRow[]} rows @returns {string} the rows' names, sorted, so the same stock is the same key in any order */

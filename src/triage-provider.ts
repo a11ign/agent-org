@@ -243,24 +243,24 @@ export async function triageOrder(order: TriageOrder, deps: TriageDeps): Promise
  * {@link DIGEST_MAX_P_GUARD}; or when the state holds a delivery of this cause inside {@link REPEAT_WINDOW_MINUTES} and P(repeat) >= {@link DIGEST_MIN_P_REPEAT} with the same two guards
  * clear (an answer the facts contradict is not a reason to hold an order). Otherwise WAKE; a probability not given is never read as "no". There is no `drop`: held is held.
  */
-export function compose(p: Readings, repeatAgeMinutes: number | null | undefined): { route: "wake" | "digest"; reason: string } {
+export function compose(readings: Readings, repeatAgeMinutes: number | null | undefined): { route: "wake" | "digest"; reason: string } {
   const guards = ["names-red-main", "names-chairman-direction"] as const;
-  const guarded = whyNotDigest(p, guards);
+  const guarded = whyNotDigest(readings, guards);
   if (guarded !== null) return { route: "wake", reason: `${guarded}, so it is not held` };
-  const isRepeatWithinWindow = typeof repeatAgeMinutes === "number" && repeatAgeMinutes < REPEAT_WINDOW_MINUTES && (p.repeat ?? 0) >= DIGEST_MIN_P_REPEAT;
+  const isRepeatWithinWindow = typeof repeatAgeMinutes === "number" && repeatAgeMinutes < REPEAT_WINDOW_MINUTES && (readings.repeat ?? 0) >= DIGEST_MIN_P_REPEAT;
   if (isRepeatWithinWindow) {
     return { route: "digest", reason: `a repeat of one delivered ${repeatAgeMinutes} minute(s) ago` };
   }
-  const why = whyNotDigest(p, ["informational-only", "asks-this-seat"]);
+  const why = whyNotDigest(readings, ["informational-only", "asks-this-seat"]);
   if (why !== null) return { route: "wake", reason: `${why}, so nothing says it can wait` };
   return { route: "digest", reason: "informational only, and it asks nothing of this seat" };
 }
 
 /** The reason an order wakes: the first condition of a digest that its readings do not meet. `null` when it meets them all. */
-function whyNotDigest(p: Readings, deciding: readonly QuestionName[]): string | null {
+function whyNotDigest(readings: Readings, deciding: readonly QuestionName[]): string | null {
   const limits: Record<string, number> = { "names-red-main": DIGEST_MAX_P_GUARD, "names-chairman-direction": DIGEST_MAX_P_GUARD, "asks-this-seat": DIGEST_MAX_P_ASKS };
   for (const name of deciding) {
-    const value = p[name];
+    const value = readings[name];
     if (value === null) return `${name} was not given a probability`;
     if (name === "informational-only" ? value < DIGEST_MIN_P_INFORMATIONAL : value >= limits[name]) return `${name} is at p=${value}`;
   }

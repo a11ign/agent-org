@@ -273,7 +273,7 @@ export function prForDecision(pr: any, now: Date) {
     headRefName: pr.headRefName,
     ageHours: (now.getTime() - new Date(pr.createdAt).getTime()) / 3_600_000,
     isDraft: Boolean(pr.isDraft),
-    labels: (pr.labels ?? []).map((l: any) => String(l.name)),
+    labels: (pr.labels ?? []).map((label: any) => String(label.name)),
     // BEHIND is the only state that means "waiting for the train". CLEAN merges on its own; BLOCKED and
     // DIRTY are the PR's own problem and the train will not touch them.
     checksGreen: pr.mergeStateStatus === "BEHIND" || pr.mergeStateStatus === "CLEAN",
@@ -520,7 +520,7 @@ export function fetchPushedBranches({ run = defaultRun }: { run?: typeof default
     throw new Error(`stranded-branches: could not list pushed branches -- refusing to guess. `
       + `${(cause as Error).message}`, { cause });
   }
-  return raw.split("\n").map((l) => l.trim()).filter(Boolean).map((r) => r.replace(/^origin\//, ""));
+  return raw.split("\n").map((line) => line.trim()).filter(Boolean).map((r) => r.replace(/^origin\//, ""));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {

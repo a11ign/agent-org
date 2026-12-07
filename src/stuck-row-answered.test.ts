@@ -47,7 +47,7 @@ function hostHolding(open: Row[]) {
   const host = createFakeCodeHost();
   const { rowsWorld: world } = host;
   world.nextNumber = 9000;
-  for (const r of open) world.rows.set(r.number, fakeRow(world, r.number, { title: r.title, labels: r.labels.map((l) => l.name) }));
+  for (const r of open) world.rows.set(r.number, fakeRow(world, r.number, { title: r.title, labels: r.labels.map((label) => label.name) }));
   substituteCodeHost(host);
   return world;
 }
@@ -57,7 +57,7 @@ function tick(key: string, open: Row[]) {
   const world = hostHolding(open);
   const before = snapshot(world);
   const log: string[] = [];
-  escalateStuck([`${key}: delivered ${MAX_DELIVERIES} times`], noRun, (l: string) => log.push(l), { repoOf: declared, escalated: new Set([key]) });
+  escalateStuck([`${key}: delivered ${MAX_DELIVERIES} times`], noRun, (line: string) => log.push(line), { repoOf: declared, escalated: new Set([key]) });
   const closes = [...world.rows.values()].filter((r) => r.state === "CLOSED");
   return { world, log: log.join(""), closes, written: snapshot(world) !== before };
 }
@@ -92,7 +92,7 @@ test("a label row of the primary is not closed: its answer is read by the re-ask
   const world = hostHolding([row(["parked"], "Some row of the primary", 56)]);
   world.failures.set("readRowsByLabel", new Error("HTTP 502"));
   const log: string[] = [];
-  escalateStuck([`${PRIMARY}: delivered ${MAX_DELIVERIES} times`], noRun, (l: string) => log.push(l), { repoOf: declared, escalated: new Set([PRIMARY]) });
+  escalateStuck([`${PRIMARY}: delivered ${MAX_DELIVERIES} times`], noRun, (line: string) => log.push(line), { repoOf: declared, escalated: new Set([PRIMARY]) });
   assert.deepEqual([...world.rows.values()].filter((r) => r.state === "CLOSED"), []);
   assert.doesNotMatch(log.join(""), /COULD NOT CLOSE/, "and no list of rows is read for it: a refused read would have been said");
 });
@@ -101,7 +101,7 @@ test("a refused read is reported, not thrown, and closes nothing", () => {
   const world = hostHolding([row(["parked", "out-of-release"])]);
   world.failures.set("readRowsByLabel", new Error("HTTP 502"));
   const log: string[] = [];
-  escalateStuck([`${MERGED}: x`], noRun, (l: string) => log.push(l), { repoOf: declared, escalated: new Set([MERGED]) });
+  escalateStuck([`${MERGED}: x`], noRun, (line: string) => log.push(line), { repoOf: declared, escalated: new Set([MERGED]) });
   assert.match(log.join(""), /COULD NOT CLOSE ANSWERED ROW .*: HTTP 502/);
   assert.equal(world.rows.get(3101)!.state, "OPEN");
 });

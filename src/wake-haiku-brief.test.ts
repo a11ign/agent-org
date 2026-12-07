@@ -77,9 +77,9 @@ const HAIKU_SEATS = [
   { name: "a reviewer", order: { session: "reviewer-5113", prompt: "Review the pull request.", cause: "draft-awaiting-verdict" }, label: "reviewer-5113" },
 ];
 
-testEach("a seat on Haiku with the flag on is byte-identical to the flag off", HAIKU_SEATS, (c) => {
-  const off = withHost(flagOff, () => addressed(c.order, c.label, { model: HAIKU, engineers: [] }));
-  const on = withHost(flagOn, () => addressed(c.order, c.label, { model: HAIKU, engineers: [] }));
+testEach("a seat on Haiku with the flag on is byte-identical to the flag off", HAIKU_SEATS, (seat) => {
+  const off = withHost(flagOff, () => addressed(seat.order, seat.label, { model: HAIKU, engineers: [] }));
+  const on = withHost(flagOn, () => addressed(seat.order, seat.label, { model: HAIKU, engineers: [] }));
   assert.equal(on, off);
   assert.ok(carriesNone(on));
 });

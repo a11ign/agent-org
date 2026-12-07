@@ -149,13 +149,13 @@ const decline = (b: ReturnType<typeof board>, options: Record<string, unknown> =
   declineRow(3643, "worker-7", { run: b.run as never, fetchComments: () => RECORD, moveStatus: (() => ({ moved: true })) as never, recordGone: () => {}, ...options });
 /**
  * The fake code host holding row 3643: REACTIVE, because the decline re-reads the row after its edit (A11-160, step 7: the rows are the code host's). `held` is the row itself, so a test changes its labels as the
- * answerer would; `edits` are the edits the decline made, as the labels removed and added. With `landsAdds` off the edit exits well, removes what it was told and adds nothing.
+ * answerer would; `edits` are the edits the decline made, as the labels removed and added. With `dropAdds` set the edit exits well, removes what it was told and adds nothing.
  */
-function board(labels: string[], state = "OPEN", landsAdds = true) {
+function board(labels: string[], { state = "OPEN", dropAdds = false }: { state?: "OPEN" | "CLOSED"; dropAdds?: boolean } = {}) {
   const host = createFakeCodeHost();
   host.rowsWorld.repo = REPO;
-  host.rowsWorld.rows.set(3643, fakeRow(host.rowsWorld, 3643, { title: "A row", labels: [...labels], state: state as "OPEN" | "CLOSED" }));
-  host.rowsWorld.claim.dropAdds = !landsAdds;
+  host.rowsWorld.rows.set(3643, fakeRow(host.rowsWorld, 3643, { title: "A row", labels: [...labels], state }));
+  host.rowsWorld.claim.dropAdds = dropAdds;
   const watched = watchedRows(host);
   substituteCodeHost(watched.host);
   const held = host.rowsWorld.rows.get(3643)!;
@@ -164,21 +164,21 @@ function board(labels: string[], state = "OPEN", landsAdds = true) {
 }
 
 test("THE 14-ROW SHAPE: claim, decline with `answer`, the answer label removed -- the row ends in `backlog`, one state", () => {
-  const b = board(CLAIMED);
-  assert.equal(decline(b, { answer: "product-manager" }).declined, true);
-  assert.deepEqual(b.edits[0].added, ["answer:product-manager", BACKLOG_LABEL], "`backlog` is written in the SAME edit, not left for the answerer to remember");
-  assert.deepEqual(stateLabelFindings([{ number: 3643, labels: b.held.labels }]), [], "released, still waiting on the answer: one state");
-  assert.ok(!b.held.labels.includes("ready"), "and not `ready`, which `answer:` does not keep out of the pool");
-  b.held.labels = b.held.labels.filter((l) => l !== "answer:product-manager"); // the answerer's one correct act
-  assert.deepEqual(stateLabelFindings([{ number: 3643, labels: b.held.labels }]), [], "answered: STILL one state, which is what #3643's timeline did not do");
-  assert.deepEqual(b.held.labels.filter((l) => STATE_LABELS.includes(l)), ["backlog"]);
+  const fakeBoard = board(CLAIMED);
+  assert.equal(decline(fakeBoard, { answer: "product-manager" }).declined, true);
+  assert.deepEqual(fakeBoard.edits[0].added, ["answer:product-manager", BACKLOG_LABEL], "`backlog` is written in the SAME edit, not left for the answerer to remember");
+  assert.deepEqual(stateLabelFindings([{ number: 3643, labels: fakeBoard.held.labels }]), [], "released, still waiting on the answer: one state");
+  assert.ok(!fakeBoard.held.labels.includes("ready"), "and not `ready`, which `answer:` does not keep out of the pool");
+  fakeBoard.held.labels = fakeBoard.held.labels.filter((label) => label !== "answer:product-manager"); // the answerer's one correct act
+  assert.deepEqual(stateLabelFindings([{ number: 3643, labels: fakeBoard.held.labels }]), [], "answered: STILL one state, which is what #3643's timeline did not do");
+  assert.deepEqual(fakeBoard.held.labels.filter((label) => STATE_LABELS.includes(label)), ["backlog"]);
 });
 
 test("a state label the decline does not remove is KEPT as the one, never doubled (a row claimed from `parked`)", () => {
-  const b = board(["in-progress", "started", "session:worker-7", "parked"]);
-  assert.equal(decline(b, { answer: "ceo" }).declined, true);
-  assert.deepEqual(b.edits[0].added, ["answer:ceo"]);
-  assert.deepEqual(b.held.labels.filter((l) => STATE_LABELS.includes(l)), ["parked"]);
+  const fakeBoard = board(["in-progress", "started", "session:worker-7", "parked"]);
+  assert.equal(decline(fakeBoard, { answer: "ceo" }).declined, true);
+  assert.deepEqual(fakeBoard.edits[0].added, ["answer:ceo"]);
+  assert.deepEqual(fakeBoard.held.labels.filter((label) => STATE_LABELS.includes(label)), ["parked"]);
 });
 
 test("a blocked, a closed and a plain decline keep their present outcome", () => {
@@ -190,7 +190,7 @@ test("a blocked, a closed and a plain decline keep their present outcome", () =>
   assert.equal(decline(plain).declined, true);
   assert.deepEqual(plain.edits[0].added, ["ready"], "a row that was `ready` goes back to it");
 
-  const closed = board(CLAIMED, "CLOSED");
+  const closed = board(CLAIMED, { state: "CLOSED" });
   assert.equal(decline(closed, { answer: "ceo" }).declined, true, "a closed row is released, and given no state: it has no lane");
   assert.deepEqual(closed.edits[0].added, []);
 });
@@ -198,12 +198,12 @@ test("a blocked, a closed and a plain decline keep their present outcome", () =>
 test("the re-read REFUSES to report DECLINED over an open row left with no state, and a closed one is let through", () => {
   const stateless = ["in-progress", "started", "session:worker-7", "lane:any"]; // never ready, no other state: the plain decline asks for `backlog`
   // agent-org#1568: the plain decline now writes `backlog` itself, so the re-read's refusal is for a write that did not land
-  const b = board(stateless, "OPEN", false);
-  assert.throws(() => decline(b), /did NOT durably land.*still missing backlog/s);
+  const fakeBoard = board(stateless, { dropAdds: true });
+  assert.throws(() => decline(fakeBoard), /did NOT durably land.*still missing backlog/s);
   const landed = board(stateless);
   assert.equal(decline(landed).declined, true);
-  assert.deepEqual(landed.held.labels.filter((l) => STATE_LABELS.includes(l)), ["backlog"], "agent-org#1568: a release with no state puts `backlog` back");
-  assert.equal(decline(board(stateless, "CLOSED")).declined, true, "CONTROL: the same labels on a closed row decline");
+  assert.deepEqual(landed.held.labels.filter((label) => STATE_LABELS.includes(label)), ["backlog"], "agent-org#1568: a release with no state puts `backlog` back");
+  assert.equal(decline(board(stateless, { state: "CLOSED" })).declined, true, "CONTROL: the same labels on a closed row decline");
   assert.equal(decline(board([...stateless, "backlog"])).declined, true, "CONTROL: with a state beside the claim the same decline lands");
 });
 
@@ -242,12 +242,12 @@ test("`ready:audit` prints NO STATE LABEL / TWO STATE LABELS by number, with the
 
 test("the TICK trips the signal for rows in none or in two, naming each number, to `product-manager` and then `ceo`; a clean read is clear and a refused one unknown", () => {
   const rows = [{ number: 3643, labels: [{ name: "lane:any" }] }, { number: 69, labels: [{ name: "backlog" }, { name: "epic" }] }, { number: 7, labels: [{ name: "ready" }] }];
-  const r = stateLabelReading({ rows });
-  assert.equal(r.status, "tripped");
-  assert.equal(r.signal, SIGNALS.STATE_LABEL);
-  assert.match(r.detail, /NO state label: #3643/);
-  assert.match(r.detail, /MORE THAN ONE: #69 \(backlog, epic\)/);
-  assert.doesNotMatch(r.detail, /#7\b/);
+  const reading = stateLabelReading({ rows });
+  assert.equal(reading.status, "tripped");
+  assert.equal(reading.signal, SIGNALS.STATE_LABEL);
+  assert.match(reading.detail, /NO state label: #3643/);
+  assert.match(reading.detail, /MORE THAN ONE: #69 \(backlog, epic\)/);
+  assert.doesNotMatch(reading.detail, /#7\b/);
   assert.notEqual(stateLabelReading({ rows: [rows[2]] }).status, "tripped", "CONTROL: the clean population does not trip");
   assert.equal(stateLabelReading({ rows: [rows[2]] }).status, "clear");
   assert.equal(stateLabelReading({ rows: null }).status, "unknown");

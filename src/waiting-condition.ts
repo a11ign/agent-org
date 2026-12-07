@@ -204,9 +204,9 @@ export const notBeforeIso = (declared: string) =>
  * @returns {string[]}
  */
 export function fleetHoldWorkers(body: string | null | undefined): string[] {
-  const m = FLEET_HOLD_LINE.exec(String(body ?? ""));
-  if (!m || !roundTripsUtc(m[1])) return [];
-  return m[2] ? m[2].split(",") : [];
+  const match = FLEET_HOLD_LINE.exec(String(body ?? ""));
+  if (!match || !roundTripsUtc(match[1])) return [];
+  return match[2] ? match[2].split(",") : [];
 }
 
 /**
@@ -298,9 +298,9 @@ export function fleetWaitingOn(row: {
  * @returns {string | null}
  */
 export function fleetHoldUntil(body: string | null | undefined): string | null {
-  const m = FLEET_HOLD_LINE.exec(String(body ?? ""));
-  if (!m) return null;
-  return roundTripsUtc(m[1]) ? m[1] : null;
+  const match = FLEET_HOLD_LINE.exec(String(body ?? ""));
+  if (!match) return null;
+  return roundTripsUtc(match[1]) ? match[1] : null;
 }
 
 /**
@@ -459,10 +459,10 @@ function declaredNotBefore(row: { body?: string; comments?: { body?: string }[] 
  * @returns {string | null}
  */
 export function notBeforeDate(body: string | null | undefined): string | null {
-  const m = /^[ \t]*#{0,6}[ \t]*Not-before:[ \t]*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)[ \t]*$/im
+  const match = /^[ \t]*#{0,6}[ \t]*Not-before:[ \t]*(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}Z)?)[ \t]*$/im
     .exec(String(body ?? ""));
-  if (!m) return null;
-  return roundTripsUtc(notBeforeIso(m[1])) ? m[1] : null;
+  if (!match) return null;
+  return roundTripsUtc(notBeforeIso(match[1])) ? match[1] : null;
 }
 
 /**
@@ -540,8 +540,8 @@ export function proseBlockers(issues: { number?: number; body?: string; blockedB
     // session that complied is how a smell becomes noise -- the same finding #1780 recorded when
     // `unfiledEpics` re-asked `product-manager` about an epic whose blocker it had just recorded.
     if (answerOwedBy((issue as any)) !== null) continue;
-    const m = /(?:blocked (?:by|on)|waiting (?:on|for))[^.\n]{0,80}/i.exec(String(issue?.body ?? ""));
-    if (m) found.push({ number: Number(issue.number), quote: m[0].trim() });
+    const match = /(?:blocked (?:by|on)|waiting (?:on|for))[^.\n]{0,80}/i.exec(String(issue?.body ?? ""));
+    if (match) found.push({ number: Number(issue.number), quote: match[0].trim() });
   }
   return found;
 }

@@ -36,7 +36,7 @@ function resolve(queued: ReturnType<typeof order>, deps: { live: string[]; ended
     const holder = (ref: number): Facts => { asked.push(ref); return ref in deps.rows ? deps.rows[ref] : null; };
     const out = resolveEndedHandoffs([queued], { agents: agents(...deps.live), ended: new Map(deps.ended ?? []), holder,
       queuePath, now: NOW });
-    const records = readFileSync(queuePath, "utf8").trim().split("\n").slice(1).map((l) => JSON.parse(l));
+    const records = readFileSync(queuePath, "utf8").trim().split("\n").slice(1).map((line) => JSON.parse(line));
     return { out, records, asked };
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -93,12 +93,12 @@ function main() {
 
 /**
  * `12345` -> `12.3k`. Exact under 1,000, because a turn count of 7 must not read as `0.0k`.
- * @param {number} n
+ * @param {number} count
  */
-export function human(n: number) {
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
+export function human(count: number) {
+  if (count < 1000) return String(count);
+  if (count < 1_000_000) return `${(count / 1000).toFixed(1)}k`;
+  return `${(count / 1_000_000).toFixed(2)}M`;
 }
 
 /**
@@ -110,9 +110,9 @@ export function table(rows: Map<string, { turns: number; fresh: number; cacheRea
   const lines = [`| ${label} | turns | fresh in | cache read | cache write | output | thinking |`,
     "|---|---:|---:|---:|---:|---:|---:|"];
   const sorted = [...rows.entries()].sort((a, b) => (b[1].fresh + b[1].output) - (a[1].fresh + a[1].output));
-  for (const [key, r] of sorted) {
-    lines.push(`| ${key} | ${r.turns} | ${human(r.fresh)} | ${human(r.cacheRead)} | `
-      + `${human(r.cacheWrite)} | ${human(r.output)} | ${human(r.thinking)} |`);
+  for (const [key, row] of sorted) {
+    lines.push(`| ${key} | ${row.turns} | ${human(row.fresh)} | ${human(row.cacheRead)} | `
+      + `${human(row.cacheWrite)} | ${human(row.output)} | ${human(row.thinking)} |`);
   }
   return lines.join("\n");
 }
@@ -128,16 +128,16 @@ export function table(rows: Map<string, { turns: number; fresh: number; cacheRea
  */
 export function summarise(turns: Turn[], by: (t: Turn) => string) {
   const rows: Map<string, { turns: number; fresh: number; cacheRead: number; cacheWrite: number; output: number; thinking: number; }> = new Map();
-  for (const t of turns) {
-    const key = by(t);
+  for (const turn of turns) {
+    const key = by(turn);
     const row = rows.get(key)
       ?? { turns: 0, fresh: 0, cacheRead: 0, cacheWrite: 0, output: 0, thinking: 0 };
     row.turns += 1;
-    row.fresh += t.fresh;
-    row.cacheRead += t.cacheRead;
-    row.cacheWrite += t.cacheWrite;
-    row.output += t.output;
-    row.thinking += t.thinking;
+    row.fresh += turn.fresh;
+    row.cacheRead += turn.cacheRead;
+    row.cacheWrite += turn.cacheWrite;
+    row.output += turn.output;
+    row.thinking += turn.thinking;
     rows.set(key, row);
   }
   return rows;
@@ -176,26 +176,26 @@ export function codexTurns(text: string, session: string): Turn[] {
 /**
  * One `codex` record as a Turn, or `null` when it is not a usage record or is a repeat.
  *
- * @param {any} d @param {string} session @param {Set<string>} seen
+ * @param {any} record @param {string} session @param {Set<string>} seen
  * @returns {Turn | null}
  */
-function codexTurn(d: any, session: string, seen: Set<string>): Turn | null {
-  if (d?.type !== "token_usage_record") return null;
-  const payload = d.payload ?? {};
+function codexTurn(record: any, session: string, seen: Set<string>): Turn | null {
+  if (record?.type !== "token_usage_record") return null;
+  const payload = record.payload ?? {};
   // Same deduplication for the same reason: one response, potentially several records.
   if (alreadyCounted(seen, String(payload.response_id ?? payload.turn_id ?? ""))) return null;
-  const u = payload.usage ?? {};
-  const cached = num(u, "cached_input_tokens");
+  const usage = payload.usage ?? {};
+  const cached = num(usage, "cached_input_tokens");
   return {
     session,
     model: "codex",
-    day: String(d.timestamp ?? "").slice(0, 10) || "unknown",
-    at: instantOf(d.timestamp),
-    fresh: Math.max(0, num(u, "input_tokens") - cached),
+    day: String(record.timestamp ?? "").slice(0, 10) || "unknown",
+    at: instantOf(record.timestamp),
+    fresh: Math.max(0, num(usage, "input_tokens") - cached),
     cacheRead: cached,
-    cacheWrite: num(u, "cache_write_input_tokens"),
-    output: num(u, "output_tokens"),
-    thinking: num(u, "reasoning_output_tokens"),
+    cacheWrite: num(usage, "cache_write_input_tokens"),
+    output: num(usage, "output_tokens"),
+    thinking: num(usage, "reasoning_output_tokens"),
   };
 }
 
@@ -225,8 +225,8 @@ function alreadyCounted(seen: Set<string>, id: string) {
  * @param {any} obj @param {string} key
  */
 function num(obj: any, key: string) {
-  const v = obj?.[key];
-  return typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const value = obj?.[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : 0;
 }
 
 /**
@@ -249,8 +249,8 @@ function instantOf(timestamp: unknown) {
 function turnsOf(text: string, turnOf: (d: any, seen: Set<string>) => Turn | null): Turn[] {
   const turns: Turn[] = [];
   const seen: Set<string> = new Set();
-  for (const d of records(text)) {
-    const turn = turnOf(d, seen);
+  for (const record of records(text)) {
+    const turn = turnOf(record, seen);
     if (turn) turns.push(turn);
   }
   return turns;
@@ -297,16 +297,16 @@ export function claudeTurns(text: string, fallbackSession: string = "unattribute
 /**
  * One `claude` record as a Turn, or `null` when it is not a billed response or is a repeat.
  *
- * @param {any} d @param {string} session @param {Set<string>} seen
+ * @param {any} record @param {string} session @param {Set<string>} seen
  * @returns {Turn | null}
  */
-function claudeTurn(d: any, session: string, seen: Set<string>): Turn | null {
-  const message = d?.message;
+function claudeTurn(record: any, session: string, seen: Set<string>): Turn | null {
+  const message = record?.message;
   const usage = message?.usage;
   if (!usage || typeof usage !== "object") return null;
   // `requestId` agrees with `message.id` on every line measured; either identifies the API call.
-  if (alreadyCounted(seen, String(message?.id ?? d?.requestId ?? ""))) return null;
-  const timestamp = d?.timestamp;
+  if (alreadyCounted(seen, String(message?.id ?? record?.requestId ?? ""))) return null;
+  const timestamp = record?.timestamp;
   return {
     session,
     model: String(message?.model ?? "unknown"),

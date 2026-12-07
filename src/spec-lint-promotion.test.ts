@@ -307,10 +307,10 @@ test("2. `spec-review` is a decision use, so the seam can switch it and a host c
 
 test("2. MUTATION TARGET: a spec Jev scores below 3 stays Ready, carries `spec:review`, and `product-manager` is woken (comment first, then ONE label write)", async () => {
   const fake = fakeRow({ body: body(), labels: ["ready", "lane:any"] });
-  const r = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(2) } });
-  const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: r.decision });
-  assert.equal(r.calls.length, 1, "the provider was asked once");
-  assert.ok(r.calls[0].body.includes("files:"), "and it was shown the spec block");
+  const provider = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(2) } });
+  const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: provider.decision });
+  assert.equal(provider.calls.length, 1, "the provider was asked once");
+  assert.ok(provider.calls[0].body.includes("files:"), "and it was shown the spec block");
   assert.equal(verdict?.warn, true);
   assert.deepEqual(fake.writes, ["comment", "labels"], "the comment that ASKS comes first (the wake guard wants the newest comment to ask the session something), then one label set");
   assert.deepEqual(fake.row.labels, ["ready", "lane:any", SPEC_REVIEW_LABEL, `answer:${SPEC_REVIEW_WAKE}`], "the row's own labels are carried, and the two are added");
@@ -323,9 +323,9 @@ test("2. MUTATION TARGET: a spec Jev scores below 3 stays Ready, carries `spec:r
 test("2. TWIN: a spec Jev scores 3 or more is not labelled, and nobody is woken", async () => {
   for (const level of [3, 5]) {
     const fake = fakeRow({ body: body(), labels: ["ready"] });
-    const r = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(level) } });
-    const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: r.decision });
-    assert.equal(r.calls.length, 1, `score ${level}: the provider was asked, so a no-warning is a reading and not an unasked question`);
+    const provider = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(level) } });
+    const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: provider.decision });
+    assert.equal(provider.calls.length, 1, `score ${level}: the provider was asked, so a no-warning is a reading and not an unasked question`);
     assert.equal(verdict?.warn, false);
     assert.deepEqual(fake.writes, [], `score ${level}: nothing was written`);
   }
@@ -341,8 +341,8 @@ test("2. MUTATION TARGET: a provider that is down, absent, switched off, low in 
   ];
   for (const [name, options] of cases) {
     const fake = fakeRow({ body: body(), labels: ["ready"] });
-    const r = rig(options);
-    const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: r.decision });
+    const provider = rig(options);
+    const verdict = await reviewPromotedSpec(ROW, { enabled: true, ...fake.deps, decision: provider.decision });
     assert.equal(verdict?.warn, false, name);
     assert.deepEqual(fake.writes, [], `${name}: no comment and no label`);
     assert.deepEqual(fake.row.labels, ["ready"], name);
@@ -401,9 +401,9 @@ test("2. MUTATION TARGET: a write that fails is said on stderr and never thrown;
 
 test("2. MUTATION TARGET: `promoteAndReviewRow` promotes first, then reads the spec: a score under 3 is a Ready row WITH the label, and the exit code is 0", async () => {
   const fake = fakeRow({ body: body() });
-  const r = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(2) } });
+  const provider = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(2) } });
   const { result: code, stderr } = await withStderr(() => promoteAndReviewRow([`--promote=${ROW}`, "--session=worker-agent-org-1017"], {
-    ...fake.deps, specLint: on(), review: { decision: r.decision },
+    ...fake.deps, specLint: on(), review: { decision: provider.decision },
   }));
   assert.equal(code, 0, "a warning never changes the exit code");
   assert.deepEqual(fake.writes, ["status:Ready", "labels", "comment", "labels"], "the promotion's own writes, THEN the warning's");
@@ -413,10 +413,10 @@ test("2. MUTATION TARGET: `promoteAndReviewRow` promotes first, then reads the s
 
 test("2. a refused promotion is not read by Jev, and a provider that is down promotes with no label", async () => {
   const refused = fakeRow({ body: body({ spec: ASSERTION_FREE }) });
-  const r = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(1) } });
-  const { result: refusedCode } = await withStderr(() => promoteAndReviewRow([`--promote=${ROW}`], { ...refused.deps, specLint: on(), review: { decision: r.decision } }));
+  const provider = rig({ triage: JEV, switches: SWITCH_ON, reply: { body: scoreReply(1) } });
+  const { result: refusedCode } = await withStderr(() => promoteAndReviewRow([`--promote=${ROW}`], { ...refused.deps, specLint: on(), review: { decision: provider.decision } }));
   assert.equal(refusedCode, 1);
-  assert.equal(r.calls.length, 0, "the lint refused, so Jev was not asked");
+  assert.equal(provider.calls.length, 0, "the lint refused, so Jev was not asked");
   assert.deepEqual(refused.writes, []);
 
   const down = fakeRow({ body: body() });

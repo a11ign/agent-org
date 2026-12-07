@@ -55,7 +55,7 @@ export type TrackerReader = { listRows: () => StockRow[], timeline: (number: num
 export type UnwaitedRow = { number: number, title: string, state: string, since: number, unreadableWait: boolean };
 export type UnwaitedStock = { status: "read", count: number, rows: UnwaitedRow[] } | { status: "unknown", reads: string[] };
 
-const labelNames = (row: StockRow) => (row.labels ?? []).map((l) => (typeof l === "string" ? l : String(l?.name)));
+const labelNames = (row: StockRow) => (row.labels ?? []).map((label) => (typeof label === "string" ? label : String(label?.name)));
 
 /** @param {StockRow} row @returns {boolean} the row carries a `Waiting-for:` line outside the grammar; only asked of a row that `waits` found no wait for */
 const hasUnreadableWait = (row: StockRow): boolean => parseWaits(row.body).some((wait) => wait.state === "unreadable");
@@ -77,7 +77,7 @@ export function unwaitedStockRows({ reader, now }: { reader: TrackerReader; now:
     return { status: "unknown", reads: [`the open-row list (${firstLine(err)})`] };
   }
   if (listed.length >= ROW_LIST_LIMIT) return { status: "unknown", reads: [`the open-row list (${listed.length} rows reached the ${ROW_LIST_LIMIT} limit, so it may be cut short)`] };
-  const stock = listed.filter((row) => labelNames(row).some((l) => STOCK_LABELS.includes(l)));
+  const stock = listed.filter((row) => labelNames(row).some((label) => STOCK_LABELS.includes(label)));
   const unreadEdges = stock.filter((row) => row.blockedBy === undefined || row.blockedBy === null).map((row) => `the blocked-by edges of #${row.number}`);
   if (unreadEdges.length > 0) return { status: "unknown", reads: unreadEdges };
   const candidates = stock.filter((row) => !waits(row, now));
@@ -91,7 +91,7 @@ export function unwaitedStockRows({ reader, now }: { reader: TrackerReader; now:
  * @param {StockRow} row @param {number} now @returns {boolean}
  */
 function waits(row: StockRow, now: number): boolean {
-  return labelNames(row).some((l) => STANDING_WAIT_LABELS.includes(l))
+  return labelNames(row).some((label) => STANDING_WAIT_LABELS.includes(label))
     || waitingOn({ ...row, blockedBy: row.blockedBy ?? undefined }, new Date(now).toISOString().slice(0, 10), now) !== null
     || parseWaits(row.body).some((wait) => wait.state !== "unreadable")
     || namedDoneWhens(String(row.body ?? "")).length > 0;
@@ -107,7 +107,7 @@ function ageCandidates({ candidates, reader, now }: { candidates: StockRow[]; re
   for (const row of candidates) {
     const aged = ageOf(row, reader);
     if (typeof aged === "string") refused.push(aged);
-    else if (now - aged > UNWAITED_AFTER_MS) rows.push({ number: row.number, title: String(row.title ?? ""), state: labelNames(row).find((l) => STOCK_LABELS.includes(l)) ?? "", since: aged, unreadableWait: hasUnreadableWait(row) });
+    else if (now - aged > UNWAITED_AFTER_MS) rows.push({ number: row.number, title: String(row.title ?? ""), state: labelNames(row).find((label) => STOCK_LABELS.includes(label)) ?? "", since: aged, unreadableWait: hasUnreadableWait(row) });
   }
   if (refused.length > 0) return { status: "unknown", reads: refused };
   rows.sort((a, b) => a.since - b.since);
@@ -130,7 +130,7 @@ function ageOf(row: StockRow, reader: TrackerReader): number | string {
  * @param {StockRow} row @param {TimelineEvent[]} events @returns {number | null}
  */
 function stockLabelledAt(row: StockRow, events: TimelineEvent[]): number | null {
-  const carried = labelNames(row).filter((l) => STOCK_LABELS.includes(l));
+  const carried = labelNames(row).filter((label) => STOCK_LABELS.includes(label));
   const times = events
     .filter((e) => e.event === "labeled" && carried.includes(String(e.label?.name)))
     .map((e) => Date.parse(String(e.created_at)))

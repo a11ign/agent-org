@@ -59,9 +59,9 @@ test("DONE-WHEN 1c: no prompt file is a refusal that names the path, never a bui
 });
 
 test("the prompt carries three to five examples: two and six are refused, three and five are read", () => {
-  for (const n of [2, 6]) {
-    const read = readSpecWriterPrompt(checkoutWith(promptText(n)));
-    assert.equal(read.ok, false, `${n} examples`);
+  for (const exampleCount of [2, 6]) {
+    const read = readSpecWriterPrompt(checkoutWith(promptText(exampleCount)));
+    assert.equal(read.ok, false, `${exampleCount} examples`);
     assert.match((read as { reason: string }).reason, /3.5 examples/);
   }
   for (const n of [3, 5]) assert.equal(readSpecWriterPrompt(checkoutWith(promptText(n))).ok, true, `${n} examples`);
@@ -126,30 +126,30 @@ function checkoutWith(prompt: string | null): string {
 }
 
 test("DONE-WHEN 1b: failing tests are committed, the run is recorded, and only then is the row promoted", async () => {
-  const h = harness();
-  const result = await h.run();
+  const writer = harness();
+  const result = await writer.run();
   assert.equal(result.status, "promoted");
-  assert.deepEqual(h.calls, ["generate:true:true", `run:${DRAFT.run}`, "commit:src/row-claim.test.ts", "promote:true"]);
+  assert.deepEqual(writer.calls, ["generate:true:true", `run:${DRAFT.run}`, "commit:src/row-claim.test.ts", "promote:true"]);
 });
 
 test("DONE-WHEN 1a: passing tests are never committed or promoted; the row is refused with the reason", async () => {
-  const h = harness({ reading: GREEN });
-  const result = await h.run();
+  const writer = harness({ reading: GREEN });
+  const result = await writer.run();
   assert.equal(result.status, "refused");
-  assert.equal(h.calls.some((c) => c.startsWith("commit:") || c.startsWith("promote:")), false);
-  assert.match(h.calls.at(-1) as string, /^refuse:.*no behaviour change specified/);
+  assert.equal(writer.calls.some((c) => c.startsWith("commit:") || c.startsWith("promote:")), false);
+  assert.match(writer.calls.at(-1) as string, /^refuse:.*no behaviour change specified/);
 });
 
 test("flag off: nothing is generated, run, committed or promoted -- product-manager writes specs by hand", async () => {
-  const h = harness({ flag: false });
-  assert.equal((await h.run()).status, "skipped");
-  assert.deepEqual(h.calls, []);
+  const writer = harness({ flag: false });
+  assert.equal((await writer.run()).status, "skipped");
+  assert.deepEqual(writer.calls, []);
 });
 
 test("no prompt file: the model is never called and the row is refused", async () => {
-  const h = harness({ prompt: null });
-  assert.equal((await h.run()).status, "refused");
-  assert.equal(h.calls.some((c) => c.startsWith("generate:")), false);
+  const writer = harness({ prompt: null });
+  assert.equal((await writer.run()).status, "refused");
+  assert.equal(writer.calls.some((c) => c.startsWith("generate:")), false);
 });
 
 test("a draft with no test file, or with no run command, is refused before anything is run", async () => {

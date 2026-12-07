@@ -39,10 +39,10 @@ const fakeClaimer = { claim: (order: any) => claimed(Number(order.causeKey.split
 
 /** One tick that STARTS the worker for `row`; returns what it was typed and the claim-orders path's lines. */
 function spawnFor(row: any, dir: any) {
-  const h = herdr();
-  const got = deliver([readyOrder(row)], [], [], { run: h.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
+  const fakeHerdr = herdr();
+  const got = deliver([readyOrder(row)], [], [], { run: fakeHerdr.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
     now: () => AT, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
-  return { got, typed: h.typed(`worker-${row}`)[0], lines: recordLines(join(dir, "claim-orders")) };
+  return { got, typed: fakeHerdr.typed(`worker-${row}`)[0], lines: recordLines(join(dir, "claim-orders")) };
 }
 
 /** A herdr that records what is TYPED to each label (the `/clear` is not an order), answers a started pane as ready, and opens a workspace on request. */
@@ -65,7 +65,7 @@ function herdr() {
   return { run, typed };
 }
 
-const recordLines = (path: any) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const recordLines = (path: any) => (existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : []);
 
 // --- (1) the arm is the row number's parity, and nothing else
 
@@ -134,10 +134,10 @@ const gateOrder = (session: any, cause: any, extra = {}) => ({ session, cause, c
 
 /** One tick over `path`'s record, as the tick reads it: a fresh `claimOrdersIn` each call. Returns who was typed what. */
 function tick(orders: any, path: any, extra = {}) {
-  const h = herdr();
-  const got = deliver(orders, AGENTS, ["worker-capture"], { run: h.run, claimOrders: claimOrdersIn(path), now: () => AT, sleep: () => {},
+  const fakeHerdr = herdr();
+  const got = deliver(orders, AGENTS, ["worker-capture"], { run: fakeHerdr.run, claimOrders: claimOrdersIn(path), now: () => AT, sleep: () => {},
     contextRoot: NO_TRANSCRIPTS, record: () => {}, ...extra });
-  return { got, h };
+  return { got, fakeHerdr };
 }
 
 test("#4070 the third gate order to one claim is sent to orchestrator, and the first and second are not; the count crosses causes and ticks", () => {
@@ -146,9 +146,9 @@ test("#4070 the third gate order to one claim is sent to orchestrator, and the f
   try {
     const causes = ["pr-checks-failing", "claim-stalled", "pr-review-blocked", "answer-label-unexplained"];
     const where = causes.map((cause) => {
-      const { got, h } = tick([gateOrder("worker-4070", cause)], path);
+      const { got, fakeHerdr } = tick([gateOrder("worker-4070", cause)], path);
       assert.deepEqual(got.refused, [], cause);
-      return h.typed("worker-4070").length ? "worker-4070" : h.typed(CONTINUATION_ESCALATE_TO).length ? CONTINUATION_ESCALATE_TO : "nowhere";
+      return fakeHerdr.typed("worker-4070").length ? "worker-4070" : fakeHerdr.typed(CONTINUATION_ESCALATE_TO).length ? CONTINUATION_ESCALATE_TO : "nowhere";
     });
     assert.equal(MAX_CONTINUATIONS, 3);
     assert.deepEqual(where, ["worker-4070", "worker-4070", CONTINUATION_ESCALATE_TO, CONTINUATION_ESCALATE_TO],
@@ -164,9 +164,9 @@ test("#4070 the escalated order names the claim and carries the worker's own tex
   try {
     for (let i = 0; i < 2; i++) tick([gateOrder("worker-4070", "pr-checks-failing")], path);
     const third = gateOrder("worker-4070", "pr-checks-failing", { fallback: "product-manager", fallbackPrompt: "dead owner", resume: true });
-    const { h, got } = tick([third], path);
-    assert.deepEqual(h.typed("worker-4070"), []);
-    const [typed] = h.typed(CONTINUATION_ESCALATE_TO);
+    const { fakeHerdr, got } = tick([third], path);
+    assert.deepEqual(fakeHerdr.typed("worker-4070"), []);
+    const [typed] = fakeHerdr.typed(CONTINUATION_ESCALATE_TO);
     assert.match(typed, /`worker-4070` HAS NOW BEEN SENT 2 GATE ORDERS ON ONE CLAIM \(`row-4070`; the cap is 3, #4070\)/);
     assert.ok(typed.includes(third.prompt) && typed.includes(third.causeKey));
     assert.ok(!typed.includes("dead owner"), "the worker's dead-owner fallback text is dropped with its routing");
@@ -182,14 +182,14 @@ test("#4070 the count is per CLAIM, not per worker session or per cause", () => 
   try {
     for (let i = 0; i < 3; i++) tick([gateOrder("worker-4070", "pr-checks-failing")], path);
     const other = tick([gateOrder("worker-4071", "pr-checks-failing")], path);
-    assert.equal(other.h.typed("worker-4071").length, 1, "another claim of the same kind starts at one although worker-4070 is capped");
+    assert.equal(other.fakeHerdr.typed("worker-4071").length, 1, "another claim of the same kind starts at one although worker-4070 is capped");
     // a STANDING seat holds successive claims: three orders on three subjects are three claims; three on one subject are one
-    const seat = (subject: any) => tick([gateOrder("worker-capture", "claim-stalled", { subject })], path).h.typed("worker-capture").length;
+    const seat = (subject: any) => tick([gateOrder("worker-capture", "claim-stalled", { subject })], path).fakeHerdr.typed("worker-capture").length;
     assert.deepEqual(["row-1", "row-2", "row-3"].map(seat), [1, 1, 1], "three claims of one session: none is capped");
     assert.deepEqual(["row-9", "row-9", "row-9"].map(seat), [1, 1, 0], "three on one claim: the third is not typed to the seat");
     // not a repeat order to a live worker's claim: never counted
     const other_causes = [gateOrder("worker-4070", "something-else"), gateOrder("product-manager", "pr-review-blocked")];
-    other_causes.forEach((o) => assert.equal(tick([o], path).h.typed(o.session).length, 1, `${o.session}/${o.cause} is not capped`));
+    other_causes.forEach((o) => assert.equal(tick([o], path).fakeHerdr.typed(o.session).length, 1, `${o.session}/${o.cause} is not capped`));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -207,14 +207,14 @@ test("#4070 every continuation writes one line with claim, cause and number; a r
     assert.equal(refused.got.refused.length, 1);
     assert.equal(recordLines(path).length, 2, "the refused delivery wrote nothing");
     const retried = tick([gateOrder("worker-4070", "pr-review-blocked")], path);
-    assert.equal(retried.h.typed(CONTINUATION_ESCALATE_TO).length, 1);
+    assert.equal(retried.fakeHerdr.typed(CONTINUATION_ESCALATE_TO).length, 1);
     const lines = recordLines(path);
-    assert.deepEqual(lines.map((l) => [l.kind, l.claim, l.cause, l.continuation, l.to]), [
+    assert.deepEqual(lines.map((record) => [record.kind, record.claim, record.cause, record.continuation, record.to]), [
       ["continuation", "row-4070", "pr-checks-failing", 1, "worker-4070"],
       ["continuation", "row-4070", "claim-stalled", 2, "worker-4070"],
       ["continuation", "row-4070", "pr-review-blocked", 3, CONTINUATION_ESCALATE_TO],
     ], "the retry is number 3 again, not 4");
-    assert.ok(lines.every((l) => l.at === AT && typeof l.causeKey === "string"));
+    assert.ok(lines.every((record) => record.at === AT && typeof record.causeKey === "string"));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -227,13 +227,13 @@ test("#4070 an unreadable record line is skipped WITH a warning; a record that i
     assert.equal(claimOrdersIn(path).counts.size, 0, "absent is empty");
     writeFileSync(path, `${JSON.stringify({ kind: "continuation", claim: "row-1" })}\n{not json\n`);
     const warned: any[] = [];
-    const read = claimOrdersIn(path, { warn: (l) => warned.push(l) });
+    const read = claimOrdersIn(path, { warn: (message) => warned.push(message) });
     assert.equal(read.counts.get("row-1"), 1);
     assert.equal(warned.length, 1);
     assert.match(warned[0], /skipped an unreadable line/);
-    const h = herdr();
-    for (let i = 0; i < 4; i++) deliver([gateOrder("worker-4070", "pr-checks-failing")], AGENTS, [], { run: h.run, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
-    assert.equal(h.typed("worker-4070").length, 4, "without a record, nothing is counted or capped (callers that predate it are unchanged)");
+    const fakeHerdr = herdr();
+    for (let i = 0; i < 4; i++) deliver([gateOrder("worker-4070", "pr-checks-failing")], AGENTS, [], { run: fakeHerdr.run, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
+    assert.equal(fakeHerdr.typed("worker-4070").length, 4, "without a record, nothing is counted or capped (callers that predate it are unchanged)");
     assert.equal(claimOrdersPath("/x/wake-ledger"), "/x/claim-orders", "the record sits beside the ledger");
     assert.ok(ledgerLine(AT, "k").split("\t").length === 2, "and the ledger's own line format is untouched");
   } finally {

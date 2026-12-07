@@ -384,17 +384,17 @@ function segmentsOf(command: string): string[] {
   const segments: string[] = [];
   let quote = "";
   let current = "";
-  for (let i = 0; i < command.length; i += 1) {
-    const char = command[i];
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index];
     if (quote === "" && (char === "'" || char === '"')) quote = char;
     else if (char === quote) quote = "";
-    const operator = quote === "" ? /^(?:&&|\|\||;|\||\n)/.exec(command.slice(i))?.[0] : undefined;
+    const operator = quote === "" ? /^(?:&&|\|\||;|\||\n)/.exec(command.slice(index))?.[0] : undefined;
     if (operator === undefined) {
       current += char;
     } else {
       segments.push(current);
       current = "";
-      i += operator.length - 1;
+      index += operator.length - 1;
     }
   }
   return [...segments, current].map((segment) => segment.trim()).filter((segment) => segment !== "");

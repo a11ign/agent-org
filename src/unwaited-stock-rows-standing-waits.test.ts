@@ -19,14 +19,14 @@ const STANDING = [
   row(2568, ["backlog", "lane:any", "needs:chairman"]), // a chairman wait, as read on 2026-10-09
   row(30, ["parked", "needs:chairman"]),
 ];
-const bare = (rows: ReturnType<typeof row>[]) => rows.map((r) => row(r.number, r.labels.map((l) => l.name).filter((n) => n !== "meta" && n !== "needs:chairman")));
+const bare = (rows: ReturnType<typeof row>[]) => rows.map((r) => row(r.number, r.labels.map((label) => label.name).filter((n) => n !== "meta" && n !== "needs:chairman")));
 
 const reading = (rows: ReturnType<typeof row>[]) => unwaitedStockRows({
   now: NOW,
   reader: {
     listRows: () => rows,
     timeline: (number: number) => {
-      const stock = rows.find((r) => r.number === number)!.labels.map((l) => l.name).find((n) => n === "backlog" || n === "parked");
+      const stock = rows.find((r) => r.number === number)!.labels.map((label) => label.name).find((n) => n === "backlog" || n === "parked");
       return [{ event: "labeled", created_at: ago(48), label: { name: stock } }];
     },
   },
