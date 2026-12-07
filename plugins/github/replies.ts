@@ -3,7 +3,7 @@
 // draws the org's trust line), so the caller names them and this file never returns a stranger's text.
 import type { RepliesRequest, Reply } from "../../src/plugins/contracts/code-host.ts";
 import { pullOf } from "./pull-feedback.ts";
-import type { PullSnapshots } from "./pull-snapshot.ts";
+import type { PullNode, PullSnapshots } from "./pull-snapshot.ts";
 
 type Node = { author?: { login?: string; __typename?: string } | null; body?: unknown; url?: unknown; createdAt?: string; submittedAt?: string; state?: string };
 
@@ -23,22 +23,36 @@ const textOf = (node: Node): string | null => (typeof node.body === "string" && 
 export async function readReplies(url: string, request: RepliesRequest, snapshots: PullSnapshots): Promise<readonly Reply[] | null> {
   const pull = pullOf(url);
   if (pull === null) return null;
+  return repliesOrNull(pull, request, snapshots);
+}
+
+/** The replies on `pull` that `request` names, read from `snapshots`, or null when the read fails or the answer is of an unexpected shape. */
+async function repliesOrNull(pull: { owner: string; repo: string; number: number }, request: RepliesRequest, snapshots: PullSnapshots): Promise<readonly Reply[] | null> {
   try {
-    const pr = (await snapshots.pull(`${pull.owner}/${pull.repo}`, pull.number))?.node;
-    if (pr === undefined) return null;
-    const threaded: Node[] = (pr.reviewThreads?.nodes ?? []).flatMap((thread: { comments?: { nodes?: Node[] } }) => thread.comments?.nodes ?? []);
-    const nodes: [Node, string | undefined][] = [
-      ...(pr.reviews?.nodes ?? []).filter((review: Node) => review.state === "COMMENTED").map((review: Node): [Node, string | undefined] => [review, review.submittedAt]),
-      ...[...(pr.comments?.nodes ?? []), ...threaded].map((node: Node): [Node, string | undefined] => [node, node.createdAt]),
-    ];
-    return nodes.filter(([node]) => writtenByNamed(node, request.authors))
-      .flatMap(([node, at]) => replyOf(node, at) ?? [])
-      .filter((reply) => reply.at > request.since)
-      .sort((a, b) => a.at - b.at);
+    return await repliesFromSnapshot(pull, request, snapshots);
   } catch {
     // An answer of an unexpected shape is no reading either.
     return null;
   }
+}
+
+/** The replies on `pull` that `request` names, read from `snapshots`, or null when the snapshot has no such pull request. THROWS for an answer of an unexpected shape. */
+async function repliesFromSnapshot(pull: { owner: string; repo: string; number: number }, request: RepliesRequest, snapshots: PullSnapshots): Promise<readonly Reply[] | null> {
+  const pr = (await snapshots.pull(`${pull.owner}/${pull.repo}`, pull.number))?.node;
+  if (pr === undefined) return null;
+  return candidatesOf(pr).filter(([node]) => writtenByNamed(node, request.authors))
+    .flatMap(([node, at]) => replyOf(node, at) ?? [])
+    .filter((reply) => reply.at > request.since)
+    .sort((a, b) => a.at - b.at);
+}
+
+/** Every node of `pr` a reply could be: its commented reviews, its conversation comments and the comments of its review threads, each with the time it was posted. */
+function candidatesOf(pr: PullNode): [Node, string | undefined][] {
+  const threaded: Node[] = (pr.reviewThreads?.nodes ?? []).flatMap((thread: { comments?: { nodes?: Node[] } }) => thread.comments?.nodes ?? []);
+  return [
+    ...(pr.reviews?.nodes ?? []).filter((review: Node) => review.state === "COMMENTED").map((review: Node): [Node, string | undefined] => [review, review.submittedAt]),
+    ...[...(pr.comments?.nodes ?? []), ...threaded].map((node: Node): [Node, string | undefined] => [node, node.createdAt]),
+  ];
 }
 
 /** One node of GitHub's answer as a reply, or null when it says nothing a reviewer could read (no text, no author, no time, no address). */

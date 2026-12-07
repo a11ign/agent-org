@@ -26,16 +26,18 @@ function stubGh(reviews: readonly StubReview[], diffs: Record<string, string>, {
       if (failReviews) throw new Error("HTTP 502");
       return reviews.map((r) => JSON.stringify({ state: r.state, login: r.login, body: r.body, commit: r.commit, url: r.url, at: r.at })).join("\n") + "\n";
     }
-    if (path.includes("/compare/")) {
-      // An abbreviated sha resolves, as it does in the compare API.
-      const commit = path.slice(path.lastIndexOf("...") + 3);
-      const known = Object.keys(diffs).find((key) => key.startsWith(commit));
-      if (known === undefined) throw new Error("HTTP 404");
-      return diffs[known];
-    }
+    if (path.includes("/compare/")) return compareAnswer(path, diffs);
     return "main\n";
   };
   return { gh, calls };
+}
+
+/** The diff `diffs` holds for the commit the compare `path` ends at, which an abbreviated sha resolves as it does in the compare API; throws as `gh` fails for a commit it does not name. */
+function compareAnswer(path: string, diffs: Record<string, string>): string {
+  const commit = path.slice(path.lastIndexOf("...") + 3);
+  const known = Object.keys(diffs).find((key) => key.startsWith(commit));
+  if (known === undefined) throw new Error("HTTP 404");
+  return diffs[known];
 }
 
 /** The patch id stub: a diff's id is its text, the empty diff has none. */

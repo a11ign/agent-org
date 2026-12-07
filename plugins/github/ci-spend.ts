@@ -15,6 +15,9 @@ export const MAX_PAGES = 5;
 /** The statuses GitHub reports for a run that has not started: all are read as `queued`, as `readCiRun` reads them. */
 const NOT_STARTED: readonly string[] = ["queued", "requested", "waiting", "pending"];
 
+/** What the jobs of a run are asked of: the `repository`, the `settled` runs whose jobs are not asked for, and the `gh` that asks. */
+type JobSource = { repository: string; settled: ReadonlySet<number>; gh: AsyncGh };
+
 /** A job's time as the board reads it: null for one not yet set, undefined for one that is no time. */
 const timeOrNull = (value: unknown): string | null | undefined => (value === null || value === undefined ? null : isTime(value) ? value : undefined);
 
@@ -30,21 +33,35 @@ const isTime = (value: unknown): value is string => typeof value === "string" &&
  */
 export async function readBranchCi(repository: string, branch: string, settled: ReadonlySet<number>, gh: AsyncGh): Promise<readonly BranchCiRun[] | null> {
   try {
-    const listed = await readPages(gh, `repos/${repository}/actions/runs?branch=${encodeURIComponent(branch)}`, (page) => ({ items: page?.workflow_runs, total: page?.total_count }));
-    if (listed === null) return null;
-    const runs: BranchCiRun[] = [];
-    for (const each of listed.filter((run) => run?.head_branch === branch)) {
-      const run = runOf(each);
-      if (run === null) return null;
-      const jobs = settled.has(run.id) ? [] : await jobsOfRun(repository, run.id, gh);
-      if (jobs === null) return null;
-      runs.push({ ...run, jobs });
-    }
-    return runs;
+    const listed = await readBranchRuns(repository, branch, gh);
+    return listed === null ? null : await attachJobs(listed, { repository, settled, gh });
   } catch (error) {
     void error; // a branch the host will not say anything of is "could not ask", and the board asks again on its next sweep
     return null;
   }
+}
+
+/** The runs `gh` lists of `branch` in `repository`, only those whose `head_branch` is `branch`, or null when the list could not be read. */
+async function readBranchRuns(repository: string, branch: string, gh: AsyncGh): Promise<any[] | null> {
+  const listed = await readPages(gh, `repos/${repository}/actions/runs?branch=${encodeURIComponent(branch)}`, (page) => ({ items: page?.workflow_runs, total: page?.total_count }));
+  return listed === null ? null : listed.filter((run) => run?.head_branch === branch);
+}
+
+/** The `listed` runs, each with its jobs from `source`, or null at the first run that is unknown or whose jobs could not be read: the runs after it are not asked about. */
+async function attachJobs(listed: any[], source: JobSource): Promise<BranchCiRun[] | null> {
+  const runs: BranchCiRun[] = [];
+  for (const each of listed) if (!(await addRunWithJobs(runs, each, source))) return null;
+  return runs;
+}
+
+/** Adds the run `each` to `runs` with the jobs `gh` reads of its `repository` (none for a run in `settled`), and says whether it could: false for a run whose shape is unknown or whose jobs could not be read. */
+async function addRunWithJobs(runs: BranchCiRun[], each: any, { repository, settled, gh }: JobSource): Promise<boolean> {
+  const run = runOf(each);
+  if (run === null) return false;
+  const jobs = settled.has(run.id) ? [] : await jobsOfRun(repository, run.id, gh);
+  if (jobs === null) return false;
+  runs.push({ ...run, jobs });
+  return true;
 }
 
 /** One run of the list, without its jobs, or null for a run whose shape this does not know. */
@@ -58,14 +75,19 @@ function runOf(run: any): Omit<BranchCiRun, "jobs"> | null {
 async function readPages(gh: AsyncGh, path: string, itemsOf: (page: any) => { items: unknown; total: unknown }): Promise<any[] | null> {
   const found: any[] = [];
   for (let page = 1; page <= MAX_PAGES; page++) {
-    const { items, total } = itemsOf(JSON.parse(await gh(["api", `${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE_SIZE}&page=${page}`])));
-    if (!Array.isArray(items) || !Number.isInteger(total)) return null;
-    found.push(...items);
-    if (found.length >= (total as number)) return found;
-    // The host says more exist and gave none: a list that cannot be completed.
-    if (items.length === 0) return null;
+    const outcome = takePage(found, itemsOf(JSON.parse(await gh(["api", `${path}${path.includes("?") ? "&" : "?"}per_page=${PAGE_SIZE}&page=${page}`]))));
+    if (outcome !== undefined) return outcome;
   }
   return null;
+}
+
+/** Adds the `items` of a page, of which the host says `total` exist, to `found`, and answers `found` when the list is complete, null when it cannot be completed, and undefined when more pages are to be read. An empty page while the host says more exist is a list that cannot be completed. */
+function takePage(found: any[], { items, total }: { items: unknown; total: unknown }): any[] | null | undefined {
+  if (!Array.isArray(items) || !Number.isInteger(total)) return null;
+  found.push(...items);
+  if (found.length >= (total as number)) return found;
+  if (items.length === 0) return null;
+  return undefined;
 }
 
 /** The jobs of run `id`, every attempt included, or null when they could not be read. */

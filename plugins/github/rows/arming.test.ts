@@ -142,19 +142,28 @@ test("#2046: a refusal on a pull request in the merge queue, which reads OPEN fo
 
 test("a refusal nothing explains is thrown unchanged, and the reads that failed on the way are said, not swallowed", () => {
   const { run, say, seams } = arming({ merge: new Error("not mergeable"), state: new Error("HTTP 502"), armed: new Error("HTTP 502") });
-  const logged: string[] = [];
-  const original = console.error;
-  console.error = (line: string) => { logged.push(line); };
-  try {
-    assert.throws(() => armMergeOf({ number: "7", repo: REPO, run }, { ...seams, attempts: 2 }), /not mergeable/);
-  } finally {
-    console.error = original;
-  }
+  const logged = consoleErrorsDuring(() => assert.throws(() => armMergeOf({ number: "7", repo: REPO, run }, { ...seams, attempts: 2 }), /not mergeable/));
   assert.equal(logged.length, 2, "each state read that failed is said");
   assert.match(logged[0]!, /arm-pr: could not read #7's state: .*HTTP 502/);
   assert.equal(say.length, 1);
   assert.match(say[0]!, /could not read whether #7 is already armed/);
 });
+
+function consoleErrorsDuring(work: () => void): string[] {
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (line: string) => { logged.push(line); };
+  runThenRestoreConsoleError(work, original);
+  return logged;
+}
+
+function runThenRestoreConsoleError(work: () => void, original: typeof console.error): void {
+  try {
+    work();
+  } finally {
+    console.error = original;
+  }
+}
 
 // --- the trunk, the queue seat and the jump ---
 

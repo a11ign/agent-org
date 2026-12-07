@@ -4,6 +4,7 @@
 // host file declares) and `app token <role>` (a declared role's App mints). `wrapper roles` is new: the roles the installed wrapper routes to an App against the roles the identity setting declares,
 // said on a row of its own so a wrapper that lost a role names it. THEY RUN ON A TICKET-ONLY HOST TOO, which they were "not applicable" on: a host file with no project installs no wrapper, so the wrapper
 // rows say that, and an App a ticket-only host declares is still minted for by this plugin's own minter.
+import type { CodeHostWrapper, HostPlace, WrapperInputs } from "../../src/plugins/contracts/code-host.ts";
 import type { CodeHostPolicy, PluginCheck, PluginDeps, PluginSettings } from "../../src/plugins/manifest.ts";
 import { GH_TIMEOUT_MS } from "./gh.ts";
 import { githubRepoOf } from "./stack-extension.ts";
@@ -44,21 +45,32 @@ export async function wrapperChecks(settings: PluginSettings, deps: PluginDeps):
       // No commit status row: a host with no project loads no gate, so it starts no reviewer and writes no review claim.
       ...appsOfSettings(settings).map(({ role, app }) => mintRow(role, probeMint(deps, MINTER, role, app)))];
   }
+  return installedWrapperRows(settings, deps, reading.place);
+}
+
+/** The wrapper's rows for the `settings` and `deps` of the host's `place`, or the one row that says it cannot be checked. */
+function installedWrapperRows(settings: PluginSettings, deps: PluginDeps, place: HostPlace): PluginCheck[] {
   const wrapper = createWrapper(deps);
-  const inputs = inputsOfSettings(settings, reading.place);
+  const inputs = inputsOfSettings(settings, place);
   try {
-    const { target } = wrapper.file(inputs);
-    const installed = textOf(target, deps);
-    const divergence = wrapper.divergence(inputs, { target, installed });
-    return [
-      divergence === null ? ok("gh wrapper", "the installed wrapper is the one host.json declares") : failed("gh wrapper", divergence, REINSTALL),
-      rolesRow(appRolesOf(inputs), installed),
-      ...appRolesOf(inputs).map((role) => mintRow(role, wrapper.mintFailure(inputs, role))),
-      ...claimStatusChecks(settings, deps, () => mintScriptOf(deps, inputs)),
-    ];
+    return rowsOfWrapper(settings, deps, { wrapper, inputs });
   } catch (cause) {
     return [failed("gh wrapper", `cannot be checked: ${String((cause as Error)?.message ?? cause).split("\n")[0]}`, FROM_THE_TOOLS_CHECKOUT)];
   }
+}
+
+/** The wrapper's rows for the `settings` and `deps` of the host: `declared` is the wrapper and the inputs it is rendered from. THROWS when the wrapper cannot be read. */
+function rowsOfWrapper(settings: PluginSettings, deps: PluginDeps, declared: { wrapper: CodeHostWrapper; inputs: WrapperInputs }): PluginCheck[] {
+  const { wrapper, inputs } = declared;
+  const { target } = wrapper.file(inputs);
+  const installed = textOf(target, deps);
+  const divergence = wrapper.divergence(inputs, { target, installed });
+  return [
+    divergence === null ? ok("gh wrapper", "the installed wrapper is the one host.json declares") : failed("gh wrapper", divergence, REINSTALL),
+    rolesRow(appRolesOf(inputs), installed),
+    ...appRolesOf(inputs).map((role) => mintRow(role, wrapper.mintFailure(inputs, role))),
+    ...claimStatusChecks(settings, deps, () => mintScriptOf(deps, inputs)),
+  ];
 }
 
 /** The rows for the identities the review claim uses, one per role core names (A11-172), each App or account asked whether it can write or list a commit status. None on a machine that starts no reviewer. */
@@ -100,25 +112,34 @@ function accountStatusRow(deps: PluginDeps, { role, access, env }: ClaimIdentity
     const why = result.stderr.split("\n").find((line) => line.trim() !== "") ?? `exit ${result.status}`;
     return failed(name, `the ${role} account's access to ${repo} could not be read: ${why}`, `check that the ${role} account (${env.GH_CONFIG_DIR ?? "this machine's gh account"}) is signed in, then run \`agent-org doctor\``);
   }
-  let held: Record<string, unknown> = {};
-  try {
-    held = JSON.parse(result.stdout) as Record<string, unknown>;
-  } catch {
-    // an answer that is not JSON holds no permission: the row below says so
-  }
+  const held = permissionsHeld(result.stdout);
   if (held[needs] === true) return ok(name, `the ${role} account has ${needs} access to ${repo}, which a commit status needs (${access})`);
   return failed(name, `the ${role} account has no ${needs} access to ${repo}, which ${access === "write" ? "writing" : "listing"} a commit status needs`,
     `give the ${role} account (${env.GH_CONFIG_DIR ?? "this machine's gh account"}) ${needs} access to ${repo}, then run \`agent-org doctor\``);
 }
 
+/** The permissions the `stdout` of the repository read holds; an answer that is not JSON holds none, which the row says. */
+function permissionsHeld(stdout: string): Record<string, unknown> {
+  try {
+    return JSON.parse(stdout) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
 /** The first GitHub repository a clone of this host names, or null when none does. */
 function firstRepositoryOf(deps: Pick<PluginDeps, "exec" | "clones">): string | null {
   for (const path of Object.values(deps.clones)) {
-    const remote = deps.exec("git", ["-C", path, "remote", "get-url", "origin"]);
-    const repo = remote.status === 0 ? githubRepoOf(remote.stdout) : null;
+    const repo = githubRepoOfClone(path, deps);
     if (repo !== null) return repo;
   }
   return null;
+}
+
+/** The GitHub repository the clone at `path` names as its origin, or null when it names none; `deps` runs `git`. */
+function githubRepoOfClone(path: string, deps: Pick<PluginDeps, "exec">): string | null {
+  const remote = deps.exec("git", ["-C", path, "remote", "get-url", "origin"]);
+  return remote.status === 0 ? githubRepoOf(remote.stdout) : null;
 }
 
 /** Whether the installed wrapper routes the roles the identity setting declares, said as a row: the installed copy's role table against the declared one. */

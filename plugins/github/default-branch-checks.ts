@@ -25,10 +25,14 @@ const argsOf = (named: { owner: string; name: string }): string[] => ["api", "gr
 export function readDefaultBranchRed(repository: string, run: (args: string[]) => string, policy: CodeHostPolicy): DefaultBranchRed | null {
   const named = repositoryOf(repository);
   if (named === null) return null;
+  return readRedOrNull(run, named, policy);
+}
+
+/** What the head of the default branch of `named` holds, read through `run` and judged by `policy`, or null when `run` refuses or answers a shape that is no reading either. */
+function readRedOrNull(run: (args: string[]) => string, named: { owner: string; name: string }, policy: CodeHostPolicy): DefaultBranchRed | null {
   try {
     return redIn(run(argsOf(named)), policy);
   } catch {
-    // An answer of an unexpected shape is no reading either.
     return null;
   }
 }
@@ -55,6 +59,11 @@ function repositoryOf(repository: string): { owner: string; name: string } | nul
 export async function readDefaultBranchRedAsync(repository: string, run: AsyncGh, policy: CodeHostPolicy): Promise<DefaultBranchRed | null> {
   const named = repositoryOf(repository);
   if (named === null) return null;
+  return readRedOrNullAsync(run, named, policy);
+}
+
+/** {@link readRedOrNull} of `named` through `run`, judged by `policy`, without holding the process still. */
+async function readRedOrNullAsync(run: AsyncGh, named: { owner: string; name: string }, policy: CodeHostPolicy): Promise<DefaultBranchRed | null> {
   try {
     return redIn(await run(argsOf(named)), policy);
   } catch {

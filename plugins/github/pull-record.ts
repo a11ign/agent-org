@@ -41,24 +41,42 @@ const isWhole = (node: PullNode): boolean => STATES[text(node.state)] !== undefi
 export async function readPullRecord(url: string, snapshots: PullSnapshots, policy: CodeHostPolicy): Promise<PullRecord | null> {
   const pull = pullOf(url);
   if (pull === null) return null;
-  const repository = `${pull.owner}/${pull.repo}`;
+  return recordOrNull({ url, pull, snapshots, policy });
+}
+
+/** What one read of a pull request is given: its address, the parts of it, the snapshots to read it from and the policy that decides its checks. */
+type PullRead = { url: string; pull: { owner: string; repo: string; number: number }; snapshots: PullSnapshots; policy: CodeHostPolicy };
+
+/** The record of the pull request `read` names, or null when the read fails or the answer is of another shape. */
+async function recordOrNull(read: PullRead): Promise<PullRecord | null> {
   try {
-    const node = (await snapshots.pull(repository, pull.number))?.node;
-    if (node === undefined || !isWhole(node)) return null;
-    const files = await changedFiles(pull, node.files, snapshots);
-    const open = await snapshots.snapshot(repository);
-    return {
-      url, repository, number: pull.number, title: text(node.title), body: text(node.body), author: loginOf(node.author),
-      state: STATES[text(node.state)], draft: node.isDraft === true, base: node.baseRefName, branch: node.headRefName, head: node.headRefOid,
-      merge: mergeOf(node), reviews: reviewsOf(node), inlineComments: inlineCommentsOf(node), checks: checksOf(node, policy),
-      files: files.paths, filesComplete: files.complete,
-      overlapping: open === null ? [] : overlappingOf(open, pull.number, files.paths), overlapComplete: open?.complete === true,
-      ...labelsOf(node),
-    };
-  } catch (error) {
-    void error; // an answer of another shape, or a page of files that would not read, is no reading
+    return await recordFromSnapshot(read);
+  } catch {
+    // an answer of another shape, or a page of files that would not read, is no reading
     return null;
   }
+}
+
+/** The record of the pull request `read` names, or null when the snapshot has no whole node for it. THROWS for a read that fails or an answer of another shape. */
+async function recordFromSnapshot(read: PullRead): Promise<PullRecord | null> {
+  const { pull, snapshots } = read;
+  const repository = `${pull.owner}/${pull.repo}`;
+  const node = (await snapshots.pull(repository, pull.number))?.node;
+  if (node === undefined || !isWhole(node)) return null;
+  const files = await changedFiles(pull, node.files, snapshots);
+  const open = await snapshots.snapshot(repository);
+  return { ...fieldsOf(read, node), files: files.paths, filesComplete: files.complete,
+    overlapping: open === null ? [] : overlappingOf(open, pull.number, files.paths), overlapComplete: open?.complete === true, ...labelsOf(node) };
+}
+
+/** The fields of the record of the pull request `read` names that `node` gives field by field: all but its files, its overlap and its labels. PURE apart from asking the policy. */
+function fieldsOf(read: PullRead, node: PullNode): Omit<PullRecord, "files" | "filesComplete" | "overlapping" | "overlapComplete" | "labels"> {
+  const { url, pull, policy } = read;
+  return {
+    url, repository: `${pull.owner}/${pull.repo}`, number: pull.number, title: text(node.title), body: text(node.body), author: loginOf(node.author),
+    state: STATES[text(node.state)], draft: node.isDraft === true, base: node.baseRefName, branch: node.headRefName, head: node.headRefOid,
+    merge: mergeOf(node), reviews: reviewsOf(node), inlineComments: inlineCommentsOf(node), checks: checksOf(node, policy),
+  };
 }
 
 /** Where the node stands for a merge. PURE. */
@@ -89,23 +107,29 @@ export function overlappingOf(snapshot: RepoSnapshot, number: number, files: rea
 /** The checks on the node's head commit, newest per name as the board decides the newest run, in the rollup's order. PURE apart from asking `policy`. */
 function checksOf(node: PullNode, policy: CodeHostPolicy): PullRecordCheck[] {
   const newest = new Map<string, ReturnType<typeof checkOf>>();
-  for (const context of rollupOf(node).checks) {
-    const check = checkOf(context);
-    const seen = newest.get(check.name);
-    if (seen === undefined || policy.isAtLeastAsNew(check, seen)) newest.set(check.name, check);
-  }
+  for (const context of rollupOf(node).checks) keepNewest(newest, checkOf(context), policy);
   return [...newest.values()].map(({ name, status, conclusion, required, detailsUrl }) => ({ name, status, conclusion, required, detailsUrl }));
+}
+
+/** Puts `check` in `newest` unless `newest` holds a run of its name that `policy` says is at least as new. */
+function keepNewest(newest: Map<string, ReturnType<typeof checkOf>>, check: ReturnType<typeof checkOf>, policy: CodeHostPolicy): void {
+  const seen = newest.get(check.name);
+  if (seen === undefined || policy.isAtLeastAsNew(check, seen)) newest.set(check.name, check);
 }
 
 /** One context of the rollup as a check: a commit status is named by its context, pending until it has a state that concludes, and concluded by that state. PURE. */
 function checkOf(context: Record<string, any>): PullRecordCheck & { completedAt: string | null; startedAt: string | null } {
+  if (context.__typename === "StatusContext") return statusCheckOf(context);
   const required = context.isRequired === true;
-  if (context.__typename === "StatusContext") {
-    const state = text(context.state);
-    const concluded = state !== "" && !UNCONCLUDED_STATUSES.has(state);
-    return { name: text(context.context), status: concluded ? "COMPLETED" : "PENDING", conclusion: concluded ? state : null, required, detailsUrl: textOrNull(context.targetUrl), completedAt: textOrNull(context.createdAt), startedAt: null };
-  }
   return { name: text(context.name), status: text(context.status), conclusion: textOrNull(context.conclusion), required, detailsUrl: textOrNull(context.detailsUrl), completedAt: textOrNull(context.completedAt), startedAt: textOrNull(context.startedAt) };
+}
+
+/** A commit status `context` as a check: pending until it has a state that concludes, and concluded by that state. PURE. */
+function statusCheckOf(context: Record<string, any>): ReturnType<typeof checkOf> {
+  const required = context.isRequired === true;
+  const state = text(context.state);
+  const concluded = state !== "" && !UNCONCLUDED_STATUSES.has(state);
+  return { name: text(context.context), status: concluded ? "COMPLETED" : "PENDING", conclusion: concluded ? state : null, required, detailsUrl: textOrNull(context.targetUrl), completedAt: textOrNull(context.createdAt), startedAt: null };
 }
 
 /** The inline comments of every review thread of the node, each with whether its thread is resolved, oldest first. PURE. */

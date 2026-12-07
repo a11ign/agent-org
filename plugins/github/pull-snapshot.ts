@@ -235,7 +235,7 @@ function once<T>(running: Map<string, Promise<T>>, key: string, load: () => Prom
 /** What is read of GitHub, through `gh`: a repository's open pull requests, one pull request by its number, and a page of a pull request's changed files. Each answers null (the last rejects) for what GitHub does not say. */
 function readsOf(gh: AsyncGh, now: () => number): Readonly<{ repository(repository: string): Promise<RepoSnapshot | null>; one(repository: string, number: number): Promise<PullRead | null>; files(repository: string, number: number, cursor: string): Promise<unknown> }> {
   /** One page of the open list, parsed; rejects on an answer of another shape. */
-  async function readPage(parsed: { owner: string; name: string }, after: string | null): Promise<{ flow: RepoFlow; nodes: PullNode[]; next: string | null }> {
+  async function readPage(parsed: { owner: string; name: string }, after: string | null): Promise<OpenPage> {
     const answer = JSON.parse(await gh(["api", "graphql", "-f", `query=${LIST_QUERY}`, "-f", `owner=${parsed.owner}`, "-f", `repo=${parsed.name}`, ...(after === null ? [] : ["-f", `after=${after}`])]));
     const repository = answer?.data?.repository;
     const list = repository?.pullRequests;
@@ -249,37 +249,12 @@ function readsOf(gh: AsyncGh, now: () => number): Readonly<{ repository(reposito
     async repository(repository) {
       const parsed = repositoryOf(repository);
       if (parsed === null) return null;
-      try {
-        const pulls = new Map<number, PullNode>();
-        let flow: RepoFlow | null = null;
-        let after: string | null = null;
-        let complete = false;
-        for (let page = 0; page < MAX_PAGES && !complete; page++) {
-          const read = await readPage(parsed, after);
-          flow = read.flow;
-          for (const node of read.nodes) pulls.set(node.number, node);
-          complete = read.next === null;
-          after = read.next;
-        }
-        return flow === null ? null : { repository, at: now(), complete, flow, pulls };
-      } catch (error) {
-        void error; // a repository GitHub will not answer is "could not ask", and the next sweep asks again
-        return null;
-      }
+      return snapshotOrNull(repository, (after) => readPage(parsed, after), now);
     },
     async one(repository, number) {
       const parsed = repositoryOf(repository);
       if (parsed === null) return null;
-      try {
-        const answer = JSON.parse(await gh(["api", "graphql", "-f", `query=${ONE_QUERY}`, "-f", `owner=${parsed.owner}`, "-f", `repo=${parsed.name}`, "-F", `number=${number}`]));
-        const repo = answer?.data?.repository;
-        const node: unknown = repo?.pullRequest;
-        if (!isPullNode(node) || typeof repo.isPrivate !== "boolean") return null;
-        return { node: markRequired(node), flow: { private: repo.isPrivate, mergeBot: holds(repo.bot) } };
-      } catch (error) {
-        void error; // no reading, which the caller reads as "could not ask"
-        return null;
-      }
+      return pullReadOrNull(gh, parsed, number);
     },
     async files(repository, number, cursor) {
       const parsed = repositoryOf(repository);
@@ -288,6 +263,49 @@ function readsOf(gh: AsyncGh, now: () => number): Readonly<{ repository(reposito
       return answer?.data?.repository?.pullRequest?.files;
     },
   };
+}
+
+/** One page of a repository's open list: the flow the repository has, its pull requests, and the cursor of the page after it (null for the last). */
+type OpenPage = { flow: RepoFlow; nodes: PullNode[]; next: string | null };
+
+/** The snapshot of `repository` that `readPage` reads page by page, or null when GitHub will not answer, and the next sweep asks again. `now` says when the snapshot was taken. */
+async function snapshotOrNull(repository: string, readPage: (after: string | null) => Promise<OpenPage>, now: () => number): Promise<RepoSnapshot | null> {
+  try {
+    return await snapshotOf(repository, readPage, now);
+  } catch (error) {
+    void error; // a repository GitHub will not answer is "could not ask", and the next sweep asks again
+    return null;
+  }
+}
+
+/** The snapshot of `repository` that `readPage` reads, up to {@link MAX_PAGES} pages, taken at `now`. THROWS when a page cannot be read. */
+async function snapshotOf(repository: string, readPage: (after: string | null) => Promise<OpenPage>, now: () => number): Promise<RepoSnapshot | null> {
+  const pulls = new Map<number, PullNode>();
+  let last: OpenPage | null = null;
+  for (let page = 0; page < MAX_PAGES && last?.next !== null; page++) {
+    last = await readPage(last === null ? null : last.next);
+    for (const node of last.nodes) pulls.set(node.number, node);
+  }
+  return last === null ? null : { repository, at: now(), complete: last.next === null, flow: last.flow, pulls };
+}
+
+/** The read of pull request `number` of the repository `parsed` through `gh`, or null when GitHub gives no reading. */
+async function pullReadOrNull(gh: AsyncGh, parsed: { owner: string; name: string }, number: number): Promise<PullRead | null> {
+  try {
+    return await readPullNode(gh, parsed, number);
+  } catch (error) {
+    void error; // no reading, which the caller reads as "could not ask"
+    return null;
+  }
+}
+
+/** The pull request `number` of the repository `parsed` as `gh` reads it, or null for an answer that is not a whole pull request. THROWS for an answer that does not parse. */
+async function readPullNode(gh: AsyncGh, parsed: { owner: string; name: string }, number: number): Promise<PullRead | null> {
+  const answer = JSON.parse(await gh(["api", "graphql", "-f", `query=${ONE_QUERY}`, "-f", `owner=${parsed.owner}`, "-f", `repo=${parsed.name}`, "-F", `number=${number}`]));
+  const repo = answer?.data?.repository;
+  const node: unknown = repo?.pullRequest;
+  if (!isPullNode(node) || typeof repo.isPrivate !== "boolean") return null;
+  return { node: markRequired(node), flow: { private: repo.isPrivate, mergeBot: holds(repo.bot) } };
 }
 
 /** The cursor of the page after this one, or null when `pageInfo` says none follows. THROWS for a `pageInfo` that does not say, or says another page follows and names no cursor to read it by. */

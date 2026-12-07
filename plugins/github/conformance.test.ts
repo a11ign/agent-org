@@ -49,6 +49,8 @@ export const CI_BRANCH = "admin/a11-261-x";
 
 const REFUSED = { status: 1, stdout: "", stderr: "gh: Could not resolve to a PullRequest (HTTP 404)\n" };
 
+type ClaimStatus = { id: number; context: string; created_at: string; description: string };
+
 type Answer = { status: number; stdout: string; stderr: string };
 
 /** An open pull request as the snapshot's query answers it: GraphQL's shape, with the fields the plugin reads. */
@@ -84,7 +86,7 @@ const emulating = (exec: ReturnType<typeof github>, over: Partial<PluginDeps> = 
 /** The gh calls the plugin makes, answered from pull request 7: its feedback, its fields, its state and the list it is in. */
 function github(calls: string[][] = []) {
   /** The statuses on the claim head, as GitHub keeps them: a POST adds one, and the listing prints one tab-separated line for each. */
-  const statuses: { id: number; context: string; created_at: string; description: string }[] = [];
+  const statuses: ClaimStatus[] = [];
   /** The labels on pull request 7, as GitHub keeps them: the hold is added by a POST and removed by a DELETE. */
   const labels: string[] = [];
   return (file: string, args: readonly string[]) => {
@@ -103,21 +105,9 @@ function github(calls: string[][] = []) {
     if (args[0] === "run" && args[1] === "view") return args[2] === String(CI_RUN_ID) ? ok(JSON.stringify({ status: "in_progress", conclusion: "", url: `https://github.com/${REPOSITORY}/actions/runs/${CI_RUN_ID}`, name: "ci", jobs: [{ status: "completed" }, { status: "in_progress" }] })) : REFUSED;
     const queued = queueCalls(args, labels);
     if (queued !== null) return queued;
-    if (args[0] === "search" && args[1] === "prs") {
-      const repositories = args.flatMap((arg, at) => (args[at - 1] === "--repo" ? [arg] : []));
-      if (repositories.some((repository) => repository !== REPOSITORY)) return REFUSED;
-      return ok(JSON.stringify([{ url: NAMED, repository: { name: "repo", nameWithOwner: REPOSITORY }, state: "merged", title: "feat: step one", body: `Refs ${NAMED_KEY}` }]));
-    }
+    if (args[0] === "search" && args[1] === "prs") return searchAnswer(args);
     if (args[0] === "workflow" && args[1] === "run") return args.includes(REPOSITORY) ? ok("") : REFUSED;
-    if (args[0] === "api" && args[1] === "graphql") {
-      // The snapshot's query (A11-365): every open pull request of the repository in one answer; or the same selection for the one pull request by number, which is how a merged or closed one is read.
-      if (!args.includes(`owner=owner`) || !args.includes(`repo=repo`)) return REFUSED;
-      const query = args.find((arg) => arg.startsWith("query=")) ?? "";
-      const number = Number(args.find((arg) => arg.startsWith("number="))?.slice("number=".length));
-      if (query.includes("pullRequests(states: OPEN")) return ok(JSON.stringify({ data: { repository: { isPrivate: false, bot: null, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: OPEN_PULLS } } } }));
-      const found = [...OPEN_PULLS, ...CLOSED_PULLS].find((pull) => pull.number === number);
-      return ok(JSON.stringify({ data: { repository: { isPrivate: false, bot: null, pullRequest: found ?? null } } }));
-    }
+    if (args[0] === "api" && args[1] === "graphql") return snapshotAnswer(args);
     // A closed pull request's read (contract 1.20): the pull request (above), then the compare of its base with its head commit, one line per commit and file as the plugin's jq prints them.
     if (args[0] === "pr" && args[1] === "view" && args[2] === CLOSED) return ok(JSON.stringify({ number: 13, state: "CLOSED", baseRefName: "main", headRefName: "admin/a11-229-x", headRefOid: CLOSED_HEAD }));
     // An open pull request's work (contract 4.4): the same two reads, of pull request 7 and the compare of its base with its head.
@@ -136,12 +126,35 @@ function github(calls: string[][] = []) {
       return ok(statuses.map((status) => [status.id, status.created_at, status.description].join("\t")).join("\n") + (statuses.length > 0 ? "\n" : ""));
     }
     if (args[0] === "api" && args.includes("POST") && args.includes(`repos/${REPOSITORY}/statuses/${CLAIM_HEAD}`)) {
-      const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
-      statuses.push({ id: statuses.length + 1, context: field("context"), created_at: "2026-10-22T10:00:00Z", description: field("description") });
+      recordStatus(args, statuses);
       return ok("");
     }
     return REFUSED;
   };
+}
+
+/** The answer to a search of pull requests asked with `args`: the merged one the named ticket is in, for the repository, else a refusal. */
+function searchAnswer(args: readonly string[]): Answer {
+  const repositories = args.flatMap((arg, at) => (args[at - 1] === "--repo" ? [arg] : []));
+  if (repositories.some((repository) => repository !== REPOSITORY)) return REFUSED;
+  return { status: 0, stdout: JSON.stringify([{ url: NAMED, repository: { name: "repo", nameWithOwner: REPOSITORY }, state: "merged", title: "feat: step one", body: `Refs ${NAMED_KEY}` }]), stderr: "" };
+}
+
+/** The answer to the snapshot's query (A11-365) asked with `args`: every open pull request of the repository in one answer; or the same selection for the one pull request by number, which is how a merged or closed one is read. */
+function snapshotAnswer(args: readonly string[]): Answer {
+  if (!args.includes(`owner=owner`) || !args.includes(`repo=repo`)) return REFUSED;
+  const query = args.find((arg) => arg.startsWith("query=")) ?? "";
+  const number = Number(args.find((arg) => arg.startsWith("number="))?.slice("number=".length));
+  const repository = query.includes("pullRequests(states: OPEN")
+    ? { isPrivate: false, bot: null, pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: OPEN_PULLS } }
+    : { isPrivate: false, bot: null, pullRequest: [...OPEN_PULLS, ...CLOSED_PULLS].find((pull) => pull.number === number) ?? null };
+  return { status: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
+}
+
+/** Adds the status the POST asked with `args` makes to `statuses`, numbered after the ones there. */
+function recordStatus(args: readonly string[], statuses: ClaimStatus[]): void {
+  const field = (name: string) => args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
+  statuses.push({ id: statuses.length + 1, context: field("context"), created_at: "2026-10-22T10:00:00Z", description: field("description") });
 }
 
 /** The gh calls of the merge queue's failure read and the hold (contract 1.21), or null for any other: the `merge_group` run on the group's commit, its jobs, and the labels of pull request 7, which `labels` keeps. */
@@ -165,13 +178,16 @@ function queueCalls(args: readonly string[], labels: string[]): Answer | null {
     return ok("[]");
   }
   const lifted = args.find((arg) => arg.startsWith(`${labelPath}/`));
-  if (args[0] === "api" && args.includes("DELETE") && lifted !== undefined) {
-    const at = labels.indexOf(decodeURIComponent(lifted.slice(labelPath.length + 1)));
-    if (at === -1) return { status: 1, stdout: "", stderr: "gh: Label does not exist (HTTP 404)\n" };
-    labels.splice(at, 1);
-    return ok("[]");
-  }
+  if (args[0] === "api" && args.includes("DELETE") && lifted !== undefined) return liftAnswer(labels, lifted, labelPath);
   return null;
+}
+
+/** The answer to the DELETE of the label at `lifted`, a path under `labelPath`: the label is taken out of `labels`, or the answer is that it does not exist. */
+function liftAnswer(labels: string[], lifted: string, labelPath: string): Answer {
+  const at = labels.indexOf(decodeURIComponent(lifted.slice(labelPath.length + 1)));
+  if (at === -1) return { status: 1, stdout: "", stderr: "gh: Label does not exist (HTTP 404)\n" };
+  labels.splice(at, 1);
+  return { status: 0, stdout: "[]", stderr: "" };
 }
 
 /** The gh calls of the runs on a branch and their jobs (contract 1.22), or null for any other: two runs, the newer still going, each with one job. */

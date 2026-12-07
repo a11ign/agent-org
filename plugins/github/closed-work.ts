@@ -48,15 +48,20 @@ const compareArgs = (repository: string, base: string, head: string): string[] =
  */
 export function readClosedWork(url: string, gh: Gh): ClosedWork | null {
   try {
-    const address = addressOf(url);
-    if (address === null) return null;
-    const pull = pullIn(gh(pullArgs(url)), address.number, "CLOSED");
-    if (pull === null) return null;
-    return workIn(gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
+    return closedWorkAt(url, gh);
   } catch (error) {
     void error; // no read is "cannot say", which the caller asks again on
     return null;
   }
+}
+
+/** What the closed pull request at `url` held, read through `gh`, or null when it is no closed pull request. THROWS for a refused `gh` and for an answer that does not parse. */
+function closedWorkAt(url: string, gh: Gh): ClosedWork | null {
+  const address = addressOf(url);
+  if (address === null) return null;
+  const pull = pullIn(gh(pullArgs(url)), address.number, "CLOSED");
+  if (pull === null) return null;
+  return workIn(gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
 }
 
 /** What the pull request holds, from the text the compare printed, or null when the list is shorter than the compare's own total: a part is no reading of what the pull request held. */
@@ -95,15 +100,20 @@ export const readClosedWorkAsync = (url: string, gh: AsyncGh): Promise<ClosedWor
 /** What the pull request at `url` holds over its base, when it is in `state`, without holding the process still; null for "could not ask" and for a pull request in another state. */
 async function readWorkAsync(url: string, gh: AsyncGh, state: WorkState): Promise<ClosedWork | null> {
   try {
-    const address = addressOf(url);
-    if (address === null) return null;
-    const pull = pullIn(await gh(pullArgs(url)), address.number, state);
-    if (pull === null) return null;
-    return workIn(await gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
+    return await workAtAsync(url, gh, state);
   } catch (error) {
     void error; // no read is "cannot say", which the caller asks again on
     return null;
   }
+}
+
+/** {@link closedWorkAt} for the pull request at `url` through `gh`, in `state`, without holding the process still. */
+async function workAtAsync(url: string, gh: AsyncGh, state: WorkState): Promise<ClosedWork | null> {
+  const address = addressOf(url);
+  if (address === null) return null;
+  const pull = pullIn(await gh(pullArgs(url)), address.number, state);
+  if (pull === null) return null;
+  return workIn(await gh(compareArgs(address.repository, pull.baseRefName, pull.headRefOid)), url, address.number, pull);
 }
 
 /**

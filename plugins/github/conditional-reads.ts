@@ -32,19 +32,12 @@ export function conditionalReads(gh: AsyncGh, counter?: Pick<CallCounter, "notMo
     if (read === null) return gh(args);
     const key = `${read.headers.join(" ")} ${read.path}`;
     const before = kept.get(key);
-    let text: string;
-    try {
-      text = await gh(["api", ...read.headers, ...(before === undefined ? [] : ["-H", `If-None-Match: ${before.etag}`]), "-i", read.path]);
-    } catch (error) {
-      // A 304 is a non-zero exit that printed the status: the body kept is the answer. Any other failure is the failure it was.
-      const reply = error instanceof GhFailure ? parseReply(error.stdout) : null;
-      if (reply?.status === NOT_MODIFIED && before !== undefined) {
-        counter?.notModified();
-        return before.body;
-      }
-      throw error;
+    const fetched = await fetchWithEtag(gh, read, before);
+    if ("notModified" in fetched) {
+      counter?.notModified();
+      return fetched.notModified;
     }
-    const reply = parseReply(text);
+    const reply = parseReply(fetched.text);
     // A reply that carries no status line is not one this can read: the read is made again as it was written.
     if (reply === null) return gh(args);
     if (reply.etag !== null) keep(key, { etag: reply.etag, body: reply.body });
@@ -62,8 +55,30 @@ export function parseReply(text: string): { status: number; etag: string | null;
   return { status: Number(status), etag, body: split === null ? "" : text.slice(split.index + split[0].length) };
 }
 
+/** What a conditional read came to: the text `gh api -i` printed, or the body kept for a 304. */
+type Fetched = { text: string } | { notModified: string };
+
+/** A plain GET of `path`, with the header pairs it carries. */
+type PlainRead = { headers: string[]; path: string };
+
+/** Reads `read` through `gh`, sent with the ETag of `before` when there is one. A 304 is a non-zero exit that printed the status: the body kept is the answer. Any other failure is thrown as the failure it was. */
+async function fetchWithEtag(gh: AsyncGh, read: PlainRead, before: Kept | undefined): Promise<Fetched> {
+  try {
+    return { text: await gh(["api", ...read.headers, ...(before === undefined ? [] : ["-H", `If-None-Match: ${before.etag}`]), "-i", read.path]) };
+  } catch (error) {
+    return keptOnNotModified(error, before);
+  }
+}
+
+/** The body kept in `before` when `error` is a 304 answer; else throws `error`. */
+function keptOnNotModified(error: unknown, before: Kept | undefined): Fetched {
+  const reply = error instanceof GhFailure ? parseReply(error.stdout) : null;
+  if (reply?.status === NOT_MODIFIED && before !== undefined) return { notModified: before.body };
+  throw error;
+}
+
 /** The arguments a conditional read may carry besides its path: header pairs. */
-function plainRead(args: readonly string[]): { headers: string[]; path: string } | null {
+function plainRead(args: readonly string[]): PlainRead | null {
   if (args[0] !== "api" || args.length < 2) return null;
   const headers: string[] = [];
   let at = 1;

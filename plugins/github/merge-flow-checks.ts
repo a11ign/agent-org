@@ -101,18 +101,20 @@ function lacking(repository: string, flow: RepositoryFlow): string {
  * could not be listed is named in `unlisted`, and its repositories of `clones` are read by name, so a failed listing never passes the row and never hides what a cloned repository lacks.
  */
 export async function readingsOf(owners: readonly string[], clones: readonly string[], run: AsyncGh): Promise<Readings> {
-  const repositories: Reading[] = [];
-  const unlisted: string[] = [];
-  for (const owner of owners) {
-    const listing = await readOrganisationFlowsAsync(owner, run);
-    if (listing === null) unlisted.push(owner);
-    const listed = Array.isArray(listing) ? listing : [];
-    const held = new Set(listed.map(({ repository }) => repository.toLowerCase()));
-    const byName = clones.filter((repository) => repository.toLowerCase().startsWith(`${owner.toLowerCase()}/`) && !held.has(repository.toLowerCase()));
-    const read = byName.length === 0 ? {} : await readRepositoryFlowsAsync(byName, run);
-    repositories.push(...listed.flatMap(({ repository, archived, flow }) => (archived ? [] : [{ repository, flow }])),
-      ...byName.flatMap((repository) => (read[repository]?.archived === true ? [] : [{ repository, flow: read[repository]?.flow ?? null }])));
-  }
-  return { repositories, unlisted };
+  const ofOwners: Readings[] = [];
+  for (const owner of owners) ofOwners.push(await readingsOfOwner(owner, clones, run));
+  return { repositories: ofOwners.flatMap((own) => own.repositories), unlisted: ofOwners.flatMap((own) => own.unlisted) };
+}
+
+/** The readings of one `owner`: its listing, and the repositories of `clones` the listing does not hold read by name through `run`. The owner is `unlisted` when it could not be listed. */
+async function readingsOfOwner(owner: string, clones: readonly string[], run: AsyncGh): Promise<Readings> {
+  const listing = await readOrganisationFlowsAsync(owner, run);
+  const listed = Array.isArray(listing) ? listing : [];
+  const held = new Set(listed.map(({ repository }) => repository.toLowerCase()));
+  const byName = clones.filter((repository) => repository.toLowerCase().startsWith(`${owner.toLowerCase()}/`) && !held.has(repository.toLowerCase()));
+  const read = byName.length === 0 ? {} : await readRepositoryFlowsAsync(byName, run);
+  const repositories = [...listed.flatMap(({ repository, archived, flow }) => (archived ? [] : [{ repository, flow }])),
+    ...byName.flatMap((repository) => (read[repository]?.archived === true ? [] : [{ repository, flow: read[repository]?.flow ?? null }]))];
+  return { repositories, unlisted: listing === null ? [owner] : [] };
 }
 

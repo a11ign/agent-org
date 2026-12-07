@@ -11,12 +11,17 @@ test("A11-433: commandExecAsync runs the program without holding the event loop,
   const timer = setInterval(() => { ticks += 1; }, 10);
   try {
     const result = await node("setTimeout(() => { process.stdout.write('out'); process.stderr.write('err'); process.exit(3); }, 300)");
-    assert.deepEqual(result, { status: 3, stdout: "out", stderr: "err" });
-    assert.ok(ticks >= 5, `the loop turned while the program ran (${ticks} ticks of 10 ms in 300 ms)`);
+    assertAnsweredWhileLoopTurned(result, ticks);
   } finally {
     clearInterval(timer);
   }
 });
+
+/** Asserts the `result` of the program is its status and what it printed, and that `ticks` of the 10 ms loop turned while it ran. */
+function assertAnsweredWhileLoopTurned(result: Awaited<ReturnType<typeof commandExecAsync>>, ticks: number): void {
+  assert.deepEqual(result, { status: 3, stdout: "out", stderr: "err" });
+  assert.ok(ticks >= 5, `the loop turned while the program ran (${ticks} ticks of 10 ms in 300 ms)`);
+}
 
 test("A11-433: commandExecAsync runs the program under the options' environment laid over this process's", async () => {
   const result = await node("process.stdout.write(`${process.env.WANT}:${process.env.PATH === undefined ? 'no PATH' : 'PATH'}`)", { env: { WANT: "given" } });

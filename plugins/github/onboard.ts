@@ -43,12 +43,7 @@ const APP_KEY_STEP: OnboardStep = {
     if (answer === "") return { ok: true, detail: "" };
     const source = expandHome(answer, deps.home);
     if (!isAbsolute(source)) throw new Error("the reviewer App's key must be an absolute path");
-    let key: string;
-    try {
-      key = deps.readFile(source);
-    } catch {
-      throw new Error(`the reviewer App's key cannot be read at ${source}`);
-    }
+    const key = readAppKey(deps, source);
     const keyPath = join(deps.agentOrgHome, "apps", `${app.slug}.pem`);
     deps.writeFile(keyPath, key);
     const identity = isObject(settings.identity) ? settings.identity : {};
@@ -56,6 +51,15 @@ const APP_KEY_STEP: OnboardStep = {
       settings: { identity: { ...identity, reviewer: { mode: "github-apps", slug: app.slug, appId: app.appId, installationId: app.installationId, keyPath } } } };
   },
 };
+
+/** The text of the key at `source`, read with `deps`. THROWS, saying where, when it cannot be read. */
+function readAppKey(deps: Pick<PluginDeps, "readFile">, source: string): string {
+  try {
+    return deps.readFile(source);
+  } catch {
+    throw new Error(`the reviewer App's key cannot be read at ${source}`);
+  }
+}
 
 export const ONBOARD_STEPS: readonly OnboardStep[] = [{
   name: "gh stack extension",

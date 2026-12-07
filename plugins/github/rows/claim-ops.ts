@@ -17,24 +17,27 @@ export function ensureLabelArgs(label: string, repo: string): string[] {
  */
 export function readRestRow({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RestRowRead {
   const raw = run(["api", `repos/${repo}/issues/${number}`]);
-  let parsed: unknown;
+  const read = jsonParsedFrom(raw);
+  if (read === null) return { unreadable: `row-claim: gh's response for issue #${number} was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
+  const answer = read.parsed as { number?: unknown; title?: unknown; labels?: unknown; state?: unknown };
+  if (typeof answer?.number !== "number" || typeof answer?.title !== "string" || !Array.isArray(answer?.labels)) return { unreadable: `row-claim: gh's response for issue #${number} is missing number/title/labels -- refusing to guess. Got: ${JSON.stringify(read.parsed).slice(0, 300)}` };
+  const names = labelNamesOf(answer.labels, number);
+  if (!Array.isArray(names)) return names;
+  return { row: { number: answer.number, title: answer.title, labels: names, state: answer.state === "open" ? "OPEN" : answer.state === "closed" ? "CLOSED" : undefined } };
+}
+
+function jsonParsedFrom(raw: string): { parsed: unknown } | null {
   try {
-    parsed = JSON.parse(raw);
+    return { parsed: JSON.parse(raw) };
   } catch {
-    return { unreadable: `row-claim: gh's response for issue #${number} was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
+    return null;
   }
-  const answer = parsed as { number?: unknown; title?: unknown; labels?: unknown; state?: unknown };
-  if (typeof answer?.number !== "number" || typeof answer?.title !== "string" || !Array.isArray(answer?.labels)) {
-    return { unreadable: `row-claim: gh's response for issue #${number} is missing number/title/labels -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}` };
-  }
-  const names: string[] = [];
-  for (const label of answer.labels) {
-    const name = (label as { name?: unknown })?.name;
-    if (typeof name !== "string") return { unreadable: `row-claim: a label on issue #${number} has no name -- refusing to guess. Got: ${JSON.stringify(label)}` };
-    names.push(name);
-  }
-  const state = answer.state === "open" ? "OPEN" : answer.state === "closed" ? "CLOSED" : undefined;
-  return { row: { number: answer.number, title: answer.title, labels: names, state } };
+}
+
+function labelNamesOf(labels: unknown[], number: number): string[] | { unreadable: string } {
+  const nameless = labels.findIndex((label) => typeof (label as { name?: unknown })?.name !== "string");
+  if (nameless !== -1) return { unreadable: `row-claim: a label on issue #${number} has no name -- refusing to guess. Got: ${JSON.stringify(labels[nameless])}` };
+  return labels.map((label) => (label as { name: string }).name);
 }
 
 /**
@@ -43,14 +46,10 @@ export function readRestRow({ repo, number, run }: { repo: string; number: numbe
  */
 export function readRestComments({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RestCommentsRead {
   const raw = run(["api", `repos/${repo}/issues/${number}/comments?per_page=100`, "--paginate", "--slurp"]);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return { unreadable: `row-claim: gh's comment response for issue #${number} was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
-  }
-  const pages = Array.isArray(parsed) && parsed.every(Array.isArray) ? parsed : null;
-  if (pages === null) return { unreadable: `row-claim: gh's response for issue #${number}'s comments was not a list of pages -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}` };
+  const read = jsonParsedFrom(raw);
+  if (read === null) return { unreadable: `row-claim: gh's comment response for issue #${number} was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
+  const pages = Array.isArray(read.parsed) && read.parsed.every(Array.isArray) ? read.parsed : null;
+  if (pages === null) return { unreadable: `row-claim: gh's response for issue #${number}'s comments was not a list of pages -- refusing to guess. Got: ${JSON.stringify(read.parsed).slice(0, 300)}` };
   return { comments: pages.flat().slice(-100).map((comment: unknown) => {
     const body = (comment as { body?: unknown })?.body;
     return typeof body === "string" ? body : "";

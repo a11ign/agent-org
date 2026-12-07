@@ -93,14 +93,19 @@ export function readRepositories(owner: RepositoryOwner, gh: Gh): readonly HostR
 /** The signed-in account first, then the organisations it belongs to, by login; null when either call fails. */
 export function readOwners(gh: Gh): readonly RepositoryOwner[] | null {
   try {
-    const login = readOwnLogin(gh);
-    if (login === null) return null;
-    const organisations = gh(["api", "user/orgs", "--paginate", "--jq", ".[].login"]).split("\n").map((line) => line.trim()).filter((line) => line !== "").sort();
-    return [{ login, kind: "account" }, ...organisations.map((org): RepositoryOwner => ({ login: org, kind: "organisation" }))];
+    return ownersOfAccount(gh);
   } catch (error) {
     void error; // "could not ask": the caller says so, and acts on nothing
     return null;
   }
+}
+
+/** The signed-in account first, then the organisations it belongs to, by login, read with `gh`; null when the account cannot be read. THROWS when a call fails. */
+function ownersOfAccount(gh: Gh): readonly RepositoryOwner[] | null {
+  const login = readOwnLogin(gh);
+  if (login === null) return null;
+  const organisations = gh(["api", "user/orgs", "--paginate", "--jq", ".[].login"]).split("\n").map((line) => line.trim()).filter((line) => line !== "").sort();
+  return [{ login, kind: "account" }, ...organisations.map((org): RepositoryOwner => ({ login: org, kind: "organisation" }))];
 }
 
 /** The repository a git remote URL names, as written in it, or null for another host's URL. */
