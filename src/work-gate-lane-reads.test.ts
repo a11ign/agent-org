@@ -55,7 +55,7 @@ function ghAnswer(args: string[], { chairmanRows = [] as unknown[], refuse = [] 
   if (refuse.some((word) => has(args, word))) return refused();
   const byLabel = readsRowsByLabel(args);
   if (byLabel?.label === "needs:chairman") return connectionOfSelected(chairmanRows as never, args);
-  if (byLabel?.label === "backlog") return connectionOfSelected((open as any[]).filter((row) => row.labels.some((l: { name: string }) => l.name === "backlog")), args);
+  if (byLabel?.label === "backlog") return connectionOfSelected((open as any[]).filter((row) => row.labels.some((label: { name: string }) => label.name === "backlog")), args);
   if (byLabel?.label === "in-progress") return connectionOfSelected([{ number: 42, comments: [] }], args);
   if (byLabel !== null) throw new Error(`unexpected by-label read: ${byLabel.state} rows labelled ${byLabel.label}`);
   if (readsClosedAnswerRows(args) !== null) return closedAnswerConnection([]);
@@ -239,11 +239,11 @@ const FULL_PAGE_CHECKS: { name: string; check: (r: FullPageRead) => void }[] = [
   },
 ];
 
-testEach("a FULL open page is not folded: the two label lists are asked, together in ONE more batch, and the lanes are the one-at-a-time read's", FULL_PAGE_CHECKS, (c) => {
+testEach("a FULL open page is not folded: the two label lists are asked, together in ONE more batch, and the lanes are the one-at-a-time read's", FULL_PAGE_CHECKS, (testCase) => {
   const batches: Call[][] = [];
   const seen: Call[] = [];
   const together = readTrackerLanes(sequentialRun(seen, { open: FULL_PAGE }) as never, fakeBatch(batches, { open: FULL_PAGE }));
-  c.check({ batches, seen, together });
+  testCase.check({ batches, seen, together });
 });
 
 test("a refusal in ANY one lane is that lane's null, beside the other lanes' answers", () => {

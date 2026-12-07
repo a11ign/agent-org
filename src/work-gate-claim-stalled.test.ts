@@ -174,11 +174,11 @@ test("#913 (2) a comment marked with ANOTHER session, one older than the claim r
 });
 
 test("#913 (3) through the REAL claimFactsFrom and claimReading: a nudge recorded BEFORE the marked comment is answered, and without it the same row releases", () => {
-  const h = host({ commit: null });
+  const fakeHost = host({ commit: null });
   const nudgedAt = NOW - STALL_INTERVAL_MS - 10 * MIN;
   const ctx = { now: NOW, restartAt: null, nudge: { nudgedAt, deliveredAt: nudgedAt + MIN } };
   const readOf = (comments: Comment[]) => {
-    const facts = claimFactsFrom({ row: 2407, session: "worker-7", waiting: null, blockedBy: [], comments, openPrs: [], mergedPrs: null, repo: REPO }, h.io);
+    const facts = claimFactsFrom({ row: 2407, session: "worker-7", waiting: null, blockedBy: [], comments, openPrs: [], mergedPrs: null, repo: REPO }, fakeHost.io);
     assert.ok(!("skip" in facts), "the row is evaluated");
     return claimReading(facts as Facts, ctx);
   };
@@ -228,9 +228,9 @@ test("#2470 each of the five signals is a move on its own, and a signal older th
 
 test("#2470 the file-change signal is read ONLY for a row that is otherwise quiet, so a moving row costs no `git status`", () => {
   const moving = tickWith({ commit: 5 }, [claim(N_MIN + 300)]);
-  assert.equal(moving.h.calls.some((c) => c.includes("status")), false, "a commit inside N is enough: no worktree read");
+  assert.equal(moving.fakeHost.calls.some((c) => c.includes("status")), false, "a commit inside N is enough: no worktree read");
   const quiet = tickWith({ commit: null }, [claim(N_MIN + 300)]);
-  assert.equal(quiet.h.calls.some((c) => c.includes("status")), true,
+  assert.equal(quiet.fakeHost.calls.some((c) => c.includes("status")), true,
     "a quiet row asks (WITHOUT taking the index lock: `gitInvocation` puts `--no-optional-locks` on every read, pinned against real git below)");
 });
 
@@ -283,10 +283,10 @@ test("#2470 a git that will not answer is NOT 'no commits': the row is held by n
 });
 
 test("#2470 a REFUSED comments read evaluates NOTHING, because a row read without its comments looks stalled when it may not be", () => {
-  const h = host({ commit: null });
+  const fakeHost = host({ commit: null });
   const log: string[] = [];
-  const orders = claimStallTick({ rows: [row(2407)], claimedComments: null, openPrs: [], mergedPrs: null, io: h.io, repo: REPO, now: NOW,
-    restartAt: null, stateDir: "/s", log: (l: string) => log.push(l), read: () => ({}), write: () => {} });
+  const orders = claimStallTick({ rows: [row(2407)], claimedComments: null, openPrs: [], mergedPrs: null, io: fakeHost.io, repo: REPO, now: NOW,
+    restartAt: null, stateDir: "/s", log: (line: string) => log.push(line), read: () => ({}), write: () => {} });
   assert.deepEqual(orders, []);
   assert.match(log.join(""), /comments on the claimed rows could not be read -- NO claim was evaluated/);
 });
@@ -320,42 +320,42 @@ function tickWith(world: World, comments: Comment[], { rows = [row(2407)], memor
   agents = null as Agent[] | null,
   // #460: where the gate reads declarations from; `/state` does not exist, which reads as "nobody has declared" (the regime is ON).
   stateDir = "/state" } = {}) {
-  const h = host(world, now);
+  const fakeHost = host(world, now);
   const log: string[] = [];
   const kept = memory instanceof StallMemory ? memory : new StallMemory(memory);
   const claimed = rows.map((r) => (r.number === 2407 && blockedBy.length > 0
     ? { ...r, blockedBy: { nodes: blockedBy.map((n) => ({ number: n, state: "OPEN" })) } } : r));
   const orders = claimStallTick({ rows: claimed, claimedComments: claimed.map((r) => ({ number: r.number, comments })), openPrs: prs,
-    mergedPrs: merged, ...(elsewhere === undefined ? {} : { elsewhere }), io: h.io, repo: REPO, now, restartAt, agents, stateDir, ledger: () => ledger,
-    log: (l: string) => log.push(l), read: () => kept.read() as StallState, write: (_p: string, s: object) => kept.write(s) });
-  return { orders: orders as Order[], log, memory: kept.read(), h };
+    mergedPrs: merged, ...(elsewhere === undefined ? {} : { elsewhere }), io: fakeHost.io, repo: REPO, now, restartAt, agents, stateDir, ledger: () => ledger,
+    log: (line: string) => log.push(line), read: () => kept.read() as StallState, write: (_p: string, s: object) => kept.write(s) });
+  return { orders: orders as Order[], log, memory: kept.read(), fakeHost };
 }
 
 /** A fake host: a tiny `git` and a filesystem, both answering from one `World`. */
-function host(w: World = {}, ref = NOW) {
-  const dirty = w.dirty ?? [];
+function host(world: World = {}, ref = NOW) {
+  const dirty = world.dirty ?? [];
   const ago = (minutes: number) => ref - minutes * MIN;
   const calls: string[] = [];
   const git = (dir: string, args: string[]) => {
     const cmd = args.join(" ");
     calls.push(`${dir}: ${cmd}`);
-    if (w.broken !== undefined && w.broken !== null) return { status: w.broken, out: "" };
+    if (world.broken !== undefined && world.broken !== null) return { status: world.broken, out: "" };
     if (args[0] === "rev-parse") {
       const remote = String(args.at(-1)).startsWith("refs/remotes/");
-      return { status: (remote ? w.originRef === true : w.refExists !== false) ? 0 : 1, out: "" };
+      return { status: (remote ? world.originRef === true : world.refExists !== false) ? 0 : 1, out: "" };
     }
     if (args[0] === "log") {
-      const minutes = args.at(-1)!.includes("origin/main..origin/") ? w.push : w.commit;
+      const minutes = args.at(-1)!.includes("origin/main..origin/") ? world.push : world.commit;
       return { status: 0, out: minutes === null || minutes === undefined ? "" : `${Math.floor(ago(minutes) / 1000)}\n` };
     }
     if (args[0] === "status") return { status: 0, out: args.includes("-z") ? dirty.map((d) => ` M ${d.file}\0`).join("") : dirty.map((d) => ` M ${d.file}\n`).join("") };
-    if (args[0] === "rev-list") return { status: 0, out: `${w.unpushed ?? 0}\n` };
+    if (args[0] === "rev-list") return { status: 0, out: `${world.unpushed ?? 0}\n` };
     // #3453: a merged release in ANOTHER repository lists that clone's worktrees; this world's clone holds none of the holder's.
     if (args[0] === "worktree") return { status: 0, out: "" };
     throw new Error(`unexpected git ${cmd}`);
   };
   const mtimes = new Map(dirty.map((d) => [`${WT}/${d.file}`, ago(d.ago)]));
-  return { calls, io: { git, exists: (p: string) => p === WT && w.worktreeExists !== false, mtime: (p: string) => mtimes.get(p) ?? null,
+  return { calls, io: { git, exists: (p: string) => p === WT && world.worktreeExists !== false, mtime: (p: string) => mtimes.get(p) ?? null,
     cloneOf: (key: string) => ({ clone: `/home/agent/repos/${key}` }) } };
 }
 
@@ -785,19 +785,19 @@ test("#2470 workAtRisk: dirty and unpushed are each enough, `none` needs both ze
 });
 
 test("#2470 fileMove reads the newest changed file's mtime, skips a deleted one, and never lists an unbounded tree", () => {
-  const h = host({ dirty: [{ file: "a.mjs", ago: 50 }, { file: "b.mjs", ago: 20 }] });
-  assert.equal(fileMove(h.io, WT), ago(20));
+  const fakeHost = host({ dirty: [{ file: "a.mjs", ago: 50 }, { file: "b.mjs", ago: 20 }] });
+  assert.equal(fileMove(fakeHost.io, WT), ago(20));
   assert.equal(fileMove(host({}).io, WT), null, "a clean tree has no changed file");
   const deleted = { git: () => ({ status: 0, out: " D gone.mjs\0R  new.mjs\0old.mjs\0" }), exists: () => true, mtime: () => null };
   assert.equal(fileMove(deleted, WT), null, "a deleted file has no mtime, and a rename's old name is not read as a path");
 });
 
 test("#2470 claimFactsFrom reports a row it cannot evaluate rather than throwing, and resolves the recorded worktree against the repo", () => {
-  const h = host({ commit: null });
+  const fakeHost = host({ commit: null });
   const input = { row: 2407, session: "worker-7", waiting: null, blockedBy: [], comments: [claim(50)], openPrs: [], mergedPrs: null, repo: REPO };
-  const facts = claimFactsFrom(input, h.io) as { worktree: string };
+  const facts = claimFactsFrom(input, fakeHost.io) as { worktree: string };
   assert.equal(facts.worktree, WT, "`../wt-2407` resolved against the checkout the gate runs from");
-  assert.ok("skip" in claimFactsFrom({ ...input, comments: [] }, h.io));
+  assert.ok("skip" in claimFactsFrom({ ...input, comments: [] }, fakeHost.io));
 });
 
 // --- Done-when 7: a release KEEPS the work, and the next instance starts in it
@@ -1018,7 +1018,7 @@ test("#2748 reviewer-2754's second verdict: a `--keep-worktree` decline WITHOUT 
 });
 
 test("#2748 reproduces the #2623 incident: a same-session-name reclaim of a stamped, gone predecessor's tree REUSES it -- and stays refused otherwise", () => {
-  const claimAs = (gone: boolean | null, claimed = true) => {
+  const claimAs = (gone: boolean | null) => {
     const stamped: [string, string][] = [];
     const order: string[] = [];
     const adopt = implicitAdoptSession({ worktree: WT, mySession: "worker-2623", exists: () => true, owner: () => "worker-2623",
@@ -1028,7 +1028,7 @@ test("#2748 reproduces the #2623 incident: a same-session-name reclaim of a stam
       run: ((cmd: string, args: string[]) => { order.push(`${cmd} ${args.join(" ")}`); return args.includes("symbolic-ref") ? `${BRANCH}\n` : ""; }) as never,
       exists: () => true, owner: () => "worker-2623",
       stamp: (w: string, sess: string) => { stamped.push([w, sess]); },
-      claim: (() => (claimed ? { claimed: true, statusMoved: true } : { claimed: false, reason: "B2 refused" })) as never,
+      claim: (() => ({ claimed: true, statusMoved: true })) as never,
     });
     return { result, stamped, order };
   };
@@ -1185,7 +1185,7 @@ const STALL: ReleaseRequest = { row: 2407, session: "worker-7", why: "stalled", 
 const ROW_CLAIM_MJS = /row-claim\.ts$/;
 
 /** A release host: every seam a release reaches, recording. `herdr` lists worker-7 and can refuse a close; `row-claim decline` can fail. */
-function releaseHost(o: { world?: World; spare?: boolean; agents?: { label: string; status: string }[]; closeFails?: boolean;
+function releaseHost(options: { world?: World; spare?: boolean; agents?: { label: string; status: string }[]; closeFails?: boolean;
   declineStatus?: number; labels?: string[] | null; wasNotReady?: boolean } = {}) {
   const runs: string[][] = [];
   const execs: { cmd: string; args: string[]; cwd: string }[] = [];
@@ -1194,36 +1194,36 @@ function releaseHost(o: { world?: World; spare?: boolean; agents?: { label: stri
   const cycles: Parameters<ReleaseDeps["cycle"]>[0][] = [];
   const kept: Record<number, unknown> = {};
   const dropped: string[] = [];
-  const h = host(o.world ?? {});
-  const agents = o.agents ?? [{ label: "worker-7", status: "idle" }];
+  const fakeHost = host(options.world ?? {});
+  const agents = options.agents ?? [{ label: "worker-7", status: "idle" }];
   const run = (args: string[]) => {
     runs.push(args);
     if (args.includes("list")) return JSON.stringify({ result: { workspaces: agents.map((a, i) => ({ label: a.label, workspace_id: `w${i}`, agent_status: a.status })) } });
-    if (o.closeFails && args.includes("close")) throw new Error("herdr: refused");
+    if (options.closeFails && args.includes("close")) throw new Error("herdr: refused");
     return "";
   };
   const exec = (cmd: string, rawArgs: string[], opts: { cwd: string }) => {
     const args = rawArgs;
     execs.push({ cmd, args, cwd: opts.cwd });
     if (ROW_CLAIM_MJS.test(args[0] ?? "") && args[1] === "decline") {
-      const status = o.declineStatus ?? 0;
+      const status = options.declineStatus ?? 0;
       const answer = args.find((a) => a.startsWith("--answer="))?.slice("--answer=".length);
       return { status, output: status === 0
         ? `DECLINED -- #2407 is unclaimed again ${answer ? `and labelled \`answer:${answer}\` (NOT returned to \`ready\`)`
-          : o.wasNotReady ? "(was not `ready` before the claim -- not restored)" : "and restored to `ready`"}\n`
+          : options.wasNotReady ? "(was not `ready` before the claim -- not restored)" : "and restored to `ready`"}\n`
         : "NOT DECLINED: the row is held by someone else\n" };
     }
     return { status: 0, output: "" };
   };
   const deps: ReleaseDeps = {
-    run, exec, io: h.io, now: NOW, agents, isSpare: () => o.spare ?? true,
-    host: { worktreesDir: "/home/agent/repos", primary: REPO, exists: (p: string) => (p === WT ? o.world?.worktreeExists !== false : true) },
-    env: {}, warn: (l: string) => { warns.push(l); },
-    gh: (a: string[]) => {
-      gh.push(a);
-      if (a[1] !== "view") return "";
-      if (o.labels === null) throw new Error("gh: refused");
-      return JSON.stringify({ labels: (o.labels ?? ["in-progress", "session:worker-7"]).map((name) => ({ name })) });
+    run, exec, io: fakeHost.io, now: NOW, agents, isSpare: () => options.spare ?? true,
+    host: { worktreesDir: "/home/agent/repos", primary: REPO, exists: (p: string) => (p === WT ? options.world?.worktreeExists !== false : true) },
+    env: {}, warn: (message: string) => { warns.push(message); },
+    gh: (args: string[]) => {
+      gh.push(args);
+      if (args[1] !== "view") return "";
+      if (options.labels === null) throw new Error("gh: refused");
+      return JSON.stringify({ labels: (options.labels ?? ["in-progress", "session:worker-7"]).map((name) => ({ name })) });
     },
     cycle: (c) => { cycles.push(c); }, dropInstance: (r: string) => { dropped.push(r); return { spawnedAt: 1, rows: [2407] }; },
     keepInstance: (_r: string, row: number) => ({ spawnedAt: 1, rows: [row] }),
@@ -1233,27 +1233,27 @@ function releaseHost(o: { world?: World; spare?: boolean; agents?: { label: stri
   /** What was WRITTEN to the row (a label READ is not a change). */
   const comments = () => gh.filter((a) => a[1] === "comment");
   const comment = () => comments()[0]?.join(" ") ?? "";
-  return { deps, runs, execs, gh, comments, comment, warns, cycles, kept, dropped, h, decline };
+  return { deps, runs, execs, gh, comments, comment, warns, cycles, kept, dropped, fakeHost, decline };
 }
 
 test("#2470 (4) a stalled release ENDS the spare's workspace, declines the claim AS THE HOLDER keeping the tree, comments, records and writes ONE line", () => {
-  const r = releaseHost({ world: { dirty: [{ file: "a.mjs", ago: 900 }], unpushed: 2 } });
-  const got = performRelease(STALL, r.deps);
+  const scene = releaseHost({ world: { dirty: [{ file: "a.mjs", ago: 900 }], unpushed: 2 } });
+  const got = performRelease(STALL, scene.deps);
   assert.equal(got.released, true, JSON.stringify(got));
   assert.equal(got.gone, true, "#3568: and it SAYS the workspace is closed, so the tick does not send an order to the seat it just ended");
-  const closeAt = r.runs.findIndex((a) => a.includes("close"));
-  assert.deepEqual(r.runs[closeAt], ["--session", "org", "workspace", "close", "w0"], "the instance is ended so a fresh one takes the row");
-  const decline = r.decline()!;
+  const closeAt = scene.runs.findIndex((a) => a.includes("close"));
+  assert.deepEqual(scene.runs[closeAt], ["--session", "org", "workspace", "close", "w0"], "the instance is ended so a fresh one takes the row");
+  const decline = scene.decline()!;
   assert.deepEqual(decline.args.slice(1), ["decline", "2407", "--session=worker-7", "--keep-worktree", "--predecessor-gone"],
     "as the holder, and the tree is KEPT; #2748: the workspace was actually CLOSED above, so the release may attest the predecessor gone");
   assert.match(decline.cwd, /\/role-worker-7$/, "from the holder's own launch worktree, which launchGate accepts");
-  assert.ok(r.execs.findIndex((e) => e === decline) > -1 && closeAt > -1, "and the close came first, so nothing the instance does can race the read");
-  assert.match(r.comment(), /Claim released by the gate \(#2470\).*`worker-7`.*nothing on this row moved for 250 minutes.*KEPT/s);
-  assert.match(r.comment(), /2 commit\(s\) not on any remote/);
-  assert.deepEqual(r.kept[2407], { worktree: WT, branch: BRANCH, from: "worker-7", at: NOW, why: "stalled", dirty: 1, unpushed: 2 });
-  assert.equal(r.cycles.length, 1);
-  assert.deepEqual([r.cycles[0].role, r.cycles[0].row, r.cycles[0].released, r.cycles[0].clean], ["worker-7", 2407, "stalled", false]);
-  assert.deepEqual(r.dropped, ["worker-7"], "and the registry entry goes, so the next spawn for the address is not read as one that left without the teardown");
+  assert.ok(scene.execs.findIndex((e) => e === decline) > -1 && closeAt > -1, "and the close came first, so nothing the instance does can race the read");
+  assert.match(scene.comment(), /Claim released by the gate \(#2470\).*`worker-7`.*nothing on this row moved for 250 minutes.*KEPT/s);
+  assert.match(scene.comment(), /2 commit\(s\) not on any remote/);
+  assert.deepEqual(scene.kept[2407], { worktree: WT, branch: BRANCH, from: "worker-7", at: NOW, why: "stalled", dirty: 1, unpushed: 2 });
+  assert.equal(scene.cycles.length, 1);
+  assert.deepEqual([scene.cycles[0].role, scene.cycles[0].row, scene.cycles[0].released, scene.cycles[0].clean], ["worker-7", 2407, "stalled", false]);
+  assert.deepEqual(scene.dropped, ["worker-7"], "and the registry entry goes, so the next spawn for the address is not read as one that left without the teardown");
 });
 
 test("agent-org#743 (row 1152) a stalled release after three unanswered nudges NAMES them and says the pull request is left open; without `nudges` the sentence is today's", () => {
@@ -1270,32 +1270,32 @@ test("agent-org#743 (row 1152) a stalled release after three unanswered nudges N
 });
 
 test("#2470 (7) a tree with NOTHING in it is not kept (and its empty branch is deleted, or the respawn's claim would refuse over it)", () => {
-  const r = releaseHost({ world: {} });
-  assert.equal(performRelease(STALL, r.deps).released, true);
-  assert.deepEqual(r.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7"], "no --keep-worktree: `decline` removes the empty tree itself");
-  assert.equal(r.kept[2407], undefined);
-  assert.ok(r.h.calls.some((c) => c.endsWith(`branch -d ${BRANCH}`)), "`-d`, never `-D`");
-  assert.equal(r.h.calls.some((c) => c.includes("branch -D")), false);
+  const scene = releaseHost({ world: {} });
+  assert.equal(performRelease(STALL, scene.deps).released, true);
+  assert.deepEqual(scene.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7"], "no --keep-worktree: `decline` removes the empty tree itself");
+  assert.equal(scene.kept[2407], undefined);
+  assert.ok(scene.fakeHost.calls.some((c) => c.endsWith(`branch -d ${BRANCH}`)), "`-d`, never `-D`");
+  assert.equal(scene.fakeHost.calls.some((c) => c.includes("branch -D")), false);
   // ...and a branch already on ORIGIN keeps the tree even when it is clean and pushed: the respawn's claim would refuse over that branch.
   const pushed = releaseHost({ world: { originRef: true } });
   performRelease(STALL, pushed.deps);
   assert.ok(pushed.decline()!.args.includes("--keep-worktree"));
   assert.ok(pushed.kept[2407] !== undefined);
   assert.match(pushed.comment(), /row-branch-unshipped.*holds it for `product-manager`/s, "and the comment says the row is HELD, not simply back in the pool");
-  assert.match(r.comment(), /back in the pool, and a fresh instance takes it/, "CONTROL: a local-only tree is offered at once");
+  assert.match(scene.comment(), /back in the pool, and a fresh instance takes it/, "CONTROL: a local-only tree is offered at once");
 });
 
 test("#2470 (6) a claim by a role that is NOT a spare is released and NEVER ended: the standing engineers and the decision-holders keep their process", () => {
   const holdsRow = ["in-progress", "session:worker-capture"];
-  const r = releaseHost({ spare: false, agents: [{ label: "worker-capture", status: "working" }], world: { unpushed: 1 }, labels: holdsRow });
-  const got = performRelease({ ...STALL, session: "worker-capture" }, r.deps);
+  const scene = releaseHost({ spare: false, agents: [{ label: "worker-capture", status: "working" }], world: { unpushed: 1 }, labels: holdsRow });
+  const got = performRelease({ ...STALL, session: "worker-capture" }, scene.deps);
   assert.equal(got.released, true);
   assert.equal(got.gone, false, "#3568: nothing was closed, so the seat is still one an order may be sent to");
-  assert.equal(r.runs.some((a) => a.includes("close")), false, "no workspace is closed");
-  assert.equal(r.cycles.length, 0, "and no cycle line: it is not an instance's ending");
-  assert.deepEqual(r.dropped, []);
-  assert.ok(r.decline()!.args.includes("--session=worker-capture"), "only the CLAIM is released");
-  assert.equal(r.decline()!.args.includes("--predecessor-gone"), false,
+  assert.equal(scene.runs.some((a) => a.includes("close")), false, "no workspace is closed");
+  assert.equal(scene.cycles.length, 0, "and no cycle line: it is not an instance's ending");
+  assert.deepEqual(scene.dropped, []);
+  assert.ok(scene.decline()!.args.includes("--session=worker-capture"), "only the CLAIM is released");
+  assert.equal(scene.decline()!.args.includes("--predecessor-gone"), false,
     "#2748 (reviewer-2754's second verdict): worker-capture's process was never closed, so this release must NOT attest it is gone");
   // THE CONTROL: the same request for a spare closes it.
   const spare = releaseHost({ agents: [{ label: "worker-capture", status: "working" }], world: { unpushed: 1 }, labels: holdsRow });
@@ -1316,19 +1316,19 @@ test("#2470 (5) a stall release does NOT lift the #2324 drain, and neither count
   assert.equal(consecutiveClean([clean, failure, clean]).run, 1, "CONTROL: a failure does end it");
   assert.match(cyclesReport([clean, release], []).stdout, /release lines counted for nothing \(claims the gate took back, #2470\): 1/);
   // ...and the line the performer WRITES is one of these, not a lookalike.
-  const r = releaseHost({ world: { unpushed: 1 } });
-  performRelease(STALL, r.deps);
-  assert.equal(isReleaseLine(r.cycles[0]), true);
+  const scene = releaseHost({ world: { unpushed: 1 } });
+  performRelease(STALL, scene.deps);
+  assert.equal(isReleaseLine(scene.cycles[0]), true);
 });
 
 test("#2470 (8/10) a blocked or merged release is REFUSED, before any write, when the holder now holds work; a stalled one keeps it", () => {
   const dirty: World = { dirty: [{ file: "a.mjs", ago: 1 }] };
   for (const why of ["blocked", "merged"] as const) {
-    const r = releaseHost({ world: dirty });
-    const got = performRelease({ ...STALL, why, edges: [2258], mergedPr: 2497, answer: "product-manager" }, r.deps);
+    const scene = releaseHost({ world: dirty });
+    const got = performRelease({ ...STALL, why, edges: [2258], mergedPr: 2497, answer: "product-manager" }, scene.deps);
     assert.equal(got.released, false, why);
     assert.match(got.why, /holds work/);
-    assert.deepEqual([r.runs.some((a) => a.includes("close")), r.decline(), r.comments().length], [false, undefined, 0], "nothing was changed");
+    assert.deepEqual([scene.runs.some((a) => a.includes("close")), scene.decline(), scene.comments().length], [false, undefined, 0], "nothing was changed");
   }
   const stalled = releaseHost({ world: dirty });
   assert.equal(performRelease(STALL, stalled.deps).released, true, "CONTROL: a STALLED release is the one that KEEPS what it finds");
@@ -1336,26 +1336,26 @@ test("#2470 (8/10) a blocked or merged release is REFUSED, before any write, whe
 
 test("#2747 a GONE release is NOT refused when the holder holds work -- unlike blocked/merged, it behaves exactly like stalled -- and its workspace is already absent so nothing is closed", () => {
   const dirty: World = { dirty: [{ file: "a.mjs", ago: 1 }] };
-  const r = releaseHost({ world: dirty, agents: [] });
-  const got = performRelease({ ...STALL, why: "gone", idleMinutes: null, nudgedAt: null }, r.deps);
+  const scene = releaseHost({ world: dirty, agents: [] });
+  const got = performRelease({ ...STALL, why: "gone", idleMinutes: null, nudgedAt: null }, scene.deps);
   assert.equal(got.released, true, JSON.stringify(got));
-  assert.equal(r.runs.some((a) => a.includes("close")), false, "already absent from herdr's own listing (that is the whole reason) -- nothing left to close");
-  assert.deepEqual(r.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--keep-worktree", "--predecessor-gone"],
+  assert.equal(scene.runs.some((a) => a.includes("close")), false, "already absent from herdr's own listing (that is the whole reason) -- nothing left to close");
+  assert.deepEqual(scene.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--keep-worktree", "--predecessor-gone"],
     "dirty work is KEPT, exactly like a stalled release; #2748: herdr's own listing has no record of the session at all, which is "
     + "the strongest of the two confirmed-gone readings, so the release may attest it");
-  assert.match(r.comment(), /worker-7` no longer exists in herdr's own workspace listing \(#2747\), not merely quiet/);
+  assert.match(scene.comment(), /worker-7` no longer exists in herdr's own workspace listing \(#2747\), not merely quiet/);
 });
 
 test("#3048 a GONE release with an open PR is HELD for `product-manager`: `--answer` rides the decline, NOT `ready`, and the comment names the PR", () => {
-  const r = releaseHost({ world: { unpushed: 2 }, agents: [] });
-  const got = performRelease({ ...STALL, why: "gone", idleMinutes: null, nudgedAt: null, openPrs: [3044], answer: "product-manager" }, r.deps);
+  const scene = releaseHost({ world: { unpushed: 2 }, agents: [] });
+  const got = performRelease({ ...STALL, why: "gone", idleMinutes: null, nudgedAt: null, openPrs: [3044], answer: "product-manager" }, scene.deps);
   assert.equal(got.released, true, JSON.stringify(got));
-  assert.deepEqual(r.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--keep-worktree", "--predecessor-gone", "--answer=product-manager"],
+  assert.deepEqual(scene.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--keep-worktree", "--predecessor-gone", "--answer=product-manager"],
     "the claim labels come off, the worktree stays, and the row goes to `answer:product-manager` -- `decline` then does not restore `ready`");
-  assert.match(r.comment(), /#3044 is OPEN/);
-  assert.match(r.comment(), /NOT back in the pool.*`answer:product-manager` is set.*adopt it.*close it and re-promote/s);
-  assert.doesNotMatch(r.comment(), /was NOT `ready` before it was claimed/, "a row that WAS ready must not be told it was not");
-  assert.doesNotMatch(r.comment(), /fresh instance takes it/);
+  assert.match(scene.comment(), /#3044 is OPEN/);
+  assert.match(scene.comment(), /NOT back in the pool.*`answer:product-manager` is set.*adopt it.*close it and re-promote/s);
+  assert.doesNotMatch(scene.comment(), /was NOT `ready` before it was claimed/, "a row that WAS ready must not be told it was not");
+  assert.doesNotMatch(scene.comment(), /fresh instance takes it/);
   const control = releaseHost({ world: { unpushed: 2 }, agents: [] });
   performRelease({ ...STALL, why: "gone", idleMinutes: null, nudgedAt: null }, control.deps);
   assert.equal(control.decline()!.args.some((a) => a.startsWith("--answer")), false, "CONTROL: a gone claim with no PR is declined WITHOUT it, and goes back to the pool");
@@ -1363,13 +1363,13 @@ test("#3048 a GONE release with an open PR is HELD for `product-manager`: `--ans
 });
 
 test("#2470 (10) a merged release sets the answer at the merge (`--answer`), says which PR merged, and ends the instance", () => {
-  const r = releaseHost({ world: {} });
-  const got = performRelease({ ...STALL, why: "merged", mergedPr: 2497, answer: "product-manager", idleMinutes: null, nudgedAt: null }, r.deps);
+  const scene = releaseHost({ world: {} });
+  const got = performRelease({ ...STALL, why: "merged", mergedPr: 2497, answer: "product-manager", idleMinutes: null, nudgedAt: null }, scene.deps);
   assert.equal(got.released, true);
-  assert.deepEqual(r.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--answer=product-manager"]);
-  assert.match(r.comment(), /#2497 MERGED and this row stayed open.*`answer:product-manager` is set/s);
-  assert.equal(r.runs.some((a) => a.includes("close")), true);
-  assert.equal(r.cycles[0].released, "merged");
+  assert.deepEqual(scene.decline()!.args.slice(1), ["decline", "2407", "--session=worker-7", "--answer=product-manager"]);
+  assert.match(scene.comment(), /#2497 MERGED and this row stayed open.*`answer:product-manager` is set/s);
+  assert.equal(scene.runs.some((a) => a.includes("close")), true);
+  assert.equal(scene.cycles[0].released, "merged");
 });
 
 test("#2470 a release is RECOVERABLE at every step: a workspace that will not close changes nothing, and a decline that fails leaves no line and retries", () => {
@@ -1396,34 +1396,34 @@ const SPAWN_ORDER = { session: "engineers", cause: "ready-row-unclaimed", causeK
   title: "One instance one row", prompt: "Ready row #2407 is unclaimed." };
 
 /** A spawn over a fake host: `row-claim claim` succeeds and creates the row directory only when it is asked to CREATE (no --adopt). */
-function spawnHost(o: { kept?: typeof KEPT | null; claimStatus?: number; treeGone?: boolean; vanish?: boolean } = {}) {
+function spawnHost(options: { kept?: typeof KEPT | null; claimStatus?: number; treeGone?: boolean; vanish?: boolean } = {}) {
   const execs: { args: string[]; cwd: string }[] = [];
-  const fs = new Set<string>(o.kept && !o.treeGone ? [o.kept.worktree] : []);
+  const fs = new Set<string>(options.kept && !options.treeGone ? [options.kept.worktree] : []);
   const forgotten: number[] = [];
   const exec = (cmd: string, rawArgs: string[], { cwd }: { cwd: string }) => {
     const args = rawArgs;
     execs.push({ args: cmd === "git" ? ["git", ...args] : args, cwd });
     if (cmd === "git" && args[0] === "worktree") fs.add(args[3]);
     if (cmd === "node" && args[1] === "claim") {
-      const status = o.claimStatus ?? 0;
+      const status = options.claimStatus ?? 0;
       if (status === 0 && !args.some((a) => a.startsWith("--adopt="))) fs.add(`/home/agent/repos/wt-2407`);
-      if (o.vanish) { fs.delete(WT); fs.delete("/home/agent/repos/wt-2407"); }
+      if (options.vanish) { fs.delete(WT); fs.delete("/home/agent/repos/wt-2407"); }
       return { status, output: status === 0 ? "STARTED -- #2407 is now in-progress\n" : "NOT CLAIMED: refused\n" };
     }
     return { status: 0, output: "" };
   };
-  const claimer = spawnClaimer({ exec, exists: (p: string) => fs.has(p), kept: () => o.kept ?? null, forget: (r: number) => { forgotten.push(r); } });
+  const claimer = spawnClaimer({ exec, exists: (p: string) => fs.has(p), kept: () => options.kept ?? null, forget: (r: number) => { forgotten.push(r); } });
   return { execs, forgotten, claimer, claimArgs: () => execs.find((e) => e.args[1] === "claim")!.args.slice(1) };
 }
 
 test("#2470 (7b) the respawn's claim ADOPTS the kept tree: it names the holder, the branch and the path, and the tree is where the pane starts", () => {
-  const h = spawnHost({ kept: KEPT });
-  const got = h.claimer.claim(SPAWN_ORDER, "worker-2407", {});
+  const scene = spawnHost({ kept: KEPT });
+  const got = scene.claimer.claim(SPAWN_ORDER, "worker-2407", {});
   assert.ok(!("refusal" in got), JSON.stringify(got));
-  assert.deepEqual(h.claimArgs(), ["claim", "2407", "--session=worker-2407", `--branch=${BRANCH}`, `--worktree=${WT}`, "--adopt=worker-7"]);
+  assert.deepEqual(scene.claimArgs(), ["claim", "2407", "--session=worker-2407", `--branch=${BRANCH}`, `--worktree=${WT}`, "--adopt=worker-7"]);
   assert.equal((got as { worktree: string }).worktree, WT, "the pane opens in the kept tree, not in a fresh `wt-2407`");
-  assert.deepEqual(h.forgotten, [2407], "and the record is dropped once it has been used");
-  assert.equal(h.execs.some((e) => e.args.join(" ").includes("worktree add") && e.args[3]?.endsWith("wt-2407")), false, "it created NOTHING");
+  assert.deepEqual(scene.forgotten, [2407], "and the record is dropped once it has been used");
+  assert.equal(scene.execs.some((e) => e.args.join(" ").includes("worktree add") && e.args[3]?.endsWith("wt-2407")), false, "it created NOTHING");
   // THE CONTROL: with no kept record the spawner is exactly what it was -- a fresh tree, fresh branch, no --adopt.
   const fresh = spawnHost({ kept: null });
   fresh.claimer.claim(SPAWN_ORDER, "worker-2407", {});
@@ -1509,7 +1509,7 @@ test("#2470 (9) an interrupted pane yields a RESUME order -- a plain prompt, que
     const agents = [{ label: "worker-7", status: "idle" }, { label: "worker-9", status: "idle" }, { label: "worker-4", status: "working" }, { label: "ceo", status: "done" }];
     const lines = recoverInterruptedWork({ agents, ledgerPath: ledger, now: NOW, restartAt: null, moved: () => true, lastActive: () => NOW - 30 * MIN, log: () => {},
       run: herdrReading({ "worker-7": pane(INTERRUPTED_LINE), "worker-9": pane("● Done."), "worker-4": pane(INTERRUPTED_LINE), ceo: pane("✻ Cooked for 1m") }) });
-    assert.deepEqual(lines.filter((l) => l.startsWith("RESUMING")), ["RESUMING worker-7: its pane's last line reads Interrupted"],
+    assert.deepEqual(lines.filter((line) => line.startsWith("RESUMING")), ["RESUMING worker-7: its pane's last line reads Interrupted"],
       "only the idle interrupted pane: a `working` session is mid-turn (not woken) and an ordinary idle one has nothing to resume");
     const queued = readHandoffs(join(dir, "prompt-session-handoffs"));
     assert.deepEqual(queued.map((h) => h.session), ["worker-7"]);
@@ -1524,7 +1524,7 @@ test("#2470 (9) an interrupted pane yields a RESUME order -- a plain prompt, que
     assert.deepEqual(again, [], "a pane that stays interrupted is not re-prompted on every tick");
     const later = recoverInterruptedWork({ agents, ledgerPath: ledger, now: NOW + WAKE_TTL_MS + MIN, restartAt: null, moved: () => true, lastActive: () => NOW - 30 * MIN, log: () => {},
       run: herdrReading({ "worker-7": pane(INTERRUPTED_LINE) }) });
-    assert.equal(later.filter((l) => l.startsWith("RESUMING")).length, 1);
+    assert.equal(later.filter((line) => line.startsWith("RESUMING")).length, 1);
   });
 });
 
@@ -1574,11 +1574,11 @@ test("#2745 (3,4) a thrashed pane is NEVER answered with the same order it just 
     const agents = [{ label: "worker-2623", status: "idle" }, { label: "worker-7", status: "idle" }, { label: "worker-9", status: "idle" }];
     const lines = recoverInterruptedWork({ agents, ledgerPath: ledger, now: NOW, restartAt: null, moved: () => true, lastActive: () => NOW - 30 * MIN, log: () => {},
       run: herdrReading({ "worker-2623": pane(THRASH_MESSAGE, "✻ Baked for 5h 24m · done 07:46"), "worker-7": pane(INTERRUPTED_LINE), "worker-9": pane("● Done.") }) });
-    assert.deepEqual(lines.filter((l) => l.startsWith("ESCALATING")),
+    assert.deepEqual(lines.filter((line) => line.startsWith("ESCALATING")),
       ["ESCALATING worker-2623 to product-manager: its last turn ended in the autocompact thrash guard"]);
-    assert.equal(lines.some((l) => l.includes("RESUMING worker-2623")), false, "NOT a resume: the defect this exists to stop, not repeat");
+    assert.equal(lines.some((line) => line.includes("RESUMING worker-2623")), false, "NOT a resume: the defect this exists to stop, not repeat");
     // worker-7's ordinary interrupted-pane handling is unaffected: both readings share one pane fetch per session (`texts`), not two.
-    assert.deepEqual(lines.filter((l) => l.startsWith("RESUMING")), ["RESUMING worker-7: its pane's last line reads Interrupted"]);
+    assert.deepEqual(lines.filter((line) => line.startsWith("RESUMING")), ["RESUMING worker-7: its pane's last line reads Interrupted"]);
 
     const queued = readHandoffs(join(dir, "prompt-session-handoffs"));
     const escalation = queued.find((h) => h.session === "product-manager");
@@ -1596,7 +1596,7 @@ test("#2745 (3,4) a thrashed pane is NEVER answered with the same order it just 
     assert.deepEqual(again, [], "a pane that stays on the thrash message is not re-escalated on every tick");
     const later = recoverInterruptedWork({ agents: [agents[0]], ledgerPath: ledger, now: NOW + WAKE_TTL_MS + MIN, restartAt: null, moved: () => true, lastActive: () => NOW - 30 * MIN, log: () => {},
       run: herdrReading({ "worker-2623": pane(THRASH_MESSAGE, "✻ Baked for 5h 24m · done 07:46") }) });
-    assert.equal(later.filter((l) => l.startsWith("ESCALATING")).length, 1);
+    assert.equal(later.filter((line) => line.startsWith("ESCALATING")).length, 1);
   });
 });
 
@@ -1666,7 +1666,7 @@ test("#2470 (11) a killed CAUSE delivery is re-sent once, as a resume, and the r
     assert.equal(readLedgerDeliveries(ledger).some((d) => d.key === key), false, "a voided delivery is not a delivery");
     // ONCE PER RESTART: the same restart, one tick later, re-sends nothing -- and so does a re-run that finds the ledger already voided.
     assert.deepEqual(recoverInterruptedWork({ ...args, now: args.now + 2 * MIN, moved: () => false }), []);
-    assert.equal(readFileSync(ledger, "utf8").split("\n").filter((l) => l.includes(VOIDED)).length, 1);
+    assert.equal(readFileSync(ledger, "utf8").split("\n").filter((line) => line.includes(VOIDED)).length, 1);
     assert.equal(JSON.parse(readFileSync(join(dir, "restart-resends.json"), "utf8")).restartAt, RESTART, "the restart acted on is remembered");
   });
 });
@@ -1707,11 +1707,11 @@ test("#2470 (11b) an INTERRUPTED pane with NO restart in view marks its own rece
     const agents = [{ label: "worker-7", status: "idle" }, { label: "worker-9", status: "idle" }];
     const run = herdrReading({ "worker-7": pane(INTERRUPTED_LINE), "worker-9": pane("● Done.") });
     const lines = recoverInterruptedWork({ agents, ledgerPath: ledger, now: NOW, restartAt: null, moved: () => false, lastActive: () => NOW - 30 * MIN, log: () => {}, run });
-    assert.deepEqual(lines.filter((l) => l.startsWith("RE-SENDING")).map((l) => l.split(" ")[1]), [mine],
+    assert.deepEqual(lines.filter((line) => line.startsWith("RE-SENDING")).map((line) => line.split(" ")[1]), [mine],
       "the interrupted session's delivery inside the window is voided; an older one is not, and neither is the ordinary idle session's");
     assert.equal(readLedger(ledger, readFileSync as never, NOW, new Set()).has(mine), false, "so the gate's order is offered again");
     assert.equal(readLedger(ledger, readFileSync as never, NOW, new Set()).has("worker-9/answer-owed/row-2/y"), true, "and the other session's delivery still holds");
-    assert.ok(lines.some((l) => l.startsWith("RESUMING worker-7")), "and it is resumed as well");
+    assert.ok(lines.some((line) => line.startsWith("RESUMING worker-7")), "and it is resumed as well");
   });
 });
 
@@ -1861,7 +1861,7 @@ test("#2470 with the open ROWS or the open PULL REQUESTS unread, NOTHING is eval
   const calls: string[] = [];
   const log: string[] = [];
   const deps = { tick: (() => { calls.push("tick"); return []; }) as never, merged: (() => { calls.push("merged"); return null; }) as never,
-    elsewhere: (() => { calls.push("elsewhere"); return undefined; }) as never, log: (l: string) => log.push(l) };
+    elsewhere: (() => { calls.push("elsewhere"); return undefined; }) as never, log: (line: string) => log.push(line) };
   assert.deepEqual(claimStallsNow(null, [], [], deps), []);
   assert.deepEqual(claimStallsNow([row(2407)], [], null, deps), []);
   assert.deepEqual(calls, [], "neither the tick nor the merged-PR read ran");
@@ -1897,10 +1897,10 @@ test("#2841 every argv wake.ts sends to row-claim.ts passes row-claim's REAL fla
   // Callers covered: `performRelease` (decline: --keep-worktree, --predecessor-gone, --answer=), `spawnClaimer.claim` (claim: fresh and --adopt=),
   // and `releaseClaim`'s undo (decline, plain and --keep-worktree). Those are every `ROW_CLAIM` spawn in wake.ts; no other src/ file spawns it.
   const argvs: { from: string; args: string[] }[] = [];
-  const release = (o: { answer?: string; spare?: boolean }, from: string) => {
-    const r = releaseHost({ world: { dirty: [{ file: "a.mjs", ago: 900 }], unpushed: 2 } });
-    performRelease({ ...STALL, ...(o.answer === undefined ? {} : { answer: o.answer }) }, r.deps);
-    argvs.push({ from, args: r.decline()!.args.slice(1) });
+  const release = (options: { answer?: string; spare?: boolean }, from: string) => {
+    const scene = releaseHost({ world: { dirty: [{ file: "a.mjs", ago: 900 }], unpushed: 2 } });
+    performRelease({ ...STALL, ...(options.answer === undefined ? {} : { answer: options.answer }) }, scene.deps);
+    argvs.push({ from, args: scene.decline()!.args.slice(1) });
   };
   release({}, "performRelease, gone worker, tree kept");
   release({ answer: "product-manager" }, "performRelease with --answer=");
@@ -1961,36 +1961,36 @@ function initRepoWithMergedBranch(dir: string) {
 }
 
 test("#2864 pruneGoneKeptClaims over a REAL repo: a gone tree's record goes and its MERGED branch with it; an UNMERGED branch stays and is named; an existing tree's record is untouched", () => {
-  const s = keptScratch();
+  const scratch = keptScratch();
   try {
-    const live = join(s.root, "live-tree");
-    writeFileSync(s.keptPath, JSON.stringify({
-      9: s.record("agent/merged-9", join(s.root, "gone-a")),
-      8: s.record("agent/unmerged-8", join(s.root, "gone-b")),
-      7: s.record("agent/live-7", live),
+    const live = join(scratch.root, "live-tree");
+    writeFileSync(scratch.keptPath, JSON.stringify({
+      9: scratch.record("agent/merged-9", join(scratch.root, "gone-a")),
+      8: scratch.record("agent/unmerged-8", join(scratch.root, "gone-b")),
+      7: scratch.record("agent/live-7", live),
     }));
     // The kept tree for #7 exists on disk; the other two were removed.
     execFileSync("mkdir", [live]);
-    const lines = pruneGoneKeptClaims(s.keptPath, { primary: s.root, env: {} });
-    assert.deepEqual(Object.keys(readKeptClaims(s.keptPath)), ["7"], "exactly the records whose trees are gone are dropped");
-    assert.deepEqual(s.branches().sort(), ["agent/unmerged-8", "main"], "the merged branch is deleted; the unmerged one is NEVER deleted");
+    const lines = pruneGoneKeptClaims(scratch.keptPath, { primary: scratch.root, env: {} });
+    assert.deepEqual(Object.keys(readKeptClaims(scratch.keptPath)), ["7"], "exactly the records whose trees are gone are dropped");
+    assert.deepEqual(scratch.branches().sort(), ["agent/unmerged-8", "main"], "the merged branch is deleted; the unmerged one is NEVER deleted");
     assert.equal(lines.length, 2);
-    assert.match(lines.find((l) => l.includes("#9")) ?? "", /deleted its merged branch agent\/merged-9/);
-    assert.match(lines.find((l) => l.includes("#8")) ?? "", /left the branch agent\/unmerged-8/);
+    assert.match(lines.find((line) => line.includes("#9")) ?? "", /deleted its merged branch agent\/merged-9/);
+    assert.match(lines.find((line) => line.includes("#8")) ?? "", /left the branch agent\/unmerged-8/);
     // IDEMPOTENT: the second tick has nothing left to say.
-    assert.deepEqual(pruneGoneKeptClaims(s.keptPath, { primary: s.root, env: {} }), []);
-    assert.deepEqual(Object.keys(readKeptClaims(s.keptPath)), ["7"]);
-  } finally { rmSync(s.root, { recursive: true, force: true }); }
+    assert.deepEqual(pruneGoneKeptClaims(scratch.keptPath, { primary: scratch.root, env: {} }), []);
+    assert.deepEqual(Object.keys(readKeptClaims(scratch.keptPath)), ["7"]);
+  } finally { rmSync(scratch.root, { recursive: true, force: true }); }
 });
 
 test("#2864 a record is dropped even when git REFUSES the branch, so the refusal that follows is the claim's own and names the branch", () => {
-  const s = keptScratch();
+  const scratch = keptScratch();
   try {
-    writeKeptClaims(s.keptPath, { 8: s.record("agent/unmerged-8", join(s.root, "gone")) });
-    pruneGoneKeptClaims(s.keptPath, { primary: s.root, env: {} });
-    assert.deepEqual(readKeptClaims(s.keptPath), {});
-    assert.ok(s.branches().includes("agent/unmerged-8"));
-  } finally { rmSync(s.root, { recursive: true, force: true }); }
+    writeKeptClaims(scratch.keptPath, { 8: scratch.record("agent/unmerged-8", join(scratch.root, "gone")) });
+    pruneGoneKeptClaims(scratch.keptPath, { primary: scratch.root, env: {} });
+    assert.deepEqual(readKeptClaims(scratch.keptPath), {});
+    assert.ok(scratch.branches().includes("agent/unmerged-8"));
+  } finally { rmSync(scratch.root, { recursive: true, force: true }); }
 });
 
 test("#2864 the wake ENTRY prunes a gone tree's kept record on a QUIET tick -- empty stdin, nothing queued -- and a record whose tree exists survives it", () => {

@@ -47,7 +47,7 @@ const opsOf = (asked: Asked[]): string[] => asked.map(({ op }) => op);
 
 const MIN = 60_000;
 const T0 = Date.parse("2026-10-10T09:00:00Z");
-const M = STOPPED_CLAIMANT_MINUTES;
+const stoppedMinutes = STOPPED_CLAIMANT_MINUTES;
 const STANDING = [{ label: "ceo", status: "done" }, { label: "orchestrator", status: "done" }];
 const scratch = (prefix: string): string => mkdtempSync(join(tmpdir(), `worker-state-${prefix}-`));
 
@@ -261,17 +261,17 @@ type Order = { session: string; cause: string; causeKey: string; prompt: string;
 type World = { row?: ReturnType<typeof rowOf>; prs?: object[]; merged?: object[] | null; status?: string; stateDir: string; ledger?: string; log?: string[] };
 
 /** The minutes, one per tick a minute apart from 0 to `until`, at which this world nudges. */
-function nudgedAt(w: World, until = 60): number[] {
+function nudgedAt(world: World, until = 60): number[] {
   const memory = new StallMemory();
   const at: number[] = [];
-  for (let m = 0; m <= until; m++) if (tickAt(m, w, memory).length > 0) at.push(m);
+  for (let m = 0; m <= until; m++) if (tickAt(m, world, memory).length > 0) at.push(m);
   return at;
 }
 /** One tick at `minutes` after T0, with the nudge memory surviving between calls as the state file does; releases are filtered out, a release is not a nudge. */
-function tickAt(minutes: number, w: World, memory: StallMemory): Order[] {
-  const orders = claimStallTick({ rows: [w.row ?? rowOf(460, "worker-9")], claimedComments: [claimed(460, "worker-9")], openPrs: w.prs ?? [], mergedPrs: w.merged ?? null,
-    io: noGit, repo: "/repo", now: T0 + minutes * MIN, restartAt: null, agents: [...STANDING, { label: "worker-9", status: w.status ?? "idle" }], stateDir: w.stateDir,
-    ledger: () => w.ledger ?? "", log: (line: string) => w.log?.push(line),
+function tickAt(minutes: number, world: World, memory: StallMemory): Order[] {
+  const orders = claimStallTick({ rows: [world.row ?? rowOf(460, "worker-9")], claimedComments: [claimed(460, "worker-9")], openPrs: world.prs ?? [], mergedPrs: world.merged ?? null,
+    io: noGit, repo: "/repo", now: T0 + minutes * MIN, restartAt: null, agents: [...STANDING, { label: "worker-9", status: world.status ?? "idle" }], stateDir: world.stateDir,
+    ledger: () => world.ledger ?? "", log: (line: string) => world.log?.push(line),
     read: () => memory.read(), write: (_path: string, state: object) => memory.write(state),
   } as never) as unknown as Order[];
   return orders.filter((o) => o.release === undefined);
@@ -293,25 +293,25 @@ after(() => { for (const dir of cleanup) rmSync(dir, { recursive: true, force: t
 test("NEGATIVE CONTROL: an idle worker with a fresh `waiting-ci` for an open PR is NOT nudged; with the PR gone it IS", () => {
   const waiting = dirOf({ state: "waiting-ci", pr: { number: 9460 } });
   assert.deepEqual(nudgedAt({ prs: [prOf(460, { pending: true })], stateDir: waiting }), [], "declared, open, a check running: the wait the worker named");
-  assert.equal(nudgedAt({ prs: [], stateDir: waiting })[0], M, "the same declaration once the pull request is no longer open: stalled, and told within the figure");
+  assert.equal(nudgedAt({ prs: [], stateDir: waiting })[0], stoppedMinutes, "the same declaration once the pull request is no longer open: stalled, and told within the figure");
   assert.deepEqual(nudgedAt({ prs: [prOf(460)], stateDir: waiting }), [], "agent-org#805: and once the checks have finished, an open pull request is still never a nudge");
   // MERGED is `mergedReading`'s before it is the idle reading's (#2470): a holder whose pull request merged and whose tree is clean is RELEASED, which is a
   // stronger reply than a nudge, and the declaration does not stand between the gate and it. (`declarationReading` calls this declaration `lapsed`, above.)
   const merged = { number: 9460, headRefName: "agent/x-460", mergedAt: "2026-10-10T08:58:00Z" };
   const memory = { 460: { session: "worker-9", idleSince: T0 } };
   const onMerge = claimStallTick({ rows: [rowOf(460, "worker-9")], claimedComments: [claimed(460, "worker-9")], openPrs: [], mergedPrs: [merged], io: noGit, repo: "/repo",
-    now: T0 + M * MIN, restartAt: null, agents: [...STANDING, { label: "worker-9", status: "idle" }], stateDir: waiting, ledger: () => "", log: () => undefined,
+    now: T0 + stoppedMinutes * MIN, restartAt: null, agents: [...STANDING, { label: "worker-9", status: "idle" }], stateDir: waiting, ledger: () => "", log: () => undefined,
     read: () => memory, write: () => undefined } as never) as unknown as Order[];
   assert.deepEqual(onMerge.map((o) => o.release?.why), ["merged"], "the declared PR merged: the worker is not left idle on a declaration that stopped being true");
 });
 
-test("an idle worker with NO declaration is nudged at #458's figure (M), not at the 45-minute clock; a `done` herdr status is as idle as `idle`", () => {
+test("an idle worker with NO declaration is nudged at #458's figure (`stoppedMinutes`), not at the 45-minute clock; a `done` herdr status is as idle as `idle`", () => {
   const none = dirOf(null);
-  assert.equal(nudgedAt({ stateDir: none })[0], M, "no PR, no declaration");
+  assert.equal(nudgedAt({ stateDir: none })[0], stoppedMinutes, "no PR, no declaration");
   assert.deepEqual(nudgedAt({ prs: [prOf(460, { pending: true })], stateDir: none }), [], "agent-org#805: an open PR with a pending check is never a nudge, declared or not");
-  assert.equal(nudgedAt({ stateDir: none, status: "done" })[0], M);
+  assert.equal(nudgedAt({ stateDir: none, status: "done" })[0], stoppedMinutes);
   assert.deepEqual(nudgedAt({ stateDir: none, status: "working" }), [], "twin: a working worker is not idle");
-  const [order] = tickAt(M, { stateDir: none }, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }));
+  const [order] = tickAt(stoppedMinutes, { stateDir: none }, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }));
   assert.equal(order.cause, "claim-stalled", "its ledger line is #458's `claimed-worker-stalled`, which the cause drives");
   assert.match(order.prompt, /YOU DECLARED NOTHING/);
   assert.match(order.prompt, /agent-org worker:state waiting-ci <pr>/);
@@ -328,8 +328,8 @@ test("a declaration older than the worker's last turn, or made before its claim,
   assert.deepEqual(nudgedAt(world(fresh, turnBegan)), [], "declared 1 minute ago, after that prompt: no nudge either");
   const beforeClaim = dirOf(waiting, 30);
   assert.deepEqual(nudgedAt(world(beforeClaim)), [], "agent-org#805: declared before the claim began: still an open PR, still never a nudge");
-  assert.equal(nudgedAt({ ...world(old, turnBegan), prs: [] })[0], M, "CONTROL: with the PR closed, the declaration is lapsed (its turn ended without declaring) and the worker is nudged at M");
-  assert.deepEqual(tickAt(M, world(old, turnBegan), new StallMemory({ 460: { session: "worker-9", idleSince: T0 } })), [], "and no order at all for the open PR");
+  assert.equal(nudgedAt({ ...world(old, turnBegan), prs: [] })[0], stoppedMinutes, "CONTROL: with the PR closed, the declaration is lapsed (its turn ended without declaring) and the worker is nudged at `stoppedMinutes`");
+  assert.deepEqual(tickAt(stoppedMinutes, world(old, turnBegan), new StallMemory({ 460: { session: "worker-9", idleSince: T0 } })), [], "and no order at all for the open PR");
 });
 
 // --- 3. `blocked` applies the label, and the excuse ends when it is removed
@@ -352,8 +352,8 @@ test("`blocked` APPLIES the answer label and posts the reason; the excuse stands
   assert.deepEqual(nudgedAt(withLabel), [], "the row carries the label: an answer is owed, and the worker is not stalled");
   row.labels = row.labels.filter((label) => label !== wanted);
   const removed = { row: rowOf(460, "worker-9", [...row.labels]), stateDir: dir };
-  assert.equal(nudgedAt(removed)[0], M, "the same declaration with the label removed: the excuse ended with it");
-  const order = tickAt(M, removed, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }))[0];
+  assert.equal(nudgedAt(removed)[0], stoppedMinutes, "the same declaration with the label removed: the excuse ended with it");
+  const order = tickAt(stoppedMinutes, removed, new StallMemory({ 460: { session: "worker-9", idleSince: T0 } }))[0];
   assert.match(order.prompt, /NO LONGER TRUE/);
 });
 
@@ -592,11 +592,17 @@ const waitingOn = (row: string, on: string): Declaration => {
 };
 const resolveOn = (row: string, on: string, table: Record<string, RowFact>) =>
   resolveBlockedRow(waitingOn(row, on), { trackers: TRACKERS, look: byNumber(table), sessionLabel: `${SESSION_PREFIX}worker-agent-org-12` });
-/** A port writer fixture: each edge is recorded, and `failing` makes it throw as GitHub refusing the write does. The real writer is `githubTicketAdapter`, tested in `ticket-port.test.ts`. */
-const fakeWriter = (edges: { ref: ItemRef; blocker: ItemRef }[], failing = false): BlockerWriter => ({
+/** A port writer fixture: each edge it is asked for is recorded in `edges`. The real writer is `githubTicketAdapter`, tested in `ticket-port.test.ts`. */
+const fakeWriter = (edges: { ref: ItemRef; blocker: ItemRef }[]): BlockerWriter => ({
   addBlocker(ref, blocker) {
-    if (failing) throw Object.assign(new Error("HTTP 422"), { stderr: "HTTP 422: Validation Failed\n" });
     edges.push({ ref, blocker });
+  },
+});
+/** A port writer fixture that records each edge it is asked for in `attempts`, then throws as GitHub refusing the write does. */
+const refusingWriter = (attempts: { ref: ItemRef; blocker: ItemRef }[]): BlockerWriter => ({
+  addBlocker(ref, blocker) {
+    attempts.push({ ref, blocker });
+    throw Object.assign(new Error("HTTP 422"), { stderr: "HTTP 422: Validation Failed\n" });
   },
 });
 /** The edge `blocked 12 --on 7` names in `a11ign/agent-org`, which is what the port is asked to write. */
@@ -658,9 +664,9 @@ test("NEGATIVE CONTROL: a failed edge write FALLS BACK to the label, so the work
   const result = resolveOn("12", "7", ON_OPEN);
   assert.ok("declaration" in result);
   const refused = writableHost("a11ign/agent-org");
-  const refusedEdges: { ref: ItemRef; blocker: ItemRef }[] = [];
-  const edgeRefused = applyBlocked(result.declaration, { gh: NO_RUN, tracker: "a11ign/agent-org", answerPrefix: ANSWER_PREFIX, writer: fakeWriter(refusedEdges, true) });
-  assert.deepEqual(refusedEdges, [], "the edge was attempted and refused, so none is recorded");
+  const refusedAttempts: { ref: ItemRef; blocker: ItemRef }[] = [];
+  const edgeRefused = applyBlocked(result.declaration, { gh: NO_RUN, tracker: "a11ign/agent-org", answerPrefix: ANSWER_PREFIX, writer: refusingWriter(refusedAttempts) });
+  assert.deepEqual(refusedAttempts, [WRITTEN_EDGE], "the edge was attempted, once, and refused");
   assert.deepEqual(refused.world.rows.get(12)!.labels, [label], "the label is applied after the edge is refused");
   assert.equal(edgeRefused.declaration.to, DEFAULT_ANSWERER, "the declaration on disk is the labelled one, owed by the default answerer");
   assert.equal(edgeRefused.declaration.on, undefined, "and it carries no edge the gate would read as a block nobody answers");

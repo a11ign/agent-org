@@ -90,10 +90,10 @@ const REFUSED_AT_LOAD_98: { name: string; check: (got: Delivery, herdr: Herdr) =
   { name: "starts no process", check: (_got, herdr) => assert.deepEqual(herdr.started(), [], "no process was started") },
 ];
 
-testEach("#3560: load 98 on 16 cores refuses the spawn, naming both numbers, and starts nothing", REFUSED_AT_LOAD_98, (c) => {
+testEach("#3560: load 98 on 16 cores refuses the spawn, naming both numbers, and starts nothing", REFUSED_AT_LOAD_98, (testCase) => {
   const herdr = recordingHerdr();
   const got = deliver([engineerOrder], BUSY, [], { run: herdr.run, hostLoad: reading(98) });
-  c.check(got, herdr);
+  testCase.check(got, herdr);
 });
 
 test("#3560: it clears itself -- the same order on the next tick, with the load down, starts", () => {

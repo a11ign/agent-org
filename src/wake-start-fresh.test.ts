@@ -71,10 +71,10 @@ const FRESH_START_AT_LOAD_98: { name: string; check: (got: Delivery, herdr: Herd
   { name: "starts one process", check: (_got, herdr) => assert.equal(herdr.started().length, 1) },
 ];
 
-testEach("#4524: a chairman order at load 98 with no engineer idle starts a fresh one for its row", FRESH_START_AT_LOAD_98, (c) => {
+testEach("#4524: a chairman order at load 98 with no engineer idle starts a fresh one for its row", FRESH_START_AT_LOAD_98, (testCase) => {
   const herdr = recordingHerdr();
   const got = deliver([chairman], BUSY, [], { run: herdr.run, hostLoad: overLoaded });
-  c.check(got, herdr);
+  testCase.check(got, herdr);
 });
 
 test("#4524: a chairman order is started after the tick's allowance is spent; a plain one behind it is not", () => {
@@ -109,9 +109,9 @@ const CLAIM_STILL_BINDS: { name: string; check: (got: Delivery) => void }[] = [
   { name: "refuses the row with the claim's reason", check: (got) => assert.match(got.refused[0], /overlaps #1 in a11ign\/agent-org/) },
 ];
 
-testEach("#4524: the claim's own eligibility still binds -- a row the claim would refuse is not started", CLAIM_STILL_BINDS, (c) => {
+testEach("#4524: the claim's own eligibility still binds -- a row the claim would refuse is not started", CLAIM_STILL_BINDS, (testCase) => {
   const herdr = recordingHerdr();
-  c.check(deliver([chairman], BUSY, [], { run: herdr.run, claimable: () => "overlaps #1 in a11ign/agent-org" }));
+  testCase.check(deliver([chairman], BUSY, [], { run: herdr.run, claimable: () => "overlaps #1 in a11ign/agent-org" }));
 });
 
 test("#4524: an idle engineer still takes the chairman order, and nothing new is started", () => {

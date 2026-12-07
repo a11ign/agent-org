@@ -28799,12 +28799,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 5
-    },
-    "id-denylist": {
-      "count": 11
-    },
     "max-params": {
       "count": 1
     }
@@ -28824,12 +28818,6 @@
     "clean-code-book/max-block-statements": {
       "count": 14
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 32
-    },
-    "id-denylist": {
-      "count": 5
-    },
     "max-lines": {
       "count": 1
     }
@@ -28840,12 +28828,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 1
     }
   },
   "src/wake-same-head-refail.test.ts": {
@@ -28904,9 +28886,6 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "max-params": {
       "count": 1
     }
@@ -28942,9 +28921,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
     },
     "max-params": {
       "count": 1
@@ -29401,9 +29377,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-chairman-blocked.test.ts": {
@@ -29411,9 +29384,6 @@
       "count": 4
     },
     "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
       "count": 1
     }
   },
@@ -29448,9 +29418,6 @@
   "src/work-gate-checkless-pr.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-claim-refusal-keyed.test.ts": {
@@ -29471,12 +29438,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
-    },
-    "id-denylist": {
-      "count": 2
-    },
     "max-params": {
       "count": 1
     }
@@ -29494,15 +29455,6 @@
     "clean-code-book/max-block-statements": {
       "count": 20
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 23
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
-    "id-denylist": {
-      "count": 28
-    },
     "max-lines": {
       "count": 1
     },
@@ -29519,9 +29471,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 3
     },
     "max-params": {
       "count": 1
@@ -29576,9 +29525,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 8
     }
   },
   "src/work-gate-engineer-order-paths.test.ts": {
@@ -29590,12 +29536,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
-    },
-    "id-denylist": {
-      "count": 1
     },
     "max-depth": {
       "count": 1
@@ -29669,9 +29609,6 @@
     "clean-code-book/max-block-statements": {
       "count": 2
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
-    },
     "max-depth": {
       "count": 2
     }
@@ -29686,14 +29623,8 @@
     "clean-code-book/max-block-statements": {
       "count": 3
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "complexity": {
       "count": 1
-    },
-    "id-denylist": {
-      "count": 2
     }
   },
   "src/work-gate-loads-without-roles.test.ts": {
@@ -29716,9 +29647,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
     }
   },
   "src/work-gate-no-review-for-conflicted-pr.test.ts": {
@@ -29735,9 +29663,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 9
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-one-wave.test.ts": {
@@ -29757,9 +29682,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 7
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
     }
   },
   "src/work-gate-other-scopes-concurrent.test.ts": {
@@ -29788,9 +29710,6 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 6
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
     "max-params": {
       "count": 1
     }
@@ -29817,9 +29736,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 4
-    },
-    "id-denylist": {
-      "count": 9
     }
   },
   "src/work-gate-review-blocked-draft.test.ts": {
@@ -29839,9 +29755,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-row-off-board-port.test.ts": {
@@ -29866,12 +29779,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 4
-    },
-    "clean-code-book/no-number-series-names": {
-      "count": 9
     }
   },
   "src/work-gate-stale-blocker-cleared.test.ts": {
@@ -29886,12 +29793,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 3
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 2
     }
   },
   "src/work-gate-stuck-escalation-keyed.test.ts": {
@@ -29903,9 +29804,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 3
-    },
-    "id-denylist": {
-      "count": 2
     }
   },
   "src/work-gate-timelines-together.test.ts": {
@@ -29914,9 +29812,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 5
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-truncated-pr-files.test.ts": {
@@ -29953,9 +29848,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
     }
   },
   "src/work-gate-unordered-review-pr.test.ts": {
@@ -29969,9 +29861,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 6
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     }
   },
   "src/work-gate-waiting-for-offer.test.ts": {
@@ -29991,12 +29880,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 2
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 9
-    },
-    "id-denylist": {
-      "count": 4
     }
   },
   "src/work-gate.ts": {
@@ -31187,9 +31070,6 @@
     "clean-code-book/max-block-statements": {
       "count": 12
     },
-    "id-denylist": {
-      "count": 2
-    },
     "max-lines": {
       "count": 1
     }
@@ -31223,9 +31103,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 4
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
     },
     "complexity": {
       "count": 1
@@ -31310,16 +31187,10 @@
       "count": 1
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 14
+      "count": 13
     },
     "clean-code-book/max-block-statements": {
       "count": 7
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
     },
     "max-lines": {
       "count": 1
@@ -31340,9 +31211,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 19
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
     },
     "complexity": {
       "count": 4

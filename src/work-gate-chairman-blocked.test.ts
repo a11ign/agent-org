@@ -82,9 +82,9 @@ test("between windows the order is ABSENT, so the ledger sees the cause stop and
 test("six consecutive days of ticks never reach MAX_DELIVERIES: one key a day, each held no longer than the TTL", () => {
   const tickEvery = 2 * MIN;
   const emissions = new Map<string, number[]>();
-  for (let t = MIDNIGHT; t < MIDNIGHT + 6 * DAY; t += tickEvery) {
+  for (let now = MIDNIGHT; now < MIDNIGHT + 6 * DAY; now += tickEvery) {
     // Every tick finds the rows freshly commented on: the answer's own write, which froze the old key.
-    for (const order of orderAt(t, rows(t))) emissions.set(order.causeKey, [...(emissions.get(order.causeKey) ?? []), t]);
+    for (const order of orderAt(now, rows(now))) emissions.set(order.causeKey, [...(emissions.get(order.causeKey) ?? []), now]);
   }
   assert.equal(emissions.size, 6, "six days, six keys: the positive control that ticks DID emit, so the bounds below are not vacuous");
   for (const [key, at] of emissions) {

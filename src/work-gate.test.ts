@@ -51,7 +51,7 @@ function serverSide(open: ReturnType<typeof row>[]) {
     const byLabel = readsRowsByLabel(args);
     if (byLabel !== null) {
       assert.equal(byLabel.state, "OPEN", `an unexpected by-label read: gh ${args.join(" ")}`);
-      return connectionOfSelected(open.filter((r) => r.labels.some((l) => l.name === byLabel.label)) as never, args);
+      return connectionOfSelected(open.filter((r) => r.labels.some((label) => label.name === byLabel.label)) as never, args);
     }
     if (args[0] === "api") return args.some((a) => a.endsWith("/events")) ? "2026-10-10T11:00:00Z\n" : "";
     assert.deepEqual(args.slice(0, 2), ["issue", "list"], `an unexpected call: gh ${args.join(" ")}`);
@@ -191,12 +191,12 @@ const host = () => {
   const ledger = join(cfg, "gh-calls.tsv");
   const rc = join(cfg, "read-cache");
   const call = (extra: Record<string, string>, ...args: string[]) => {
-    const r = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", input: "", cwd: root,
+    const result = spawnSync("sh", [WRAPPER, ...args], { encoding: "utf8", input: "", cwd: root,
       env: { PATH: process.env.PATH ?? "", A11Y_GH_REAL: stub, GH_CONFIG_DIR: cfg, A11Y_GH_LEDGER_NOW: NOW, ...extra } });
-    return { status: r.status, stdout: r.stdout, stderr: r.stderr };
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
   };
   const calls = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
-  const resources = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean).map((l) => l.split("\t")[2]) : []);
+  const resources = () => (existsSync(ledger) ? readFileSync(ledger, "utf8").split("\n").filter(Boolean).map((line) => line.split("\t")[2]) : []);
   /** Age every 20 s entry past its time, so the next read is not a hit and has to ask. */
   const age = () => {
     for (const name of existsSync(join(rc, "e")) ? readdirSync(join(rc, "e")) : []) {
@@ -212,55 +212,55 @@ const host = () => {
 const PATH = "repos/o/r/issues";
 
 test("(2a) a second identical read inside 20 s is a `cache` hit and makes no request; past it, the request carries the ETag and a 304 is replayed as the first answer", () => {
-  const h = host();
-  const first = h.call({}, "api", PATH);
+  const fakeGh = host();
+  const first = fakeGh.call({}, "api", PATH);
   assert.equal(first.stdout, "body-v1\n", "the body alone: the header block is cut off");
   assert.equal(first.status, 0);
-  assert.match(h.calls()[0], /^api -i repos\/o\/r\/issues$/, "the first read asks for headers, with no condition (nothing is held)");
+  assert.match(fakeGh.calls()[0], /^api -i repos\/o\/r\/issues$/, "the first read asks for headers, with no condition (nothing is held)");
 
-  const inside = h.call({}, "api", PATH);
+  const inside = fakeGh.call({}, "api", PATH);
   assert.equal(inside.stdout, "body-v1\n");
-  assert.equal(h.calls().length, 1, "INSIDE the entry's 20 s: no second request");
+  assert.equal(fakeGh.calls().length, 1, "INSIDE the entry's 20 s: no second request");
 
-  h.age();
-  const past = h.call({}, "api", PATH);
+  fakeGh.age();
+  const past = fakeGh.call({}, "api", PATH);
   assert.equal(past.stdout, "body-v1\n", "the first answer's bytes");
   assert.equal(past.status, 0, "gh exits 1 on a 304; the caller got an answer and is told so");
   assert.equal(past.stderr, "", "and `gh: HTTP 304` is not leaked");
-  assert.equal(h.calls().length, 2, "a request was made...");
-  assert.match(h.calls()[1], /-H If-None-Match: "v1"/, "...carrying the tag, WITHOUT its `W/` prefix (a prefixed tag came back 200 and cost a point)");
-  assert.deepEqual(h.resources(), ["core", "cache", "etag"], "...and the ledger says which: a 304 is `etag`, which spends no point");
+  assert.equal(fakeGh.calls().length, 2, "a request was made...");
+  assert.match(fakeGh.calls()[1], /-H If-None-Match: "v1"/, "...carrying the tag, WITHOUT its `W/` prefix (a prefixed tag came back 200 and cost a point)");
+  assert.deepEqual(fakeGh.resources(), ["core", "cache", "etag"], "...and the ledger says which: a 304 is `etag`, which spends no point");
 });
 
 test("(2b) the resource changing is a 200: the new body replaces the held one and the next read validates against the NEW tag", () => {
-  const h = host();
-  h.call({}, "api", PATH);
-  h.setVersion(2);
-  h.age();
-  const changed = h.call({}, "api", PATH);
+  const fakeGh = host();
+  fakeGh.call({}, "api", PATH);
+  fakeGh.setVersion(2);
+  fakeGh.age();
+  const changed = fakeGh.call({}, "api", PATH);
   assert.equal(changed.stdout, "body-v2\n");
-  assert.deepEqual(h.resources().slice(-1), ["core"], "a 200 is a read that spent a point, and is recorded as one");
-  h.age();
-  const again = h.call({}, "api", PATH);
-  assert.match(h.calls().at(-1)!, /If-None-Match: "v2"/, "the tag held is the new one");
+  assert.deepEqual(fakeGh.resources().slice(-1), ["core"], "a 200 is a read that spent a point, and is recorded as one");
+  fakeGh.age();
+  const again = fakeGh.call({}, "api", PATH);
+  assert.match(fakeGh.calls().at(-1)!, /If-None-Match: "v2"/, "the tag held is the new one");
   assert.equal(again.stdout, "body-v2\n");
-  assert.deepEqual(h.resources().slice(-1), ["etag"]);
+  assert.deepEqual(fakeGh.resources().slice(-1), ["etag"]);
 });
 
 test("(2c) `--jq`, `-q` and a named GET are plain reads and revalidate; the form is part of the entry's key", () => {
-  const h = host();
-  h.call({}, "api", PATH, "--jq", ".[0]");
-  h.call({}, "api", "--method", "GET", PATH, "-q", ".[1]");
-  h.age();
-  h.call({}, "api", PATH, "--jq", ".[0]");
-  h.call({}, "api", "--method", "GET", PATH, "-q", ".[1]");
-  const conditional = h.calls().filter((c) => c.includes("If-None-Match"));
+  const fakeGh = host();
+  fakeGh.call({}, "api", PATH, "--jq", ".[0]");
+  fakeGh.call({}, "api", "--method", "GET", PATH, "-q", ".[1]");
+  fakeGh.age();
+  fakeGh.call({}, "api", PATH, "--jq", ".[0]");
+  fakeGh.call({}, "api", "--method", "GET", PATH, "-q", ".[1]");
+  const conditional = fakeGh.calls().filter((c) => c.includes("If-None-Match"));
   assert.equal(conditional.length, 2, "each form held its own tag");
-  assert.deepEqual(h.resources().slice(-2), ["etag", "etag"]);
+  assert.deepEqual(fakeGh.resources().slice(-2), ["etag", "etag"]);
 });
 
 test("(2d) a call whose printed bytes the wrapper could not cut a header block off is left exactly as it was: no `-i`, no condition, and a write is never conditional", () => {
-  const h = host();
+  const fakeGh = host();
   const cases: string[][] = [
     ["api", PATH, "--paginate"],
     ["api", PATH, "-H", "Accept: application/vnd.github.diff"],
@@ -271,19 +271,19 @@ test("(2d) a call whose printed bytes the wrapper could not cut a header block o
     ["api", PATH, "-i"],
     ["api", "rate_limit"],
   ];
-  for (const args of cases) { h.age(); h.call({}, ...args); h.age(); h.call({}, ...args); }
-  const withCondition = h.calls().filter((c) => c.includes("If-None-Match"));
+  for (const args of cases) { fakeGh.age(); fakeGh.call({}, ...args); fakeGh.age(); fakeGh.call({}, ...args); }
+  const withCondition = fakeGh.calls().filter((c) => c.includes("If-None-Match"));
   assert.deepEqual(withCondition, [], "none of these asks conditionally");
-  assert.ok(h.calls().every((c) => c.split(" ").filter((a) => a === "-i").length <= 1 && !/^api -i .*(--paginate|--method PATCH|graphql)/.test(c)), `no \`-i\` was added to them: ${h.calls().join(" | ")}`);
-  assert.ok(h.calls().length >= cases.length, "POSITIVE CONTROL: every one of them reached the stub");
+  assert.ok(fakeGh.calls().every((c) => c.split(" ").filter((a) => a === "-i").length <= 1 && !/^api -i .*(--paginate|--method PATCH|graphql)/.test(c)), `no \`-i\` was added to them: ${fakeGh.calls().join(" | ")}`);
+  assert.ok(fakeGh.calls().length >= cases.length, "POSITIVE CONTROL: every one of them reached the stub");
 });
 
 test("(2e) a 304 with nothing held to replay is NOT an answer: gh's own status and message stand, and nothing is invented", () => {
-  const h = host();
-  h.call({}, "api", PATH);
-  h.age();
-  rmSync(join(h.rc, "c"), { recursive: true, force: true });
-  const lost = h.call({ STUB_FORCE_304: "1" }, "api", PATH);
+  const fakeGh = host();
+  fakeGh.call({}, "api", PATH);
+  fakeGh.age();
+  rmSync(join(fakeGh.rc, "c"), { recursive: true, force: true });
+  const lost = fakeGh.call({ STUB_FORCE_304: "1" }, "api", PATH);
   assert.equal(lost.status, 1);
   assert.equal(lost.stdout, "");
   assert.match(lost.stderr, /HTTP 304/);
@@ -301,15 +301,15 @@ const MISSING_READ_CHECKS: { name: string; check: (missing: MissingRead, h: Retu
   },
 ];
 
-testEach("(2f) an error is what gh printed: the header block is cut off, the body and the message and the exit status stay, and nothing is held", MISSING_READ_CHECKS, (c) => {
-  const h = host();
-  c.check(h.call({ STUB_404: "1" }, "api", PATH), h);
+testEach("(2f) an error is what gh printed: the header block is cut off, the body and the message and the exit status stay, and nothing is held", MISSING_READ_CHECKS, (testCase) => {
+  const fakeGh = host();
+  testCase.check(fakeGh.call({ STUB_404: "1" }, "api", PATH), fakeGh);
 });
 
 test("(2g) `A11Y_GH_READ_CACHE=off` turns it off with the rest: the call is the caller's, byte for byte", () => {
-  const h = host();
-  h.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH);
-  h.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH);
-  assert.deepEqual(h.calls(), [`api ${PATH}`, `api ${PATH}`]);
-  assert.equal(h.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH).stdout, "plain-body-v1\n");
+  const fakeGh = host();
+  fakeGh.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH);
+  fakeGh.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH);
+  assert.deepEqual(fakeGh.calls(), [`api ${PATH}`, `api ${PATH}`]);
+  assert.equal(fakeGh.call({ A11Y_GH_READ_CACHE: "off" }, "api", PATH).stdout, "plain-body-v1\n");
 });

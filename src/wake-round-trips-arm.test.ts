@@ -111,15 +111,15 @@ test("#4182 through deliver: the typed order ends as addressed says, and the arm
   for (const [name, row] of Object.entries(CELLS)) {
     const dir = mkdtempSync(join(tmpdir(), "wake-round-trips-arm-"));
     try {
-      const h = herdr();
-      const got = deliver([readyOrder(row)], [], [], { run: h.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
+      const fakeHerdr = herdr();
+      const got = deliver([readyOrder(row)], [], [], { run: fakeHerdr.run, claimer: fakeClaimer, claimOrders: claimOrdersIn(join(dir, "claim-orders")),
         now: () => AT, sleep: () => {}, contextRoot: NO_TRANSCRIPTS, record: () => {} });
       assert.deepEqual(got.refused, [], name);
-      const typed = h.typed(`worker-${row}`)[0];
+      const typed = fakeHerdr.typed(`worker-${row}`)[0];
       assert.ok(typed, `THE POSITIVE CONTROL: the order for ${name} WAS typed`);
       assert.equal(typed.endsWith(ROUND_TRIPS_PARAGRAPH), tripsArmOf(row) === TRIPS_ARM.BATCHED, name);
       const path = join(dir, "claim-orders");
-      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+      const lines = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
       assert.deepEqual(lines, [{ kind: "arm", at: AT, session: `worker-${row}`, row, arm: armOf(row), tripsArm: tripsArmOf(row), model: "sonnet" }], name);
     } finally {
       rmSync(dir, { recursive: true, force: true });

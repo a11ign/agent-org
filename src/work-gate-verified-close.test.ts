@@ -17,9 +17,9 @@ const noGit = { git: () => ({ status: 0, out: "" }), exists: () => false, mtime:
 const closesOf = (orders: ReturnType<typeof tick>) => orders.filter((o) => o.cause === "verified-close");
 
 /** One gate tick at T0 over the fixture, the orders it returns as the gate hands them on. */
-function tick(f: ReturnType<typeof fixture>, io: object = noGit, log: string[] = []) {
-  return claimStallTick({ rows: f.rows, claimedComments: f.claimedComments, openPrs: [], mergedPrs: null, io, repo: "/repo", now: T0, restartAt: null,
-    agents: f.listing, agentSessions: null, stateDir: "/state", ledger: () => "", log: (line: string) => log.push(line), trackers: [],
+function tick(scene: ReturnType<typeof fixture>, io: object = noGit, log: string[] = []) {
+  return claimStallTick({ rows: scene.rows, claimedComments: scene.claimedComments, openPrs: [], mergedPrs: null, io, repo: "/repo", now: T0, restartAt: null,
+    agents: scene.listing, agentSessions: null, stateDir: "/state", ledger: () => "", log: (line: string) => log.push(line), trackers: [],
     read: () => ({}), write: () => {} } as never) as unknown as { session: string; cause: string; subject: string; causeKey: string; prompt: string }[];
 }
 

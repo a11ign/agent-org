@@ -136,10 +136,10 @@ test("every doubt is a wake: a refusal at the head beside an older one, an unnam
   assert.equal(staleRefusalOf(samePatch), null, "the same patch is the same work, refused: the rework is still owed (#3045)");
   assert.equal(staleRefusalOf(changedPatch), OLD, "a patch known to differ is stale");
   assert.equal(staleRefusalOf(refused(7016, OLD, { over: { reviewDecision: "APPROVED" } })), null, "a refusal GitHub no longer counts is not this cause's subject at all");
-  const t = tick([both, unnamed, samePatch]);
-  assert.deepEqual(t.comments, [], "nothing recorded for any of them");
-  assert.equal(t.orders.length, 1, "and all three are in the one set order");
-  assert.equal(t.orders[0].causeKey, "product-manager/pr-review-blocked/7012:REFUSED.7013:REFUSED.7014:REFUSED");
+  const result = tick([both, unnamed, samePatch]);
+  assert.deepEqual(result.comments, [], "nothing recorded for any of them");
+  assert.equal(result.orders.length, 1, "and all three are in the one set order");
+  assert.equal(result.orders[0].causeKey, "product-manager/pr-review-blocked/7012:REFUSED.7013:REFUSED.7014:REFUSED");
   const draft = tick([refused(7017, OLD, { over: { isDraft: true } }), refused(7018, OLD, { over: { labels: [{ name: "hold:ceo" }] } })]);
   assert.deepEqual([draft.comments.length, draft.orders.length], [0, 0], "outside the cause's population nothing is read, written or ordered");
 });
