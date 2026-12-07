@@ -145,8 +145,7 @@ describe("the client's answers", () => {
   it("returns a refused mutation's text as data, whatever the status, and does not throw", async () => {
     const refusal = "NBF-3 waits on a ticket or its plan, which Start anyway does not pass";
     for (const status of [400, 403, 404, 503]) {
-      const { fetch } = answering(status, { error: refusal });
-      const answer: Answer<unknown> = await createClient(LOCAL, { fetch }).runAction("NBF-3", "retry");
+      const answer: Answer<unknown> = await createClient(LOCAL, { fetch: answering(status, { error: refusal }).fetch }).runAction("NBF-3", "retry");
       expect(answer).toEqual({ ok: false, status, refusal, unreachable: false });
     }
   });

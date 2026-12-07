@@ -44,31 +44,41 @@ export function instanceProxy(readRemoteInfo: ReadRemoteInfo): InstanceProxy {
   const forget = (used: Promise<Instance>) => { if (known === used) known = null; };
   async function pass(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const used = instance();
-    let target: Instance;
-    try {
-      target = await used;
-    } catch (err) {
-      forget(used);
-      return answerJson(res, BAD_GATEWAY, { error: `cannot reach the instance: ${(err as Error).message}` });
-    }
-    try {
-      const answer = await send(target, req, await readBody(req));
-      if (answer.status === UNAUTHORIZED) {
-        forget(used);
-        return answerJson(res, BAD_GATEWAY, { error: "the instance refused the key, which is read again on the next call" });
-      }
-      res.writeHead(answer.status, { "content-type": answer.contentType });
-      res.end(answer.body);
-    } catch (err) {
-      // The instance may have restarted on another port, with another key: the next call reads it again.
-      forget(used);
-      answerJson(res, BAD_GATEWAY, { error: `cannot reach the instance at ${LOCALHOST}:${target.port}: ${(err as Error).message}. Is agent-org ticket:serve running?` });
-    }
+    const call: Call = { req, res, forget: () => forget(used) };
+    await used.then((target) => forwardTo(target, call), (err: Error) => answerUnread(call, err));
   }
   return {
     handle: (req, res, next) => (isApiCall(req.url) ? void pass(req, res) : next()),
     warm: () => { const used = instance(); used.catch(() => forget(used)); },
   };
+}
+
+/** One call being passed on, and how to forget the read of the instance it used. */
+type Call = Readonly<{ req: IncomingMessage; res: ServerResponse; forget: () => void }>;
+
+function answerUnread({ res, forget }: Call, err: Error): void {
+  forget();
+  answerJson(res, BAD_GATEWAY, { error: `cannot reach the instance: ${err.message}` });
+}
+
+async function forwardTo(target: Instance, call: Call): Promise<void> {
+  try {
+    await relay(target, call);
+  } catch (err) {
+    // The instance may have restarted on another port, with another key: the next call reads it again.
+    call.forget();
+    answerJson(call.res, BAD_GATEWAY, { error: `cannot reach the instance at ${LOCALHOST}:${target.port}: ${(err as Error).message}. Is agent-org ticket:serve running?` });
+  }
+}
+
+async function relay(target: Instance, { req, res, forget }: Call): Promise<void> {
+  const answer = await send(target, req, await readBody(req));
+  if (answer.status === UNAUTHORIZED) {
+    forget();
+    return answerJson(res, BAD_GATEWAY, { error: "the instance refused the key, which is read again on the next call" });
+  }
+  res.writeHead(answer.status, { "content-type": answer.contentType });
+  res.end(answer.body);
 }
 
 function answerJson(res: ServerResponse, status: number, value: unknown): void {
@@ -113,15 +123,18 @@ function readBody(req: IncomingMessage): Promise<Buffer> {
 
 /** The instance in `remote-info`'s stdout, `{ port, key, terminal }`. THROWS, without echoing the text (it holds the key), when it is not that. */
 export function parseRemoteInfo(stdout: string): Instance {
-  let info: unknown;
-  try {
-    info = JSON.parse(stdout);
-  } catch {
-    throw new Error("ticket:remote-info answered with something that is not JSON");
-  }
+  const info = jsonOf(stdout);
   const { port, key } = (typeof info === "object" && info !== null ? info : {}) as { port?: unknown; key?: unknown };
   if (!isPort(port) || !isKey(key)) throw new Error("ticket:remote-info did not answer with a port and a key");
   return { port, key };
+}
+
+function jsonOf(stdout: string): unknown {
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    throw new Error("ticket:remote-info answered with something that is not JSON");
+  }
 }
 
 /** Runs `node <checkout>/src/ticket-mode/remote-info-command.ts`, with the environment as it is, so `$AGENT_ORG_HOST` reaches it. Its stderr is the rejection. */

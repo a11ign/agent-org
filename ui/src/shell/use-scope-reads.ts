@@ -75,6 +75,11 @@ export function useScopeReads(client: Client, { listed, onDemand, projects = fal
     });
   }, [client, listed, onDemand, projects, readParents]);
 
+  const markRead = useCallback((want: string) => {
+    done.current = new Set([...done.current, want]);
+    setRead(done.current);
+  }, []);
+
   /** Reads the pages of `want` (a scope, or `projectRead` of a project) into `extra`, once at a time, and then the parents of what it read. */
   const readOnce = useCallback((want: string, readPage: PageReader) => {
     if (busy.current === want) return;
@@ -88,8 +93,7 @@ export function useScopeReads(client: Client, { listed, onDemand, projects = fal
       });
       if (!mounted.current) return;
       if (failure === null) {
-        done.current = new Set([...done.current, want]);
-        setRead(done.current);
+        markRead(want);
         await readParents();
       } else {
         setRefusal({ scope: want, sentence: failure });
@@ -97,7 +101,7 @@ export function useScopeReads(client: Client, { listed, onDemand, projects = fal
       busy.current = null;
       if (mounted.current) setReading(null);
     })();
-  }, [readParents]);
+  }, [markRead, readParents]);
 
   const readScope = useCallback((scope: string) => {
     const want = onDemand ? scopeToRead(scope, done.current) : null;
@@ -112,16 +116,12 @@ export function useScopeReads(client: Client, { listed, onDemand, projects = fal
 }
 
 /**
- * Reads the pages one after another, handing each to `onPage`, which answers whether to go on (it does not once the page that asked has gone). Resolves to the server's
+ * Reads the pages one after another, from the one `after` names, handing each to `onPage`, which answers whether to go on (it does not once the page that asked has gone). Resolves to the server's
  * sentence when a page is refused, and to null when the last one has been read or the reading was stopped.
  */
-async function readPages(readPage: PageReader, onPage: (tickets: readonly TicketView[]) => boolean): Promise<string | null> {
-  let after: string | null = null;
-  do {
-    const page = await readPage(after);
-    if (!page.ok) return page.refusal;
-    if (!onPage(page.data.tickets)) return null;
-    after = typeof page.data.next === "string" ? page.data.next : null;
-  } while (after !== null);
-  return null;
+async function readPages(readPage: PageReader, onPage: (tickets: readonly TicketView[]) => boolean, after: string | null = null): Promise<string | null> {
+  const page = await readPage(after);
+  if (!page.ok) return page.refusal;
+  const goesOn = onPage(page.data.tickets);
+  return goesOn && typeof page.data.next === "string" ? readPages(readPage, onPage, page.data.next) : null;
 }

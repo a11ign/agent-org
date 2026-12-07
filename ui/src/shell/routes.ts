@@ -37,7 +37,11 @@ export function pageOf(section: Page, pathname: string): Page {
 /** The run a path names, `/runs/<key>`, or null for the runs list. A key is one path segment. */
 export function runKeyOf(pathname: string): string | null {
   const [, segment = ""] = /^\/runs\/([^/]+)\/?$/.exec(pathname) ?? [];
-  if (segment === "") return null;
+  return segment === "" ? null : decodedSegment(segment);
+}
+
+/** A `segment` that is not a valid encoding is the key as written. */
+function decodedSegment(segment: string): string {
   try {
     return decodeURIComponent(segment);
   } catch {

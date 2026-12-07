@@ -6,13 +6,15 @@ import type { ViewConnection } from "./types.ts";
 const HERE: ViewConnection = { name: "here", kind: "local" };
 const PERSONAL: ViewConnection = { name: "personal", kind: "ssh" };
 
-/** Replaces the tab's `sessionStorage` for one check, as a private window or a full store does, and puts it back after. */
-function withStorage(storage: () => Storage) {
+/** Replaces the tab's `sessionStorage` for one `check`, as a private window or a full store does, and puts it back after. */
+function whileStorageIs(storage: () => Storage, check: () => void): void {
   const own = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
-  Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get: storage });
-  return () => {
+  try {
+    Object.defineProperty(globalThis, "sessionStorage", { configurable: true, get: storage });
+    check();
+  } finally {
     if (own !== undefined) Object.defineProperty(globalThis, "sessionStorage", own);
-  };
+  }
 }
 
 describe("the answers a tab keeps (A11-270)", () => {
@@ -41,15 +43,13 @@ describe("the answers a tab keeps (A11-270)", () => {
   });
 
   it("works without storage where the browser refuses it: nothing is kept and nothing throws", () => {
-    const restore = withStorage(() => {
+    const refused = () => {
       throw new Error("SecurityError: storage is disabled");
-    });
-    try {
+    };
+    whileStorageIs(refused, () => {
       expect(() => writeCached(HERE, "/api/queue", { entries: [] })).not.toThrow();
       expect(readCached(HERE, "/api/queue")).toBeNull();
-    } finally {
-      restore();
-    }
+    });
   });
 
   it("drops the older copy when a newer answer does not fit, so the next page never draws an answer older than the last one read", () => {
@@ -62,13 +62,10 @@ describe("the answers a tab keeps (A11-270)", () => {
         throw new Error("QuotaExceededError");
       },
     } as unknown as Storage;
-    const restore = withStorage(() => full);
-    try {
+    whileStorageIs(() => full, () => {
       expect(() => writeCached(HERE, "/api/queue", { entries: ["new"] })).not.toThrow();
       expect(readCached(HERE, "/api/queue")).toBeNull();
-    } finally {
-      restore();
-    }
+    });
   });
 });
 
@@ -95,14 +92,11 @@ describe("what a person typed comes before the answers a tab kept (A11-270)", ()
         real.setItem(key, value);
       },
     } as unknown as Storage;
-    const restore = withStorage(() => full);
-    try {
+    whileStorageIs(() => full, () => {
       const { result } = renderHook(() => useDrafts("here"));
       act(() => result.current.type("tickets.drafts", "typed"));
       expect(JSON.parse(real.getItem(draftsKey("here")) ?? "{}")).toEqual({ "tickets.drafts": "typed" });
       expect(holdsAnswers()).toBe(false);
-    } finally {
-      restore();
-    }
+    });
   });
 });

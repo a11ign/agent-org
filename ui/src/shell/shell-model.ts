@@ -109,12 +109,9 @@ const goalsOfTicket = (ticket: TicketView): string[] => [...new Set((ticket.labe
  */
 export function goalEntries(tickets: readonly TicketView[]): GoalEntry[] {
   const counts = new Map<string, number>();
-  let without = 0;
-  for (const ticket of tickets) {
-    const goals = goalsOfTicket(ticket);
-    if (goals.length === 0) without += 1;
-    for (const name of goals) counts.set(name, (counts.get(name) ?? 0) + 1);
-  }
+  const goalsPerTicket = tickets.map(goalsOfTicket);
+  const without = goalsPerTicket.filter((goals) => goals.length === 0).length;
+  for (const name of goalsPerTicket.flat()) counts.set(name, (counts.get(name) ?? 0) + 1);
   const named = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).map(([name, count]) => ({ id: namedGoalId(name), label: name, count }));
   return [{ id: ALL_GOALS_ID, label: ALL_GOALS_LABEL, count: tickets.length }, ...named, ...(without === 0 ? [] : [{ id: NO_GOAL_ID, label: NO_GOAL_LABEL, count: without }])];
 }

@@ -146,21 +146,40 @@ const paneAlive = (layout: Layout): boolean => { try { process.kill(Number(readF
 async function main(layout: Layout): Promise<void> {
   const release = makeRemote(layout);
   const ports = { port: await freePort(), uiPort: await freePort() };
+  const pane = installAndStart(layout, ports);
+  const browser = await chromium.launch({ headless: true });
+  await checkThenShutDown({ layout, browser, pane }, ports.uiPort, release);
+}
+
+type Running = Readonly<{ layout: Layout; browser: Browser; pane: ChildProcess }>;
+type Release = ReturnType<typeof makeRemote>;
+
+function installAndStart(layout: Layout, ports: { port: number; uiPort: number }): ChildProcess {
   writeFileSync(layout.ports, JSON.stringify(ports));
   const pane = installFirst(layout, ports);
   startServices(layout);
-  const browser = await chromium.launch({ headless: true });
+  return pane;
+}
+
+async function checkThenShutDown(running: Running, uiPort: number, release: Release): Promise<void> {
   try {
-    await waitForInstance(layout, "v0.273.0");
-    const page = await openRuns(browser, layout, ports.uiPort);
-    expectThat("the Runs page shows the run, no card, and the pill says Connected", [await page.locator(".updating-card").count(), await textOf(page, ".pill")], ([cards, pill]) => cards === 0 && pill === "Connected");
-    await normalUpdate(layout, page, release);
-    await breakingUpdate(layout, page, pane, release);
+    await waitForInstance(running.layout, "v0.273.0");
+    await checkUpdates(running, await openRuns(running.browser, running.layout, uiPort), release);
   } finally {
-    await browser.close();
-    pane.kill("SIGTERM");
-    stopServices(layout);
+    await shutDown(running);
   }
+}
+
+async function checkUpdates({ layout, pane }: Running, page: Page, release: Release): Promise<void> {
+  expectThat("the Runs page shows the run, no card, and the pill says Connected", [await page.locator(".updating-card").count(), await textOf(page, ".pill")], ([cards, pill]) => cards === 0 && pill === "Connected");
+  await normalUpdate(layout, page, release);
+  await breakingUpdate(layout, page, pane, release);
+}
+
+async function shutDown({ layout, browser, pane }: Running): Promise<void> {
+  await browser.close();
+  pane.kill("SIGTERM");
+  stopServices(layout);
 }
 
 function expectThat<T>(label: string, got: T, holds: (value: T) => boolean): void {
@@ -276,11 +295,15 @@ function writeHerdr(layout: Layout): void {
 async function waitForInstance(layout: Layout, expected?: string): Promise<void> {
   const until = Date.now() + 90 * SECOND_MS;
   while (Date.now() < until) {
-    const read = await queueOf(layout).catch(() => null);
-    if (read !== null && (expected === undefined || read.update.version === expected)) return;
+    if (await answersOn(layout, expected)) return;
     await sleep(500);
   }
   throw new Error(`the instance did not answer${expected === undefined ? "" : ` on ${expected}`}`);
+}
+
+async function answersOn(layout: Layout, expected: string | undefined): Promise<boolean> {
+  const read = await queueOf(layout).catch(() => null);
+  return read !== null && (expected === undefined || read.update.version === expected);
 }
 
 /** The throwaway remote: this checkout's tracked files, committed and tagged as the first release; `release` cuts the next, whose changelog line starts with `summary` (`Breaking: ` marks a breaking release). */

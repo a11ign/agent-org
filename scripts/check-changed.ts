@@ -136,6 +136,11 @@ function runLint(root: string, scope: LintScope): number {
 function runTests(root: string, selection: TestSelection): number {
   const files = selection.kind === "selected" ? selection.tests.map((test) => test.file) : [];
   if (selection.kind === "selected" && files.length === 0) return 0;
+  return runAgainstFixture(root, files);
+}
+
+/** Runs `files` of the repository at `root`; no files means its whole suite. */
+function runAgainstFixture(root: string, files: string[]): number {
   const scratch = mkdtempSync(join(tmpdir(), "check-changed-"));
   try {
     const env = suiteEnvironment(process.env, layFixtureProject(root, join(scratch, "project")));

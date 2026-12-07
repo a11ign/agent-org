@@ -33,12 +33,16 @@ function remembered(key: string, drafts: Drafts): void {
   try {
     store(key, drafts);
   } catch {
-    try {
-      clearCached();
-      store(key, drafts);
-    } catch {
-      // The drafts are still held by the page; only moving to another page forgets them.
-    }
+    storeInClearedRoom(key, drafts);
+  }
+}
+
+function storeInClearedRoom(key: string, drafts: Drafts): void {
+  try {
+    clearCached();
+    store(key, drafts);
+  } catch {
+    // The drafts are still held by the page; only moving to another page forgets them.
   }
 }
 

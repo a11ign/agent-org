@@ -49,18 +49,16 @@ describe("the drain banner", () => {
   });
 
   it("is not drawn without a drain note: a calm instance, a normal update under way, and an older instance with no update field", async () => {
-    for (const update of [{ version: "v0.273.0", note: null, next: null }, { version: "v0.273.0", note: null, next: "v0.280.0" }, null, undefined]) {
-      await shellOn("tickets", update);
-      expect(document.querySelector(".drain-banner")).toBeNull();
-      document.body.innerHTML = "";
-    }
+    for (const update of [{ version: "v0.273.0", note: null, next: null }, { version: "v0.273.0", note: null, next: "v0.280.0" }, null, undefined]) await expectNoBanner("tickets", update);
   });
 
   it("is on no page the boards draw none on: a run's page, and Settings", async () => {
-    for (const page of ["run", "models", "plugins"] as const) {
-      await shellOn(page, { version: "v0.273.0", note: NOTE, next: null });
-      expect(document.querySelector(".drain-banner")).toBeNull();
-      document.body.innerHTML = "";
-    }
+    for (const page of ["run", "models", "plugins"] as const) await expectNoBanner(page, { version: "v0.273.0", note: NOTE, next: null });
   });
+
+  async function expectNoBanner(page: Page, update: unknown): Promise<void> {
+    await shellOn(page, update);
+    expect(document.querySelector(".drain-banner")).toBeNull();
+    document.body.innerHTML = "";
+  }
 });

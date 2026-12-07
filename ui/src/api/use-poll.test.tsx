@@ -605,8 +605,7 @@ describe("usePoll reconnecting (A11-211)", () => {
     await advance(5_000);
     expect(result.current).toMatchObject({ state: "error", data: [1], refusal: "Linear refused the key" });
     for (const status of [400, 403, 404, 504]) {
-      const { read: again } = scripted<number[]>([answerWith(status, "no")]);
-      const { result: seenStatus } = await polling(again);
+      const { result: seenStatus } = await polling(scripted<number[]>([answerWith(status, "no")]).read);
       expect(seenStatus.current.state, String(status)).toBe("error");
     }
   });

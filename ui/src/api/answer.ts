@@ -24,17 +24,23 @@ export function failedToSend(error: unknown): Answer<never> {
 
 /** Read a response into an answer: its JSON on success, and the server's refusal as data otherwise. */
 export async function answerOf<T>(connection: ViewConnection | null, response: Response): Promise<Answer<T>> {
-  let value: unknown;
-  try {
-    value = JSON.parse(await response.text());
-  } catch {
-    return { ok: false, status: response.status, refusal: NOT_JSON, unreachable: isUnreachable(connection, response.status, NOT_JSON) };
-  }
+  const body = await jsonBodyOf(response);
+  if (body === null) return { ok: false, status: response.status, refusal: NOT_JSON, unreachable: isUnreachable(connection, response.status, NOT_JSON) };
+  const { value } = body;
   if (response.ok) return { ok: true, data: value as T };
   const refusal = refusalOf(value, response);
   const unreachable = isUnreachable(connection, response.status, refusal);
   const lastKnown = unreachable ? lastKnownOf<T>(value) : undefined;
   return { ok: false, status: response.status, refusal, unreachable, ...(lastKnown === undefined ? {} : { lastKnown }) };
+}
+
+/** The JSON of `response`, or null when it cannot be read as JSON. */
+async function jsonBodyOf(response: Response): Promise<Readonly<{ value: unknown }> | null> {
+  try {
+    return { value: JSON.parse(await response.text()) };
+  } catch {
+    return null;
+  }
 }
 
 /** The `lastKnown` a proxy's "cannot reach" answer carries: its value and when it was read, or undefined when the answer has none. */

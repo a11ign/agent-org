@@ -34,6 +34,14 @@ export type Summary = Readonly<{
   pass: boolean;
 }>;
 
+async function watch(argv: readonly string[]): Promise<void> {
+  const minutes = numberFlag(argv, "--minutes", 60);
+  const everyMs = numberFlag(argv, "--every", 30) * 1000;
+  const summary = summarise(await samplesOver(minutes, everyMs));
+  process.stdout.write(argv.includes("--json") ? `${JSON.stringify(summary, null, 2)}\n` : report(summary));
+  process.exitCode = summary.pass ? 0 : 1;
+}
+
 /** The reading the board's line shows: the request thread's, else the board loop's. PURE. */
 export const shownReading = (health: Health): LoopReading | undefined => health.loop.requests ?? health.loop.board;
 
@@ -74,15 +82,25 @@ function numberFlag(argv: readonly string[], name: string, fallback: number): nu
   return value;
 }
 
+async function samplesOver(minutes: number, everyMs: number): Promise<Sample[]> {
+  const settings = readTicketSettings();
+  const key = readBoardKey(boardKeyPath(settings.stateDir));
+  const samples: Sample[] = [];
+  const until = Date.now() + minutes * 60_000;
+  while (Date.now() < until) {
+    samples.push(await look(settings.port, key));
+    await sleep(Math.max(0, Math.min(everyMs, until - Date.now())));
+  }
+  return samples;
+}
+
 const sleep = (ms: number): Promise<void> => new Promise((done) => { setTimeout(done, ms); });
 
 async function look(port: number, key: string): Promise<Sample> {
   const read = async (path: string) => {
     const started = performance.now();
     try {
-      const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { "x-ticket-token": key }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-      const body = await response.text();
-      return { ms: performance.now() - started, ok: response.ok, body };
+      return await answeredRead(`http://127.0.0.1:${port}${path}`, key, started);
     } catch {
       return null;
     }
@@ -92,22 +110,15 @@ async function look(port: number, key: string): Promise<Sample> {
   return { at: Date.now(), reads: Object.fromEntries(timed), health: health?.ok === true ? (JSON.parse(health.body) as Health) : null };
 }
 
+async function answeredRead(url: string, key: string, started: number): Promise<Readonly<{ ms: number; ok: boolean; body: string }>> {
+  const response = await fetch(url, { headers: { "x-ticket-token": key }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+  const body = await response.text();
+  return { ms: performance.now() - started, ok: response.ok, body };
+}
+
 if (import.meta.url === `file://${process.argv[1]}`) {
   try {
-    const argv = process.argv.slice(2);
-    const minutes = numberFlag(argv, "--minutes", 60);
-    const everyMs = numberFlag(argv, "--every", 30) * 1000;
-    const settings = readTicketSettings();
-    const key = readBoardKey(boardKeyPath(settings.stateDir));
-    const samples: Sample[] = [];
-    const until = Date.now() + minutes * 60_000;
-    while (Date.now() < until) {
-      samples.push(await look(settings.port, key));
-      await sleep(Math.max(0, Math.min(everyMs, until - Date.now())));
-    }
-    const summary = summarise(samples);
-    process.stdout.write(argv.includes("--json") ? `${JSON.stringify(summary, null, 2)}\n` : report(summary));
-    process.exitCode = summary.pass ? 0 : 1;
+    await watch(process.argv.slice(2));
   } catch (err) {
     process.stderr.write(`loop-watch: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 2;

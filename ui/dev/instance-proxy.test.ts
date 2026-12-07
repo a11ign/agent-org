@@ -156,12 +156,21 @@ describe("the instance read from remote-info", () => {
     ["an empty key", JSON.stringify({ port: 8123, key: "" })],
     ["null", "null"],
   ])("refuses %s without printing the text, which holds the key", (_name, stdout) => {
-    let message = "";
-    try { parseRemoteInfo(stdout); } catch (err) { message = (err as Error).message; }
+    const message = refusalOf(stdout);
     expect(message).toMatch(/^ticket:remote-info /);
     expect(message).not.toContain(KEY);
   });
 });
+
+/** What `parseRemoteInfo` threw for `stdout`, or "" when it threw nothing. */
+function refusalOf(stdout: string): string {
+  try {
+    parseRemoteInfo(stdout);
+    return "";
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
 
 describe("running the checkout's ticket:remote-info", () => {
   let checkout = "";

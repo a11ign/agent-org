@@ -112,16 +112,17 @@ export function filesReaching(importers: ImporterMap, sources: readonly SourceTe
 
 /** Walk the importers breadth-first from `seed`, recording for each file reached the chain that reached it. */
 function walkImporters(importers: ImporterMap, seed: string, firstHop: readonly string[], reached: Map<string, Reach>, kind: Reach["kind"]): void {
-  let frontier: Array<{ file: string; via: readonly string[] }> = firstHop.map((file) => ({ file, via: [seed] }));
-  while (frontier.length > 0) {
-    const next: typeof frontier = [];
-    for (const { file, via } of frontier) {
-      if (reached.has(file)) continue;
-      reached.set(file, { changed: seed, via, kind });
-      for (const importer of importers.get(file) ?? []) next.push({ file: importer, via: [file, ...via] });
-    }
-    frontier = next;
-  }
+  let frontier: Hop[] = firstHop.map((file) => ({ file, via: [seed] }));
+  while (frontier.length > 0) frontier = frontier.flatMap((hop) => visit(importers, hop, { reached, changed: seed, kind }));
+}
+
+type Hop = Readonly<{ file: string; via: readonly string[] }>;
+type Walk = Readonly<{ reached: Map<string, Reach>; changed: string; kind: Reach["kind"] }>;
+
+function visit(importers: ImporterMap, { file, via }: Hop, { reached, changed, kind }: Walk): Hop[] {
+  if (reached.has(file)) return [];
+  reached.set(file, { changed, via, kind });
+  return (importers.get(file) ?? []).map((importer) => ({ file: importer, via: [file, ...via] }));
 }
 
 /** The sources whose text names `path` as a string, other than `path` itself: a test that reads a file by its path covers a change to it. */

@@ -87,16 +87,18 @@ type Read = Readonly<{ change: Change }> | Readonly<{ problem: string }>;
  */
 export function stagingOf(rows: readonly Row[], drafts: Drafts, settled: Drafts): Staging {
   const staged: Staged[] = [];
-  const problems: Record<string, string> = {};
-  for (const row of rows) {
-    const id = idOf(row);
-    const draft = drafts[id];
-    if (draft === undefined || sameAsFile(row, draft) || settled[id] === draft) continue;
-    const read = readDraft(row, draft);
-    if ("problem" in read) problems[id] = read.problem;
-    else if (row.file !== "choice.json") staged.push({ id, file: row.file, row, change: read.change, draft });
-  }
-  return { staged, problems };
+  const problems = new Map<string, string>();
+  for (const row of rows) stageRow(row, { drafts, settled }, { staged, problems });
+  return { staged, problems: Object.fromEntries(problems) };
+}
+
+function stageRow(row: Row, { drafts, settled }: Readonly<{ drafts: Drafts; settled: Drafts }>, { staged, problems }: Readonly<{ staged: Staged[]; problems: Map<string, string> }>): void {
+  const id = idOf(row);
+  const draft = drafts[id];
+  if (draft === undefined || sameAsFile(row, draft) || settled[id] === draft) return;
+  const read = readDraft(row, draft);
+  if ("problem" in read) problems.set(id, read.problem);
+  else if (row.file !== "choice.json") staged.push({ id, file: row.file, row, change: read.change, draft });
 }
 
 /** What a draft of a row comes to: the change it makes, or why it does not read. An emptied field, or a switch returned to its default, returns the key to its default (`remove`). */
