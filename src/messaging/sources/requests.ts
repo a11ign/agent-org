@@ -188,12 +188,16 @@ function readBriefLines(body: string, labels: string[]): { lines: string[]; miss
   const lines = [];
   const missing = [];
   for (const label of labels) {
-    const found = briefLinePattern(label).exec(body);
-    const text = found === null ? "" : plainLine(found[1]);
+    const text = briefText(body, label);
     if (text === "") missing.push(label);
     else lines.push(`${label}: ${text}`);
   }
   return { lines, missing };
+}
+
+function briefText(body: string, label: string): string {
+  const found = briefLinePattern(label).exec(body);
+  return found === null ? "" : plainLine(found[1]);
 }
 
 /** Returns the newest brief an org account wrote, or null */
@@ -225,28 +229,47 @@ export function readWalk(text: string): { walk: Walk | null; problem: string | n
 export function parseSteps(body: string): { steps: Step[]; problem: string | null; } {
   const header = STEPS_HEADER.exec(body);
   if (header === null) return { steps: [], problem: null };
-  const steps: { text: string; verify: Verify | null; }[] = [];
-  for (const line of body.slice(header.index + header[0].length).split(/\r?\n/)) {
-    const verifyText = VERIFY_LINE.exec(line)?.[1];
-    const item = STEP_ITEM.exec(line)?.[1];
-    if (line.trim() === "") continue;
-    if (verifyText !== undefined && steps.length > 0) {
-      const last = steps.at(-1) as Step;
-      const { verify, problem } = parseVerify(verifyText);
-      if (verify === null || last.verify !== null) return { steps: [], problem: problem ?? `step ${steps.length} has two Verify lines` };
-      last.verify = verify;
-    } else if (item !== undefined) {
-      steps.push({ text: plainLine(item), verify: null });
-    } else if (/^[ \t]/.test(line) && steps.length > 0) {
-      const last = steps.at(-1) as Step;
-      last.text = plainLine(`${last.text} ${line}`);
-    } else {
-      break;
-    }
-  }
+  const steps: Step[] = [];
+  const unreadable = readStepList(body.slice(header.index + header[0].length).split(/\r?\n/), steps);
+  if (unreadable !== null) return { steps: [], problem: unreadable };
   if (steps.length === 0) return { steps: [], problem: "the Steps: line has no step under it" };
   if (steps.length > MAX_STEPS) return { steps: [], problem: `${steps.length} steps; a walk-through has at most ${MAX_STEPS}` };
   return { steps, problem: null };
+}
+
+type StepLine = "taken" | "end" | { problem: string };
+
+/** Fills `steps` from `lines` until the list ends; returns why a line cannot be read, or null. */
+function readStepList(lines: string[], steps: Step[]): string | null {
+  for (const line of lines.filter((candidate) => candidate.trim() !== "")) {
+    const outcome = readStepLine(line, steps);
+    if (outcome !== "taken") return outcome === "end" ? null : outcome.problem;
+  }
+  return null;
+}
+
+function readStepLine(line: string, steps: Step[]): StepLine {
+  const verifyText = VERIFY_LINE.exec(line)?.[1];
+  if (verifyText !== undefined && steps.length > 0) return attachVerify(verifyText, steps);
+  const item = STEP_ITEM.exec(line)?.[1];
+  if (item === undefined) return continueStep(line, steps);
+  steps.push({ text: plainLine(item), verify: null });
+  return "taken";
+}
+
+function attachVerify(verifyText: string, steps: Step[]): StepLine {
+  const last = steps.at(-1) as Step;
+  const { verify, problem } = parseVerify(verifyText);
+  if (verify === null || last.verify !== null) return { problem: problem ?? `step ${steps.length} has two Verify lines` };
+  last.verify = verify;
+  return "taken";
+}
+
+function continueStep(line: string, steps: Step[]): StepLine {
+  if (!/^[ \t]/.test(line) || steps.length === 0) return "end";
+  const last = steps.at(-1) as Step;
+  last.text = plainLine(`${last.text} ${line}`);
+  return "taken";
 }
 
 /** Returns the `Verify:` line's text read as a check, or why it is not one */
@@ -266,8 +289,7 @@ function parseVerify(text: string): { verify: Verify | null; problem: string | n
  * Returns the act, or null when the brief names none (absent is not malformed: most briefs ask for an answer, not an act)
  */
 export function parseChairmanAct(body: string): string | null {
-  const found = briefLinePattern(ACT_LABEL).exec(body);
-  const act = found === null ? "" : plainLine(found[1]);
+  const act = briefText(body, ACT_LABEL);
   return act === "" ? null : act;
 }
 
@@ -286,15 +308,22 @@ export function parseChairmanOptions(body: string): { options: ChairmanOption[];
   if (entries.length === 0) return { options: [], problem: "the chairman-options block is empty" };
   const options: ChairmanOption[] = [];
   for (const entry of entries) {
-    const separator = entry.indexOf("=");
-    const id = separator < 0 ? "" : entry.slice(0, separator).trim();
-    const label = separator < 0 ? "" : entry.slice(separator + 1).trim();
-    if (!OPTION_ID.test(id)) return { options: [], problem: `option ${JSON.stringify(entry)} has no id of 1-16 letters, digits, - or _ before "="` };
-    if (label === "" || label.length > MAX_OPTION_LABEL) return { options: [], problem: `option ${id} needs a label of 1-${MAX_OPTION_LABEL} characters` };
-    if (options.some((seen) => seen.id === id)) return { options: [], problem: `option id ${id} appears twice` };
-    options.push({ id, label });
+    const problem = addOption(options, entry);
+    if (problem !== null) return { options: [], problem };
   }
   return { options, problem: null };
+}
+
+/** Adds `entry` to `options`; returns why it cannot be added, or null. */
+function addOption(options: ChairmanOption[], entry: string): string | null {
+  const separator = entry.indexOf("=");
+  const id = separator < 0 ? "" : entry.slice(0, separator).trim();
+  const label = separator < 0 ? "" : entry.slice(separator + 1).trim();
+  if (!OPTION_ID.test(id)) return `option ${JSON.stringify(entry)} has no id of 1-16 letters, digits, - or _ before "="`;
+  if (label === "" || label.length > MAX_OPTION_LABEL) return `option ${id} needs a label of 1-${MAX_OPTION_LABEL} characters`;
+  if (options.some((seen) => seen.id === id)) return `option id ${id} appears twice`;
+  options.push({ id, label });
+  return null;
 }
 
 /** Returns the stable identity of the thing, as the design spells it */

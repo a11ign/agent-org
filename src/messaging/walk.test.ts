@@ -201,11 +201,7 @@ describe("the brief's steps are read (the walk's input)", () => {
       ["a Verify that is not in the vocabulary", ["Steps:", "1. First.", "   Verify: {{nothing.here}} is on"], /not a placeholder of the checked-facts vocabulary/],
       ["two Verify lines", ["Steps:", "1. First.", "   Verify: {{ready.count}} is 1", "   Verify: {{ready.count}} is 2"], /two Verify lines/],
       ["no step under the header", ["Steps:", "Unblocks: x"], /no step under it/],
-    ])) {
-      const parsed = parseSteps(lines.join("\n"));
-      assert.deepEqual(parsed.steps, [], why);
-      assert.match(String(parsed.problem), reason, why);
-    }
+    ])) assertNoSteps(why, lines, reason);
   });
 
   test("a procedure and a choice are not both: steps beside an options block, or an unreadable list, send no alert and say why", () => {
@@ -445,3 +441,9 @@ describe("what a walk is not", () => {
     assert.deepEqual(rig.walkLines(), []);
   });
 });
+
+function assertNoSteps(why: string, lines: string[], reason: RegExp) {
+  const parsed = parseSteps(lines.join("\n"));
+  assert.deepEqual(parsed.steps, [], why);
+  assert.match(String(parsed.problem), reason, why);
+}

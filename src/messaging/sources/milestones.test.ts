@@ -219,11 +219,7 @@ describe("a condition that cannot be read is cannot-ask (acceptance 5)", () => {
 
   test("a row that is neither open nor closed, and a closed one with no time, are cannot-ask and not a guess", async () => {
     const milestones = parseMilestones({ milestones: [SPLIT] });
-    for (const row of [{ state: "weird" }, { state: "closed", closed_at: null }]) {
-      const result = await observe(milestones, readers({ issues: { 2701: row } }), TOLD_BEFORE);
-      assert.deepEqual(result.events, []);
-      assert.equal(result.cannotAsk.length, 1, JSON.stringify(row));
-    }
+    for (const row of [{ state: "weird" }, { state: "closed", closed_at: null }]) await assertUnreadableRow(milestones, row);
   });
 
   test("on the FIRST run an unreadable moment withholds the marker, so the next complete read is the first run again", async () => {
@@ -323,3 +319,9 @@ describe("the watcher may read a row, a pull request and the releases, and nothi
     ]) assert.throws(() => assertReadOnlyGh(argv), /reads only/, argv.join(" "));
   });
 });
+
+async function assertUnreadableRow(milestones: ReturnType<typeof parseMilestones>, row: Record<string, unknown>) {
+  const result = await observe(milestones, readers({ issues: { 2701: row } }), TOLD_BEFORE);
+  assert.deepEqual(result.events, []);
+  assert.equal(result.cannotAsk.length, 1, JSON.stringify(row));
+}

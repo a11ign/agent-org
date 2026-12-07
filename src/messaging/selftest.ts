@@ -84,22 +84,31 @@ export function readState(path: string): { lastPassed: string | null; decidedFor
   }
 }
 
+type CommandDeps = {
+  home?: string; now?: () => number; out?: (line: string) => void; err?: (line: string) => void; sleep?: (ms: number) => Promise<void>; queue?: QueuePort;
+  agents?: () => { label: string; status: string; }[] | null;
+};
+
 /** `argv` is `--tick` or nothing. */
-export async function main(argv: string[], { home = homedir(), now = Date.now, out = console.log, err = console.error, sleep, queue, agents }: { home?: string; now?: () => number; out?: (line: string) => void; err?: (line: string) => void; sleep?: (ms: number) => Promise<void>; queue?: QueuePort; agents?: () => { label: string; status: string; }[] | null; } = {}): Promise<number> {
+export async function main(argv: string[], { home = homedir(), now = Date.now, out = console.log, err = console.error, sleep, queue, agents }: CommandDeps = {}): Promise<number> {
   try {
-    const { values } = parseArgs({ args: argv, options: { tick: { type: "boolean" } } });
-    if (values.tick) {
-      out(JSON.stringify(await tickSelftest({ home, now, queue, agents })));
-      return EXIT.ok;
-    }
-    const reading = await sendSelftest({ home, now, queue, agents });
-    const verdict = await judgeWaiting(reading, { now, sleep });
-    for (const text of formatReading(verdict, reading)) out(text);
-    return { pass: EXIT.ok, degraded: EXIT.degraded, red: EXIT.red, pending: EXIT.red }[verdict.result];
+    return await runSelftest(argv, { home, now, out, sleep, queue, agents });
   } catch (error) {
     err(`messaging:selftest: ${describeError(error)}`);
     return EXIT.refused;
   }
+}
+
+async function runSelftest(argv: string[], { out, sleep, ...ports }: Required<Pick<CommandDeps, "home" | "now" | "out">> & CommandDeps): Promise<number> {
+  const { values } = parseArgs({ args: argv, options: { tick: { type: "boolean" } } });
+  if (values.tick) {
+    out(JSON.stringify(await tickSelftest(ports)));
+    return EXIT.ok;
+  }
+  const reading = await sendSelftest(ports);
+  const verdict = await judgeWaiting(reading, { now: ports.now, sleep });
+  for (const text of formatReading(verdict, reading)) out(text);
+  return { pass: EXIT.ok, degraded: EXIT.degraded, red: EXIT.red, pending: EXIT.red }[verdict.result];
 }
 
 /**

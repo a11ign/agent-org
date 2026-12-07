@@ -218,17 +218,19 @@ export function gateCrashEvents(unit: GateUnitReading, now: number, config: type
   const staleAfter = config.gateStaleTicks * config.tickIntervalMs;
   const reasons = [];
   if (unit.failed) reasons.push({ at: instant(unit.failedAt, "failedAt"), why: "the work-tick unit has failed" });
-  if (now - lastRecordAt > staleAfter) {
-    const completed = `the last tick that COMPLETED was at ${new Date(lastRecordAt).toISOString()} (${span(now - lastRecordAt)} ago)`;
-    const since = now - lastRunAt <= staleAfter
-      ? `ticks are still starting (the unit last ran ${span(now - lastRunAt)} ago) and not finishing, so they are crashing`
-      : `the unit has not run since either (it last ran ${span(now - lastRunAt)} ago), so the timer is not firing`;
-    reasons.push({ at: lastRecordAt + staleAfter, why: `${completed}, and ${since}` });
-  }
+  if (now - lastRecordAt > staleAfter) reasons.push(silentTicksReason({ lastRecordAt, lastRunAt, now, staleAfter }));
   const base = { key: "incident:gate-crash", kind: "incident", severity: "critical", links: [] };
   if (reasons.length === 0) return [{ ...base, firstSeenAt: now, text: "The gate is ticking again.", resolved: true }];
   return [{ ...base, firstSeenAt: Math.min(...reasons.map((reason) => reason.at)), resolved: false,
     text: `The gate is down: ${reasons.map((reason) => reason.why).join(" and ")}.` }];
+}
+
+function silentTicksReason({ lastRecordAt, lastRunAt, now, staleAfter }: { lastRecordAt: number; lastRunAt: number; now: number; staleAfter: number; }): { at: number; why: string; } {
+  const completed = `the last tick that COMPLETED was at ${new Date(lastRecordAt).toISOString()} (${span(now - lastRecordAt)} ago)`;
+  const since = now - lastRunAt <= staleAfter
+    ? `ticks are still starting (the unit last ran ${span(now - lastRunAt)} ago) and not finishing, so they are crashing`
+    : `the unit has not run since either (it last ran ${span(now - lastRunAt)} ago), so the timer is not firing`;
+  return { at: lastRecordAt + staleAfter, why: `${completed}, and ${since}` };
 }
 
 /**

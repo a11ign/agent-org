@@ -70,3 +70,7 @@ test("orgHealthReadings carries both signals when asked and neither when not", (
   const asked = names({ ...base, rerunsOn5xx: [], rerunsSeen: [] });
   assert.ok(asked.includes(SIGNALS.REQUIRED_RED_ON_5XX) && asked.includes(SIGNALS.MANUAL_RERUNS));
 });
+
+test("a reader that hands back no text is null, never a day with no rerun", () => {
+  assert.equal(readRerunsOn5xx({ path: "x", read: () => null as unknown as string }), null);
+});

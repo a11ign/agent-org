@@ -201,20 +201,32 @@ const BOARD_TRUTH_PAIR_KEY = /^\d+[a-z][a-z-]*$/;
  * caller has them already, and a leaf that reads them keeps `work-gate.ts` out of it. In an extracted tree no original is
  * found, so the reading is left out rather than stated unknown every tick (`copiesToCompare`).
  */
-export function orgHealthTick(facts: Parameters<typeof orgHealthReadings>[0], { log = (line) => process.stderr.write(line), readCopies = () => readDeclaredCopies(), readAutoOff = () => readAutoOffRefusal(), readRefusals = () => readClaimRefusals(), boardTruthIo = realBoardTruthPairIo(), onBoardTruthOffers }: { log?: (line: string) => void; readCopies?: () => CopyPair[] | null; readAutoOff?: () => AutoOffFact; readRefusals?: () => ClaimRefusal[] | null; boardTruthIo?: BoardTruthPairIo; onBoardTruthOffers?: (count: number | null) => void; } = {}) {
+export function orgHealthTick(facts: Parameters<typeof orgHealthReadings>[0], { log = (line) => process.stderr.write(line), readCopies = () => readDeclaredCopies(), readAutoOff = () => readAutoOffRefusal(), readRefusals = () => readClaimRefusals(), boardTruthIo = realBoardTruthPairIo(), onBoardTruthOffers }: Partial<TickIo> = {}) {
   try {
-    const copies = facts.copies !== undefined ? facts.copies : copiesToCompare(readCopies());
-    const autoOff = facts.autoOff !== undefined ? facts.autoOff : readAutoOff();
-    const claimRefusals = facts.claimRefusals !== undefined ? facts.claimRefusals : readRefusals();
-    const boardTruthOffers = facts.boardTruth === undefined ? undefined : boardTruthPairOffers({ audit: facts.boardTruth, now: facts.now, io: boardTruthIo, log }); // agent-org#1670
-    const readings = orgHealthReadings({ ...facts, autoOff, claimRefusals, ...(copies === undefined ? {} : { copies }), ...(boardTruthOffers === undefined ? {} : { boardTruthOffers }) });
-    for (const r of readings) if (r.status === "unknown") log(`org-health: ${r.signal} UNKNOWN -- ${r.detail}; it is not read as clear.\n`);
-    onBoardTruthOffers?.(boardTruthOfferCount(readings)); // a11ign#5681: the canary's count, handed up and not returned, so the orders stay what they were
-    return orgHealthOrders(readings);
+    return tickOrders(facts, { log, readCopies, readAutoOff, readRefusals, boardTruthIo, onBoardTruthOffers });
   } catch (err) {
     log(`org-health: could not run (${String((err as any)?.message ?? err).split("\n")[0].slice(0, MAX_REASON_CHARS)}) -- no order this tick.\n`);
     return [];
   }
+}
+
+/** What {@link orgHealthTick} reads and writes through. */
+type TickIo = { log: (line: string) => void; readCopies: () => CopyPair[] | null; readAutoOff: () => AutoOffFact; readRefusals: () => ClaimRefusal[] | null; boardTruthIo: BoardTruthPairIo; onBoardTruthOffers?: (count: number | null) => void; };
+
+function tickOrders(facts: Parameters<typeof orgHealthReadings>[0], io: TickIo) {
+  const { log, onBoardTruthOffers } = io;
+  const readings = tickReadings(facts, io);
+  for (const r of readings) if (r.status === "unknown") log(`org-health: ${r.signal} UNKNOWN -- ${r.detail}; it is not read as clear.\n`);
+  onBoardTruthOffers?.(boardTruthOfferCount(readings)); // a11ign#5681: the canary's count, handed up and not returned, so the orders stay what they were
+  return orgHealthOrders(readings);
+}
+
+function tickReadings(facts: Parameters<typeof orgHealthReadings>[0], { log, readCopies, readAutoOff, readRefusals, boardTruthIo }: TickIo): Reading[] {
+  const copies = facts.copies !== undefined ? facts.copies : copiesToCompare(readCopies());
+  const autoOff = facts.autoOff !== undefined ? facts.autoOff : readAutoOff();
+  const claimRefusals = facts.claimRefusals !== undefined ? facts.claimRefusals : readRefusals();
+  const boardTruthOffers = facts.boardTruth === undefined ? undefined : boardTruthPairOffers({ audit: facts.boardTruth, now: facts.now, io: boardTruthIo, log }); // agent-org#1670
+  return orgHealthReadings({ ...facts, autoOff, claimRefusals, ...(copies === undefined ? {} : { copies }), ...(boardTruthOffers === undefined ? {} : { boardTruthOffers }) });
 }
 
 /**
@@ -234,22 +246,36 @@ export function boardTruthOfferCount(readings: Reading[]): number | null {
  */
 export function boardTruthPairOffers({ audit, now, io, log = (line) => process.stderr.write(line) }: { audit: Parameters<typeof boardTruthReading>[0]["audit"]; now: number; io: BoardTruthPairIo; log?: (line: string) => void; }): BoardTruthOffer[] | undefined {
   if (audit === null || audit.findings.length === 0) return undefined;
-  let on: boolean;
+  if (!isPairKeyOn(io, log)) return undefined;
+  return offerPairs({ audit, now, io, log });
+}
+
+/** Whether `BOARD_TRUTH_PAIR_FLAG` is on in the canary state `io` reads. An unreadable state reads OFF and is said through `log`. */
+function isPairKeyOn(io: BoardTruthPairIo, log: (line: string) => void): boolean {
   try {
-    on = machineryFlagOn(parseCanaryState(io.readCanary()), BOARD_TRUTH_PAIR_FLAG);
+    return machineryFlagOn(parseCanaryState(io.readCanary()), BOARD_TRUTH_PAIR_FLAG);
   } catch (error) {
     log(`org-health: ${CANARY_STATE_FILE} is unreadable (${String((error as Error).message).split("\n")[0].slice(0, MAX_REASON_CHARS)}); ${BOARD_TRUTH_PAIR_FLAG} reads OFF.\n`);
-    return undefined;
+    return false;
   }
-  if (!on) return undefined;
+}
+
+/** One tick's board audit with findings, and the state its pairs are kept in. */
+type PairTick = { audit: NonNullable<Parameters<typeof boardTruthReading>[0]["audit"]>; now: number; io: BoardTruthPairIo; };
+
+function offerPairs({ log, ...tick }: PairTick & { log: (line: string) => void; }): BoardTruthOffer[] {
   try {
-    const step = boardTruthPairStep({ pairs: parseBoardTruthPairs(io.readPairs()), present: audit.findings.map((f) => `${f.number}${f.question}`), now });
-    io.writePairs(`${JSON.stringify(step.pairs, null, 1)}\n`);
-    return step.offers;
+    return recordPairStep(tick);
   } catch (error) {
     log(`org-health: ${BOARD_TRUTH_PAIRS_FILE} could not be read or written (${String((error as Error).message).split("\n")[0].slice(0, MAX_REASON_CHARS)}) -- no board order this tick; the next tick offers again.\n`);
     return [];
   }
+}
+
+function recordPairStep({ audit, now, io }: PairTick): BoardTruthOffer[] {
+  const step = boardTruthPairStep({ pairs: parseBoardTruthPairs(io.readPairs()), present: audit.findings.map((f) => `${f.number}${f.question}`), now });
+  io.writePairs(`${JSON.stringify(step.pairs, null, 1)}\n`);
+  return step.offers;
 }
 
 /**
@@ -261,12 +287,15 @@ function parseBoardTruthPairs(text: string | null): BoardTruthPairs {
   const raw = JSON.parse(text) as unknown;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} is not an object of pairs`);
   for (const [pair, seen] of Object.entries(raw)) {
-    const { offers, lastSeen } = (typeof seen === "object" && seen !== null ? seen : {}) as { offers?: unknown; lastSeen?: unknown; };
-    const wellFormed = BOARD_TRUTH_PAIR_KEY.test(pair) && typeof offers === "number" && Number.isInteger(offers) && offers >= 1
-      && typeof lastSeen === "number" && Number.isFinite(lastSeen);
-    if (!wellFormed) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} entry "${pair}" is not {offers, lastSeen} for a row and question`);
+    if (!isPairEntry(pair, seen)) throw new Error(`${BOARD_TRUTH_PAIRS_FILE} entry "${pair}" is not {offers, lastSeen} for a row and question`);
   }
   return raw as BoardTruthPairs;
+}
+
+function isPairEntry(pair: string, seen: unknown): boolean {
+  const { offers, lastSeen } = (typeof seen === "object" && seen !== null ? seen : {}) as { offers?: unknown; lastSeen?: unknown; };
+  return BOARD_TRUTH_PAIR_KEY.test(pair) && typeof offers === "number" && Number.isInteger(offers) && offers >= 1
+    && typeof lastSeen === "number" && Number.isFinite(lastSeen);
 }
 
 /** @returns the IO of a real tick: an absent file is `null`, and a write goes through a rename so a killed tick leaves the old file whole (`realCanaryIo`'s rule). */

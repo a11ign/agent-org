@@ -268,14 +268,18 @@ async function holderOf(issue: { labels?: unknown; }): Promise<string | undefine
  */
 async function newestOrgComment({ github, repo, number, count }: Repo & { number: number; count: number; }): Promise<NonNullable<import("./stall.ts").FixRow["comment"]> | null> {
   for (let page = Math.ceil(count / COMMENTS_PER_PAGE); page >= 1; page -= 1) {
-    const comments = asArray(await github.api(`repos/${repo}/issues/${number}/comments?per_page=${COMMENTS_PER_PAGE}&page=${page}`), "comments");
-    const ours = comments.filter((comment) => ORG_LOGINS.includes(String(comment?.user?.login)) && typeof comment?.body === "string");
-    if (ours.length > 0) {
-      const newest = ours.reduce((latest, comment) => (Date.parse(comment.created_at) > Date.parse(latest.created_at) ? comment : latest));
-      return { author: newest.user.login, at: Date.parse(newest.created_at), text: newest.body };
-    }
+    const newest = await newestOrgCommentOnPage({ github, repo, number }, page);
+    if (newest !== null) return newest;
   }
   return null;
+}
+
+async function newestOrgCommentOnPage({ github, repo, number }: Repo & { number: number; }, page: number): Promise<NonNullable<import("./stall.ts").FixRow["comment"]> | null> {
+  const comments = asArray(await github.api(`repos/${repo}/issues/${number}/comments?per_page=${COMMENTS_PER_PAGE}&page=${page}`), "comments");
+  const ours = comments.filter((comment) => ORG_LOGINS.includes(String(comment?.user?.login)) && typeof comment?.body === "string");
+  if (ours.length === 0) return null;
+  const newest = ours.reduce((latest, comment) => (Date.parse(comment.created_at) > Date.parse(latest.created_at) ? comment : latest));
+  return { author: newest.user.login, at: Date.parse(newest.created_at), text: newest.body };
 }
 
 /**
@@ -341,18 +345,23 @@ function unixMilliseconds(text: string | undefined, field: string): number {
 export async function readCiRuns({ github, repo, stateDir }: Repo & { stateDir: string; }): Promise<Record<string, any>[]> {
   const body = await github.api(`repos/${repo}/actions/runs?status=completed&per_page=${CI_RUNS_WINDOW}`);
   const runs = asArray(body?.workflow_runs, "workflow_runs");
+  const { known, unreadCount } = await readRunAnnotations({ github, repo, runs, stateDir });
+  if (unreadCount > ANNOTATION_READS_PER_RUN) {
+    throw new RangeError(`${unreadCount - ANNOTATION_READS_PER_RUN} failed run(s) have no annotations read yet (${ANNOTATION_READS_PER_RUN} are read per run)`);
+  }
+  return runs.map((run) => ({ ...run, annotations: (known[run.id] ?? []).map((message: string) => ({ message })) }));
+}
+
+async function readRunAnnotations({ github, repo, runs, stateDir }: Repo & { runs: Record<string, any>[]; stateDir: string; }): Promise<{ known: Record<string, any>; unreadCount: number; }> {
   const store = jsonStore(join(stateDir, ANNOTATIONS_FILE));
   const known = store.read();
   const unread = runs.filter((run) => run.conclusion === "failure" && known[run.id] === undefined);
   try {
     for (const run of unread.slice(0, ANNOTATION_READS_PER_RUN)) known[run.id] = await annotationsOf({ github, repo, run });
+    return { known, unreadCount: unread.length };
   } finally {
     store.write(Object.fromEntries(runs.filter((run) => known[run.id] !== undefined).map((run) => [run.id, known[run.id]])));
   }
-  if (unread.length > ANNOTATION_READS_PER_RUN) {
-    throw new RangeError(`${unread.length - ANNOTATION_READS_PER_RUN} failed run(s) have no annotations read yet (${ANNOTATION_READS_PER_RUN} are read per run)`);
-  }
-  return runs.map((run) => ({ ...run, annotations: (known[run.id] ?? []).map((message: string) => ({ message })) }));
 }
 
 /** The messages of one failed run's annotations: its failed jobs, then each job's annotations. A permission refusal is written on the job. */
@@ -373,13 +382,8 @@ async function annotationsOf({ github, repo, run }: Repo & { run: Record<string,
 function jsonStore(path: string) {
   return {
     read(): Record<string, any> {
-      let text;
-      try {
-        text = readFileSync(path, "utf8");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
-        throw error;
-      }
+      const text = textIfPresent(path);
+      if (text === undefined) return {};
       const parsed = JSON.parse(text);
       return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
     },
@@ -387,6 +391,15 @@ function jsonStore(path: string) {
       replaceFile(path, `${JSON.stringify(value)}\n`);
     },
   };
+}
+
+function textIfPresent(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return undefined;
+    throw error;
+  }
 }
 
 /** Atomic: a reader never sees half a file, and a crash leaves the old one. */

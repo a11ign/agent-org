@@ -22,6 +22,12 @@ const NOT_HIS_CLAUDE = "Not the chairman's Claude session because: the button is
 const REQUIRED = [WHAT, ONLY_YOU, CHECKED, HOW_LONG, UNBLOCKS, NOT_HIS_CLAUDE];
 const ANSIBLE = "Ansible tried: patch.yml -l a11y-worker-15, failed: https://github.com/a11ign/agent-org/issues/4405#issuecomment-1";
 
+function assertRefused(named: string, ...lines: string[]) {
+  const { event, problem } = decide(...lines, ...REQUIRED);
+  assert.equal(event, null, `${named} must be refused`);
+  assert.match(String(problem), /^alert not sent:/, named);
+}
+
 /** The event for one brief, through `requestEvent` (what the watcher and `correct.ts` both call). */
 function decide(...lines: string[]) {
   return requestEvent({ repo: REPO, row: row([brief(...lines)]), now: NOW });
@@ -51,11 +57,7 @@ describe("(a) an Ask that sends him to a worker by hand, with no Ansible route, 
       "Ask: power worker 15 on at the box",
       "Ask: log in to worker 15 and start the service",
       "Ask: look at the console of worker 15 and tell me what the screen says",
-    ]) {
-      const { event, problem } = decide(ask, ...REQUIRED);
-      assert.equal(event, null, `${ask} must be refused`);
-      assert.match(String(problem), /^alert not sent:/, ask);
-    }
+    ]) assertRefused(ask, ask);
   });
 
   test("a refusal is not a brief that is silently dropped: the watcher is told it names the Ansible route", () => {
@@ -92,11 +94,7 @@ describe("(b) the same brief with its Ansible line is sent", () => {
       "Ansible tried: nonsense failed: x",
       "Ansible tried: patch.yml -l the box, failed: x",
       "Ansible tried: patch.yml, failed: x",
-    ]) {
-      const { event, problem } = decide(`Ask: press Restart now on worker 15`, line, ...REQUIRED);
-      assert.equal(event, null, `${line} must be refused`);
-      assert.match(String(problem), /^alert not sent:/, line);
-    }
+    ]) assertRefused(line, `Ask: press Restart now on worker 15`, line);
   });
 });
 

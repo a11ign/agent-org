@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { isAppLogin, spenderPhraseFor } from "../gh-ledger.ts";
+import { attempt } from "../lib/attempt.ts";
 import { GITHUB_ROLES, homeHostConfig, roleIdentity, type HostConfig } from "../host-config.ts";
 import { APPROVED_DIRTY_MINUTES, APPROVED_DIRTY_SIGNAL, HOLDS_PER_PR, HOLDS_PER_PR_SIGNAL, SAME_WAY_RERUN_SIGNAL, type DirtyPr, type PoolReading } from "./claim-and-tick-readings.ts";
 import { MAX_NAMED, MS_PER_MINUTE, POOL_LOW_FRACTION, SIGNALS, ageText, clear, hourOf, type Reading, unknown } from "./thresholds.ts";
@@ -54,17 +55,20 @@ export function approvedDirtyReading({ now, prs }: { now: number; prs: DirtyPr[]
   const signal = APPROVED_DIRTY_SIGNAL;
   if (prs === null) return unknown(signal, "the open pull requests could not be read");
   const tripped = prs.filter((pr) => dirtyFinding(pr, now)).sort((a, b) => (a.dirtySince as number) - (b.dirtySince as number));
-  if (tripped.length === 0) {
-    const undated = prs.filter((pr) => isApprovedDirty(pr) && pr.dirtySince === null);
-    if (undated.length > 0) return unknown(signal, `${undated.length} approved PR(s) are DIRTY and no tick has seen when they went DIRTY, so how long they have been DIRTY is not known`);
-    const unpushed = prs.filter((pr) => pushUnknown(pr, now));
-    return unpushed.length === 0 ? clear(signal) : unknown(signal, `${unpushed.length} approved PR(s) have been DIRTY over ${APPROVED_DIRTY_MINUTES} min and their head push time is not known, so whether they were pushed inside the window is not known`);
-  }
+  if (tripped.length === 0) return noDirtyFindingReading(prs, now);
   const first = (tripped[0].dirtySince as number) + DIRTY_WINDOW_MS;
   const named = tripped.slice(0, MAX_NAMED).map((pr) => `#${pr.number} (DIRTY ${ageText(pr.dirtySince as number, now)})`);
   const more = tripped.length > MAX_NAMED ? `, and ${tripped.length - MAX_NAMED} more` : "";
   return { signal, status: "tripped", firstTrippedAt: first, discriminator: `${signal}@${hourOf(first)}`,
     detail: `${tripped.length} approved PR(s) DIRTY over ${APPROVED_DIRTY_MINUTES} min with no push to their head since: ${named.join("; ")}${more}` };
+}
+
+function noDirtyFindingReading(prs: DirtyPr[], now: number): Reading {
+  const signal = APPROVED_DIRTY_SIGNAL;
+  const undated = prs.filter((pr) => isApprovedDirty(pr) && pr.dirtySince === null);
+  if (undated.length > 0) return unknown(signal, `${undated.length} approved PR(s) are DIRTY and no tick has seen when they went DIRTY, so how long they have been DIRTY is not known`);
+  const unpushed = prs.filter((pr) => pushUnknown(pr, now));
+  return unpushed.length === 0 ? clear(signal) : unknown(signal, `${unpushed.length} approved PR(s) have been DIRTY over ${APPROVED_DIRTY_MINUTES} min and their head push time is not known, so whether they were pushed inside the window is not known`);
 }
 /**
  * An approved pull request that has been DIRTY for MORE than the window, with no push to its head inside that window: a push inside it is a rebase in progress, and the reading waits for it.
@@ -198,15 +202,18 @@ const declaredAppRoles = (host: HostConfig): string[] => GITHUB_ROLES.filter((ro
 
 export function ledgerSpender(account: string, hostOf: () => HostConfig = homeHostConfig, used?: number): string | null {
   const ownDir = ledgerDir();
-  let host: HostConfig;
-  try {
-    host = hostOf();
-  } catch (cause) {
-    // The declaration could not be read: an ordinary account still has this process's own ledger, but an App's role cannot be named from nothing.
-    if (isAppLogin(account)) return `${account} is an App and the host declaration that names its role could not be read (${(cause as Error).message}), so its spender is UNREADABLE`;
-    return spenderPhraseFor({ ledgers: [join(ownDir, "gh-calls.tsv")], login: account, read: readLedgerFile, used });
-  }
-  return spenderOfAccount({ account, host, ownDir, used });
+  const host = attempt(hostOf);
+  if (!host.ok) return spenderWithoutHost({ account, ownDir, used }, host.error);
+  return spenderOfAccount({ account, host: host.value, ownDir, used });
+}
+
+/**
+ * The sentence for `account` when the host declaration could not be read (`cause`): an ordinary account still has this process's own ledger in `ownDir`,
+ * `used` calls and all, but an App's role cannot be named from nothing.
+ */
+function spenderWithoutHost({ account, ownDir, used }: { account: string; ownDir: string; used?: number; }, cause: unknown): string | null {
+  if (isAppLogin(account)) return `${account} is an App and the host declaration that names its role could not be read (${(cause as Error).message}), so its spender is UNREADABLE`;
+  return spenderPhraseFor({ ledgers: [join(ownDir, "gh-calls.tsv")], login: account, read: readLedgerFile, used });
 }
 
 /**

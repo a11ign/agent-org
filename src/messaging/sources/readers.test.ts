@@ -75,6 +75,32 @@ const seconds = (/** @type {number} */ ms: number) => `@${Math.floor(ms / 1000)}
 
 const waitingRow = (/** @type {number} */ number: number, /** @type {string[]} */ labels: string[] = ["ready", "lane:any"]) => ({ number, labels: labels.map((name) => ({ name })) });
 
+function mirrorWithDifference(change: Record<string, unknown>) {
+  const mirror = mirrorOf([["a11y-worker-5", "Windows", "1", "2"]]);
+  Object.assign(mirror.record.differences[0], change);
+  return mirror;
+}
+
+async function observeHost(host: Parameters<typeof readersFor>[0]) {
+  const { readers } = readersFor(host);
+  return observeIncidents({ now: () => NOW, readers, log: () => {} });
+}
+
+function stateFileAged(ageMinutes: number): string {
+  const path = join(freshDirectory(), "fleet-watch-state.json");
+  writeFileSync(path, "{}\n");
+  utimesSync(path, (NOW - ageMinutes * MINUTE) / 1000, (NOW - ageMinutes * MINUTE) / 1000);
+  return path;
+}
+
+async function linesLoggedByWatch(fleetStatePath: string): Promise<string[]> {
+  const { readers } = readersFor({ github: healthy(), fleetStatePath });
+  const logged: string[] = [];
+  const ledger = createLedger({ path: join(freshDirectory(), "ledger.jsonl"), now: () => NOW });
+  await runWatch({ github: {}, provider: createFakeProvider(), ledger, now: () => NOW, repo: REPO, readers, summary: { at: "08:00", timezone: "Europe/London" }, sources: HOST_SOURCES, log: (line) => logged.push(line) });
+  return logged;
+}
+
 /** Every read answering as a healthy host would; `more` replaces routes. @param {Partial<{ merged: string | null, trunk: unknown, waiting: unknown, ci: unknown }>} [more] */
 function healthy(more: Partial<{ merged: string | null; trunk: unknown; waiting: unknown; ci: unknown; }> = {}) {
   return fakeGithub({
@@ -163,21 +189,25 @@ describe("readTrunkRuns", () => {
     const redSince = NOW - 30 * MINUTE;
     const red = [trunkRun({ id: 5, conclusion: "failure", updated_at: iso(redSince) }), trunkRun({ id: 4, updated_at: iso(redSince - 20 * MINUTE) })];
     for (const [minutes, trunk, expected] of /** @type {[number, unknown[], number][]} */ ([[29, red, 0], [31, red, 1], [31, [trunkRun({ id: 6, updated_at: iso(redSince) })], 0]])) {
-      let now = redSince + minutes * MINUTE;
-      const { readers } = readersFor({ github: healthy({ trunk }), now: () => now });
-      const provider = createFakeProvider();
-      const ledger = createLedger({ path: join(freshDirectory(), "ledger.jsonl"), now: () => now });
-      const base = { github: {}, provider, ledger, now: () => now, repo: REPO, readers, summary: { at: "08:00", timezone: "Europe/London" }, sources: HOST_SOURCES };
-      await runWatch(base);
-      const trunkMessages = provider.sent.filter((message) => /main is red/.test(message.text));
-      assert.equal(trunkMessages.length, expected, `${minutes} minutes, ${trunk.length} run(s)`);
-      if (expected === 0) continue;
-      now += MINUTE;
-      await runWatch(base);
-      assert.equal(provider.sent.filter((message) => /main is red/.test(message.text)).length, 1, "a second pass sends nothing more");
+      await assertRedMainMessages({ redSince, minutes, trunk, expected });
     }
   });
 });
+
+async function assertRedMainMessages({ redSince, minutes, trunk, expected }: { redSince: number; minutes: number; trunk: unknown[]; expected: number; }) {
+  let now = redSince + minutes * MINUTE;
+  const { readers } = readersFor({ github: healthy({ trunk }) });
+  const provider = createFakeProvider();
+  const ledger = createLedger({ path: join(freshDirectory(), "ledger.jsonl"), now: () => now });
+  const base = { github: {}, provider, ledger, now: () => now, repo: REPO, readers, summary: { at: "08:00", timezone: "Europe/London" }, sources: HOST_SOURCES };
+  await runWatch(base);
+  const trunkMessages = provider.sent.filter((message) => /main is red/.test(message.text));
+  assert.equal(trunkMessages.length, expected, `${minutes} minutes, ${trunk.length} run(s)`);
+  if (expected === 0) return;
+  now += MINUTE;
+  await runWatch(base);
+  assert.equal(provider.sent.filter((message) => /main is red/.test(message.text)).length, 1, "a second pass sends nothing more");
+}
 
 // ---- readCiRuns
 
@@ -241,6 +271,11 @@ describe("readGateUnit", () => {
     if (at !== null) writeCompletion(path, { at, exit });
     return path;
   };
+  const recordHolding = (content: string) => {
+    const path = recordIn(null);
+    writeFileSync(path, content);
+    return path;
+  };
   const ask = (/** @type {string | Error} */ text: string | Error, { unit = "example-work-tick.service", recordPath = recordIn(COMPLETED) } = {}) => {
     const calls: string[][] = /** @type {string[][]} */ ([]);
     const read = readGateUnit({ unit, recordPath, systemctl: async (argv) => { calls.push(argv); if (text instanceof Error) throw text; return text; } });
@@ -275,17 +310,14 @@ describe("readGateUnit", () => {
     const running = systemdShow({ ActiveState: "inactive", StateChangeTimestamp: `@${RAN}`, InactiveEnterTimestamp: `@${RAN}` });
     await assert.rejects(ask(running, { recordPath: recordIn(null) }).read, (error) => error instanceof TypeError && /no work-tick completion record/.test(error.message));
     for (const [content, why] of /** @type {[string, RegExp][]} */ ([["not json", /is not JSON/], ["{}", /numeric `at`/], ['{"at":"soon","exit":0}', /numeric `at`/], ['{"at":1}', /integer `exit`/]])) {
-      const recordPath = recordIn(null);
-      writeFileSync(recordPath, content);
-      await assert.rejects(ask(running, { recordPath }).read, (error) => error instanceof TypeError && why.test(error.message), content);
+      await assert.rejects(ask(running, { recordPath: recordHolding(content) }).read, (error) => error instanceof TypeError && why.test(error.message), content);
     }
   });
 
   test("through the source: a tick that completed 3 minutes ago is quiet, 8 minutes ago is the gate down (the positive control)", async () => {
+    const unitText = systemdShow({ ActiveState: "active", StateChangeTimestamp: seconds(NOW - MINUTE), InactiveEnterTimestamp: seconds(NOW - MINUTE) });
     for (const [age, expected] of [[3, 0], [8, 1]]) {
-      const unitText = systemdShow({ ActiveState: "active", StateChangeTimestamp: seconds(NOW - MINUTE), InactiveEnterTimestamp: seconds(NOW - MINUTE) });
-      const { readers } = readersFor({ github: healthy(), unitText, completedAt: NOW - age * MINUTE });
-      const { events } = await observeIncidents({ now: () => NOW, readers, log: () => {} });
+      const { events } = await observeHost({ github: healthy(), unitText, completedAt: NOW - age * MINUTE });
       assert.equal(events.filter((event) => event.key === "incident:gate-crash" && event.resolved === false).length, expected, `${age} minutes`);
     }
   });
@@ -482,9 +514,7 @@ describe("readFleetState", () => {
 
   test("through the source: a worker not ready for 11 minutes is one incident:fleet-down, 9 minutes is none, and a file 3 hours old is cannot-ask", async () => {
     for (const [minutes, expected] of [[9, 0], [11, 1]]) {
-      const path = stateFile({ "worker-a  host-a.example:8765": NOW - minutes * MINUTE });
-      const { readers } = readersFor({ github: healthy(), fleetStatePath: path });
-      const { events } = await observeIncidents({ now: () => NOW, readers, log: () => {} });
+      const { events } = await observeHost({ github: healthy(), fleetStatePath: stateFile({ "worker-a  host-a.example:8765": NOW - minutes * MINUTE }) });
       assert.equal(events.filter((event) => event.key === "incident:fleet-down" && event.resolved === false).length, expected, `${minutes} minutes`);
     }
     const stale = stateFile({ "worker-a  host-a.example:8765": NOW - 5 * 60 * MINUTE }, NOW - 3 * 60 * MINUTE);
@@ -560,8 +590,7 @@ describe("readFleetDrift: a record that is not whole is not a reading", () => {
 
   test("a difference whose `has` or `carried` is mistyped is not a reading either", () => {
     for (const change of [{ has: 12 }, { has: undefined }, { carried: "yes" }, { carried: undefined }]) {
-      const record = mirrorOf([["a11y-worker-5", "Windows", "1", "2"]]);
-      Object.assign(record.record.differences[0], change);
+      const record = mirrorWithDifference(change);
       assert.throws(() => readFleetDrift({ path: mirrorFile(record) }), /not a box, a field and what the manifest wants/, JSON.stringify(change));
     }
   });
@@ -663,13 +692,7 @@ describe("what one run costs and what `main` does with the readers", () => {
 
   test("fleet-watch runs HOURLY, so a state file 59 minutes old is a reading and one 3 hours old is cannot-ask (the margin lives in watch.ts)", async () => {
     for (const [ageMinutes, expectedCannotAsk] of [[59, 0], [180, 1]]) {
-      const path = join(freshDirectory(), "fleet-watch-state.json");
-      writeFileSync(path, "{}\n");
-      utimesSync(path, (NOW - ageMinutes * MINUTE) / 1000, (NOW - ageMinutes * MINUTE) / 1000);
-      const { readers } = readersFor({ github: healthy(), fleetStatePath: path });
-      const logged: never[] = /** @type {string[]} */ ([]);
-      const ledger = createLedger({ path: join(freshDirectory(), "ledger.jsonl"), now: () => NOW });
-      await runWatch({ github: {}, provider: createFakeProvider(), ledger, now: () => NOW, repo: REPO, readers, summary: { at: "08:00", timezone: "Europe/London" }, sources: HOST_SOURCES, log: (line) => logged.push(line) });
+      const logged = await linesLoggedByWatch(stateFileAged(ageMinutes));
       assert.equal(logged.filter((line) => /cannot-ask incident:fleet-down/.test(line)).length, expectedCannotAsk, `${ageMinutes} minutes old`);
     }
   });

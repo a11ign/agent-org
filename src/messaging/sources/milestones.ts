@@ -62,19 +62,24 @@ export type Milestone = { key: string; what: string; when: When };
  * being unreadable is not the same fact as its listing nothing.
  */
 export function readMilestonesFile(path: string, { read = readFileSync }: { read?: typeof readFileSync; } = {}): Milestone[] {
-  let text: string;
+  const text = readDeclarationText(path, read);
+  return parseMilestones(parseDeclarationJson(text, path), path);
+}
+
+function readDeclarationText(path: string, read: typeof readFileSync): string {
   try {
-    text = String(read(path, "utf8"));
+    return String(read(path, "utf8"));
   } catch (cause) {
     throw new MilestonesRefusal("(file)", "", "the declaration cannot be read", path, { cause });
   }
-  let parsed: unknown;
+}
+
+function parseDeclarationJson(text: string, path: string): unknown {
   try {
-    parsed = JSON.parse(text);
+    return JSON.parse(text);
   } catch (cause) {
     throw new MilestonesRefusal("(file)", "", "it is not valid JSON", path, { cause });
   }
-  return parseMilestones(parsed, path);
 }
 
 /**

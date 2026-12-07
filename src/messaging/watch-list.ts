@@ -28,6 +28,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs, promisify } from "node:util";
 
+import { attemptAsync } from "../lib/attempt.ts";
 import { completionPath } from "../lib/tick-completion.ts";
 import { MessagingConfigRefusal, readMessagingConfig } from "./config.ts";
 import { stateFingerprint } from "./event.ts";
@@ -114,21 +115,29 @@ class Refusal extends Error {}
  * Returns the exit code
  */
 export async function main(argv: string[], deps: Partial<ReturnType<typeof DEFAULT_DEPS>> = {}): Promise<number> {
-  const { root, env, home, now, readers, out, err } = { ...DEFAULT_DEPS(), ...deps };
+  const resolved = { ...DEFAULT_DEPS(), ...deps };
   try {
-    const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { message: { type: "string" } } });
-    if (!readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
-    if (!accountIsDeclared(env)) throw new Refusal("no GitHub account is declared (GH_CONFIG_DIR, or an agent workspace); refusing to read as whoever `gh` last logged in as (#1967)");
-    const watches = createWatchList({ ledger: createLedger({ path: defaultLedgerPath(home), now }), readers: readers ?? createWatchReaders(trackerRepo(resolve(root)), now), now });
-    const [verb = "", ...rest] = positionals;
-    const { lines, code } = await perform(watches, verb, rest, values.message);
-    for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:watch: ${line}`);
-    return code;
+    return await runVerb(argv, resolved);
   } catch (error) {
-    if (!(error instanceof Error)) throw error;
-    err(`chairman:watch: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
-    return exitCodeFor(error);
+    return reportError(error, resolved.err);
   }
+}
+
+async function runVerb(argv: string[], { root, env, home, now, readers, out, err }: ReturnType<typeof DEFAULT_DEPS>): Promise<number> {
+  const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: { message: { type: "string" } } });
+  if (!readMessagingConfig(resolve(root), { home }).enabled) throw new Refusal("messaging is OFF (no `messaging` key in .agent-org/project.json); nothing was written");
+  if (!accountIsDeclared(env)) throw new Refusal("no GitHub account is declared (GH_CONFIG_DIR, or an agent workspace); refusing to read as whoever `gh` last logged in as (#1967)");
+  const watches = createWatchList({ ledger: createLedger({ path: defaultLedgerPath(home), now }), readers: readers ?? createWatchReaders(trackerRepo(resolve(root)), now), now });
+  const [verb = "", ...rest] = positionals;
+  const { lines, code } = await perform(watches, verb, rest, values.message);
+  for (const line of lines) (code === EXIT.ok ? out : err)(code === EXIT.ok ? line : `chairman:watch: ${line}`);
+  return code;
+}
+
+function reportError(error: unknown, err: (line: string) => void): number {
+  if (!(error instanceof Error)) throw error;
+  err(`chairman:watch: ${error instanceof MessagingConfigRefusal ? "MALFORMED -- " : ""}${describeError(error)}`);
+  return exitCodeFor(error);
 }
 
 export function createWatchList({ ledger, readers, now }: Ports) {
@@ -138,22 +147,8 @@ export function createWatchList({ ledger, readers, now }: Ports) {
      * Never throws for a refusal: it is a value, and nothing was written
      */
     async add({ kind, id, ref }: { kind: string; id: string; ref: string; }): Promise<Outcome> {
-      const bad = whyNotWatchable(kind, id);
-      if (bad !== null) return { outcome: "refused", say: bad };
-      const checked = checkMessage(ledger.read(), { ref, text: null });
-      if (!checked.ok) return { outcome: "refused", say: checked.why };
-      const thing = `${kind}:${id}`;
-      const label = WATCHABLE[kind].label(id);
-      if (activeWatches(ledger.read()).some((watch) => watch.thing === thing)) return { outcome: "already", say: `${label} is already being watched. Nothing was written.` };
-      let state: string;
-      try {
-        state = await readState({ kind, id }, { readers, now });
-      } catch (error) {
-        return { outcome: "refused", say: `${label} cannot be read, so it was not watched: ${describeError(error)}` };
-      }
-      if (isTerminal(kind, state)) return { outcome: "refused", say: `${label} is already ${state}: nothing will change, so it was not watched` };
-      ledger.append({ direction: WATCH_DIRECTION, op: "add", thing, messageRef: ref, state, stateHash: stateFingerprint({ state }) });
-      return { outcome: "done", say: `watching ${label} (now ${state}); the chairman is told when its state changes, and it ends when it does.` };
+      const early = outcomeBeforeRead(ledger, { kind, id, ref });
+      return early ?? watchFromNow({ kind, id, ref }, { ledger, readers, now });
     },
     list(): { thing: string; label: string; since: string; messageRef: string; }[] {
       return activeWatches(ledger.read()).map((watch) => ({ thing: watch.thing, label: WATCHABLE[watch.kind].label(watch.id), since: watch.addedAt, messageRef: watch.messageRef }));
@@ -169,6 +164,25 @@ export function createWatchList({ ledger, readers, now }: Ports) {
       return { outcome: "done", say: `no longer watching ${label}. Nothing was sent.` };
     },
   };
+}
+
+function outcomeBeforeRead(ledger: Ports["ledger"], { kind, id, ref }: { kind: string; id: string; ref: string; }): Outcome | null {
+  const bad = whyNotWatchable(kind, id);
+  if (bad !== null) return { outcome: "refused", say: bad };
+  const checked = checkMessage(ledger.read(), { ref, text: null });
+  if (!checked.ok) return { outcome: "refused", say: checked.why };
+  if (!activeWatches(ledger.read()).some((watch) => watch.thing === `${kind}:${id}`)) return null;
+  return { outcome: "already", say: `${WATCHABLE[kind].label(id)} is already being watched. Nothing was written.` };
+}
+
+async function watchFromNow({ kind, id, ref }: { kind: string; id: string; ref: string; }, { ledger, readers, now }: Ports): Promise<Outcome> {
+  const label = WATCHABLE[kind].label(id);
+  const read = await attemptAsync(() => readState({ kind, id }, { readers, now }));
+  if (!read.ok) return { outcome: "refused", say: `${label} cannot be read, so it was not watched: ${describeError(read.error)}` };
+  const state = read.value;
+  if (isTerminal(kind, state)) return { outcome: "refused", say: `${label} is already ${state}: nothing will change, so it was not watched` };
+  ledger.append({ direction: WATCH_DIRECTION, op: "add", thing: `${kind}:${id}`, messageRef: ref, state, stateHash: stateFingerprint({ state }) });
+  return { outcome: "done", say: `watching ${label} (now ${state}); the chairman is told when its state changes, and it ends when it does.` };
 }
 
 /** Returns why `kind id` is not something that can be watched, or null */

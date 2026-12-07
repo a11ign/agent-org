@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { inspect } from "node:util";
 import { after, describe, test } from "node:test";
 
+import { attempt, attemptAsync } from "../lib/attempt.ts";
 import { SecretFileRefusal, createSecret, readSecretFile, redactingFetch, secretFileProblem } from "./secret.ts";
 
 const scratch = mkdtempSync(join(tmpdir(), "messaging-secret-"));
@@ -30,13 +31,10 @@ function fileWith(content: string, mode: number): string {
 
 /** @param {() => unknown} action @returns {SecretFileRefusal} */
 function refusal(action: () => unknown): SecretFileRefusal {
-  try {
-    action();
-  } catch (error) {
-    assert.ok(error instanceof SecretFileRefusal, `expected a SecretFileRefusal, got ${error}`);
-    return error;
-  }
-  assert.fail("expected a refusal");
+  const attempted = attempt(action);
+  if (attempted.ok) assert.fail("expected a refusal");
+  assert.ok(attempted.error instanceof SecretFileRefusal, `expected a SecretFileRefusal, got ${attempted.error}`);
+  return attempted.error;
 }
 
 describe("the permission rule (done-when 2)", () => {
@@ -106,12 +104,9 @@ describe("a failed fetch is surfaced with the token removed (done-when 3)", () =
   /** @param {Error} failure @param {string} [token] */
   async function surfaced(failure: Error, token: string = "123:ABC") {
     const fetchImpl = redactingFetch(/** @type {(url: string) => Promise<never>} */ (async () => { throw failure; }), createSecret(token));
-    try {
-      await fetchImpl(FIXTURE);
-    } catch (error) {
-      return /** @type {Error} */ (error);
-    }
-    return assert.fail("expected the fetch to fail");
+    const attempted = await attemptAsync(() => fetchImpl(FIXTURE));
+    if (attempted.ok) return assert.fail("expected the fetch to fail");
+    return attempted.error as Error;
   }
 
   test("a message containing https://api.telegram.org/bot123:ABC/ is surfaced with /bot<redacted>/", async () => {

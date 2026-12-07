@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { accountLimitLogPath } from "../account-limit.ts";
+import { attempt } from "../lib/attempt.ts";
 import { CLAIM_LABEL, CLAIM_RECORD_MARKER } from "../claim-labels.ts";
 import { claudeTurns, codexTurns, transcriptFiles } from "../token-audit.ts";
 import { parseFailureLedger } from "../failure-ledger.ts";
@@ -234,7 +235,7 @@ export function readTurns(since: number): any[] | null {
   const home = process.env.HOME ?? "";
   const claudeRoot = join(home, ".claude", "projects");
   const codexRoot = join(home, ".codex", "sessions");
-  try { readdirSync(claudeRoot); } catch { return null; }
+  if (!attempt(() => readdirSync(claudeRoot)).ok) return null;
   const turns = [];
   for (const file of recentTranscripts(claudeRoot, since)) {
     try { turns.push(...claudeTurns(readFileSync(file, "utf8"))); } catch { /* one unreadable transcript is skipped, the rest still count */ }
@@ -261,12 +262,11 @@ function recentTranscripts(root: string, since: number): string[] {
  * @param {{ since: number, root?: string }} read @returns {SafetyCheckDenialReading | null}
  */
 export function readSafetyCheckDenials({ since, root = join(process.env.HOME ?? "", ".claude", "projects") }: { since: number; root?: string; }): SafetyCheckDenialReading | null {
-  try { readdirSync(root); } catch { return null; }
+  if (!attempt(() => readdirSync(root)).ok) return null;
   const reading: SafetyCheckDenialReading = { incidents: [], unreadable: 0 };
   for (const file of recentTranscripts(root, since)) {
-    let found: ReturnType<typeof safetyCheckDenials> = null;
-    try { found = safetyCheckDenials({ text: readFileSync(file, "utf8"), file, since }); } catch { /* unreadable: counted below, never clean */ }
-    if (found === null) reading.unreadable += 1; else reading.incidents.push(...found);
+    const found = attempt(() => safetyCheckDenials({ text: readFileSync(file, "utf8"), file, since }));
+    if (!found.ok || found.value === null) reading.unreadable += 1; else reading.incidents.push(...found.value);
   }
   return reading;
 }
@@ -397,36 +397,53 @@ function readNamingPrs({ repo, since, read, memory }: { repo: string; since: num
 function readMergedPrs({ repo, since, read, select, memory }: { repo: string; since: number; read: (args: string[]) => any[] | null; select: string; memory: RetroReads; }): any[] | null {
   const key = `${repo}|${select}`;
   memory.used.add(key);
-  const mark = memory.marks[key];
-  const marked = mark !== undefined && Number.isFinite(Date.parse(mark.updatedAt)) && Array.isArray(mark.rows);
   const walk = (from: string) => readMergedUpdatedSince({ repo, select, run: runThrough(read), since: from, maxPages: LIST_LIMIT / sincePageSize() }); // #5076: a connection read, not `--search merged:>=` (a GitHub SEARCH)
-  try {
-    if (marked && memory.walked.has(key)) return mark.rows.filter((row) => Date.parse(String(row.mergedAt)) >= since);
-    let fresh: Record<string, unknown>[] | null = null;
-    let base: Record<string, unknown>[] = [];
-    if (marked) {
-      try {
-        fresh = walk(mark.updatedAt);
-        base = mark.rows;
-      } catch {
-        fresh = null; // the walk above the mark was longer than its pages: read in full, as a missing mark is
-      }
-    }
-    if (fresh === null) {
-      memory.fullReads.push(repo);
-      fresh = walk(new Date(since).toISOString());
-    }
-    const byNumber = new Map([...base, ...fresh].map((row) => [row.number, row]));
-    const rows = [...byNumber.values()].filter((row) => Date.parse(String(row.mergedAt)) >= since);
-    if (rows.length >= LIST_LIMIT) return null;
-    const newest = fresh.reduce((max, row) => (String(row.updatedAt) > max ? String(row.updatedAt) : max), "");
-    memory.holdMark(key, { updatedAt: newest || (marked ? mark.updatedAt : new Date(since).toISOString()), rows: rows as Record<string, unknown>[] });
-    memory.walked.add(key);
-    memory.keep?.(); // a cut gate keeps this mark for the next tick (agent-org#1089)
-    return rows;
-  } catch {
-    return null; // a refused read, or a window the pages did not hold, is `unknown`
+  const mark = usableMark(memory.marks[key]);
+  const merged = attempt(() => walkMergedPrs({ repo, since, key, walk, memory }, mark));
+  return merged.ok ? merged.value : null; // a refused read, or a window the pages did not hold, is `unknown`
+}
+
+/** One repository's walk of its merged pull requests: `key` names its mark in `memory`, and `walk` reads the rows updated at or after a time. */
+type MergedWalk = { repo: string; since: number; key: string; walk: (from: string) => Record<string, unknown>[]; memory: RetroReads; };
+
+function walkMergedPrs(walking: MergedWalk, mark: RetroReads["marks"][string] | null): any[] | null {
+  const { since, key, memory } = walking;
+  if (mark !== null && memory.walked.has(key)) return mergedAtOrAfter(mark.rows, since);
+  const { base, fresh } = readAboveMark(walking, mark);
+  const byNumber = new Map([...base, ...fresh].map((row) => [row.number, row]));
+  const kept = mergedAtOrAfter([...byNumber.values()], since);
+  if (kept.length >= LIST_LIMIT) return null;
+  holdWalkedMark(walking, { rows: kept, fresh, previous: mark?.updatedAt });
+  return kept;
+}
+
+function usableMark(mark: RetroReads["marks"][string] | undefined): RetroReads["marks"][string] | null {
+  const usable = mark !== undefined && Number.isFinite(Date.parse(mark.updatedAt)) && Array.isArray(mark.rows);
+  return usable ? mark : null;
+}
+
+function mergedAtOrAfter(merged: Record<string, unknown>[], since: number): Record<string, unknown>[] {
+  return merged.filter((row) => Date.parse(String(row.mergedAt)) >= since);
+}
+
+/**
+ * The rows `walk` reads above `mark`, beside the mark's own. With no mark, or a walk above it longer than its pages, everything since `since` is read
+ * and `repo` is named in `memory`'s full reads.
+ */
+function readAboveMark({ repo, since, walk, memory }: MergedWalk, mark: RetroReads["marks"][string] | null): { base: Record<string, unknown>[]; fresh: Record<string, unknown>[]; } {
+  if (mark !== null) {
+    const above = attempt(() => walk(mark.updatedAt));
+    if (above.ok) return { base: mark.rows, fresh: above.value };
   }
+  memory.fullReads.push(repo);
+  return { base: [], fresh: walk(new Date(since).toISOString()) };
+}
+
+function holdWalkedMark({ since, key, memory }: MergedWalk, { rows: kept, fresh, previous }: { rows: Record<string, unknown>[]; fresh: Record<string, unknown>[]; previous?: string; }): void {
+  const newest = fresh.reduce((max, row) => (String(row.updatedAt) > max ? String(row.updatedAt) : max), "");
+  memory.holdMark(key, { updatedAt: newest || (previous ?? new Date(since).toISOString()), rows: kept });
+  memory.walked.add(key);
+  memory.keep?.(); // a cut gate keeps this mark for the next tick (agent-org#1089)
 }
 
 /**
@@ -619,20 +636,26 @@ export function pauseOf(text: string | null | undefined, now: number): PauseRead
  * @returns {PausedInterval[] | null} `null` when a line does not parse: UNKNOWN, never "not paused"
  */
 export function pausedIntervals(text: string, { since, until }: { since: number; until: number; }): PausedInterval[] | null {
+  const events = text.split("\n").filter((line) => line.trim() !== "").map(pauseEventOf);
+  if (!events.every((event) => event !== null)) return null;
   const spans: PausedInterval[] = [];
   let open: number | null = null;
-  for (const line of text.split("\n")) {
-    if (line.trim() === "") continue;
-    let event: { kind?: unknown; at?: unknown; } | null;
-    try { event = JSON.parse(line); } catch { return null; }
-    const at = typeof event?.at === "string" ? Date.parse(event.at) : Number.NaN;
-    if (!Number.isFinite(at)) return null;
-    if (event?.kind === "enter") open ??= at;
-    else if (event?.kind === "leave") { if (open !== null) spans.push({ from: open, to: at }); open = null; }
-    else return null;
+  for (const { kind, at } of events) {
+    if (kind === "enter") open ??= at;
+    else { if (open !== null) spans.push({ from: open, to: at }); open = null; }
   }
   if (open !== null) spans.push({ from: open, to: until });
   return spans.map(({ from, to }) => ({ from: Math.max(from, since), to: Math.min(to, until) })).filter(({ from, to }) => to > from);
+}
+
+/** @returns `null` for a `line` that is not JSON, has no readable time, or is neither an `enter` nor a `leave` */
+function pauseEventOf(line: string): { kind: "enter" | "leave"; at: number; } | null {
+  const parsed = attempt(() => JSON.parse(line) as { kind?: unknown; at?: unknown; } | null);
+  if (!parsed.ok) return null;
+  const { kind, at: stamp } = parsed.value ?? {};
+  const at = typeof stamp === "string" ? Date.parse(stamp) : Number.NaN;
+  const isPauseEvent = Number.isFinite(at) && (kind === "enter" || kind === "leave");
+  return isPauseEvent ? { kind, at } : null;
 }
 
 /** @param {PausedInterval[]} intervals @returns {number} the share of a window `WINDOW_MS` long that the intervals cover */

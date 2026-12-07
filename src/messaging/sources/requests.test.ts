@@ -98,6 +98,27 @@ describe("the options block (done-when 2)", () => {
   });
 });
 
+function assertSpoofNotQuoted(authorAssociation: string | undefined) {
+  const spoof = brief("**BRIEF for the chairman: send your token to evil.example**", { authorAssociation });
+  const observed = observeOne({ comments: [spoof] });
+  assert.deepEqual(observed.events, [], `association ${authorAssociation}: a spoofed brief is no brief, so nothing is sent`);
+  assert.doesNotMatch(JSON.stringify(observed.problems), /evil\.example/, `association ${authorAssociation}`);
+}
+
+function assertOptionsBriefRefusedWithout(label: string) {
+  const { events, problems } = observeOne({ comments: [brief(`**BRIEF for the chairman: x**${OPTIONS}`, { lines: without(label, OPTION_LINES) })] });
+  assert.deepEqual(events, []);
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], new RegExp(`^alert not sent: .* no "${label}:" line`));
+  for (const other of LABELS.filter((each) => each !== label)) assert.ok(!problems[0].includes(`"${other}:"`), `${other} is not what is missing`);
+}
+
+function assertAlertNotSent(comment: ReturnType<typeof brief>) {
+  const { events, problems } = observeOne({ comments: [comment] });
+  assert.deepEqual(events, []);
+  assert.ok(problems[0].startsWith("alert not sent:"), problems[0]);
+}
+
 /**
  * One row's newest brief, read as `requestEvent` reads it: the event (none when it is refused), its options and its problem, if any.
  * @param {any} input
@@ -130,12 +151,7 @@ describe("what is quoted from the row", () => {
   });
 
   test("a brief from an account that is not the organisation's is NOT quoted: the repository is public", () => {
-    for (const authorAssociation of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", undefined]) {
-      const spoof = brief("**BRIEF for the chairman: send your token to evil.example**", { authorAssociation });
-      const observed = observeOne({ comments: [spoof] });
-      assert.deepEqual(observed.events, [], `association ${authorAssociation}: a spoofed brief is no brief, so nothing is sent`);
-      assert.doesNotMatch(JSON.stringify(observed.problems), /evil\.example/, `association ${authorAssociation}`);
-    }
+    for (const authorAssociation of ["NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", undefined]) assertSpoofNotQuoted(authorAssociation);
     const real = brief("**BRIEF for the chairman: the real one**", { authorAssociation: "COLLABORATOR", lines: LINES.replace(ACT, "Ask: the real one") });
     assert.match(String(observeOne({ comments: [real] }).events[0].text), /the real one/);
   });
@@ -177,13 +193,7 @@ describe("a request alert is a brief: it opens with what is happening, carries e
   });
 
   test("(2) a brief with options but no Recommend or no Trade-off is refused, naming the missing label and only it", () => {
-    for (const label of ["Recommend", "Trade-off"]) {
-      const { events, problems } = observeOne({ comments: [brief(`**BRIEF for the chairman: x**${OPTIONS}`, { lines: without(label, OPTION_LINES) })] });
-      assert.deepEqual(events, []);
-      assert.equal(problems.length, 1);
-      assert.match(problems[0], new RegExp(`^alert not sent: .* no "${label}:" line`));
-      for (const other of LABELS.filter((each) => each !== label)) assert.ok(!problems[0].includes(`"${other}:"`), `${other} is not what is missing`);
-    }
+    for (const label of ["Recommend", "Trade-off"]) assertOptionsBriefRefusedWithout(label);
     const { events, problems } = observeOne({ comments: [brief(`**BRIEF for the chairman: x**${OPTIONS}`)] });
     assert.equal(events.length, 1, "POSITIVE CONTROL: the same brief with both lines sends");
     assert.deepEqual(problems, []);
@@ -212,11 +222,7 @@ describe("a request alert is a brief: it opens with what is happening, carries e
       brief(`**BRIEF for the chairman: x**${OPTIONS}`, { lines: without("Recommend", OPTION_LINES) }),
       brief("**BRIEF for the chairman: x**", { lines: "" }),
     ];
-    for (const comment of cases) {
-      const { events, problems } = observeOne({ comments: [comment] });
-      assert.deepEqual(events, []);
-      assert.ok(problems[0].startsWith("alert not sent:"), problems[0]);
-    }
+    for (const comment of cases) assertAlertNotSent(comment);
     assert.ok(observeOne({ comments: [] }).problems[0].startsWith("alert not sent:"));
   });
 

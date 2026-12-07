@@ -63,23 +63,31 @@ export function readSecretFile(path: string, { uid = runningUid() }: { uid?: num
  */
 function openChecked(path: string, uid: number): number {
   const descriptor = openWithoutFollowing(path);
+  return checkedOrClosed(descriptor, path, uid);
+}
+
+function checkedOrClosed(descriptor: number, path: string, uid: number): number {
   try {
     refuseUnsafe(path, fstatSync(descriptor), uid);
+    return descriptor;
   } catch (error) {
     closeSync(descriptor);
     throw error;
   }
-  return descriptor;
 }
 
 function openWithoutFollowing(path: string): number {
   try {
     return openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   } catch (cause) {
-    const code = (cause as { code?: string }).code;
-    const reason = code === "ELOOP" ? "it is a symbolic link, and a secret is read from the file itself" : `it cannot be opened (${code ?? "unknown error"})`;
-    throw new SecretFileRefusal(path, reason, { cause });
+    throw openRefusal(path, cause);
   }
+}
+
+function openRefusal(path: string, cause: unknown): SecretFileRefusal {
+  const code = (cause as { code?: string }).code;
+  const reason = code === "ELOOP" ? "it is a symbolic link, and a secret is read from the file itself" : `it cannot be opened (${code ?? "unknown error"})`;
+  return new SecretFileRefusal(path, reason, { cause });
 }
 
 function refuseUnsafe(path: string, stats: Stats, uid: number) {
@@ -140,9 +148,13 @@ export function redactingFetch<F extends (...args: any[]) => Promise<any>>(fetch
     try {
       return await fetchImpl(...args);
     } catch (error) {
-      const redacted = new Error(secret.scrub(describeError(error)));
-      redacted.name = "RedactedFetchError";
-      throw redacted;
+      throw redactedError(error, secret);
     }
   }) as F;
+}
+
+function redactedError(error: unknown, secret: Secret): Error {
+  const redacted = new Error(secret.scrub(describeError(error)));
+  redacted.name = "RedactedFetchError";
+  return redacted;
 }

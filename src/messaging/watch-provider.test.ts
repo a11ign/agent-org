@@ -133,6 +133,14 @@ describe("main with the registry it SHIPS (no `providers` argument)", () => {
 // sent still landed in the chairman's chat after `messaging.announcementsFile` was declared (#4747). The announcement here is the daily summary: a release
 // needs the host's own `gh` (`main` hands `releaseRepos` none to a caller that injected `github`), and the summary is an `announcement` kind all the same.
 describe("main with the registry it SHIPS sends an announcement to the channel when `messaging.announcementsFile` is declared (#603)", () => {
+  async function assertRefusedNamingTheFile(announcements: NonNullable<Parameters<typeof host>[0]>["announcements"], label: string): Promise<string[]> {
+    const { code, chats, err } = await chatsOf(host({ summary: {}, announcements }));
+    assert.equal(code, EXIT.failed, label);
+    assert.match(err.join("\n"), /telegram-announcements/, label);
+    assert.deepEqual(chats, [], `nothing went to the chairman's chat instead: ${label}`);
+    return err;
+  }
+
   /** @param {ReturnType<typeof host>} world @returns {Promise<{ code: number, chats: unknown[], lines: string, err: string[] }>} the `chat_id` of every message sent */
   async function chatsOf(world: { root: string; home: string; }) {
     const telegram = fakeTelegram();
@@ -154,22 +162,13 @@ describe("main with the registry it SHIPS sends an announcement to the channel w
 
   test("a file that holds no integer is refused naming the file, exit 1, nothing fetched, and is never read as \"no channel\"", async () => {
     for (const content of ["not-a-chat-id\n", "-100123 456\n", "1.5\n", "0\n", "1e3\n", "{\"chatId\":-1001}\n"]) {
-      const { code, chats, err } = await chatsOf(host({ summary: {}, announcements: { content } }));
-      assert.equal(code, EXIT.failed, JSON.stringify(content));
-      assert.match(err.join("\n"), /telegram-announcements/, JSON.stringify(content));
-      const words = err.join("\n").split(/\s+/).filter((word) => !word.includes("telegram-announcements"));
-      assert.ok(!words.some((word) => word.replace(/[^\w.-]/g, "") === content.trim().replace(/[^\w.-]/g, "")), `the refusal quotes none of what the file held: ${err.join(" | ")}`);
-      assert.deepEqual(chats, [], `nothing went to the chairman's chat instead: ${JSON.stringify(content)}`);
+      const err = await assertRefusedNamingTheFile({ content }, JSON.stringify(content));
+      assertNotQuoted(err, content);
     }
   });
 
   test("a file at mode 0644, or one that is declared and not there, is refused naming the file, exit 1, nothing fetched", async () => {
-    for (const announcements of [{ mode: GROUP_READABLE }, { written: false }]) {
-      const { code, chats, err } = await chatsOf(host({ summary: {}, announcements }));
-      assert.equal(code, EXIT.failed, JSON.stringify(announcements));
-      assert.match(err.join("\n"), /telegram-announcements/, JSON.stringify(announcements));
-      assert.deepEqual(chats, [], JSON.stringify(announcements));
-    }
+    for (const announcements of [{ mode: GROUP_READABLE }, { written: false }]) await assertRefusedNamingTheFile(announcements, JSON.stringify(announcements));
   });
 });
 
@@ -222,3 +221,8 @@ describe("the daily summary is opt-in: absent means off (#3410, chairman 2026-10
     assert.equal(telegram.requests.length, 0);
   });
 });
+
+function assertNotQuoted(err: string[], content: string) {
+  const words = err.join("\n").split(/\s+/).filter((word) => !word.includes("telegram-announcements"));
+  assert.ok(!words.some((word) => word.replace(/[^\w.-]/g, "") === content.trim().replace(/[^\w.-]/g, "")), `the refusal quotes none of what the file held: ${err.join(" | ")}`);
+}
