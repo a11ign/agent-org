@@ -2,7 +2,7 @@
 // COPIED FROM `@a11ign/toolchain/lib/local-import-closure` at 0.7.1 (first copied from `packages/guards/src/local-import-closure.ts` at bb8dfa7fb, #2658, child 3g of #69; ADR 0040, decision 4): the tick's own copy, so
 // `work-gate.ts`, `work-tick.ts` and `wake.ts` run before any install (the ceo, agent-org#522). a11ign#4718 (25f0e9b3e) moved the original to the toolchain, which ships it COMPILED, so the two are never compared by text.
 // COMPARED IN `src/packaging/bootstrap-copies-match-toolchain.test.ts` (agent-org#715): by exported names and by behaviour, against the toolchain version `package.json` declares. org-health reads that test before it calls this pair compared.
-// CHANGED FROM THE ORIGINAL, 6 NAMED LINES: the two `matchAll` loops' variable `m` is now `match`, with the lines that read it (A11-528).
+// CHANGED FROM THE ORIGINAL, 12 NAMED LINES: the two `matchAll` loops' variable `m` is now `match` (A11-528), and `importedNamesFor`'s and `namesFromClause`'s loops, whose bodies now resolve in `moduleFileOf` and read trimmed parts (A11-524).
 // ==== end of copy header ====
 // @ts-check
 // THE LOCAL-IMPORT CLOSURE WALK, SHARED -- #621. Lifted out of `packaging/gh-token-jobs.test.ts`'s own
@@ -117,14 +117,15 @@ export function importedNamesFor(file: string, target: string): string[] {
   // is how this returned `"test"` instead of `"collect"` on `board-style.test.ts`'s first real run. Each
   // import statement here ends in `;`, so bounding the clause to it keeps one match to one statement.
   for (const match of src.matchAll(/import\s+([^;]*?)\s+from\s+['"]([^'"]+)['"]/g)) {
-    if (!match[2].startsWith(".")) continue;
-    const raw = resolve(dirname(file), match[2]);
-    const resolved = [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]
-      .find((cand) => existsSync(cand) && !cand.endsWith("/"));
-    if (resolved !== target) continue;
-    names.push(...namesFromClause(match[1]));
+    if (match[2].startsWith(".") && moduleFileOf(file, match[2]) === target) names.push(...namesFromClause(match[1]));
   }
   return names;
+}
+
+function moduleFileOf(file: string, specifier: string): string | undefined {
+  const raw = resolve(dirname(file), specifier);
+  return [raw, `${raw}.ts`, `${raw}.mjs`, `${raw}.js`, join(raw, "index.ts")]
+    .find((cand) => existsSync(cand) && !cand.endsWith("/"));
 }
 
 /**
@@ -136,9 +137,7 @@ export function importedNamesFor(file: string, target: string): string[] {
 function namesFromClause(clause: string): string[] {
   const names = /** @type {string[]} */ ([]);
   const braceMatch = /\{([^}]*)\}/.exec(clause);
-  for (const part of (braceMatch ? braceMatch[1].split(",") : [])) {
-    const trimmed = part.trim();
-    if (!trimmed) continue;
+  for (const trimmed of (braceMatch ? braceMatch[1].split(",") : []).map((part) => part.trim()).filter(Boolean)) {
     const asMatch = /\bas\s+(\S+)/.exec(trimmed);
     names.push(asMatch ? asMatch[1] : trimmed.split(/\s+/)[0]);
   }

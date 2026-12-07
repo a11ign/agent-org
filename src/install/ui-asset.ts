@@ -108,38 +108,56 @@ export function ensureUiBuild({ folder, name, source }: { folder: string; name: 
 function fetchUiBuild(source: UiSource, folder: string, tag: string): UiStep {
   const releases = source.releases();
   if (releases === null) return failedAt("download", `this install's repository is not a GitHub URL, so the build of ${tag} cannot be fetched: set AGENT_ORG_RELEASES_URL to where its releases are downloaded from`);
+  return fetchStaged(source, { releases, folder, tag });
+}
+
+/** One fetch of `tag`'s build into `folder`, and its two places of its own: `staging` for the download, `unpacked` for the build before it is renamed into place. */
+type FetchJob = { releases: string; folder: string; tag: string; id: string; staging: string; unpacked: string };
+
+function fetchStaged(source: UiSource, wanted: Pick<FetchJob, "releases" | "folder" | "tag">): UiStep {
   // Each fetch has its own two places, so a fetch running beside it (the timer's update and the board's own) never clears or overwrites them.
   const id = `${process.pid}-${randomBytes(4).toString("hex")}`;
-  const staging = `${folder}.ui.${id}.partial`;
-  const unpacked = join(folder, `${UI_BUILD_DIR}.${id}.partial`);
-  // Best effort: a cleanup that fails must not hide the step that failed, and `pruneVersions` removes a `.partial` folder a kill leaves.
-  const clear = (): void => {
-    for (const leftover of [staging, unpacked]) {
-      try {
-        rmSync(leftover, { recursive: true, force: true });
-      } catch {
-        // left for the next fetch, and for `pruneVersions`, which removes `.partial` folders
-      }
-    }
-  };
+  const job: FetchJob = { ...wanted, id, staging: `${wanted.folder}.ui.${id}.partial`, unpacked: join(wanted.folder, `${UI_BUILD_DIR}.${id}.partial`) };
   try {
-    clear();
-    mkdirSync(staging, { recursive: true });
-    const missing = downloadAsset(source, { releases, tag, staging });
-    if (missing !== null) return failedAt("download", missing);
-    const tarball = join(staging, uiAssetName(tag));
-    if (!matches(tarball, `${tarball}.sha256`)) return failedAt("checksum", `${uiAssetName(tag)} did not match its checksum, so it was not installed`);
-    const unusable = unpack(source, { tarball, unpacked });
-    if (unusable !== null) return failedAt("unpack", unusable);
-    const files = countFiles(unpacked);
-    const unplaced = place(folder, unpacked, id);
-    if (unplaced !== null) return failedAt("rename", unplaced);
-    return { state: "ok", said: `✓ UI build for ${tag} installed (${files} files)` };
+    removeLeftovers(job);
+    return installFetched(source, job);
   } catch (err) {
     return failedAt("stage", lastLine(String((err as Error).message)));
   } finally {
-    clear();
+    removeLeftovers(job);
   }
+}
+
+// Best effort: a cleanup that fails must not hide the step that failed, and `pruneVersions` removes a `.partial` folder a kill leaves.
+function removeLeftovers({ staging, unpacked }: FetchJob): void {
+  for (const leftover of [staging, unpacked]) {
+    try {
+      rmSync(leftover, { recursive: true, force: true });
+    } catch {
+      // left for the next fetch, and for `pruneVersions`, which removes `.partial` folders
+    }
+  }
+}
+
+function installFetched(source: UiSource, job: FetchJob): UiStep {
+  mkdirSync(job.staging, { recursive: true });
+  return stageBuild(source, job) ?? placeBuild(job);
+}
+
+function stageBuild(source: UiSource, { releases, tag, staging, unpacked }: FetchJob): UiStep | null {
+  const missing = downloadAsset(source, { releases, tag, staging });
+  if (missing !== null) return failedAt("download", missing);
+  const tarball = join(staging, uiAssetName(tag));
+  if (!matches(tarball, `${tarball}.sha256`)) return failedAt("checksum", `${uiAssetName(tag)} did not match its checksum, so it was not installed`);
+  const unusable = unpack(source, { tarball, unpacked });
+  return unusable === null ? null : failedAt("unpack", unusable);
+}
+
+function placeBuild({ folder, tag, unpacked, id }: FetchJob): UiStep {
+  const files = countFiles(unpacked);
+  const unplaced = place(folder, unpacked, id);
+  if (unplaced !== null) return failedAt("rename", unplaced);
+  return { state: "ok", said: `✓ UI build for ${tag} installed (${files} files)` };
 }
 
 /** Whether the checksum file's first word is the tarball's SHA-256. A file that holds no digest is a mismatch. */
@@ -151,11 +169,15 @@ function matches(tarball: string, checksum: string): boolean {
 /** Download `tag`'s checksum and tarball into `staging`, and the reason when either is not there. */
 function downloadAsset(source: UiSource, { releases, tag, staging }: { releases: string; tag: string; staging: string }): string | null {
   for (const file of [`${uiAssetName(tag)}.sha256`, uiAssetName(tag)]) {
-    const url = `${releases}/${tag}/${file}`;
-    const answer = download(source, url, join(staging, file));
-    if (answer.status !== 200) return unavailable(tag, url, answer);
+    const missing = downloadFile(source, tag, { url: `${releases}/${tag}/${file}`, to: join(staging, file) });
+    if (missing !== null) return missing;
   }
   return null;
+}
+
+function downloadFile(source: UiSource, tag: string, { url, to }: { url: string; to: string }): string | null {
+  const answer = download(source, url, to);
+  return answer.status === 200 ? null : unavailable(tag, url, answer);
 }
 
 /** The reason a file is not there to download: nothing attached yet for a 404, else the status or curl's own words. */
@@ -166,14 +188,24 @@ function unavailable(tag: string, url: string, answer: Answer): string {
 
 /** Unpack `tarball` into `unpacked`, and the reason when it does not leave a build there: `tar` failing (bsdtar's words as it prints them) or no `index.html`. */
 function unpack(source: UiSource, { tarball, unpacked }: { tarball: string; unpacked: string }): string | null {
+  const refused = untar(source, { tarball, unpacked });
+  if (refused !== null) return refused;
+  return existsSync(join(unpacked, "index.html")) ? null : "the tarball holds no index.html, so it is not a build of the board UI";
+}
+
+function untar(source: UiSource, { tarball, unpacked }: { tarball: string; unpacked: string }): string | null {
   try {
-    mkdirSync(unpacked, { recursive: true });
-    // Only the short options bsdtar (macOS) and GNU tar share: a GNU-only long option fails on a Mac.
-    source.exec("tar", ["-xzf", tarball, "-C", unpacked], { stdio: ["ignore", "pipe", "pipe"] });
+    extractInto(source, { tarball, unpacked });
+    return null;
   } catch (err) {
     return `tar could not unpack it (${lastLine(String((err as { stderr?: unknown }).stderr || (err as Error).message))})`;
   }
-  return existsSync(join(unpacked, "index.html")) ? null : "the tarball holds no index.html, so it is not a build of the board UI";
+}
+
+function extractInto(source: UiSource, { tarball, unpacked }: { tarball: string; unpacked: string }): void {
+  mkdirSync(unpacked, { recursive: true });
+  // Only the short options bsdtar (macOS) and GNU tar share: a GNU-only long option fails on a Mac.
+  source.exec("tar", ["-xzf", tarball, "-C", unpacked], { stdio: ["ignore", "pipe", "pipe"] });
 }
 
 /**
@@ -184,15 +216,25 @@ function place(folder: string, unpacked: string, id: string): string | null {
   const target = join(folder, UI_BUILD_DIR);
   if (hasUiBuild(folder)) return null;
   const aside = join(folder, `${UI_BUILD_DIR}.${id}.old`);
+  const refused = renameIntoPlace(unpacked, { target, aside });
+  if (refused !== null) return refused;
+  rmSync(aside, { recursive: true, force: true });
+  return null;
+}
+
+function renameIntoPlace(unpacked: string, { target, aside }: { target: string; aside: string }): string | null {
   try {
-    if (existsSync(target)) renameSync(target, aside);
-    renameSync(unpacked, target);
+    moveAsideAndRename(unpacked, { target, aside });
+    return null;
   } catch (err) {
     if (!existsSync(target) && existsSync(aside)) renameSync(aside, target);
     return `it could not be moved into ${target} (${lastLine(String((err as Error).message))})`;
   }
-  rmSync(aside, { recursive: true, force: true });
-  return null;
+}
+
+function moveAsideAndRename(unpacked: string, { target, aside }: { target: string; aside: string }): void {
+  if (existsSync(target)) renameSync(target, aside);
+  renameSync(unpacked, target);
 }
 
 /** Whether the release unpacked in `folder` ships a UI build: its `package.json` says `agentOrg.shipsUiBuild` is true. */

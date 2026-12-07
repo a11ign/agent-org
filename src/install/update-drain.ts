@@ -8,6 +8,7 @@ import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { agentOrgHome, type Env } from "./paths.ts";
 import { writeAtomic } from "./write-atomic.ts";
+import { attempt } from "../lib/attempt.ts";
 
 export type DrainRecord = Readonly<{
   /** The release being waited for, `v0.280.0`. */
@@ -31,13 +32,9 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 
 export function readDrain(path: string): Drain {
   if (!existsSync(path)) return { kind: "none" };
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch (err) {
-    return { kind: "unreadable", why: `${path} cannot be read: ${(err as Error).message}` };
-  }
-  const record = recordOf(parsed);
+  const parsed = attempt((): unknown => JSON.parse(readFileSync(path, "utf8")));
+  if (!parsed.ok) return { kind: "unreadable", why: `${path} cannot be read: ${(parsed.error as Error).message}` };
+  const record = recordOf(parsed.value);
   return record === null ? { kind: "unreadable", why: `${path} does not hold a target, a start, a deadline and the runs stopped` } : { kind: "draining", record };
 }
 

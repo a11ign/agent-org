@@ -32,20 +32,26 @@ export function writeCompletion(path: string, { at, exit }: { at: number; exit: 
  * the all-clear this record exists to refuse.
  */
 export function readCompletion(path: string): { at: number; exit: number; } {
-  let text;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    throw new TypeError(`no work-tick completion record at ${path}: no tick is known to have completed (${(error as Error).message})`, { cause: error });
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch (error) {
-    throw new TypeError(`the work-tick completion record at ${path} is not JSON`, { cause: error });
-  }
+  const text = completionText(path);
+  const parsed = parsedCompletion(text, path);
   if (!Number.isFinite(parsed?.at) || !Number.isInteger(parsed?.exit)) {
     throw new TypeError(`the work-tick completion record at ${path} has no numeric \`at\` and integer \`exit\`: ${text.slice(0, 80).trim()}`);
   }
   return { at: parsed.at, exit: parsed.exit };
+}
+
+function completionText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    throw new TypeError(`no work-tick completion record at ${path}: no tick is known to have completed (${(error as Error).message})`, { cause: error });
+  }
+}
+
+function parsedCompletion(text: string, path: string) {
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new TypeError(`the work-tick completion record at ${path} is not JSON`, { cause: error });
+  }
 }

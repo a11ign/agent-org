@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // COPIED FROM `packages/guards/src/changed-files.ts` at cd4bdb7dc (#2658, child 3g of #69; ADR 0040, decision 4): the tool's own copy, so `agent-org` imports nothing outside
 // its package. The product keeps its original and the two can drift, with no cross-repository pin: `agent-org-outward-edges.test.ts` compares them.
-// CHANGED FROM THE ORIGINAL, ONE LINE: its one sibling import, which was `../../worker-fleet/src/cli-flags.ts` and is now the tool's own copy beside it.
+// CHANGED FROM THE ORIGINAL, 5 NAMED LINES: its one sibling import, which was `../../worker-fleet/src/cli-flags.ts` and is now the tool's own copy beside it, and the CLI half's lines, now in `printChangedFiles` and `refuseRangeFlags` (A11-524).
 // ==== end of copy header ====
 // @ts-check
 // command: list the paths a range changed, BOTH SIDES OF A RENAME
@@ -38,6 +38,29 @@ import { sandboxGitEnv } from "./git-env.ts";
 // it walks relative imports rather than taking this comment's word for it.
 import { refuseUnknownFlags } from "./cli-flags.ts";
 
+function printChangedFiles(argv: string[]): void {
+  const at = argv.indexOf("--");
+  const ranges = at === -1 ? argv : argv.slice(0, at);
+  refuseRangeFlags(ranges);
+  if (argv.length === 0) {
+    console.error("usage: node packages/guards/src/changed-files.ts <range...> [-- <pathspec...>]");
+    process.exit(2);
+  }
+  console.log(changedFiles(ranges, { pathspec: at === -1 ? [] : argv.slice(at + 1) }).join("\n"));
+}
+
+function refuseRangeFlags(ranges: string[]): void {
+  // GUARDED ON THE RANGE SIDE ONLY (#164's census, #939's shape). This command takes no flags of its own:
+  // everything before `--` is a revision range, which is positional and never starts with a dash. What
+  // comes AFTER `--` is a git PATHSPEC, git's language and not this wrapper's to validate -- the same
+  // boundary `pr-open.mjs` draws at its mode word, drawn here inside the file rather than by exempting it.
+  refuseUnknownFlags([], {
+    entry: import.meta.url,
+    argv: ranges,
+    command: "node packages/guards/src/changed-files.ts",
+  });
+}
+
 /**
  * The paths a range changed, repo-relative, with the source side of every rename included.
  *
@@ -58,21 +81,5 @@ export function changedFiles(range: string[], { repoRoot = process.cwd(), pathsp
 // `realpathSync` on argv[1], because without it the guard below silently does not fire through a symlink
 // and a mistyped flag is ignored -- #237, documented in `refuseUnknownFlags` itself.
 if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
-  const argv = process.argv.slice(2);
-  const at = argv.indexOf("--");
-  // GUARDED ON THE RANGE SIDE ONLY (#164's census, #939's shape). This command takes no flags of its own:
-  // everything before `--` is a revision range, which is positional and never starts with a dash. What
-  // comes AFTER `--` is a git PATHSPEC, git's language and not this wrapper's to validate -- the same
-  // boundary `pr-open.mjs` draws at its mode word, drawn here inside the file rather than by exempting it.
-  refuseUnknownFlags([], {
-    entry: import.meta.url,
-    argv: at === -1 ? argv : argv.slice(0, at),
-    command: "node packages/guards/src/changed-files.ts",
-  });
-  if (argv.length === 0) {
-    console.error("usage: node packages/guards/src/changed-files.ts <range...> [-- <pathspec...>]");
-    process.exit(2);
-  }
-  const pathspec = at === -1 ? [] : argv.slice(at + 1);
-  console.log(changedFiles(at === -1 ? argv : argv.slice(0, at), { pathspec }).join("\n"));
+  printChangedFiles(process.argv.slice(2));
 }

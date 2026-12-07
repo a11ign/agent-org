@@ -267,23 +267,29 @@ test("A11-266: a build that cannot be moved into place is a failed rename that n
     chmodSync(folder, 0o555);
     return done;
   };
+  assertRenameRefused(folder, { releases: () => server.url, exec: sealing });
+});
+
+function assertRenameRefused(folder: string, source: UiSource): void {
   try {
-    const step = ensureUiBuild({ folder, name: "v0.5.0", source: { releases: () => server.url, exec: sealing } });
-    assert.equal(step.state, "failed");
-    assert.match(step.state === "failed" ? step.reason : "", new RegExp(`^UI build rename failed: it could not be moved into ${join(folder, "ui-build").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(EACCES`));
-    assert.equal(existsSync(join(folder, "ui-build")), false);
+    assertFailedRename(ensureUiBuild({ folder, name: "v0.5.0", source }), folder);
   } finally {
     chmodSync(folder, 0o755);
   }
-});
+}
+
+function assertFailedRename(step: ReturnType<typeof ensureUiBuild>, folder: string): void {
+  assert.equal(step.state, "failed");
+  assert.match(step.state === "failed" ? step.reason : "", new RegExp(`^UI build rename failed: it could not be moved into ${join(folder, "ui-build").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\(EACCES`));
+  assert.equal(existsSync(join(folder, "ui-build")), false);
+}
 
 test("A11-266: current does not move to a release that declares a UI build and has none", () => {
   const root = tmpDir("ui-asset-");
   const tool = join(root, "tool");
   for (const [name, ships] of [["v0.4.0", false], ["v0.5.0", true]] as const) {
     const folder = versionFolder(tool, name, { shipsUiBuild: ships });
-    mkdirSync(join(folder, "src"), { recursive: true });
-    writeFileSync(join(folder, "src", "bin.ts"), "");
+    addEmptyBin(folder);
   }
   symlinkSync(join("versions", "v0.4.0"), join(tool, "current"), "dir");
   assert.throws(() => swapCurrent(tool, "v0.5.0"), /^Error: versions\/v0\.5\.0 declares a UI build and has none, so current stays where it is$/);
@@ -313,3 +319,8 @@ test("A11-266: a failure that is none of the download, the checksum, the unpack 
   assert.match(step.state === "failed" ? step.reason : "", /^UI build stage failed: ENOENT/);
   assert.deepEqual(readdirSync(folder), ["package.json"]);
 });
+
+function addEmptyBin(folder: string): void {
+  mkdirSync(join(folder, "src"), { recursive: true });
+  writeFileSync(join(folder, "src", "bin.ts"), "");
+}

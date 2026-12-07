@@ -49,6 +49,10 @@ export function localTerminalPort(terminal: string | null, tailnetName: string |
   const port = loopbackPort(terminal);
   if (port !== null) return port;
   if (terminal === null || tailnetName === null) return null;
+  return defaultPortOnTailnet(terminal, tailnetName);
+}
+
+function defaultPortOnTailnet(terminal: string, tailnetName: string): number | null {
   try {
     return new URL(terminal.replace(/\{[a-z]+\}/g, "x")).hostname === tailnetName ? DEFAULT_TERMINAL_PORT : null;
   } catch {

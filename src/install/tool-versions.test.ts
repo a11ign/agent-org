@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { update } from "./update.ts";
 import { toolEntryOf, toolVersionAt, versionNameOf } from "./tool-versions.ts";
 import { currentVersionName, withUpdateLock } from "./tool-install.ts";
-import { unitFor } from "./service.ts";
+import { unitFor, type ServiceName } from "./service.ts";
 import { updateFixture } from "./update-fixture.ts";
 
 /** An install at v0.1.0 in version folders, with the process running from it, and v0.2.0 cut since. */
@@ -89,11 +89,7 @@ test("the first update from a checkout builds the first folder and rewrites the 
   rig.release("0.1.0");
   mkdirSync(rig.checkout, { recursive: true });
   const registered = ["instance", "ui", "auto-update", "herdr"] as const;
-  for (const name of registered) {
-    const unit = unitFor(name, { ...rig.services, toolRoot: rig.checkout });
-    rig.files.set(unit.path, unit.text);
-    if (unit.companion !== null) rig.files.set(unit.companion.path, unit.companion.text);
-  }
+  for (const name of registered) registerFromCheckout(rig, name);
   const launcher = join(rig.binDir, "agent-org");
   mkdirSync(rig.binDir, { recursive: true });
   writeFileSync(launcher, `#!/bin/sh\nexec node '${rig.checkout}/src/bin.ts' "$@"\n`, { mode: 0o755 });
@@ -105,11 +101,7 @@ test("the first update from a checkout builds the first folder and rewrites the 
 
   const entry = join(rig.tool, "current");
   assert.equal(currentVersionName(rig.tool), "v0.1.0");
-  for (const name of ["instance", "ui"] as const) {
-    const unit = unitFor(name, { ...rig.services, toolRoot: entry });
-    assert.equal(rig.files.get(unit.path), unit.text, `${name}'s unit runs through current`);
-    assert.ok((rig.files.get(unit.path) ?? "").includes(`"${entry}/src/bin.ts"`));
-  }
+  for (const name of ["instance", "ui"] as const) assertRunsThrough(entry, rig, name);
   assert.ok((rig.files.get(unitFor("auto-update", { ...rig.services, toolRoot: entry }).companion?.path ?? "") ?? "").includes(`"${entry}/src/bin.ts"`), "the updater runs through current too");
   assert.equal(readFileSync(launcher, "utf8"), `#!/bin/sh\nexec node '${entry}/src/bin.ts' "$@"\n`);
   assert.equal(JSON.parse(readFileSync(rig.hostPath, "utf8")).tool, entry);
@@ -193,3 +185,15 @@ test("an org host (one that declares a primary project) keeps its tool and its l
   assert.equal(JSON.parse(readFileSync(rig.hostPath, "utf8")).tool, rig.checkout);
   assert.ok(readFileSync(launcher, "utf8").includes(rig.checkout));
 });
+
+function registerFromCheckout(rig: ReturnType<typeof updateFixture>, name: ServiceName): void {
+  const unit = unitFor(name, { ...rig.services, toolRoot: rig.checkout });
+  rig.files.set(unit.path, unit.text);
+  if (unit.companion !== null) rig.files.set(unit.companion.path, unit.companion.text);
+}
+
+function assertRunsThrough(entry: string, rig: ReturnType<typeof updateFixture>, name: ServiceName): void {
+  const unit = unitFor(name, { ...rig.services, toolRoot: entry });
+  assert.equal(rig.files.get(unit.path), unit.text, `${name}'s unit runs through current`);
+  assert.ok((rig.files.get(unit.path) ?? "").includes(`"${entry}/src/bin.ts"`));
+}

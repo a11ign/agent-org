@@ -10,6 +10,10 @@ import { dirname } from "node:path";
 export function writeAtomic(path: string, text: string | Uint8Array, mode: number) {
   mkdirSync(dirname(path), { recursive: true, mode: (mode & 0o077) === 0 ? 0o700 : 0o755 });
   const temporary = `${path}.${randomBytes(6).toString("hex")}.tmp`;
+  writeThenRename(path, temporary, { text, mode });
+}
+
+function writeThenRename(path: string, temporary: string, { text, mode }: { text: string | Uint8Array; mode: number }): void {
   try {
     writeFileSync(temporary, text, { mode, flag: "wx" });
     renameSync(temporary, path);

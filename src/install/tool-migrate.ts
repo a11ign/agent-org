@@ -26,14 +26,7 @@ export function migrateInstall({ oldRoot, tool, home, env, services, hostPath, b
   const entry = currentLink(tool);
   const lines: string[] = [];
   const changed = rewriteUnits({ ...services, toolRoot: entry });
-  if (changed.length > 0) {
-    if (services.platform === "linux") {
-      services.run("systemctl", ["--user", "daemon-reload"]);
-      if (changed.some(({ unit }) => unit.interval)) services.run("systemctl", ["--user", "try-restart", "agent-org-auto-update.timer"]);
-    }
-    lines.push(`rewrote ${changed.map(({ unit }) => unit.id).join(", ")} to run through ${entry}`);
-    if (services.platform === "darwin") lines.push(...reloadLaunchdJobs(changed, { env, services, warn }));
-  }
+  if (changed.length > 0) lines.push(...reloadRewrittenUnits(changed, { entry, env, services, warn }));
   // The launcher and the host file name the checkout this process runs from, so they are rewritten only when it is one; from a version folder, install.sh wrote the launcher already. A host that declares
   // a project (`primary`) is an org host: its `tool` is the git checkout `update-tool` moves, and stays one.
   if (versionNameOf(oldRoot) !== null || declaresProject(hostPath)) return lines;
@@ -42,6 +35,17 @@ export function migrateInstall({ oldRoot, tool, home, env, services, hostPath, b
   if (rewriteHostTool(hostPath, oldRoot, entry)) lines.push(`set the host file's tool to ${entry} (${hostPath})`);
   rmSync(join(agentOrgHome(env, home), "plugins-deferred.json"), { force: true });
   return lines;
+}
+
+/** Tell the service manager of the units in `changed`; `how` gives the platform, the entry they now run through and where warnings go. @returns the lines to say */
+function reloadRewrittenUnits(changed: readonly Rewritten[], how: { entry: string; env: NodeJS.ProcessEnv; services: ServiceDeps; warn: (line: string) => void }): string[] {
+  const { entry, services } = how;
+  if (services.platform === "linux") {
+    services.run("systemctl", ["--user", "daemon-reload"]);
+    if (changed.some(({ unit }) => unit.interval)) services.run("systemctl", ["--user", "try-restart", "agent-org-auto-update.timer"]);
+  }
+  const rewrote = `rewrote ${changed.map(({ unit }) => unit.id).join(", ")} to run through ${entry}`;
+  return services.platform === "darwin" ? [rewrote, ...reloadLaunchdJobs(changed, how)] : [rewrote];
 }
 
 /**
@@ -88,14 +92,17 @@ function rewriteUnits(services: ServiceDeps): Rewritten[] {
     const unit = wanted(name, services);
     // herdr's unit is registered here too (written, not enabled or started): the instance's unit `Want=`s it and `ensureSession` starts it, so a herdr that dies or a machine that reboots never has the
     // instance spawn a server inside its own cgroup. Starting it is `agent-org start herdr`'s, which refuses to start beside a server that runs outside it.
-    if (unit === null || (!services.exists(unit.path) && name !== "herdr")) continue;
-    const files = [{ path: unit.path, text: unit.text }, ...(unit.companion === null ? [] : [unit.companion])];
-    const stale = files.filter((file) => services.read(file.path) !== file.text);
-    if (stale.length === 0) continue;
-    for (const file of stale) services.write(file.path, file.text);
-    changed.push({ name, unit });
+    if (unit !== null && (services.exists(unit.path) || name === "herdr") && writeStaleFiles(unit, services)) changed.push({ name, unit });
   }
   return changed;
+}
+
+/** Write each of `unit`'s files that differs from what `services` reads, and say whether any did. */
+function writeStaleFiles(unit: Unit, services: ServiceDeps): boolean {
+  const files = [{ path: unit.path, text: unit.text }, ...(unit.companion === null ? [] : [unit.companion])];
+  const stale = files.filter((file) => services.read(file.path) !== file.text);
+  for (const file of stale) services.write(file.path, file.text);
+  return stale.length > 0;
 }
 
 /** The unit `name` would be written as when the tool runs through `entry`, or null when this version or machine cannot run it. */
@@ -120,13 +127,16 @@ function rewriteFile(path: string, oldRoot: string, entry: string, modeOf: (path
 
 /** Replace each spelling of `oldRoot` (as given, and real-pathed) in `text` with `entry`. */
 function pointAt(text: string, oldRoot: string, entry: string): string {
-  const spellings = new Set([oldRoot]);
+  return [...spellingsOf(oldRoot)].reduce((rewritten, spelling) => rewritten.replaceAll(spelling, entry), text);
+}
+
+function spellingsOf(root: string): Set<string> {
   try {
-    spellings.add(realpathSync(oldRoot));
+    return new Set([root, realpathSync(root)]);
   } catch {
     // an old checkout that is gone is named by the spelling the file has
+    return new Set([root]);
   }
-  return [...spellings].reduce((rewritten, spelling) => rewritten.replaceAll(spelling, entry), text);
 }
 
 /** The host file's top-level `"tool": "<oldRoot>"`, set to `entry` in the text as it is written (the file's formatting is kept). False when the file names another tool or none. */

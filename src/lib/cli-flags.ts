@@ -1,6 +1,6 @@
 // COPIED FROM `scripts/cli-flags.ts` at a9ae7147d (#2658, child 3g of #69; ADR 0040, decision 4): the tool's own copy, so `agent-org` imports nothing outside
 // its package. The product keeps its original and the two can drift, with no cross-repository pin: `copies-drifted` in `src/org-health.ts` reads them.
-// CHANGED FROM THE ORIGINAL, 9 NAMED LINES: `distance`'s signature, JSDoc `@param` line and the seven body lines that use its locals, `a` `b` `i` `j` now `typed` `known` `typedIndex` `knownIndex` (A11-528).
+// CHANGED FROM THE ORIGINAL, 16 NAMED LINES: `distance`'s signature, JSDoc `@param` line and body lines, whose locals `a` `b` `i` `j` are now `typed` `known` `typedIndex` `knownIndex` (A11-528), with its row now built in `nextRow`, and the entry path, now read in `invokedUrl` (A11-524).
 // ==== end of copy header ====
 // @ts-check
 // A COPY, ON PURPOSE: this is `a11ign/screenreader-fleet`'s `src/cli-flags.ts` (published as `@a11ign/screenreader-fleet/cli-flags`), kept here
@@ -124,14 +124,7 @@ export function refuseUnknownFlags(known: string[], { entry, argv = process.argv
   // `realpathSync` THROWS on a path that does not exist, and `process.argv[1]` is absent for `node -e`
   // and `node --eval`. Absent stays absent rather than becoming a throw: the guard must be inert when
   // there is no script, never fatal.
-  /** The invoking script's REAL path as a URL, so a symlinked `argv[1]` still matches `entry`. */
-  let invoked;
-  try {
-    invoked = process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
-  } catch {
-    invoked = pathToFileURL(process.argv[1] ?? "").href; // unresolvable: compare what we were given
-  }
-  if (entry !== invoked) return;
+  if (entry !== invokedUrl()) return;
   const unknown = unknownFlags(argv, known);
   if (unknown.length === 0) return;
   const name = command ?? basename(process.argv[1] ?? "this command");
@@ -148,6 +141,15 @@ export function refuseUnknownFlags(known: string[], { entry, argv = process.argv
     : `  It takes: ${accepted.join(" ")}`);
   console.error("  Refusing rather than ignoring it: an ignored flag runs the default and reports success.");
   process.exit(2);
+}
+
+/** The invoking script's REAL path as a URL, so a symlinked `argv[1]` still matches `entry`. */
+function invokedUrl(): string {
+  try {
+    return process.argv[1] ? pathToFileURL(realpathSync(process.argv[1])).href : "";
+  } catch {
+    return pathToFileURL(process.argv[1] ?? "").href; // unresolvable: compare what we were given
+  }
 }
 
 /**
@@ -177,14 +179,18 @@ export function didYouMean(flag: string, known: string[]): string | undefined {
 function distance(typed: string, known: string): number {
   let previous = Array.from({ length: known.length + 1 }, (_unused, index) => index);
   for (let typedIndex = 1; typedIndex <= typed.length; typedIndex += 1) {
-    const row = [typedIndex];
-    for (let knownIndex = 1; knownIndex <= known.length; knownIndex += 1) {
-      row[knownIndex] = Math.min(row[knownIndex - 1] + 1, previous[knownIndex] + 1,
-        previous[knownIndex - 1] + (typed[typedIndex - 1] === known[knownIndex - 1] ? 0 : 1));
-    }
-    previous = row;
+    previous = nextRow(previous, typed, { known, typedIndex });
   }
   return previous[known.length];
+}
+
+function nextRow(previous: number[], typed: string, { known, typedIndex }: { known: string; typedIndex: number }): number[] {
+  const row = [typedIndex];
+  for (let knownIndex = 1; knownIndex <= known.length; knownIndex += 1) {
+    row[knownIndex] = Math.min(row[knownIndex - 1] + 1, previous[knownIndex] + 1,
+      previous[knownIndex - 1] + (typed[typedIndex - 1] === known[knownIndex - 1] ? 0 : 1));
+  }
+  return row;
 }
 
 /**

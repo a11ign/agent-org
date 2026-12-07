@@ -71,12 +71,16 @@ export function undeclaredGrowth({ current, base, declared }: { current: string[
 export function scanAtBase({ repo, ref, paths, scan, changed = null }: { repo: string; ref: string; paths: string[]; scan: Scan; changed?: Set<string> | null; }): string[] {
   const root = mkdtempSync(join(tmpdir(), "pin-ratchet-"));
   try {
-    const archive = execFileSync("git", ["archive", ref, ...paths], { cwd: repo, env: sandboxGitEnv(), maxBuffer: ARCHIVE_BUFFER_BYTES });
-    execFileSync("tar", ["-x", "-C", root], { input: archive });
+    extractAt(root, { repo, ref, paths });
     return scan(root, { changed });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+}
+
+function extractAt(root: string, { repo, ref, paths }: { repo: string; ref: string; paths: string[] }): void {
+  const archive = execFileSync("git", ["archive", ref, ...paths], { cwd: repo, env: sandboxGitEnv(), maxBuffer: ARCHIVE_BUFFER_BYTES });
+  execFileSync("tar", ["-x", "-C", root], { input: archive });
 }
 
 /**
@@ -90,12 +94,14 @@ export function scanAtBase({ repo, ref, paths, scan, changed = null }: { repo: s
 export function changedSince(repo: string, ref: string): Set<string> | null {
   try {
     const rows = git(repo, ["diff", "--name-status", "--no-renames", ref]).split("\n").filter(Boolean);
-    if (rows.some((row) => row.startsWith("D"))) return null;
-    const untracked = git(repo, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean);
-    return new Set([...rows.map((row) => row.split("\t")[1]), ...untracked]);
+    return rows.some((row) => row.startsWith("D")) ? null : new Set([...rows.map((row) => row.split("\t")[1]), ...untrackedIn(repo)]);
   } catch {
     return null;
   }
+}
+
+function untrackedIn(repo: string): string[] {
+  return git(repo, ["ls-files", "--others", "--exclude-standard"]).split("\n").filter(Boolean);
 }
 
 /** @param {string} repo @param {string[]} args @returns {string} */
@@ -113,10 +119,13 @@ function git(repo: string, args: string[]): string {
 export function resolveBase(repo: string, env: NodeJS.ProcessEnv = process.env): Base {
   try {
     const top = realpathSync(git(repo, ["rev-parse", "--show-toplevel"]));
-    if (top !== realpathSync(repo)) return { unreadable: `\`${repo}\` is inside the repository at \`${top}\`, not a repository of its own` };
-    const ref = env.GITHUB_EVENT_NAME === MERGE_GROUP ? "HEAD^1" : git(repo, ["merge-base", "HEAD", "origin/main"]);
-    return { ref: git(repo, ["rev-parse", "--verify", `${ref}^{commit}`]) };
+    return top === realpathSync(repo) ? { ref: baseCommit(repo, env) } : { unreadable: `\`${repo}\` is inside the repository at \`${top}\`, not a repository of its own` };
   } catch (cause) {
     return { unreadable: `git could not name the base in \`${repo}\`: ${String(cause instanceof Error ? cause.message : cause).split("\n")[0]}` };
   }
+}
+
+function baseCommit(repo: string, env: NodeJS.ProcessEnv): string {
+  const ref = env.GITHUB_EVENT_NAME === MERGE_GROUP ? "HEAD^1" : git(repo, ["merge-base", "HEAD", "origin/main"]);
+  return git(repo, ["rev-parse", "--verify", `${ref}^{commit}`]);
 }

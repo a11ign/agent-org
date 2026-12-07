@@ -79,19 +79,25 @@ export function assertNoLeakInArgv(cmd: string, args: string[]): void {
  */
 export function bodyFromArgv(args: string[]): string | null {
   for (let argIndex = 0; argIndex < args.length; argIndex += 1) {
-    const arg = args[argIndex];
-    if (arg === "--body" && argIndex + 1 < args.length) return args[argIndex + 1];
-    // FUSED FORMS, BOTH OF THEM. `gh` takes a body three ways and this saw two: the `-f body=` branch
-    // below carried the comment "the value is fused to the key, so a flag-name match alone does not find
-    // it", and that sentence is equally true of `--body=<text>` -- which this returned `null` for, so a
-    // leaking body went out unchecked. worker-judge, reviewing #1066. No writer uses the fused long form
-    // today (every `--body=` in the tree is a script parsing its own argv), so it was not a live leak;
-    // it was the row's own thesis one level in, with the next writer two characters away from it.
-    if (arg.startsWith("--body=")) return arg.slice("--body=".length);
-    // `gh api -f body=<text>`. `-F` is excluded for the same reason as `--body-file`: it names a file.
-    if (arg === "-f" && argIndex + 1 < args.length && args[argIndex + 1].startsWith("body=")) {
-      return args[argIndex + 1].slice("body=".length);
-    }
+    const body = bodyAt(args, argIndex);
+    if (body !== null) return body;
+  }
+  return null;
+}
+
+function bodyAt(args: string[], argIndex: number): string | null {
+  const arg = args[argIndex];
+  if (arg === "--body" && argIndex + 1 < args.length) return args[argIndex + 1];
+  // FUSED FORMS, BOTH OF THEM. `gh` takes a body three ways and this saw two: the `-f body=` branch
+  // below carried the comment "the value is fused to the key, so a flag-name match alone does not find
+  // it", and that sentence is equally true of `--body=<text>` -- which this returned `null` for, so a
+  // leaking body went out unchecked. worker-judge, reviewing #1066. No writer uses the fused long form
+  // today (every `--body=` in the tree is a script parsing its own argv), so it was not a live leak;
+  // it was the row's own thesis one level in, with the next writer two characters away from it.
+  if (arg.startsWith("--body=")) return arg.slice("--body=".length);
+  // `gh api -f body=<text>`. `-F` is excluded for the same reason as `--body-file`: it names a file.
+  if (arg === "-f" && argIndex + 1 < args.length && args[argIndex + 1].startsWith("body=")) {
+    return args[argIndex + 1].slice("body=".length);
   }
   return null;
 }

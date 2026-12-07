@@ -194,27 +194,23 @@ function countedBefore(path: string, original: Function) {
  */
 export function childrenCpuMs(readStat: () => string = () => readFileSync("/proc/self/stat", "utf8")): number {
   try {
-    const stat = readStat();
-    const afterName = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    const [cutimeAt, cstimeAt] = [13, 14]; // fields 16 and 17 of proc(5); `afterName` starts at field 3
-    return (Number(afterName[cutimeAt]) + Number(afterName[cstimeAt])) * (MS_PER_SECOND / CLOCK_TICKS_PER_SECOND);
+    return reapedCpuMs(readStat());
   } catch {
     return Number.NaN;
   }
+}
+
+function reapedCpuMs(stat: string): number {
+  const afterName = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  const [cutimeAt, cstimeAt] = [13, 14]; // fields 16 and 17 of proc(5); `afterName` starts at field 3
+  return (Number(afterName[cutimeAt]) + Number(afterName[cstimeAt])) * (MS_PER_SECOND / CLOCK_TICKS_PER_SECOND);
 }
 
 /**
  * The lines of a census file. A line that does not parse is skipped and counted, never fatal: a census must not stop the tick that wrote it.
  */
 export function readCensus(path: string): { cmd: string; line: string; ms: number | null; }[] {
-  let text;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch (error) {
-    if ((error as any)?.code === "ENOENT") return [];
-    throw error;
-  }
-  return text.split("\n").filter(Boolean).flatMap((line) => {
+  return censusText(path).split("\n").filter(Boolean).flatMap((line) => {
     try {
       return [JSON.parse(line)];
     } catch {
@@ -222,6 +218,15 @@ export function readCensus(path: string): { cmd: string; line: string; ms: numbe
       return [];
     }
   });
+}
+
+function censusText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as any)?.code === "ENOENT") return "";
+    throw error;
+  }
 }
 
 /** `<program> <subcommand>`; a record with no `sub` (a `node`, or a record from before the field) is left out. */
@@ -270,17 +275,20 @@ function summariseNamed(records: { cmd: string; sub?: string; ms: number | null;
   const totals: Map<string, { n: number; wallMs: number; }> = new Map();
   for (const record of records) {
     const name = nameOf(record);
-    if (name === undefined) continue;
-    const entry = totals.get(name) ?? { n: 0, wallMs: 0 };
-    entry.n += 1;
-    entry.wallMs += record.ms ?? 0;
-    totals.set(name, entry);
+    if (name !== undefined) addSpawn(totals, name, record.ms);
   }
   const ranked = [...totals].sort(([, a], [, b]) => b.wallMs - a.wallMs || b.n - a.n);
   const named = Object.fromEntries(ranked.slice(0, SUBCOMMANDS_KEPT));
   const rest = ranked.slice(SUBCOMMANDS_KEPT);
   if (rest.length === 0) return named;
   return { ...named, other: { n: rest.reduce((sum, [, e]) => sum + e.n, 0), wallMs: rest.reduce((sum, [, e]) => sum + e.wallMs, 0) } };
+}
+
+function addSpawn(totals: Map<string, { n: number; wallMs: number }>, name: string, ms: number | null): void {
+  const entry = totals.get(name) ?? { n: 0, wallMs: 0 };
+  entry.n += 1;
+  entry.wallMs += ms ?? 0;
+  totals.set(name, entry);
 }
 
 /**
@@ -321,25 +329,40 @@ const between = (later: number | null, earlier: number | null): number | null =>
  */
 export function endGateSpan<T = undefined>(name: string, value?: T): T {
   const path = process.env[GATE_SPANS_ENV];
-  if (!path) return value as T;
+  if (path) recordGateSpan(path, name);
+  return value as T;
+}
+
+function recordGateSpan(path: string, name: string): void {
   try {
-    const usage = process.cpuUsage();
-    const children = childrenCpuMs();
-    const now = { wallMs: performance.now(), cpuMs: Number.isNaN(children) ? null : (usage.user + usage.system) / MS_PER_SECOND + children, ghCalls: ghCallsSeen() };
-    const cpuMs = between(now.cpuMs, spanEnd.cpuMs);
-    const span: GateSpan = { name, wallMs: Math.round(now.wallMs - spanEnd.wallMs), cpuMs: cpuMs === null ? null : Math.round(cpuMs), ghCalls: between(now.ghCalls, spanEnd.ghCalls) };
-    Object.assign(spanEnd, now);
-    appendFileSync(path, `${JSON.stringify(span)}\n`);
+    appendGateSpan(path, name);
   } catch (error) {
     process.stderr.write(`GATE SPAN NOT RECORDED at ${path}: ${String((error as any)?.message ?? error)}\n`);
   }
-  return value as T;
+}
+
+function appendGateSpan(path: string, name: string): void {
+  const now = spanReadingNow();
+  const cpuMs = between(now.cpuMs, spanEnd.cpuMs);
+  const span: GateSpan = { name, wallMs: Math.round(now.wallMs - spanEnd.wallMs), cpuMs: cpuMs === null ? null : Math.round(cpuMs), ghCalls: between(now.ghCalls, spanEnd.ghCalls) };
+  Object.assign(spanEnd, now);
+  appendFileSync(path, `${JSON.stringify(span)}\n`);
+}
+
+function spanReadingNow(): { wallMs: number; cpuMs: number | null; ghCalls: number | null } {
+  const usage = process.cpuUsage();
+  const children = childrenCpuMs();
+  return { wallMs: performance.now(), cpuMs: Number.isNaN(children) ? null : (usage.user + usage.system) / MS_PER_SECOND + children, ghCalls: ghCallsSeen() };
 }
 
 /** `gh` calls the census file holds so far, by their `"cmd":"gh"` field (a record's `line` escapes its quotes, so it cannot match); `null` when it cannot be read. */
 function ghCallsSeen(): number | null {
   const path = process.env[CENSUS_ENV];
   if (!path) return null;
+  return ghCallsIn(path);
+}
+
+function ghCallsIn(path: string): number | null {
   try {
     return (readFileSync(path, "utf8").match(/"cmd":"gh"/g) ?? []).length;
   } catch (error) {
@@ -352,23 +375,32 @@ function ghCallsSeen(): number | null {
  * file is missing, unreadable or holds no span: a gate that did not report is not a gate that was free, and `[]` would say it was.
  */
 export function readGateSpans(path: string): GateSpan[] | null {
-  let text;
+  const text = textOrNull(path);
+  if (text === null) return null;
+  const spans = text.split("\n").flatMap(spansIn);
+  return spans.length === 0 ? null : spans;
+}
+
+function textOrNull(path: string): string | null {
   try {
-    text = readFileSync(path, "utf8");
+    return readFileSync(path, "utf8");
   } catch {
     return null;
   }
-  const spans = text.split("\n").flatMap((line) => {
-    try {
-      const { name, wallMs, cpuMs, ghCalls } = JSON.parse(line);
-      if (typeof name !== "string" || typeof wallMs !== "number" || !Number.isFinite(wallMs)) return [];
-      const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
-      return [{ name, wallMs, cpuMs: count(cpuMs), ghCalls: count(ghCalls) }];
-    } catch {
-      return [];
-    }
-  });
-  return spans.length === 0 ? null : spans;
+}
+
+function spansIn(line: string): GateSpan[] {
+  try {
+    return spanOf(JSON.parse(line));
+  } catch {
+    return [];
+  }
+}
+
+function spanOf({ name, wallMs, cpuMs, ghCalls }: Record<string, unknown>): GateSpan[] {
+  if (typeof name !== "string" || typeof wallMs !== "number" || !Number.isFinite(wallMs)) return [];
+  const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+  return [{ name, wallMs, cpuMs: count(cpuMs), ghCalls: count(ghCalls) }];
 }
 
 /** The `GATE_SPANS_KEPT` largest by wall (CPU breaks a tie, then the order the gate ended them in), which are what the cost line carries. */
