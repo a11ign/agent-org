@@ -61,13 +61,17 @@ export async function serveStdio({ input, output, tools, info }: Readonly<{ inpu
 /** The reply to one line read from stdin: a line that is not JSON is a parse error, a blank line nothing. */
 async function replyToLine(line: string, tools: readonly Tool[], info: ServerInfo): Promise<Reply | null> {
   if (line.trim() === "") return null;
-  let message: unknown;
+  const parsed = parsedJson(line);
+  return parsed === null ? errorReply(null, PARSE_ERROR, "a line that is not JSON") : replyTo(parsed.message, tools, info);
+}
+
+/** The JSON value `line` holds, wrapped so that a line reading `null` is told from one that is not JSON, which answers null. PURE. */
+function parsedJson(line: string): Readonly<{ message: unknown }> | null {
   try {
-    message = JSON.parse(line);
+    return { message: JSON.parse(line) };
   } catch {
-    return errorReply(null, PARSE_ERROR, "a line that is not JSON");
+    return null;
   }
-  return replyTo(message, tools, info);
 }
 
 /** The reply to one request, or null for a notification, which is never answered. */

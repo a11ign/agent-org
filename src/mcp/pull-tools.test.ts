@@ -107,8 +107,7 @@ test("A11-477: pr is a read-only open-world tool, and close_pr is destructive, o
 
 test("A11-477 done-when, before merge: close_pr goes MCP to HTTP to the board's route to the fake GitHub and the fake tracker: the carry-over is written, the pull request closed, the branch left", async () => {
   const tracker = createFakeTracker([fakeTicket("A11-9", { description: "Scratch.\n\n## Decisions (the chairman, 2026-12-04)\n\n* **Decision:** Close a11ign/lab#7: A11-477 close_pr check\n" })]);
-  const host = createFakeCodeHost();
-  host.seedPull("a11ign/lab", 7, { head: HEAD, files: ["scratch/a11-477.md"], closedWork: { branch: "scratch/a11-477-close-check", commits: [{ sha: HEAD, subject: "chore: scratch" }], files: ["scratch/a11-477.md"] } });
+  const host = hostWithScratchPull();
   const deps = { source: tracker, now: () => NOW, codeHost: host, repositories: async () => ["a11ign/lab"] };
   const route = async (method: string, path: string, body: Record<string, unknown>) => {
     const [bare, query = ""] = path.split("?");
@@ -119,15 +118,7 @@ test("A11-477 done-when, before merge: close_pr goes MCP to HTTP to the board's 
     "POST /api/pulls/close": (body) => route("POST", "/api/pulls/close", body),
   }, KEY);
   try {
-    const tools = boardTools(boardClientOf(served.port, KEY));
-    const read = await tools.find(({ name }) => name === "pr")!.call({ pull: "lab#7" });
-    assert.match(read.text, /^a11ign\/lab#7 "Pull request 7" by fake-author, open: main ← scratch\/a11-477-close-check at 2222222\n.*\n.*\n.*\n.*\n1 files changed/);
-    const closed = await tools.find(({ name }) => name === "close_pr")!.call({ pull: "lab#7", key: "A11-9", confirm: true });
-    assert.deepEqual(closed, { text: `closed ${URL}; carry-over (1 commits, 1 files) recorded in A11-9's Decisions under "## Decisions (Fake Person, 2026-12-04)"; branch scratch/a11-477-close-check left in place` });
-    assert.match((await tracker.read("A11-9"))?.description ?? "", /\* \*\*Decision:\*\* Closing https:\/\/github\.com\/a11ign\/lab\/pull\/7 unmerged\. Carry-over, the work only its branch `scratch\/a11-477-close-check` has over `main` at 2222222: 1 commits \(2222222 chore: scratch\) changing 1 files \(scratch\/a11-477\.md\)\./);
-    assert.equal(host.pullAt(URL)?.state, "closed");
-    assert.match(host.closes.closed[0]?.comment ?? "", /^Closed unmerged by agent-org, as decided in A11-9: "Close a11ign\/lab#7: A11-477 close_pr check"\. .* The branch `scratch\/a11-477-close-check` is left in place\.$/);
-    assert.ok(!host.calls.some((made) => /branch|ref/i.test(made)), "no call of the code host touches a branch");
+    await assertReadThenClosed(served.port, { tracker, host });
   } finally {
     await served.close();
   }
@@ -139,3 +130,23 @@ test("A11-477: the only way to GitHub is the board's code host: the MCP server a
     assert.doesNotMatch(source, /from "node:child_process"|plugins\/github|\bgh\(/, `${file} reaches GitHub only through the board's code host`);
   }
 });
+
+/** `pr` then `close_pr` through the board on `port`: the carry-over is written to `tracker`, and `host`'s pull request is closed with its branch left. */
+async function assertReadThenClosed(port: number, { tracker, host }: Readonly<{ tracker: ReturnType<typeof createFakeTracker>; host: ReturnType<typeof createFakeCodeHost> }>): Promise<void> {
+  const tools = boardTools(boardClientOf(port, KEY));
+  const read = await tools.find(({ name }) => name === "pr")!.call({ pull: "lab#7" });
+  assert.match(read.text, /^a11ign\/lab#7 "Pull request 7" by fake-author, open: main ← scratch\/a11-477-close-check at 2222222\n.*\n.*\n.*\n.*\n1 files changed/);
+  const closed = await tools.find(({ name }) => name === "close_pr")!.call({ pull: "lab#7", key: "A11-9", confirm: true });
+  assert.deepEqual(closed, { text: `closed ${URL}; carry-over (1 commits, 1 files) recorded in A11-9's Decisions under "## Decisions (Fake Person, 2026-12-04)"; branch scratch/a11-477-close-check left in place` });
+  assert.match((await tracker.read("A11-9"))?.description ?? "", /\* \*\*Decision:\*\* Closing https:\/\/github\.com\/a11ign\/lab\/pull\/7 unmerged\. Carry-over, the work only its branch `scratch\/a11-477-close-check` has over `main` at 2222222: 1 commits \(2222222 chore: scratch\) changing 1 files \(scratch\/a11-477\.md\)\./);
+  assert.equal(host.pullAt(URL)?.state, "closed");
+  assert.match(host.closes.closed[0]?.comment ?? "", /^Closed unmerged by agent-org, as decided in A11-9: "Close a11ign\/lab#7: A11-477 close_pr check"\. .* The branch `scratch\/a11-477-close-check` is left in place\.$/);
+  assert.ok(!host.calls.some((made) => /branch|ref/i.test(made)), "no call of the code host touches a branch");
+}
+
+/** A fake code host with `a11ign/lab#7` open, its branch holding one commit of one scratch file. */
+function hostWithScratchPull(): ReturnType<typeof createFakeCodeHost> {
+  const host = createFakeCodeHost();
+  host.seedPull("a11ign/lab", 7, { head: HEAD, files: ["scratch/a11-477.md"], closedWork: { branch: "scratch/a11-477-close-check", commits: [{ sha: HEAD, subject: "chore: scratch" }], files: ["scratch/a11-477.md"] } });
+  return host;
+}

@@ -10,10 +10,7 @@ const KEY = "a".repeat(48);
 test("the client sends the key and a JSON body, and answers the route's JSON", async () => {
   const board = await serveFakeBoard({ "GET /api/queue": { entries: [] }, "POST /api/paused": (body) => [200, { paused: body.paused }] }, KEY);
   try {
-    const client = boardClientOf(board.port, KEY);
-    assert.deepEqual(await client.read("/api/queue"), { entries: [] });
-    assert.deepEqual(await client.send("/api/paused", { paused: true }), { paused: true });
-    assert.deepEqual(board.calls.map(({ method, path, body }) => ({ method, path, body })), [{ method: "GET", path: "/api/queue", body: {} }, { method: "POST", path: "/api/paused", body: { paused: true } }]);
+    await assertKeyedCallsAnswered(board);
   } finally {
     await board.close();
   }
@@ -51,3 +48,11 @@ test("capText cuts on a character boundary and says what it cut; fitLines keeps 
   const newest = fitLines("head", lines, 120, { fromEnd: true });
   assert.match(newest, /^head\nand \d+ more: call again with detail: true for all of them\n.*line 49$/s);
 });
+
+/** A read and a write of `board` answer its JSON, and it saw both with their bodies. */
+async function assertKeyedCallsAnswered(board: Awaited<ReturnType<typeof serveFakeBoard>>): Promise<void> {
+  const client = boardClientOf(board.port, KEY);
+  assert.deepEqual(await client.read("/api/queue"), { entries: [] });
+  assert.deepEqual(await client.send("/api/paused", { paused: true }), { paused: true });
+  assert.deepEqual(board.calls.map(({ method, path, body }) => ({ method, path, body })), [{ method: "GET", path: "/api/queue", body: {} }, { method: "POST", path: "/api/paused", body: { paused: true } }]);
+}

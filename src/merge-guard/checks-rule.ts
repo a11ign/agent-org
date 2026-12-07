@@ -142,9 +142,12 @@ export function newestPerName(runs: { id?: number; name: string; status: string;
   /** @type {Map<string, {id?: number, name: string, status: string, conclusion: string | null}>} */
   const byName: Map<string, { id?: number; name: string; status: string; conclusion: string | null; }> = new Map();
   for (const run of runs) {
-    const seen = byName.get(run.name);
-    const isNewerRun = !seen || (run.id ?? 0) >= (seen.id ?? 0);
-    if (isNewerRun) byName.set(run.name, run);
+    if (isNewerRun(run, byName.get(run.name))) byName.set(run.name, run);
   }
   return [...byName.values()];
+}
+
+/** Whether `run` replaces `seen`, the newest run of its name so far: by id, a run without one counting as 0. PURE. */
+function isNewerRun(run: Readonly<{ id?: number }>, seen: Readonly<{ id?: number }> | undefined): boolean {
+  return !seen || (run.id ?? 0) >= (seen.id ?? 0);
 }

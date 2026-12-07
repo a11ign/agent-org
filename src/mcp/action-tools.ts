@@ -163,13 +163,17 @@ async function choiceFor(deps: ActionDeps, named: Readonly<{ model?: string; eff
 async function answerSessionAsk(deps: ActionDeps, args: Args): Promise<ToolAnswer> {
   const key = keyArg(args);
   const result = textArg(args, "result");
-  let ask = optionalText(args, "ask");
-  if (ask === undefined) {
-    const listed = (await readAsks(deps.board)).asks.filter((each) => each.key === key);
-    if (listed.length === 0) return refused(`refused: the board lists no session ask for ${key}: needs_attention lists the open ones`);
-    if (listed.length > 1) return refused(`refused: ${key} has ${listed.length} session asks, so name the one you answer as ask: ${listed.map((each) => JSON.stringify(each.ask)).join(" or ")}`);
-    ask = listed[0].ask;
-  }
-  await deps.board.send(`/api/session-asks/${encodeURIComponent(key)}/answer`, { ask, result });
-  return { text: `answered ${key}'s session ask "${oneLine(ask, 120)}": the board wakes the run with the result` };
+  const named = optionalText(args, "ask");
+  const chosen = named === undefined ? await onlyListedAsk(deps.board, key) : { ask: named };
+  if ("text" in chosen) return chosen;
+  await deps.board.send(`/api/session-asks/${encodeURIComponent(key)}/answer`, { ask: chosen.ask, result });
+  return { text: `answered ${key}'s session ask "${oneLine(chosen.ask, 120)}": the board wakes the run with the result` };
+}
+
+/** The one session ask the board lists for `key`, or the refusal when `board` lists none or several. */
+async function onlyListedAsk(board: BoardClient, key: string): Promise<Readonly<{ ask: string }> | ToolAnswer> {
+  const listed = (await readAsks(board)).asks.filter((each) => each.key === key);
+  if (listed.length === 0) return refused(`refused: the board lists no session ask for ${key}: needs_attention lists the open ones`);
+  if (listed.length > 1) return refused(`refused: ${key} has ${listed.length} session asks, so name the one you answer as ask: ${listed.map((each) => JSON.stringify(each.ask)).join(" or ")}`);
+  return { ask: listed[0].ask };
 }

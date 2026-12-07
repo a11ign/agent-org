@@ -23,21 +23,26 @@ const bytesOf = (text: string): number => Buffer.byteLength(text, "utf8");
  */
 export function fitLines(head: string, lines: readonly string[], limit: number = CONCISE_BYTES, { fromEnd = false }: { fromEnd?: boolean } = {}): string {
   const ordered = fromEnd ? [...lines].reverse() : [...lines];
-  const kept: string[] = [];
-  let used = bytesOf(head);
-  for (const [index, line] of ordered.entries()) {
-    const left = ordered.length - index - 1;
-    const more = left === 0 ? 0 : bytesOf(moreLine(left + 1));
-    if (used + 1 + bytesOf(line) + more > limit) break;
-    kept.push(line);
-    used += 1 + bytesOf(line);
-  }
+  const kept = leadingLinesWithin(ordered, limit - bytesOf(head));
   const dropped = ordered.length - kept.length;
   const shown = fromEnd ? kept.reverse() : kept;
   const tail = dropped === 0 ? [] : [moreLine(dropped)];
   const parts = fromEnd ? [head, ...tail, ...shown] : [head, ...shown, ...tail];
   return capText(parts.join("\n"), limit);
 }
+
+/** The first of `lines` that fit in `room` bytes, each after a newline, keeping room for the "and N more" line while any line follows. PURE. */
+function leadingLinesWithin(lines: readonly string[], room: number): string[] {
+  let used = 0;
+  for (const [index, line] of lines.entries()) {
+    used += 1 + bytesOf(line);
+    if (used + moreLineRoom(lines.length - index - 1) > room) return lines.slice(0, index);
+  }
+  return [...lines];
+}
+
+/** The bytes held back for the "and N more" line while `left` lines follow the one being placed. PURE. */
+const moreLineRoom = (left: number): number => (left === 0 ? 0 : bytesOf(moreLine(left + 1)));
 
 /** `text` cut to `limit` UTF-8 bytes, never inside a character, with a closing line that says it was cut and by how much; `text` itself when it fits. PURE. */
 export function capText(text: string, limit: number): string {

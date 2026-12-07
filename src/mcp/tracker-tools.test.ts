@@ -125,18 +125,14 @@ test("file_ticket goes MCP to HTTP to the board's route to the tracker: the tick
   const tracker = createFakeTracker([fakeTicket("A11-475", { team: "A11" })]);
   tracker.setFiling({ teams: ["A11"], labels: { A11: ["Ticket mode"] } });
   const deps = { source: tracker, now: () => NOW, codeHost: createFakeCodeHost(), repositories: async () => [] };
-  const served = await serveFakeBoard({
-    "POST /api/tracker/tickets": async (body) => (await mcpRoutes(deps, "POST", "/api/tracker/tickets", body)) ?? [404, { error: "no route" }],
-  }, KEY);
-  try {
-    const tool = boardTools(boardClientOf(served.port, KEY)).find(({ name }) => name === "file_ticket");
+  const routes: Routes = { "POST /api/tracker/tickets": async (body) => (await mcpRoutes(deps, "POST", "/api/tracker/tickets", body)) ?? [404, { error: "no route" }] };
+  const answer = await whileServed(routes, async (port) => {
+    const tool = boardTools(boardClientOf(port, KEY)).find(({ name }) => name === "file_ticket");
     assert.ok(tool);
-    const answer = await tool.call({ title: "chore(mcp): file_ticket check", description: "Filed to check A11-476; cancel me.", priority: "low", parent: "A11-475", confirm: true });
-    assert.deepEqual(answer, { text: "filed FAKE-1 \"chore(mcp): file_ticket check\" in A11 with label Ticket mode: https://tracker.example.invalid/FAKE-1" });
-    const filed = tracker.ticketOf("FAKE-1");
-    assert.deepEqual([filed?.team, filed?.parent, filed?.labels?.map(({ name }) => name)], ["A11", "A11-475", ["Ticket mode"]]);
-    assert.match(filed?.description ?? "", /\n## Decisions \(Fake Person, 2026-12-04\)\n\n\* \*\*Decision:\*\* filed this ticket through agent-org mcp\n$/);
-  } finally {
-    await served.close();
-  }
+    return tool.call({ title: "chore(mcp): file_ticket check", description: "Filed to check A11-476; cancel me.", priority: "low", parent: "A11-475", confirm: true });
+  });
+  assert.deepEqual(answer, { text: "filed FAKE-1 \"chore(mcp): file_ticket check\" in A11 with label Ticket mode: https://tracker.example.invalid/FAKE-1" });
+  const filed = tracker.ticketOf("FAKE-1");
+  assert.deepEqual([filed?.team, filed?.parent, filed?.labels?.map(({ name }) => name)], ["A11", "A11-475", ["Ticket mode"]]);
+  assert.match(filed?.description ?? "", /\n## Decisions \(Fake Person, 2026-12-04\)\n\n\* \*\*Decision:\*\* filed this ticket through agent-org mcp\n$/);
 });

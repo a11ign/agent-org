@@ -44,13 +44,13 @@ export const boardTools = (board: BoardClient, now: () => number = Date.now, pag
   [...readTools({ board, now }), ...logTools({ board, now }), ...paneTools({ board, now }), ...configTools({ board }), ...doctorTools({ board }), ...actionTools({ board }),
     ...restartTools({ board, services, sleep, now }), ...trackerTools({ board }), ...pullTools({ board }), ...armTools({ board, sleep }), ...repoFileTools({ board }), ...pairTools({ board, page, now }), ...pullRerunTools({ board })];
 
-/** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
-function versionWords(): string {
-  try {
-    return runningToolVersion() ?? "checkout";
-  } catch {
-    return "checkout";
-  }
+/** `agent-org mcp` itself: the board's tools served on stdin and stdout, unless the arguments, the environment or the board's key refuse the start. */
+async function serveFromCommandLine(): Promise<void> {
+  refuseUnknownFlags([], { entry: import.meta.url, command: "agent-org mcp" });
+  const refusal = startRefusal(process.env);
+  if (refusal !== null) exitSaying(refusal);
+  const clients = boardClientsOrExit();
+  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(clients.board, Date.now, clients.page), info: { name: MCP_SERVER_NAME, version: versionWords() } });
 }
 
 /** Why the server will not start in this environment, or null: a ticket run (`AGENT_ORG_TICKET`) acts for a ticket, never as the person whose key this server uses. PURE. */
@@ -60,19 +60,28 @@ export function startRefusal(env: Record<string, string | undefined>): string | 
     : `refused: agent-org mcp acts with the person's board key, and this is the run of ticket ${ticket} (AGENT_ORG_TICKET is set): a run never drives the board`;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) {
-  refuseUnknownFlags([], { entry: import.meta.url, command: "agent-org mcp" });
-  const refusal = startRefusal(process.env);
-  if (refusal !== null) {
-    process.stderr.write(`agent-org mcp: ${refusal}\n`);
-    process.exit(1);
-  }
-  let clients: BoardClients;
+/** This machine's board clients, or the exit with the reader's own sentence when they cannot be read. */
+function boardClientsOrExit(): BoardClients {
   try {
-    clients = readBoardClients();
+    return readBoardClients();
   } catch (error) {
-    process.stderr.write(`agent-org mcp: ${String((error as Error)?.message ?? error)}\n`);
-    process.exit(1);
+    return exitSaying(String((error as Error)?.message ?? error));
   }
-  await serveStdio({ input: process.stdin, output: process.stdout, tools: boardTools(clients.board, Date.now, clients.page), info: { name: MCP_SERVER_NAME, version: versionWords() } });
 }
+
+/** Say `why` on stderr and exit 1: stdout stays the protocol's. */
+function exitSaying(why: string): never {
+  process.stderr.write(`agent-org mcp: ${why}\n`);
+  process.exit(1);
+}
+
+/** The version `initialize` answers: the release this runs from, or `checkout` for a checkout, which has no tool folder. */
+function versionWords(): string {
+  try {
+    return runningToolVersion() ?? "checkout";
+  } catch {
+    return "checkout";
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.argv[1]) : "").href) await serveFromCommandLine();

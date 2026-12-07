@@ -24,6 +24,13 @@ const QUEUE = queueOf([A11_467]);
 
 const tailOf = (fixture: PaneFixture): PaneTail => ({ key: "A11-467", phase: "running", workspace: "w7", pane: "w7-1", text: paneFixture(fixture) });
 
+/** `pane` refuses this `lines` value, having sent the board nothing. */
+async function assertLinesRefusedUnread(lines: unknown): Promise<void> {
+  const refused = await call({ key: "A11-467", lines });
+  assert.equal(refused.isError, true, String(lines));
+  assert.deepEqual(refused.calls, []);
+}
+
 /** `pane` over a fake board whose pool reads `fixture`, and the paths it was sent. */
 async function call(args: Record<string, unknown>, fixture: PaneFixture | null = "trust") {
   const routes = new Proxy({} as Routes, {
@@ -50,14 +57,7 @@ test("pane {key} goes MCP to HTTP to the board's route to the pool's read, and a
   const path = "/api/pane?key=A11-467&lines=40";
   const served = await serveFakeBoard({ [`GET ${path}`]: () => paneAnswer(path, async () => tailOf("trust")), "GET /api/queue": QUEUE }, KEY);
   try {
-    const tool = boardTools(boardClientOf(served.port, KEY), () => NOW).find(({ name }) => name === "pane")!;
-    const { text } = await tool.call({ key: "A11-467" });
-    const lines = text.split("\n");
-    assert.equal(lines[0], "A11-467: needs-you, pane w7-1 in workspace w7; last 19 lines, newest last, read at 21:01:10Z:");
-    assert.equal(lines[1], "Prompt (trust): Claude Code is asking to trust /home/agent/.local/state/agent-org/tickets/A11-467: answer it in the terminal. No tool answers it: a person does, in the run's terminal.");
-    assert.equal(lines.at(-1), " Enter to confirm · Esc to exit");
-    assert.ok(Buffer.byteLength(text, "utf8") <= CONCISE_BYTES);
-    assert.deepEqual(served.calls.map(({ path: sent }) => sent).sort(), ["/api/pane?key=A11-467&lines=40", "/api/queue"]);
+    await assertTrustPromptAnswered(served);
   } finally {
     await served.close();
   }
@@ -73,11 +73,7 @@ test("the leak pane says what was redacted, and the address is not in the answer
 test("lines is sent to the board, and a count outside 1 to 200 is refused before anything is read", async () => {
   const { calls } = await call({ key: "A11-467", lines: 120 }, "idle");
   assert.ok(calls.some(({ path }) => path === "/api/pane?key=A11-467&lines=120"));
-  for (const lines of [0, 201, 2.5, "40"]) {
-    const refused = await call({ key: "A11-467", lines });
-    assert.equal(refused.isError, true, String(lines));
-    assert.deepEqual(refused.calls, []);
-  }
+  for (const lines of [0, 201, 2.5, "40"]) await assertLinesRefusedUnread(lines);
 });
 
 test("the concise answer keeps within 2 KB by dropping the oldest lines first, and says how many it dropped", async () => {
@@ -115,3 +111,15 @@ test("pane is read-only", () => {
   const [tool] = paneTools({ board: fakeBoard({}), now: () => NOW });
   assert.deepEqual([tool.name, tool.annotations?.readOnlyHint, tool.annotations?.openWorldHint], ["pane", true, false]);
 });
+
+/** `pane {key: "A11-467"}` over `served` answers the run's status, its pane, the trust prompt and the newest lines. */
+async function assertTrustPromptAnswered(served: Awaited<ReturnType<typeof serveFakeBoard>>): Promise<void> {
+  const tool = boardTools(boardClientOf(served.port, KEY), () => NOW).find(({ name }) => name === "pane")!;
+  const { text } = await tool.call({ key: "A11-467" });
+  const lines = text.split("\n");
+  assert.equal(lines[0], "A11-467: needs-you, pane w7-1 in workspace w7; last 19 lines, newest last, read at 21:01:10Z:");
+  assert.equal(lines[1], "Prompt (trust): Claude Code is asking to trust /home/agent/.local/state/agent-org/tickets/A11-467: answer it in the terminal. No tool answers it: a person does, in the run's terminal.");
+  assert.equal(lines.at(-1), " Enter to confirm · Esc to exit");
+  assert.ok(Buffer.byteLength(text, "utf8") <= CONCISE_BYTES);
+  assert.deepEqual(served.calls.map(({ path: sent }) => sent).sort(), ["/api/pane?key=A11-467&lines=40", "/api/queue"]);
+}

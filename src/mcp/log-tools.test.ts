@@ -44,15 +44,7 @@ test("A11-478 done-when, before merge: board_log {kind: \"fill\", since: \"1h\"}
   const path = `/api/board-log?since=${NOW - HOUR}&kind=fill`;
   const served = await serveFakeBoard({ [`GET ${path}`]: () => route(path) }, KEY);
   try {
-    const tool = boardTools(boardClientOf(served.port, KEY), () => NOW).find(({ name }) => name === "board_log")!;
-    const answer = await tool.call({ kind: "fill", since: "1h" });
-    assert.deepEqual(answer, { text: [
-      `3 fill lines since 2026-12-04T20:01Z (${SOURCE}), newest last:`,
-      "20:55Z [instance] fill: 3 queued, and the host's load is past its 16 cores",
-      "20:58Z [instance] fill: 4 queued, and the host's load is past its 16 cores",
-      "21:01Z [instance] fill: 1 queued with free slots, and none starts: A11-451 (blockers unread: not read yet)",
-    ].join("\n") });
-    assert.deepEqual(served.calls.map(({ path: sent }) => sent), [path]);
+    await assertFillLinesAnswered(served, path);
   } finally {
     await served.close();
   }
@@ -107,3 +99,16 @@ test("board_log is read-only", () => {
   const [tool] = logTools({ board: fakeBoard({}), now: () => NOW });
   assert.deepEqual([tool.name, tool.annotations?.readOnlyHint, tool.annotations?.openWorldHint], ["board_log", true, false]);
 });
+
+/** `board_log {kind: "fill"}` over `served` answers the recorded journal's fill lines, asking only for `path`. */
+async function assertFillLinesAnswered(served: Awaited<ReturnType<typeof serveFakeBoard>>, path: string): Promise<void> {
+  const tool = boardTools(boardClientOf(served.port, KEY), () => NOW).find(({ name }) => name === "board_log")!;
+  const answer = await tool.call({ kind: "fill", since: "1h" });
+  assert.deepEqual(answer, { text: [
+    `3 fill lines since 2026-12-04T20:01Z (${SOURCE}), newest last:`,
+    "20:55Z [instance] fill: 3 queued, and the host's load is past its 16 cores",
+    "20:58Z [instance] fill: 4 queued, and the host's load is past its 16 cores",
+    "21:01Z [instance] fill: 1 queued with free slots, and none starts: A11-451 (blockers unread: not read yet)",
+  ].join("\n") });
+  assert.deepEqual(served.calls.map(({ path: sent }) => sent), [path]);
+}
