@@ -117,7 +117,7 @@ describe("the four Updating screens, in Chromium", () => {
     for (const screen of SCREENS) {
       const opened = await openOn(stage.update, screen.width);
       try {
-        await assertStageCard(opened, stage, screen);
+        await assertStageCardThenCapture(opened, stage, screen);
       } finally {
         await opened.context.close();
       }
@@ -190,7 +190,7 @@ describe("the drain banner, in Chromium", () => {
     for (const screen of SCREENS) {
       const { page, context } = await drainingOn(drained.path, screen.width);
       try {
-        await assertDrainBanner(page, drained, screen);
+        await assertDrainBannerThenCapture(page, drained, screen);
       } finally {
         await context.close();
       }
@@ -198,7 +198,7 @@ describe("the drain banner, in Chromium", () => {
   });
 });
 
-async function assertStageCard(opened: Opened, { name, drive, heading }: Stage, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertStageCardThenCapture(opened: Opened, { name, drive, heading }: Stage, screen: (typeof SCREENS)[number]): Promise<void> {
   await drive(opened);
   expect(await title(opened.page).textContent()).toBe(heading);
   const card = await opened.page.locator(".updating-card").boundingBox();
@@ -210,7 +210,7 @@ async function assertStageCard(opened: Opened, { name, drive, heading }: Stage, 
 
 type Drained = Readonly<{ name: string; path: string; ready: (page: Page) => Promise<void> }>;
 
-async function assertDrainBanner(page: Page, { name, path, ready }: Drained, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertDrainBannerThenCapture(page: Page, { name, path, ready }: Drained, screen: (typeof SCREENS)[number]): Promise<void> {
   await ready(page);
   const banner = page.locator(".drain-banner");
   expect(await banner.textContent()).toBe("Updating to v0.280 (breaking): no new runs start; 3 runs finishing; forced at 14:30");

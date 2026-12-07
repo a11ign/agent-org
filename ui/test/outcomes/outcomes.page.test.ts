@@ -26,7 +26,7 @@ afterAll(async () => {
 const CAPTURES = join(UI_ROOT, "captures", "outcomes");
 const WEEK = `/outcomes?from=${NOW - 7 * DAY}&to=${NOW}`;
 
-async function assertDrawsWeekAndRunsBehindFigure(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertDrawsFigureRunsThenCapture(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
   await serveOutcomes(context, outcomesFiles());
   const page = await context.newPage();
   await page.goto(`${site.origin}${WEEK}`);
@@ -54,7 +54,7 @@ describe("the Outcomes page at 1440px and at 390px", () => {
   it.each(SCREENS)("draws the week's tables and the runs behind a figure, with no horizontal overflow, at $width px", async (screen) => {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      await assertDrawsWeekAndRunsBehindFigure(context, screen);
+      await assertDrawsFigureRunsThenCapture(context, screen);
     } finally {
       await context.close();
     }

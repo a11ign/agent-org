@@ -242,7 +242,7 @@ describe("the states A11-446 designs, as their captures show them", () => {
     for (const screen of SCREENS) {
       const context = await browser.newContext({ viewport: screen });
       try {
-        await assertDropsLateAnswer(context, screen);
+        await assertDropsLateAnswerThenCapture(context, screen);
       } finally {
         await context.close();
       }
@@ -250,7 +250,7 @@ describe("the states A11-446 designs, as their captures show them", () => {
   });
 });
 
-async function assertDropsLateAnswer(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertDropsLateAnswerThenCapture(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
   await context.addInitScript(() => localStorage.setItem("ticket-mode.open", JSON.stringify(["Backlog"])));
   await serveInstance(context, { stand: twoInstances() });
   // This machine's tickets answer only once the switch has been made, as a slow read does.

@@ -25,7 +25,7 @@ afterAll(async () => {
 
 const CAPTURES = join(UI_ROOT, "captures", "lessons");
 
-async function assertListsAndSavesLesson(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertSavesLessonThenCapture(context: BrowserContext, screen: (typeof SCREENS)[number]): Promise<void> {
   await serveLessons(context, lessonsState());
   const page = await context.newPage();
   await page.goto(`${site.origin}/lessons`);
@@ -58,7 +58,7 @@ describe("the Lessons page at 1440px and at 390px", () => {
   it.each(SCREENS)("lists each repository's lessons and saves an edit, with no horizontal overflow, at $width px", async (screen) => {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      await assertListsAndSavesLesson(context, screen);
+      await assertSavesLessonThenCapture(context, screen);
     } finally {
       await context.close();
     }

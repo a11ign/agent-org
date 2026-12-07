@@ -49,13 +49,13 @@ async function assertOneNeedsAttention(path: string, screen: (typeof SCREENS)[nu
 async function sidebarBadge(path: string, plugins: PluginsStand, screen: (typeof SCREENS)[number]) {
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
-    return await readSidebarBadge(context, plugins, { path, width: screen.width });
+    return await openAndReadBadge(context, plugins, { path, width: screen.width });
   } finally {
     await context.close();
   }
 }
 
-async function readSidebarBadge(context: BrowserContext, plugins: PluginsStand, { path, width }: Readonly<{ path: string; width: number }>) {
+async function openAndReadBadge(context: BrowserContext, plugins: PluginsStand, { path, width }: Readonly<{ path: string; width: number }>) {
   await serveInstance(context, { stand: stand() });
   await routeSettings(context, settingsOf());
   const asked = await routePlugins(context, plugins);

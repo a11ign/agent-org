@@ -59,7 +59,7 @@ describe("the loop line under the connection pill, in Chromium", () => {
     for (const screen of SCREENS) {
       const { page, context } = await openOn(loop.board, screen.width);
       try {
-        await assertLoopLine(page, loop, screen);
+        await assertLoopLineThenCapture(page, loop, screen);
       } finally {
         await context.close();
       }
@@ -76,7 +76,7 @@ describe("the loop line under the connection pill, in Chromium", () => {
   });
 });
 
-async function assertLoopLine(page: Page, { name, text, warn, title }: Loop, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertLoopLineThenCapture(page: Page, { name, text, warn, title }: Loop, screen: (typeof SCREENS)[number]): Promise<void> {
   const line = page.locator(".sidebar-head .loop-line");
   // At 1024px and below the top bar leaves the line out (A11-427): it is read, not drawn.
   await line.waitFor({ state: screen.width > 1024 ? "visible" : "attached" });

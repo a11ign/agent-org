@@ -60,7 +60,7 @@ const bell = (page: Page) => page.getByRole("button", { name: /^Notifications, \
 const panel = (page: Page) => page.getByRole("dialog", { name: "Notifications" });
 const fit = (page: Page) => page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
 
-async function assertDrivenBoardFits({ page, replaceRun }: Opened, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertDrivenBoardFitsThenCapture({ page, replaceRun }: Opened, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   await board.drive(page, replaceRun);
   const { scrollWidth, clientWidth } = await fit(page);
   expect(overflowProblem({ route: board.name, width: screen.width, scrollWidth, clientWidth })).toBeNull();
@@ -176,7 +176,7 @@ describe("the boards fit at 1440px and at 390px", () => {
     for (const screen of SCREENS) {
       const { page, context, replaceRun } = await open(board.runs, "/tickets", screen.width);
       try {
-        await assertDrivenBoardFits({ page, context, replaceRun }, board, screen);
+        await assertDrivenBoardFitsThenCapture({ page, context, replaceRun }, board, screen);
       } finally {
         await context.close();
       }

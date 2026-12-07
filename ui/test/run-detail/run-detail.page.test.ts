@@ -135,14 +135,14 @@ describe("herdr does not open: each way Talk to it fails, in the page's failure 
   async function assertFitsThenCapture(herdr: HerdrCase, screen: (typeof SCREENS)[number]): Promise<void> {
     const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
     try {
-      const page = await talkToIt(context, herdr);
+      const page = await pressTalkToIt(context, herdr);
       await assertPageFitsThenSave(page, { route: `${addressOf("ready")} (herdr ${herdr.name})`, name: `herdr-${herdr.name}` }, screen);
     } finally {
       await context.close();
     }
   }
 
-  async function talkToIt(context: BrowserContext, herdr: HerdrCase): Promise<Page> {
+  async function pressTalkToIt(context: BrowserContext, herdr: HerdrCase): Promise<Page> {
     // A browser that blocks pop-ups gives the page no window, as `window.open` does then.
     if (herdr.blocksTabs === true) await context.addInitScript(() => { window.open = () => null; });
     await serveInstance(context, { stand: herdr.stand() });

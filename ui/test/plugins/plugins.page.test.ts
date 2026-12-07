@@ -151,13 +151,13 @@ const BOARDS: readonly Board[] = [
 async function assertFitsThenCapture(board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { page, context } = await opened(board, screen);
   try {
-    await assertOpenedFitsThenCapture(page, board, screen);
+    await assertPageFitsThenCapture(page, board, screen);
   } finally {
     await context.close();
   }
 }
 
-async function assertOpenedFitsThenCapture(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+async function assertPageFitsThenCapture(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
   const { scrollWidth, clientWidth } = await page.evaluate(() => ({ scrollWidth: document.documentElement.scrollWidth, clientWidth: document.documentElement.clientWidth }));
   expect(overflowProblem({ route: `${PATH} (${board.name})`, width: screen.width, scrollWidth, clientWidth })).toBeNull();
   mkdirSync(CAPTURES, { recursive: true });
@@ -207,7 +207,7 @@ describe("each of the eight boards' states, and the Claude plugins tab, at 1440p
 
 describe("a check row at 390px", () => {
   it("keeps the dot beside its words on the Claude plugins tab, not alone on a line above them (A11-446)", async () => {
-    const { page, context } = await opened(boardFiled("claude-not-loading"), { width: 390, height: 844 });
+    const { page, context } = await opened(boardOfFile("claude-not-loading"), { width: 390, height: 844 });
     try {
       await assertDotBesideWords(page);
     } finally {
@@ -216,7 +216,7 @@ describe("a check row at 390px", () => {
   });
 });
 
-function boardFiled(file: string): Board {
+function boardOfFile(file: string): Board {
   const board = BOARDS.find((candidate) => candidate.file === file);
   if (board === undefined) throw new Error(`no ${file} board`);
   return board;

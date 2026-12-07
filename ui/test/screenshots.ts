@@ -31,11 +31,11 @@ type Target = Readonly<{ origin: string; route: string; prepare?: Prepare }>;
 export async function captureScreens(browser: Browser, { origin, route, prepare }: Target, outDir: string = SCREENSHOT_DIR): Promise<string[]> {
   mkdirSync(outDir, { recursive: true });
   const written: string[] = [];
-  for (const screen of SCREENS) written.push(await captureScreen(browser, { origin, route, prepare }, { screen, outDir }));
+  for (const screen of SCREENS) written.push(await captureAtScreen(browser, { origin, route, prepare }, { screen, outDir }));
   return written;
 }
 
-async function captureScreen(browser: Browser, { origin, route, prepare }: Target, { screen, outDir }: Readonly<{ screen: Size; outDir: string }>): Promise<string> {
+async function captureAtScreen(browser: Browser, { origin, route, prepare }: Target, { screen, outDir }: Readonly<{ screen: Size; outDir: string }>): Promise<string> {
   const { fit, png } = await look(browser, { route, url: `${origin}${route}` }, screen, prepare);
   const problem = overflowProblem(fit);
   if (problem !== null) throw new Error(problem);
@@ -51,13 +51,13 @@ export async function look(browser: Browser, { route, url }: Page, screen: Size,
   const context = await browser.newContext({ viewport: screen, deviceScaleFactor: 1 });
   try {
     await prepare?.(context);
-    return await measureAndShoot(context, { route, url }, screen.width);
+    return await openAndShoot(context, { route, url }, screen.width);
   } finally {
     await context.close();
   }
 }
 
-async function measureAndShoot(context: BrowserContext, { route, url }: Page, width: number): Promise<{ fit: Fit; png: Buffer }> {
+async function openAndShoot(context: BrowserContext, { route, url }: Page, width: number): Promise<{ fit: Fit; png: Buffer }> {
   const page = await context.newPage();
   await page.goto(url);
   await page.waitForLoadState("networkidle");

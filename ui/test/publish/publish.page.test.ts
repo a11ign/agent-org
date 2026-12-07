@@ -47,7 +47,7 @@ describe("the five Publish boards in Chromium", () => {
     const { page, context } = await open(runs ? selectOf() : detailOf(board, failedPost), runs ? RUNS : detailAddress, screen.width);
     try {
       await drawBoard(page, board, screen);
-      await assertDrawnBoardFits(page, board, screen);
+      await assertDrawnBoardFitsThenCapture(page, board, screen);
     } finally {
       await context.close();
     }
@@ -69,7 +69,7 @@ describe("the five Publish boards in Chromium", () => {
     await page.setViewportSize({ width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
   }
 
-  async function assertDrawnBoardFits(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
+  async function assertDrawnBoardFitsThenCapture(page: Page, board: Board, screen: (typeof SCREENS)[number]): Promise<void> {
     const route = `${board === "select" ? RUNS : detailAddress} (${board})`;
     expect(overflowProblem({ route, width: screen.width, ...(await widthOf(page)) })).toBeNull();
     mkdirSync(CAPTURES, { recursive: true });
