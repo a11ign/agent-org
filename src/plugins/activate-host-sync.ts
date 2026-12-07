@@ -10,17 +10,20 @@
 // A PROGRAM THAT AWAITED `activatePlugins` IS NOT LOADED A SECOND TIME: `activeCodeHost()` answers the activated one first (`active.ts`).
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { providersOfText } from "../ticket-mode/providers.ts";
+import { messageOf } from "../lib/attempt.ts";
+import { type BlockReport, providersOfText } from "../ticket-mode/providers.ts";
 import type { CodeHost } from "./contracts/code-host.ts";
 import { isPluginModule, refusalOf, settingsOfBlock } from "./loader.ts";
-import type { Catalog, CatalogPlugin, PluginDeps } from "./manifest.ts";
+import type { Catalog, CatalogPlugin, PluginDeps, PluginModule } from "./manifest.ts";
 import { defaultCatalog, pluginNamed } from "./registry.ts";
 
 /** A code host that cannot be loaded here: the reason, naming the plugin. */
 export class CodeHostLoadRefusal extends Error {}
 
+type HostPlugin = CatalogPlugin & Readonly<{ dir: string; entry: string }>;
+
 /** Whether a plugin has code to run on a host: it is a bundled package with an entry module, and not a fake or a built-in. */
-const runsOnAHost = (plugin: CatalogPlugin): plugin is CatalogPlugin & Readonly<{ dir: string; entry: string }> => plugin.where === "bundled" && plugin.dir !== null && plugin.entry !== null;
+const runsOnAHost = (plugin: CatalogPlugin): plugin is HostPlugin => plugin.where === "bundled" && plugin.dir !== null && plugin.entry !== null;
 
 /**
  * The enabled code host plugin, loaded and built. `depsFor` makes the plugin's deps (core's, so this file imports none of the activation). REFUSES, naming the plugin, a code host that is a fake or
@@ -38,11 +41,21 @@ export function loadCodeHostSync(hostFileText: string | null, env: NodeJS.Proces
   }
   const refusal = refusalOf(plugin);
   if (refusal !== null) throw new CodeHostLoadRefusal(`the code host plugin ${plugin.name} was refused: ${refusal}`);
+  return createCodeHost(plugin, report, () => depsFor(env));
+}
+
+/** `plugin`, required and built with the settings of `report` and the deps `deps` makes. REFUSES, naming the plugin, whatever any of that throws. */
+function createCodeHost(plugin: HostPlugin, report: BlockReport, deps: () => PluginDeps): CodeHost {
   try {
-    const module: unknown = createRequire(import.meta.url)(join(plugin.dir, plugin.entry));
-    if (!isPluginModule(module)) throw new Error(`plugin ${plugin.name}: ${plugin.entry} must export create, doctorChecks and onboardSteps`);
-    return module.create(settingsOfBlock(report), depsFor(env)) as CodeHost;
+    return requirePluginModule(plugin).create(settingsOfBlock(report), deps()) as CodeHost;
   } catch (error) {
-    throw new CodeHostLoadRefusal(`the code host plugin ${plugin.name} was refused: ${error instanceof Error ? error.message : String(error)}`);
+    throw new CodeHostLoadRefusal(`the code host plugin ${plugin.name} was refused: ${messageOf(error)}`);
   }
+}
+
+/** The entry module of `plugin`, required. Throws for one that is not a plugin's. */
+function requirePluginModule(plugin: HostPlugin): PluginModule {
+  const module: unknown = createRequire(import.meta.url)(join(plugin.dir, plugin.entry));
+  if (!isPluginModule(module)) throw new Error(`plugin ${plugin.name}: ${plugin.entry} must export create, doctorChecks and onboardSteps`);
+  return module;
 }

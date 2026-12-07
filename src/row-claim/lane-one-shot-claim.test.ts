@@ -4,9 +4,9 @@
 // no-token: LIVE_SESSIONS
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { tmpDir } from "../lib/tmp-fixture.ts";
 import { laneReason } from "./runner-rule.ts";
 import { decideClaim } from "../row-claim.ts";
 import { readStandIns, writeStandIn, STAND_IN_MAX_AGE_MS } from "./lane-stand-in.ts";
@@ -64,16 +64,11 @@ test("through decideClaim: the seat proceeds with its record and is refused with
 });
 
 test("the record file round-trips, and an unreadable file is no record", () => {
-  const dir = mkdtempSync(join(tmpdir(), "stand-in-"));
-  const path = join(dir, "lane-stand-ins.json");
-  try {
+  const path = join(tmpDir("stand-in-"), "lane-stand-ins.json");
   assert.deepEqual(readStandIns(path), []);
   writeStandIn({ seat, row: 832, owner: "orchestrator" }, { path, now: NOW });
   writeStandIn({ seat, row: 832, owner: "orchestrator" }, { path, now: NOW + 5 });
   assert.deepEqual(readStandIns(path), [{ seat, row: 832, owner: "orchestrator", writtenAt: NOW + 5 }]);
   writeFileSync(path, "{not json");
   assert.deepEqual(readStandIns(path), []);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

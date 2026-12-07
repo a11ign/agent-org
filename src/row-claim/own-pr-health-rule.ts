@@ -453,12 +453,12 @@ export function lookupHeldRows(mySession: string, excludeIssueNumber: number, de
   const otherHeld = lookupOtherHeldIssues(mySession, excludeIssueNumber, deps);
   if (otherHeld === null) return null;
   const rows: RowFacts[] = [];
-  for (const issueNumber of otherHeld) {
+  const complete = otherHeld.every((issueNumber) => {
     const facts = rowFactsFor(issueNumber, deps);
-    if (facts === null) return null; // a failed lookup partway through is INCONCLUSIVE
-    rows.push(facts);
-  }
-  return withReviewHealth(rows, deps);
+    if (facts !== null) rows.push(facts);
+    return facts !== null;
+  });
+  return complete ? withReviewHealth(rows, deps) : null; // a failed lookup partway through is INCONCLUSIVE
 }
 
 /**
@@ -705,22 +705,41 @@ export function escalateDisputeToCeo(row: RowFacts, { run = gh, log = (line) => 
   const review = row.openPrReview;
   const dispute = review?.dispute;
   if (!review || !dispute) return false;
+  return labelDispute({ row, review, dispute }, { run, log, repo });
+}
+
+/** A held row whose pull request carries opposite verdicts at one head. */
+type Disputed = { row: RowFacts; review: NonNullable<RowFacts["openPrReview"]>; dispute: NonNullable<NonNullable<RowFacts["openPrReview"]>["dispute"]> };
+
+/** What writing the dispute's label takes: the runner, the log and the tracker. */
+type LabelDeps = { run: (args: string[]) => string; log: (line: string) => void; repo: string };
+
+/** Puts `ceo`'s answer label on the `disputed` row unless it has it. Answers whether this call wrote it; a failed write goes to the log of `deps`. */
+function labelDispute(disputed: Disputed, deps: LabelDeps): boolean {
   const label = `${ANSWER_PREFIX}ceo`;
   try {
-    if (rows().rowCarriesLabel({ repo, number: row.number, label, run })) return false;
-    rows().ensureLabelIn({ repo, name: label, run });
-    rows().addLabelToRowIn({ repo, number: row.number, label, run });
-    rows().commentOnIssue({ repo, issue: row.number, body: disputeComment(row.number, review, dispute), run });
-    log(`row-claim: #${review.number} carries OPPOSITE verdicts at \`${dispute.head.slice(0, HEAD_DISPLAY_CHARS)}\` `
-      + `(\`${dispute.approved.by}\` approved, \`${dispute.refused.by}\` asked for changes), so the claim `
-      + `is NOT refused and #${row.number} now carries \`${label}\` (#2126).`);
-    return true;
+    if (rows().rowCarriesLabel({ repo: deps.repo, number: disputed.row.number, label, run: deps.run })) return false;
+    return writeDisputeLabel(disputed, label, deps);
   } catch (error) {
-    log(`row-claim: could not label #${row.number} \`${label}\` for the review dispute on #${review.number} `
-      + `at \`${dispute.head.slice(0, HEAD_DISPLAY_CHARS)}\` (${(error as Error).message}). The claim still `
-      + `proceeds; put \`${label}\` on #${row.number} by hand so ceo can see it.`);
+    deps.log(couldNotLabel(disputed, label, error as Error));
     return false;
   }
+}
+
+function writeDisputeLabel({ row, review, dispute }: Disputed, label: string, { run, log, repo }: LabelDeps): true {
+  rows().ensureLabelIn({ repo, name: label, run });
+  rows().addLabelToRowIn({ repo, number: row.number, label, run });
+  rows().commentOnIssue({ repo, issue: row.number, body: disputeComment(row.number, review, dispute), run });
+  log(`row-claim: #${review.number} carries OPPOSITE verdicts at \`${dispute.head.slice(0, HEAD_DISPLAY_CHARS)}\` `
+    + `(\`${dispute.approved.by}\` approved, \`${dispute.refused.by}\` asked for changes), so the claim `
+    + `is NOT refused and #${row.number} now carries \`${label}\` (#2126).`);
+  return true;
+}
+
+function couldNotLabel({ row, review, dispute }: Disputed, label: string, error: Error): string {
+  return `row-claim: could not label #${row.number} \`${label}\` for the review dispute on #${review.number} `
+    + `at \`${dispute.head.slice(0, HEAD_DISPLAY_CHARS)}\` (${error.message}). The claim still `
+    + `proceeds; put \`${label}\` on #${row.number} by hand so ceo can see it.`;
 }
 
 /**

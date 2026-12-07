@@ -41,11 +41,15 @@ export function standInPath(): string {
 export function readStandIns(path: string = standInPath()): LaneStandIn[] {
   try {
     if (!existsSync(path)) return [];
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return Array.isArray(parsed) ? parsed.filter(isRecord) : [];
+    return recordsOf(JSON.parse(readFileSync(path, "utf8")));
   } catch {
     return [];
   }
+}
+
+/** The records that `parsed`, the file's JSON, holds. */
+function recordsOf(parsed: unknown): LaneStandIn[] {
+  return Array.isArray(parsed) ? parsed.filter(isRecord) : [];
 }
 
 function isRecord(value: unknown): value is LaneStandIn {

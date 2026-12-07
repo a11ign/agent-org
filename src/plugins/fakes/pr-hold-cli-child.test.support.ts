@@ -26,12 +26,7 @@ function hostOf(repo: string, seed: HoldRepoSpec): ReturnType<typeof createFakeC
     fakePull(world, Number(number), { labels: pull.labels ?? [], comments: pull.comments ?? [], armed: pull.armed ?? false, body: pull.body ?? "",
       closes: (pull.closes ?? []).map((closed) => closedRow(closed)) });
   }
-  for (const [key, row] of Object.entries(seed.rows ?? {})) {
-    const [other, number] = key.includes("#") ? key.split("#") : [repo, key];
-    const made = fakeRow(world, Number(number), { state: row.state ?? "OPEN", labels: row.labels ?? [], body: row.body ?? "", comments: (row.comments ?? []).map((body, id) => ({ id, body, createdAt: "2026-10-13T08:00:00Z" })) });
-    if (other === repo) world.rows.set(made.number, made);
-    else world.foreignRows.set(key, made);
-  }
+  for (const [key, row] of Object.entries(seed.rows ?? {})) seedRow(world, key, row);
   if (seed.repoLabels !== undefined) world.tail.pullwork.repoLabels = new Set(seed.repoLabels);
   world.tail.pullwork.closingUnread = new Map(Object.entries(seed.closingUnread ?? {}));
   world.tail.pullwork.onWrite = (line) => {
@@ -39,6 +34,15 @@ function hostOf(repo: string, seed: HoldRepoSpec): ReturnType<typeof createFakeC
     if (refusal !== undefined) throw new Error(refusal);
   };
   return host;
+}
+
+/** Puts `row` in `world`, among its own rows or the foreign ones, as `key` (`number` or `owner/repo#number`) says. */
+function seedRow(world: ReturnType<typeof createFakeCodeHost>["rowsWorld"], key: string, row: NonNullable<HoldRepoSpec["rows"]>[string]): void {
+  const [other, number] = key.includes("#") ? key.split("#") : [world.repo, key];
+  const comments = (row.comments ?? []).map((body, id) => ({ id, body, createdAt: "2026-10-13T08:00:00Z" }));
+  const made = fakeRow(world, Number(number), { state: row.state ?? "OPEN", labels: row.labels ?? [], body: row.body ?? "", comments });
+  if (other === world.repo) world.rows.set(made.number, made);
+  else world.foreignRows.set(key, made);
 }
 
 /** A row a pull request closes: by its number in the pull request's own repository, or as `owner/repo#number` in another. */

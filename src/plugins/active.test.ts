@@ -49,8 +49,7 @@ test("a block that names a plugin with no code to run on a host (a fake) is refu
   const catalog = buildCatalog({ root: "/none", files: { directories: () => [], text: () => null, isFile: () => false } });
   const refusals = { tracker: ["tracker", "fake-tracker", "tracker"], codeHost: ["code host", "fake-codeHost", "codeHost"] } as const;
   for (const [concern, [label, fake, block]] of Object.entries(refusals)) {
-    const providers = resolveProviders(host({ [block]: { provider: fake } }), catalog);
-    const active = await loadActive(providers, catalog, fakePluginDeps(), importing({}));
+    const active = await loadActive(resolveProviders(host({ [block]: { provider: fake } }), catalog), catalog, fakePluginDeps(), importing({}));
     assert.throws(() => (concern === "tracker" ? active.tracker() : active.codeHost()), (error: unknown) => error instanceof PluginActivationRefusal
       && error.message === `the ${label} is ${fake}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${block} (\`agent-org plugin list\`)`);
   }
@@ -99,19 +98,26 @@ test("A11-160: a program runs with the environment it is given laid over this pr
   assert.deepEqual([long.status, long.stdout.length], [0, 5 * 1024 * 1024], "five megabytes is more than the default buffer of one, and a listing that long is an answer");
 });
 
+const PROBE_VARIABLES = ["AGENT_ORG_EXEC_GONE", "AGENT_ORG_EXEC_KEPT"];
+
 test("A11-160 (step 5): the variables a program is told to run without are taken off its environment for that run, and only those", () => {
   const probe = ["-e", "process.stdout.write(`${process.env.AGENT_ORG_EXEC_GONE ?? 'unset'}/${process.env.AGENT_ORG_EXEC_KEPT ?? 'unset'}`)"];
-  process.env.AGENT_ORG_EXEC_GONE = "present";
-  process.env.AGENT_ORG_EXEC_KEPT = "present";
-  try {
+  withBothPresent(() => {
     assert.equal(realExec("node", probe, { withoutEnv: ["AGENT_ORG_EXEC_GONE"] }).stdout, "unset/present", "the merge queue's gh runs without the git variables a hook sets, and with the rest");
     assert.equal(realExec("node", probe).stdout, "present/present", "and a run that names none keeps them all");
     assert.equal(process.env.AGENT_ORG_EXEC_GONE, "present", "this process's environment is untouched");
-  } finally {
-    delete process.env.AGENT_ORG_EXEC_GONE;
-    delete process.env.AGENT_ORG_EXEC_KEPT;
-  }
+  });
 });
+
+/** Runs `check` with both probe variables set in this process, and takes them away again. */
+function withBothPresent(check: () => void): void {
+  try {
+    for (const name of PROBE_VARIABLES) process.env[name] = "present";
+    check();
+  } finally {
+    for (const name of PROBE_VARIABLES) delete process.env[name];
+  }
+}
 
 test("A11-160: an activation narrowed to the code host builds it alone: the tracker's create, which reads a key, is never called, and a start that asks for everything is refused by it", async () => {
   const catalog = catalogOf({ "my-tracker": "tracker", "my-host": "codeHost" });
@@ -163,12 +169,17 @@ const recording = () => {
 
 test("A11-161: with no publisher and no reviewer, or with each switched off, the accessors answer null and the plugins' code is not imported: none is the absence of an enabled plugin", async () => {
   for (const providers of [host({}), host({ publish: { ...PUBLISHING, enabled: false }, reviewer: { provider: "atomic", enabled: false } }), host({ publish: { provider: "none" }, reviewer: { provider: "none" } })]) {
-    const { urls, importModule } = recording();
-    const active = await loadActive(resolveProviders(providers), defaultCatalog(), fakePluginDeps({ exec: () => ({ status: 0, stdout: "lin_api_x\n", stderr: "" }) }), importModule);
-    assert.deepEqual([active.publisher(), active.reviewer()], [null, null], JSON.stringify(providers));
-    assert.deepEqual(urls.filter((url) => /slack|atomic/.test(url)), [], "a plugin that is off is not imported");
+    await assertNeitherImported(providers);
   }
 });
+
+/** `providers` is a host with no publisher and no reviewer that is on: both accessors answer null, and neither plugin is imported. */
+async function assertNeitherImported(providers: ReturnType<typeof host>): Promise<void> {
+  const { urls, importModule } = recording();
+  const active = await loadActive(resolveProviders(providers), defaultCatalog(), fakePluginDeps({ exec: () => ({ status: 0, stdout: "lin_api_x\n", stderr: "" }) }), importModule);
+  assert.deepEqual([active.publisher(), active.reviewer()], [null, null], JSON.stringify(providers));
+  assert.deepEqual(urls.filter((url) => /slack|atomic/.test(url)), [], "a plugin that is off is not imported");
+}
 
 test("A11-161: an enabled publisher and an enabled reviewer are the bundled plugins' implementations, built with the deps core gives them", async () => {
   const providers = resolveProviders(host({ publish: PUBLISHING, reviewer: { provider: "atomic" } }));
@@ -183,10 +194,19 @@ test("A11-161: an enabled publisher and an enabled reviewer are the bundled plug
 test("A11-161: a block that is on and names a plugin with no code to run on a host (a fake) is refused when its implementation is asked for, and an activation that did not build it says so", async () => {
   const catalog = buildCatalog({ root: "/none", files: { directories: () => [], text: () => null, isFile: () => false } });
   for (const [block, label, fake, ask] of [["publish", "publisher", "fake-publisher", (active: Awaited<ReturnType<typeof loadActive>>) => active.publisher()], ["reviewer", "reviewer", "fake-reviewer", (active: Awaited<ReturnType<typeof loadActive>>) => active.reviewer()]] as const) {
-    const active = await loadActive(resolveProviders(host({ [block]: { provider: fake } }), catalog), catalog, fakePluginDeps(), importing({}));
-    assert.throws(() => ask(active), (error: unknown) => error instanceof PluginActivationRefusal
-      && error.message === `the ${label} is ${fake}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${block} (\`agent-org plugin list\`)`);
-    const narrowed = await loadActive(resolveProviders(host({ [block]: { provider: fake } }), catalog), catalog, fakePluginDeps(), importing({}), ["codeHost"]);
-    assert.throws(() => ask(narrowed), new RegExp(`the ${label} was not built by this process: it asked for the other plugins only`));
+    const providers = resolveProviders(host({ [block]: { provider: fake } }), catalog);
+    await assertRefusedWhenAsked({ providers, catalog }, ask, { label, fake, block });
   }
 });
+
+async function assertRefusedWhenAsked(
+  { providers, catalog }: { providers: ReturnType<typeof resolveProviders>; catalog: ReturnType<typeof buildCatalog> },
+  ask: (active: Awaited<ReturnType<typeof loadActive>>) => unknown,
+  { label, fake, block }: { label: string; fake: string; block: string },
+): Promise<void> {
+  const active = await loadActive(providers, catalog, fakePluginDeps(), importing({}));
+  assert.throws(() => ask(active), (error: unknown) => error instanceof PluginActivationRefusal
+    && error.message === `the ${label} is ${fake}, which has no code to run on a host: name a bundled ${label} plugin in tickets.providers.${block} (\`agent-org plugin list\`)`);
+  const narrowed = await loadActive(providers, catalog, fakePluginDeps(), importing({}), ["codeHost"]);
+  assert.throws(() => ask(narrowed), new RegExp(`the ${label} was not built by this process: it asked for the other plugins only`));
+}

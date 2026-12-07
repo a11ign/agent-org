@@ -14,6 +14,7 @@
 // A SWITCH IS `enable` OF A PLUGIN THE BLOCK DOES NOT NAME (A11-162): when the concern's block names another plugin of the same concern, `enable <name>` switches the block to it,
 // keeping the settings both declare. The plugin it leaves, if it was enabled, is released first (`leaves`): `PluginModule.release` runs while it is still the enabled one, before the file
 // is written, and a release that cannot refuses the change.
+import { attempt } from "../lib/attempt.ts";
 import type { Change, EditFile } from "../ticket-mode/settings-edit.ts";
 import { concernSettingsOf, DEFAULT_PROVIDER, isActive, type BlockReport, type Providers } from "../ticket-mode/providers.ts";
 import { blockOf, CONCERN_LABEL, type Concern, type ProviderBlock } from "./concerns.ts";
@@ -145,11 +146,8 @@ export function settingOf(item: string): readonly [string, unknown] {
   const at = item.indexOf("=");
   if (at <= 0) return refuse(`${JSON.stringify(item)} is not key=value`);
   const raw = item.slice(at + 1);
-  try {
-    return [item.slice(0, at), JSON.parse(raw)];
-  } catch {
-    return [item.slice(0, at), raw];
-  }
+  const parsed = attempt((): unknown => JSON.parse(raw));
+  return [item.slice(0, at), parsed.ok ? parsed.value : raw];
 }
 
 /**

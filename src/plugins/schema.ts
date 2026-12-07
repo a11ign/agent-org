@@ -37,11 +37,19 @@ export function schemaOf(catalog: Catalog): readonly SchemaEntry[] {
   const added = new Map<string, SchemaEntry[]>();
   for (const plugin of catalog.plugins) {
     const block = blockOf(plugin.concern);
-    if (block === null) continue;
-    const entries = Object.values(plugin.settings).filter((entry) => !held.has(entryId(entry)));
-    for (const entry of entries) held.add(entryId(entry));
-    const after = `tickets.providers.${block}.enabled`;
-    added.set(after, [...(added.get(after) ?? []), ...entries]);
+    if (block !== null) addAfter(added, `tickets.providers.${block}.enabled`, takeUnheld(plugin, held));
   }
   return SCHEMA.flatMap((entry) => [entry, ...(added.get(entry.key) ?? [])]);
+}
+
+/** Puts `entries` among those `added` holds to follow the schema's `key`. */
+function addAfter(added: Map<string, SchemaEntry[]>, key: string, entries: readonly SchemaEntry[]): void {
+  added.set(key, [...(added.get(key) ?? []), ...entries]);
+}
+
+/** The settings of `plugin` that no earlier entry is in `held` for, which are added to it. */
+function takeUnheld(plugin: Catalog["plugins"][number], held: Set<string>): SchemaEntry[] {
+  const entries = Object.values(plugin.settings).filter((entry) => !held.has(entryId(entry)));
+  for (const entry of entries) held.add(entryId(entry));
+  return entries;
 }

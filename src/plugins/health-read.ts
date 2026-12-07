@@ -10,6 +10,7 @@
 // synchronous (`spawnSync`), so the board runs each out of its process (`checkEnabled`, with a child per plugin, `check-child.ts`), naming the plugins from the host file and importing none
 // here. Without a limit (doctor) they run here one after another, to the end, as they always have. Loading and checking are separate calls too, so the page can answer from loading alone
 // while the checks run.
+import { attemptAsync, messageOf } from "../lib/attempt.ts";
 import { liveToolVersion } from "../lib/tool-version.ts";
 import { TOOL_ROOT } from "../install/paths.ts";
 import { versionNameOf } from "../install/tool-versions.ts";
@@ -57,7 +58,6 @@ export const CHECK_MS = 10_000;
 
 const NOT_READ: MessagingState = { provider: null, why: "the host file is refused, so project.json is not read" };
 const MESSAGING_FIX = "fix the messaging key of project.json: `agent-org messaging:check` says what is wrong with it";
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 /**
  * agent-org's own release, `vX.Y.Z`: the name of the version folder it runs from (A11-169), else read off the checkout's tags. A checkout at no release says so, and one whose version cannot be
@@ -65,9 +65,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
  */
 export function toolVersionOf(): string {
   try {
-    const folder = versionNameOf(TOOL_ROOT);
-    if (folder !== null) return folder;
-    return liveToolVersion() ?? "no release tag";
+    return versionNameOf(TOOL_ROOT) ?? liveToolVersion() ?? "no release tag";
   } catch {
     return "version unreadable";
   }
@@ -127,7 +125,11 @@ async function checksOf(name: string, run: () => PluginCheck[] | readonly Plugin
 
 /** What `run` answers, or `LATE` when it has not answered within `ms`, when there is a limit. A throw is passed on. */
 async function within<T>(run: () => T | Promise<T>, ms: number | undefined): Promise<T | typeof LATE> {
-  if (ms === undefined) return run();
+  return ms === undefined ? run() : beforeDeadline(run, ms);
+}
+
+/** What `run` answers, or `LATE` once `ms` have passed without an answer. */
+async function beforeDeadline<T>(run: () => T | Promise<T>, ms: number): Promise<T | typeof LATE> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<typeof LATE>((done) => { timer = setTimeout(() => done(LATE), ms); });
   try {
@@ -140,12 +142,16 @@ async function within<T>(run: () => T | Promise<T>, ms: number | undefined): Pro
 /** The messaging plugin's checks, run out of this process: the provider it names keys them, and checks that throw, or do not finish in time, are the messaging failure. */
 async function messagingFoundOf(run: OutOfProcess["messagingOf"], ms: number | undefined): Promise<MessagingChecked> {
   try {
-    const found = await within(run, ms);
-    if (found === LATE) return { failure: { why: `its checks did not finish within ${(ms ?? 0) / 1000} seconds`, fix: "run agent-org doctor to see them" } };
-    return found.provider === null ? null : { provider: found.provider, checks: found.checks };
+    return messagingAnswered(await within(run, ms), ms);
   } catch (error) {
     return { failure: { why: messageOf(error), fix: MESSAGING_FIX } };
   }
+}
+
+/** What the out-of-process run `found`, where `LATE` is one that did not finish within `ms`. */
+function messagingAnswered(found: Awaited<ReturnType<OutOfProcess["messagingOf"]>> | typeof LATE, ms: number | undefined): MessagingChecked {
+  if (found === LATE) return { failure: { why: `its checks did not finish within ${(ms ?? 0) / 1000} seconds`, fix: "run agent-org doctor to see them" } };
+  return found.provider === null ? null : { provider: found.provider, checks: found.checks };
 }
 
 /** The account of every concern and plugin from what loading read and what the checks found. */
@@ -171,12 +177,10 @@ export function checkPlugins(sources: HealthSources, loaded: Loaded): Promise<Ch
 /** The checks of the messaging plugin the project enables, or why they could not run; null when none is enabled. */
 async function messagingChecksOf(sources: HealthSources, state: MessagingState, ms: number | undefined): Promise<MessagingChecked> {
   if (sources.messaging === undefined || state.provider === null || !state.enabled) return null;
-  try {
-    const checks = await within(sources.messaging.checks, ms);
-    return { provider: state.provider, checks: checks === LATE ? [lateRow(state.provider, ms ?? 0)] : checks };
-  } catch (error) {
-    return { failure: { why: messageOf(error), fix: MESSAGING_FIX } };
-  }
+  const { checks: run } = sources.messaging;
+  const found = await attemptAsync(() => within(run, ms));
+  if (!found.ok) return { failure: { why: messageOf(found.error), fix: MESSAGING_FIX } };
+  return { provider: state.provider, checks: found.value === LATE ? [lateRow(state.provider, ms ?? 0)] : found.value };
 }
 
 /** Loads the plugins the host enables and reads the project's messaging key, running no plugin's checks. */

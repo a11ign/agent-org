@@ -8,6 +8,7 @@
 //   - core registers what it owns of row mode (`registerRowsHelpers`, called by `rows.ts`), and the code host's deps ask for it when an operation needs it (`coreRowsHelpers`).
 import { readFileSync } from "node:fs";
 import { freshFetch } from "../fresh-fetch.ts";
+import { attempt } from "../lib/attempt.ts";
 import { messagingHelpers } from "../messaging/plugin-helpers.ts";
 import type { PickScope } from "../ticket-mode/settings.ts";
 import { loadCodeHostSync } from "./activate-host-sync.ts";
@@ -39,11 +40,8 @@ let rowsProjectSource: (() => RowsProjectHelpers) | null = null;
 const envOnlyHostFile = (env: NodeJS.ProcessEnv): string | null => {
   const path = env.AGENT_ORG_HOST;
   if (path === undefined || path === "") return null;
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
+  const read = attempt(() => readFileSync(path, "utf8"));
+  return read.ok ? read.value : null;
 };
 let hostFileReader: (env: NodeJS.ProcessEnv) => string | null = envOnlyHostFile;
 

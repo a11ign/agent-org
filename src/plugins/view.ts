@@ -76,18 +76,19 @@ const pad = (text: string, width: number): string => text.padEnd(width);
 
 /** The text of `agent-org plugin list`: a section per concern, then every plugin the registry refused. */
 export function formatList(views: readonly ConcernView[], catalog: Catalog): string {
-  const lines: string[] = [];
-  for (const view of views) {
-    lines.push(`${view.label}: ${view.enabled ?? "none"} (${view.source})`);
-    const width = Math.max(...view.plugins.map(({ name }) => name.length), 0);
-    for (const plugin of view.plugins) {
-      const refusal = plugin.refusal === null ? "" : `  refused: ${plugin.refusal}`;
-      lines.push(`  ${pad(plugin.name, width)}  ${pad(plugin.state, 9)}  contract ${plugin.contract}  ${plugin.where}${refusal}`);
-    }
-  }
-  if (catalog.refusals.length > 0) {
-    lines.push("refused by the registry:");
-    for (const { why } of catalog.refusals) lines.push(`  ${why}`);
-  }
+  const lines = views.flatMap(linesOfConcern);
+  if (catalog.refusals.length > 0) lines.push("refused by the registry:", ...catalog.refusals.map(({ why }) => `  ${why}`));
   return lines.join("\n");
+}
+
+/** The section of one concern's `view`: its heading, then a line for each of its plugins, the names lined up. */
+function linesOfConcern(view: ConcernView): string[] {
+  const width = Math.max(...view.plugins.map(({ name }) => name.length), 0);
+  return [`${view.label}: ${view.enabled ?? "none"} (${view.source})`, ...view.plugins.map((plugin) => lineOfPlugin(plugin, width))];
+}
+
+/** The line of `plugin`, its name padded to `width`. */
+function lineOfPlugin(plugin: PluginView, width: number): string {
+  const refusal = plugin.refusal === null ? "" : `  refused: ${plugin.refusal}`;
+  return `  ${pad(plugin.name, width)}  ${pad(plugin.state, 9)}  contract ${plugin.contract}  ${plugin.where}${refusal}`;
 }

@@ -10,6 +10,7 @@
 // caller that starts the board throws on any refusal, and doctor says each as a row.
 import { pathToFileURL } from "node:url";
 import { join } from "node:path";
+import { attemptAsync, messageOf } from "../lib/attempt.ts";
 import { type Concern, PROVIDER_BLOCKS, type ProviderBlock } from "./concerns.ts";
 import { type BlockReport, DEFAULT_PROVIDER, type Providers } from "../ticket-mode/providers.ts";
 import type { Catalog, CatalogPlugin, LoadedPlugin, PluginDeps, PluginModule, PluginSettings } from "./manifest.ts";
@@ -26,6 +27,15 @@ export type LoadResult = Readonly<{
   unbuilt: readonly Readonly<{ plugin: CatalogPlugin; module: PluginModule }>[];
   refusals: readonly Readonly<{ plugin: string; concern: Concern; why: string }>[];
 }>;
+
+/** An enabled plugin and what its block says. */
+type Enabled = Readonly<{ plugin: CatalogPlugin; report: BlockReport }>;
+
+/** What importing and building a plugin takes. */
+type Building = Readonly<{ deps: PluginDeps; importModule: ImportModule }>;
+
+/** A `LoadResult` while it is filled. */
+type Loading = { loaded: LoadedPlugin[]; unbuilt: LoadResult["unbuilt"][number][]; refusals: LoadResult["refusals"][number][] };
 
 /** The service whose figure a plugin of each concern calls through the outside client: core names no tracker's address, so the tracker's calls are the `linear` figure whichever plugin it is. */
 const SERVICE_OF: Partial<Readonly<Record<Concern, OutsideService>>> = { tracker: "linear", codeHost: "github" };
@@ -45,17 +55,26 @@ export async function importEnabled(providers: Providers, catalog: Catalog, impo
 }>> {
   const modules: { plugin: CatalogPlugin; module: PluginModule }[] = [];
   const refusals: { plugin: string; concern: Concern; why: string }[] = [];
-  for (const block of PROVIDER_BLOCKS) {
-    const report = providers.blocks[block];
-    const plugin = report.enabled ? pluginNamed(catalog, report.provider) : undefined;
-    if (plugin === undefined || plugin.where !== "bundled") continue;
-    try {
-      modules.push({ plugin, module: await importPlugin(plugin, importModule) });
-    } catch (error) {
-      refusals.push({ plugin: plugin.name, concern: plugin.concern, why: error instanceof Error ? error.message : String(error) });
-    }
+  for (const { plugin } of enabledBundled(providers, catalog, PROVIDER_BLOCKS)) {
+    const imported = await attemptAsync(() => importPlugin(plugin, importModule));
+    if (imported.ok) modules.push({ plugin, module: imported.value });
+    else refusals.push(loadRefusalOf(plugin, imported.error));
   }
   return { modules, refusals };
+}
+
+/** The bundled plugins that `blocks` of `providers` name and enable, as `catalog` holds them, each with its block's report. */
+function enabledBundled(providers: Providers, catalog: Catalog, blocks: readonly ProviderBlock[]): Enabled[] {
+  return blocks.flatMap((block) => {
+    const report = providers.blocks[block];
+    const plugin = report.enabled ? pluginNamed(catalog, report.provider) : undefined;
+    return plugin?.where === "bundled" ? [{ plugin, report }] : [];
+  });
+}
+
+/** The refusal of `plugin`, which `error` stopped from loading. */
+function loadRefusalOf(plugin: CatalogPlugin, error: unknown): LoadResult["refusals"][number] {
+  return { plugin: plugin.name, concern: plugin.concern, why: messageOf(error) };
 }
 
 /** A bundled plugin's entry module, imported and checked: REFUSES, by name, a contract major this agent-org does not read and a module that is not a plugin's. */
@@ -80,23 +99,20 @@ export function refusalOf(plugin: CatalogPlugin): string | null {
  * must not build the others (`ticket:review` needs the code host, and must not read the tracker's key for it).
  */
 export async function loadEnabled(providers: Providers, catalog: Catalog, deps: PluginDeps, importModule: ImportModule = (url) => import(url), blocks: readonly ProviderBlock[] = PROVIDER_BLOCKS): Promise<LoadResult> {
-  const loaded: LoadedPlugin[] = [];
-  const unbuilt: { plugin: CatalogPlugin; module: PluginModule }[] = [];
-  const refusals: { plugin: string; concern: Concern; why: string }[] = [];
-  for (const block of blocks) {
-    const report = providers.blocks[block];
-    const plugin = report.enabled ? pluginNamed(catalog, report.provider) : undefined;
-    if (plugin === undefined || plugin.where !== "bundled") continue;
-    let module: PluginModule | null = null;
-    try {
-      module = await importPlugin(plugin, importModule);
-      loaded.push({ plugin, implementation: module.create(settingsOfBlock(report), depsFor(plugin.concern, deps)), module });
-    } catch (error) {
-      refusals.push({ plugin: plugin.name, concern: plugin.concern, why: error instanceof Error ? error.message : String(error) });
-      if (module !== null) unbuilt.push({ plugin, module });
-    }
+  const loading: Loading = { loaded: [], unbuilt: [], refusals: [] };
+  for (const enabled of enabledBundled(providers, catalog, blocks)) await loadInto(loading, enabled, { deps, importModule });
+  return loading;
+}
+
+async function loadInto(loading: Loading, { plugin, report }: Enabled, { deps, importModule }: Building): Promise<void> {
+  let module: PluginModule | null = null;
+  try {
+    module = await importPlugin(plugin, importModule);
+    loading.loaded.push({ plugin, implementation: module.create(settingsOfBlock(report), depsFor(plugin.concern, deps)), module });
+  } catch (error) {
+    loading.refusals.push(loadRefusalOf(plugin, error));
+    if (module !== null) loading.unbuilt.push({ plugin, module });
   }
-  return { loaded, unbuilt, refusals };
 }
 
 /** The values of a block's settings: a setting the file does not hold is left out. */
@@ -125,12 +141,13 @@ export async function loadDefault(block: ProviderBlock, providers: Providers, ca
   const name = DEFAULT_PROVIDER[block];
   const plugin = pluginNamed(catalog, name);
   if (plugin === undefined || plugin.where !== "bundled") return { refusal: { plugin: name, concern: plugin?.concern ?? "exposure", why: `the default ${block} plugin ${name} is not a bundled plugin of this checkout` } };
-  try {
-    const module = await importPlugin(plugin, importModule);
-    const declared = new Set(blockSettings(plugin));
-    const own = Object.fromEntries(Object.entries(settingsOfBlock(providers.blocks[block])).filter(([setting]) => declared.has(setting)));
-    return { loaded: { plugin, implementation: module.create(own, depsFor(plugin.concern, deps)), module } };
-  } catch (error) {
-    return { refusal: { plugin: name, concern: plugin.concern, why: error instanceof Error ? error.message : String(error) } };
-  }
+  const built = await attemptAsync(() => buildDefault({ plugin, report: providers.blocks[block] }, { deps, importModule }));
+  return built.ok ? { loaded: built.value } : { refusal: loadRefusalOf(plugin, built.error) };
+}
+
+async function buildDefault({ plugin, report }: Enabled, { deps, importModule }: Building): Promise<LoadedPlugin> {
+  const module = await importPlugin(plugin, importModule);
+  const declared = new Set(blockSettings(plugin));
+  const own = Object.fromEntries(Object.entries(settingsOfBlock(report)).filter(([setting]) => declared.has(setting)));
+  return { plugin, implementation: module.create(own, depsFor(plugin.concern, deps)), module };
 }

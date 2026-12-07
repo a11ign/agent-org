@@ -15,6 +15,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { attempt, messageOf } from "../lib/attempt.ts";
 import type { SchemaEntry } from "../ticket-mode/config-schema.ts";
 import { blockOf, CONCERNS, type Concern } from "./concerns.ts";
 import { FAKES } from "./built-in.ts";
@@ -59,8 +60,6 @@ const DISK: PackageFiles = {
   },
   isFile: (path) => existsSync(path) && statSync(path).isFile(),
 };
-
-const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 const compiles = (pattern: string): boolean => {
@@ -140,19 +139,13 @@ function packagesOf(root: string, files: PackageFiles): (CatalogPlugin | Catalog
 /** One bundled package: the plugin, or the refusal naming it. A directory with no `agentOrg` field is not a plugin and is skipped (null). */
 function readPackage(root: string, directory: string, files: PackageFiles): CatalogPlugin | CatalogRefusal | null {
   const dir = join(root, "plugins", directory);
-  let text: string | null;
-  try {
-    text = files.text(join(dir, "package.json"));
-  } catch (error) {
-    return { plugin: directory, why: `plugin ${directory}: package.json cannot be read: ${messageOf(error)}` };
-  }
+  const read = attempt(() => files.text(join(dir, "package.json")));
+  if (!read.ok) return { plugin: directory, why: `plugin ${directory}: package.json cannot be read: ${messageOf(read.error)}` };
+  const text = read.value;
   if (text === null) return null;
-  let manifest: unknown;
-  try {
-    manifest = JSON.parse(text);
-  } catch {
-    return { plugin: directory, why: `plugin ${directory}: package.json is not valid JSON` };
-  }
+  const parsed = attempt((): unknown => JSON.parse(text));
+  if (!parsed.ok) return { plugin: directory, why: `plugin ${directory}: package.json is not valid JSON` };
+  const manifest = parsed.value;
   if (!isObject(manifest) || manifest.agentOrg === undefined) return null;
   const named = nameOf(manifest.agentOrg, directory);
   if (typeof named !== "string") return { plugin: directory, why: `plugin ${directory}: ${named.why}` };
@@ -244,19 +237,39 @@ function settingsOf(concern: Concern, declared: unknown): Readonly<Record<string
   const keyPrefix = block === null ? "messaging" : `tickets.providers.${block}`;
   const file = block === null ? "project.json" : "host.json";
   for (const [name, entry] of Object.entries(declared)) {
-    if (!isSchemaEntry(entry)) return `agentOrg.settings.${name} must be a schema entry with a key, type, explanation, breaks and edit`;
-    if (entry.key !== `${keyPrefix}.${name}`) return `agentOrg.settings.${name}.key must be ${keyPrefix}.${name}, not ${JSON.stringify(entry.key)}`;
-    if (entry.file !== file) return `agentOrg.settings.${name}.file must be ${file}: ${concern} is configured there, not in ${JSON.stringify(entry.file)}`;
-    // Every secret has the command that sets it (A11-163), which the page shows: a manifest that names a secret and no such command is refused.
-    if (entry.secret !== undefined && !isText(entry.setCommand)) return `agentOrg.settings.${name} is a secret (${entry.secret}) and must declare setCommand, the exact command that sets it: the Plugins page shows it`;
-    if (entry.setCommand !== undefined && !isText(entry.setCommand)) return `agentOrg.settings.${name}.setCommand must be the command as text`;
-    const enterRefusal = enterRefusalOf(name, entry);
-    if (enterRefusal !== null) return enterRefusal;
-    // A part of a list's items (`gh.leadsWorkspaces[].id`) is a part of the list (`gh.leadsWorkspaces`).
-    const parent = name.includes(".") ? name.slice(0, name.lastIndexOf(".")).replace(/\[\]$/, "") : null;
-    if (parent !== null && !(parent in declared)) return `agentOrg.settings.${name} is a part of ${parent}, which the manifest does not declare`;
+    const refusal = settingRefusalOf(name, entry, { concern, keyPrefix, file, declared });
+    if (refusal !== null) return refusal;
   }
   return declared as Readonly<Record<string, SchemaEntry>>;
+}
+
+/** Where a manifest's settings are configured: the `concern`, the `keyPrefix` of each key, the `file`, and all it `declared`. */
+type SettingsPlace = Readonly<{ concern: Concern; keyPrefix: string; file: string; declared: Record<string, unknown> }>;
+
+/** Why the setting `name`, declared as `entry`, is wrong for its `place`, or null. */
+function settingRefusalOf(name: string, entry: unknown, place: SettingsPlace): string | null {
+  if (!isSchemaEntry(entry)) return `agentOrg.settings.${name} must be a schema entry with a key, type, explanation, breaks and edit`;
+  return placeRefusalOf(name, entry, place) ?? secretRefusalOf(name, entry) ?? enterRefusalOf(name, entry) ?? partRefusalOf(name, place.declared);
+}
+
+function placeRefusalOf(name: string, entry: SchemaEntry, { concern, keyPrefix, file }: SettingsPlace): string | null {
+  if (entry.key !== `${keyPrefix}.${name}`) return `agentOrg.settings.${name}.key must be ${keyPrefix}.${name}, not ${JSON.stringify(entry.key)}`;
+  if (entry.file !== file) return `agentOrg.settings.${name}.file must be ${file}: ${concern} is configured there, not in ${JSON.stringify(entry.file)}`;
+  return null;
+}
+
+/** Every secret has the command that sets it (A11-163), which the page shows: why `entry`, the setting `name`, has none that is text, or null. */
+function secretRefusalOf(name: string, entry: SchemaEntry): string | null {
+  if (entry.secret !== undefined && !isText(entry.setCommand)) return `agentOrg.settings.${name} is a secret (${entry.secret}) and must declare setCommand, the exact command that sets it: the Plugins page shows it`;
+  if (entry.setCommand !== undefined && !isText(entry.setCommand)) return `agentOrg.settings.${name}.setCommand must be the command as text`;
+  return null;
+}
+
+/** A part of a list's items (`gh.leadsWorkspaces[].id`) is a part of the list (`gh.leadsWorkspaces`): why `name` is a part of a setting `declared` lacks, or null. */
+function partRefusalOf(name: string, declared: Record<string, unknown>): string | null {
+  const parent = name.includes(".") ? name.slice(0, name.lastIndexOf(".")).replace(/\[\]$/, "") : null;
+  if (parent !== null && !(parent in declared)) return `agentOrg.settings.${name} is a part of ${parent}, which the manifest does not declare`;
+  return null;
 }
 
 /**

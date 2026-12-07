@@ -12,6 +12,18 @@ import { RUN_ROOT_ENV } from "../private-tmp.ts";
 import { callOutcomes } from "../ticket-mode/call-outcomes.ts";
 import { realExec, realExecAsync, refuseUnderTests, TAILSCALE_OPT_IN_ENV, TAILSCALE_UNDER_TESTS } from "./real-seams.ts";
 
+type StandIn = ReturnType<typeof standIn>;
+
+/** Runs `check` with the stand-in programs first on PATH, and removes them once it has settled. */
+async function withStandIn(check: (shim: StandIn) => void | Promise<void>): Promise<void> {
+  const shim = standIn();
+  try {
+    await check(shim);
+  } finally {
+    shim.done();
+  }
+}
+
 /** A directory holding a `tailscale`, an `other` and a `gh` that append their arguments to `calls.log`, and the env that puts it first on PATH. */
 function standIn() {
   const dir = mkdtempSync(join(tmpdir(), "real-seams-"));
@@ -34,39 +46,30 @@ test("A11-432: realExecAsync writes `input` to the program's stdin and closes it
 });
 
 test("A11-279: under the test runner `tailscale` is refused before anything is spawned, by realExec and realExecAsync", async () => {
-  const shim = standIn();
-  try {
+  await withStandIn(async (shim) => {
     const sync = realExec("tailscale", ["serve", "--https=9443", "off"], { env: shim.env });
     assert.deepEqual(sync, { status: null, stdout: "", stderr: TAILSCALE_UNDER_TESTS, spawnError: TAILSCALE_UNDER_TESTS, signal: null });
     const async = await realExecAsync("tailscale", ["serve", "--https=9444", "off"], { env: shim.env });
     assert.equal(async.status, null);
     assert.equal(async.spawnError, TAILSCALE_UNDER_TESTS);
     assert.deepEqual(shim.calls(), [], "the stand-in first on PATH recorded no call");
-  } finally {
-    shim.done();
-  }
+  });
 });
 
 test("A11-279: a test that opts in on purpose runs its stand-in, and so does a process outside the test runner", async () => {
-  const shim = standIn();
-  try {
+  await withStandIn(async (shim) => {
     assert.equal(realExec("tailscale", ["status"], { env: { ...shim.env, [TAILSCALE_OPT_IN_ENV]: "1" } }).status, 0);
     assert.equal((await realExecAsync("tailscale", ["version"], { env: { ...shim.env, [TAILSCALE_OPT_IN_ENV]: "1" } })).status, 0);
     assert.equal(realExec("tailscale", ["serve", "status"], { env: shim.env, withoutEnv: [RUN_ROOT_ENV] }).status, 0);
     assert.deepEqual(shim.calls(), ["tailscale status", "tailscale version", "tailscale serve status"]);
-  } finally {
-    shim.done();
-  }
+  });
 });
 
-test("A11-279: only `tailscale` is refused: another program runs under the test runner", () => {
-  const shim = standIn();
-  try {
+test("A11-279: only `tailscale` is refused: another program runs under the test runner", async () => {
+  await withStandIn((shim) => {
     assert.equal(realExec("other", ["x"], { env: shim.env }).status, 0);
     assert.deepEqual(shim.calls(), ["other x"]);
-  } finally {
-    shim.done();
-  }
+  });
 });
 
 test("A11-279: refuseUnderTests reads the program's base name, the run root and the opt-in, and nothing else", () => {
@@ -80,8 +83,7 @@ test("A11-279: refuseUnderTests reads the program's base name, the run root and 
 });
 
 test("A11-436: a gh run counts in the board's github figure, but not a run the outside client made, which the client counts once itself", async () => {
-  const shim = standIn();
-  try {
+  await withStandIn(async (shim) => {
     const calls = () => callOutcomes.figures().github.calls;
     const before = calls();
     realExec("gh", ["api", "user"], { env: shim.env, countedByCaller: true });
@@ -91,7 +93,5 @@ test("A11-436: a gh run counts in the board's github figure, but not a run the o
     await realExecAsync("gh", ["api", "user"], { env: shim.env });
     assert.equal(calls(), before + 2);
     assert.deepEqual(shim.calls(), Array(4).fill("gh api user"), "the stand-in gh ran each time");
-  } finally {
-    shim.done();
-  }
+  });
 });

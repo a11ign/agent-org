@@ -176,31 +176,52 @@ function entryOf(plugin: CatalogPlugin, input: HealthInput, context: PlanContext
     checks, failure, controls: controlsOf(plugin, { installed, enabled, secrets: commandOnly }, context), installCommand: `agent-org plugin install ${plugin.name}`, secrets, settingKeys: Object.values(plugin.settings).map((entry) => entry.key) };
 }
 
+function controlsOf(plugin: CatalogPlugin, flags: Flags, context: PlanContext): Controls {
+  const drawn = changingControls(plugin, flags, context);
+  if ((flags.installed || flags.enabled) && Object.keys(plugin.settings).length > 0) drawn.offered.push("configure");
+  return drawn;
+}
+
 /** `secrets`: whether the plugin needs a secret the page cannot take, so it is installed from the CLI. */
-function controlsOf(plugin: CatalogPlugin, flags: Readonly<{ installed: boolean; enabled: boolean; secrets: boolean }>, context: PlanContext): Controls {
+type Flags = Readonly<{ installed: boolean; enabled: boolean; secrets: boolean }>;
+
+/** The controls of one plugin while they are drawn. */
+type Drawn = { offered: ControlName[]; refused: Partial<Record<ControlName, string>>; confirm: Partial<Record<"install" | "uninstall", string>> };
+
+/** The controls of `plugin` that change whether it is installed or on, as `flags` and `context` have it. */
+function changingControls(plugin: CatalogPlugin, flags: Flags, context: PlanContext): Drawn {
+  if (flags.installed) return installedControls(plugin, flags, context);
+  return flags.secrets ? { offered: [], refused: {}, confirm: {} } : installControls(plugin, context);
+}
+
+/** An installed `plugin` is switched on or off, as `flags` says it is now, and uninstalled once that is confirmed. `context` plans each. */
+function installedControls(plugin: CatalogPlugin, flags: Flags, context: PlanContext): Drawn {
+  const { name, concern } = plugin;
+  const toggle = flags.enabled ? "disable" : "enable";
+  const toggleRefusal = refusalOf(() => (flags.enabled ? planDisable(name, context) : planEnable(name, context)));
+  const uninstallRefusal = refusalOf(() => planUninstall(name, context));
+  const uninstall = `Uninstall ${name}? Its block is removed, with its settings, so the ${CONCERN_LABEL[concern]} takes its default.`;
+  return { ...offering([[toggle, toggleRefusal], ["uninstall", uninstallRefusal]]), confirm: { uninstall } };
+}
+
+/** The controls `offers` names, each with the refusal it would get, if any. */
+function offering(offers: readonly (readonly [ControlName, string | null])[]): Pick<Drawn, "offered" | "refused"> {
+  const refused = offers.filter(([, refusal]) => refusal !== null);
+  return { offered: offers.map(([control]) => control), refused: Object.fromEntries(refused) };
+}
+
+/** A `plugin` that is not installed is installed, with a confirmation when `context` says it replaces another. */
+function installControls(plugin: CatalogPlugin, context: PlanContext): Drawn {
   const { name } = plugin;
-  const offered: ControlName[] = [];
-  const refused: Partial<Record<ControlName, string>> = {};
-  const confirm: Partial<Record<"install" | "uninstall", string>> = {};
-  const offer = (control: ControlName, refusal: string | null): void => {
-    offered.push(control);
-    if (refusal !== null) refused[control] = refusal;
-  };
-  if (flags.installed) {
-    offer(flags.enabled ? "disable" : "enable", refusalOf(() => (flags.enabled ? planDisable(name, context) : planEnable(name, context))));
-    offer("uninstall", refusalOf(() => planUninstall(name, context)));
-    confirm.uninstall = `Uninstall ${name}? Its block is removed, with its settings, so the ${CONCERN_LABEL[plugin.concern]} takes its default.`;
-  } else if (!flags.secrets) {
-    const refusal = enableRefusal(plugin) ?? refusalOf(() => planInstallOrSwitch(name, context));
-    offer("install", refusal);
-    const replacement = refusal === null ? replacementOf(name, context) : null;
-    if (replacement !== null) {
-      const dropped = replacement.dropped.length === 0 ? "no setting is lost" : `its settings ${replacement.dropped.join(", ")} are dropped, since ${name} does not declare them`;
-      confirm.install = `Install ${name}? It replaces ${replacement.replaced} as the ${CONCERN_LABEL[plugin.concern]}: ${dropped}.`;
-    }
-  }
-  if ((flags.installed || flags.enabled) && Object.keys(plugin.settings).length > 0) offered.push("configure");
-  return { offered, refused, confirm };
+  const refusal = enableRefusal(plugin) ?? refusalOf(() => planInstallOrSwitch(name, context));
+  const replacement = refusal === null ? replacementOf(name, context) : null;
+  const confirm = replacement === null ? {} : { install: replaceQuestion(plugin, replacement) };
+  return { ...offering([["install", refusal]]), confirm };
+}
+
+function replaceQuestion({ name, concern }: CatalogPlugin, { replaced, dropped }: NonNullable<ReturnType<typeof replacementOf>>): string {
+  const lost = dropped.length === 0 ? "no setting is lost" : `its settings ${dropped.join(", ")} are dropped, since ${name} does not declare them`;
+  return `Install ${name}? It replaces ${replaced} as the ${CONCERN_LABEL[concern]}: ${lost}.`;
 }
 
 /** The sentence a plan refuses with, or null when it would go ahead. */

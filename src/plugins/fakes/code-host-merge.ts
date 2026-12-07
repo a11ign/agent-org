@@ -125,11 +125,7 @@ function armingOperations(world: FakeRowsWorld): Armed {
         armPullAuto({ repo, number });
         return { armed: true, reason: "auto-merge enabled" };
       } catch (cause) {
-        const settled = settledReason(stateOf(pullOf(world, number)));
-        if (settled !== null) return { armed: false, reason: `${settled} -- nothing was left to arm` };
-        const armed = armedReason(armedNodeOf(world, number));
-        if (armed !== null) return { armed: false, reason: `${armed} -- nothing was left to arm` };
-        throw cause;
+        return nothingLeftToArm(world, number, cause);
       }
     },
     trunkRunsPage: ({ page, perPage }) => world.trunkRuns.slice((page - 1) * perPage, page * perPage),
@@ -149,6 +145,13 @@ function armingOperations(world: FakeRowsWorld): Armed {
     dequeueByHandCommand: (id) => `fake: dequeue ${id} by hand`,
     graphqlPoolOf: () => { call("graphqlPoolOf"); return world.pool; },
   };
+}
+
+/** The answer for an arm that failed with `cause` on a pull request of `world` that is settled or armed already. Rethrows `cause` for any other `number`. */
+function nothingLeftToArm(world: FakeRowsWorld, number: number | string, cause: unknown): { armed: false; reason: string } {
+  const why = settledReason(stateOf(pullOf(world, number))) ?? armedReason(armedNodeOf(world, number));
+  if (why === null) throw cause;
+  return { armed: false, reason: `${why} -- nothing was left to arm` };
 }
 
 /** The comments and labels of a pull request, which the arming path reads and writes. */

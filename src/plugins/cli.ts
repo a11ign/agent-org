@@ -24,6 +24,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { hostFilePath, readOrNull } from "../install/paths.ts";
+import { attempt, messageOf } from "../lib/attempt.ts";
 import { resolveProviders, type Providers } from "../ticket-mode/providers.ts";
 import { type Change, type ChangeShown, type EditFile, previewEdit, saveEdit, SettingsEditRefusal } from "../ticket-mode/settings-edit.ts";
 import { TicketSettingsRefusal } from "../ticket-mode/settings-refusal.ts";
@@ -57,6 +58,18 @@ export type Outgoing = Readonly<{
   restore?: (released: StepResult) => StepResult;
 }>;
 
+/** When each change is in force, and the file the save kept: null when nothing was saved. */
+type Written = Readonly<{ inForce: readonly string[]; backup: string | null }>;
+
+/** A plan on its way to the file: the changes to save, and the plugin they leave. */
+type PlanWrite = Readonly<{ plan: Plan; outgoing: Outgoing | null; changes: readonly Change[] }>;
+
+/** What the caller agreed to: the dangerous keys it confirmed, and the hash of the file it read. */
+type Consent = Readonly<{ confirmed: readonly string[]; base?: string }>;
+
+/** What the release took off, and what the save wrote. */
+type Release = Readonly<{ released: StepResult | null; saved: Awaited<ReturnType<typeof saveEdit>> }>;
+
 /** What the command reads and writes: the host file, the catalog and where its words go. A test passes a scratch file and its own catalog. */
 export type PluginCliDeps = Readonly<{
   hostPath: string;
@@ -85,32 +98,44 @@ const confirmedBy = (plan: Plan, call: Invocation): readonly string[] => (call.c
 
 /** One command: `argv` is what follows `agent-org plugin`. Answers the exit status: 0, 1 for a refusal, 2 for a command that is not one. */
 export async function runPlugin(argv: readonly string[], deps: PluginCliDeps): Promise<number> {
-  let parsed;
-  try {
-    parsed = parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true });
-  } catch (error) {
-    deps.error(`agent-org plugin: ${error instanceof Error ? error.message : String(error)}\n${USAGE_TEXT}`);
-    return USAGE;
-  }
-  const [command, name = "", ...rest] = parsed.positionals;
-  const { values } = parsed;
+  const parsed = attempt(() => parseArgs({ args: [...argv], options: OPTIONS, allowPositionals: true, strict: true }));
+  if (!parsed.ok) return sayUsage(messageOf(parsed.error), deps);
+  const [command, name = "", ...rest] = parsed.value.positionals;
+  const { values } = parsed.value;
   const problem = usageProblem(command, name === "" ? undefined : name);
-  if (problem !== null) {
-    deps.error(`agent-org plugin: ${problem}\n${USAGE_TEXT}`);
-    return USAGE;
-  }
+  if (problem !== null) return sayUsage(problem, deps);
   const call: Invocation = { name, rest, sets: values.set ?? [], unsets: values.unset ?? [], replace: values.replace === true, confirm: values.confirm === true };
+  return runOrRefuse(command, call, deps);
+}
+
+/** Says on `deps` the `problem` with the words of a command, and how the command is used. */
+function sayUsage(problem: string, deps: PluginCliDeps): number {
+  deps.error(`agent-org plugin: ${problem}\n${USAGE_TEXT}`);
+  return USAGE;
+}
+
+/** Runs `command`, which is one, as `call` gives it: answers OK, or REFUSED once `deps` has said why. */
+async function runOrRefuse(command: string, call: Invocation, deps: PluginCliDeps): Promise<number> {
   try {
-    const context = await planContextOf(deps);
-    if (command === "list") deps.log(formatList(viewConcerns(context.providers, deps.catalog, context.messaging), deps.catalog));
-    else if (command === "config") await configure(call, context, deps);
-    else await change(command, call, context, deps);
+    await runCommand(command, call, deps);
     return OK;
   } catch (error) {
-    if (!(error instanceof PluginCommandRefusal)) throw error;
-    deps.error(`agent-org plugin: ${error.message}`);
-    return REFUSED;
+    return sayRefusal(error, deps);
   }
+}
+
+/** Says on `deps` why a command was refused. Rethrows an `error` that is not a refusal. */
+function sayRefusal(error: unknown, deps: PluginCliDeps): number {
+  if (!(error instanceof PluginCommandRefusal)) throw error;
+  deps.error(`agent-org plugin: ${error.message}`);
+  return REFUSED;
+}
+
+async function runCommand(command: string, call: Invocation, deps: PluginCliDeps): Promise<void> {
+  const context = await planContextOf(deps);
+  if (command === "list") deps.log(formatList(viewConcerns(context.providers, deps.catalog, context.messaging), deps.catalog));
+  else if (command === "config") await configure(call, context, deps);
+  else await change(command, call, context, deps);
 }
 
 /** Plans a command that changes the host file, and writes it. */
@@ -130,33 +155,55 @@ async function change(command: string, call: Invocation, context: PlanContext, d
  * the caller last read it (the Settings page's): a file that has changed since is refused, and nothing is released or written (A11-163). Answers when each change is in force, one sentence each,
  * and the file the save kept (null when the plan changed nothing, so nothing was saved).
  */
-export async function writePlan(plan: Plan, deps: PluginCliDeps, confirmed: readonly string[], base?: string): Promise<Readonly<{ inForce: readonly string[]; backup: string | null }>> {
+export async function writePlan(plan: Plan, deps: PluginCliDeps, confirmed: readonly string[], base?: string): Promise<Written> {
   if (plan.changes.length === 0) {
     deps.log(plan.said);
     return { inForce: [], backup: null };
   }
+  const outgoing = plan.leaves === undefined ? null : await (deps.outgoing ?? loadOutgoing)(plan.leaves.plugin, plan.leaves.settings);
+  return writeThroughPage({ plan, outgoing, changes: withoutOwnTerminal(plan, outgoing) }, { confirmed, base }, deps);
+}
+
+/** Releases, saves and says on `deps` what `write` changed under `consent`. A refusal of the page's path leaves as a command refusal. */
+async function writeThroughPage(write: PlanWrite, consent: Consent, deps: PluginCliDeps): Promise<Written> {
+  try {
+    return sayWritten(write, await releaseAndSave(write, consent, deps), deps);
+  } catch (error) {
+    throw commandRefusalOf(error);
+  }
+}
+
+/** What a write that failed with `error` throws: a refusal of the page's path as a command refusal, and anything else as it is. */
+function commandRefusalOf(error: unknown): unknown {
+  if (!(error instanceof SettingsEditRefusal)) return error;
+  return new PluginCommandRefusal(/needs a second confirmation/.test(error.message) ? `${error.message}. Run it again with --confirm to make the change` : error.message);
+}
+
+async function releaseAndSave({ plan, outgoing, changes }: PlanWrite, { confirmed, base }: Consent, deps: PluginCliDeps): Promise<Release> {
   const options = { hostPath: deps.hostPath, projectPath: deps.projectPath, plugins: true } as const;
   const file: EditFile = plan.file ?? "host.json";
-  const outgoing = plan.leaves === undefined ? null : await (deps.outgoing ?? loadOutgoing)(plan.leaves.plugin, plan.leaves.settings);
-  const changes = withoutOwnTerminal(plan, outgoing);
-  try {
-    const preview = await previewEdit(options, file, changes);
-    if (base !== undefined && base !== preview.base) throw new PluginCommandRefusal("the file changed since you looked: read it again");
-    refuseUnconfirmed(preview.changes, confirmed);
-    const released = releasePlugin(plan, outgoing);
-    const saved = await saveOrRestore(() => saveEdit(options, file, changes, { base: preview.base, confirmed }), plan, outgoing, released);
-    if (released !== null && released.detail !== "") deps.log(released.detail);
-    if (changes.length < plan.changes.length) deps.log(`dropped ${plan.ownTerminal?.key}, which named ${plan.leaves?.plugin.name}'s own address (${plan.ownTerminal?.address})`);
-    deps.log(plan.said);
-    for (const change of saved.changes) deps.log(`  ${change.key}: ${change.old} -> ${change.new}${change.changed ? "" : " (unchanged)"}`);
-    const inForce = [...new Set(saved.changes.map((change) => change.inForce))];
-    for (const sentence of inForce) deps.log(`  ${sentence}`);
-    deps.log(`  the file before this change is ${saved.backup}`);
-    return { inForce, backup: saved.backup };
-  } catch (error) {
-    if (!(error instanceof SettingsEditRefusal)) throw error;
-    throw new PluginCommandRefusal(/needs a second confirmation/.test(error.message) ? `${error.message}. Run it again with --confirm to make the change` : error.message);
-  }
+  const preview = await previewEdit(options, file, changes);
+  refuseStale(preview.base, base);
+  refuseUnconfirmed(preview.changes, confirmed);
+  const released = releasePlugin(plan, outgoing);
+  const save = () => saveEdit(options, file, changes, { base: preview.base, confirmed });
+  return { released, saved: await saveOrRestore(save, plan, outgoing, released) };
+}
+
+/** Refuses a file whose hash is `current` when the caller last read it as `seen`. */
+function refuseStale(current: string, seen: string | undefined): void {
+  if (seen !== undefined && seen !== current) throw new PluginCommandRefusal("the file changed since you looked: read it again");
+}
+
+function sayWritten({ plan, changes }: PlanWrite, { released, saved }: Release, deps: PluginCliDeps): Written {
+  if (removedSomething(released)) deps.log(released.detail);
+  if (changes.length < plan.changes.length) deps.log(`dropped ${plan.ownTerminal?.key}, which named ${plan.leaves?.plugin.name}'s own address (${plan.ownTerminal?.address})`);
+  deps.log(plan.said);
+  for (const change of saved.changes) deps.log(`  ${change.key}: ${change.old} -> ${change.new}${change.changed ? "" : " (unchanged)"}`);
+  const inForce = [...new Set(saved.changes.map((change) => change.inForce))];
+  for (const sentence of inForce) deps.log(`  ${sentence}`);
+  deps.log(`  the file before this change is ${saved.backup}`);
+  return { inForce, backup: saved.backup };
 }
 
 /** The plugin's module and implementation, loaded for this machine to release what it put there. A plugin whose code is not a bundled module has nothing to release. */
@@ -195,11 +242,8 @@ function withoutOwnTerminal(plan: Plan, outgoing: Outgoing | null): readonly Cha
 /** Whether a `terminal` template names `machineName`, the machine the plugin it was written for answered to: the plugin's own address, which the next plugin cannot serve. */
 function namesMachine(address: string, machineName: string | null): boolean {
   if (machineName === null) return false;
-  try {
-    return new URL(address.replace(/\{[a-z]+\}/g, "x")).hostname === machineName;
-  } catch {
-    return false;
-  }
+  const url = attempt(() => new URL(address.replace(/\{[a-z]+\}/g, "x")));
+  return url.ok && url.value.hostname === machineName;
 }
 
 /** Refuses a change to a dangerous key that `--confirm` does not name, as `saveEdit` would, BEFORE anything is released: a write that is going to be refused must not take the board off the tailnet first. */
@@ -222,10 +266,13 @@ async function saveOrRestore(save: () => ReturnType<typeof saveEdit>, plan: Plan
     return await save();
   } catch (error) {
     if (!removedSomething(released)) throw error;
-    const back = putBack(outgoing, released);
-    const why = error instanceof Error ? error.message : String(error);
-    throw new SettingsEditRefusal(`${why}. ${plan.leaves?.plugin.name} had been released, so ${back.ok ? "it was put back" : "it could NOT be put back"}${back.detail === "" ? "" : `: ${back.detail}`}`);
+    throw refusalAfterRelease(error, plan.leaves?.plugin.name, putBack(outgoing, released));
   }
+}
+
+/** The refusal of a save that failed with `error` after the plugin `name` was released: it says whether `back`, the putting back, worked. */
+function refusalAfterRelease(error: unknown, name: string | undefined, back: StepResult): SettingsEditRefusal {
+  return new SettingsEditRefusal(`${messageOf(error)}. ${name} had been released, so ${back.ok ? "it was put back" : "it could NOT be put back"}${back.detail === "" ? "" : `: ${back.detail}`}`);
 }
 
 /** Puts the released plugin back, and says whether it could: a plugin without a `restore` has nothing to put back, and one that throws is a plugin that could not. */
@@ -262,18 +309,10 @@ export async function planContextOf(deps: Pick<PluginCliDeps, "hostPath" | "cata
 }
 
 function readHost(path: string): Record<string, unknown> {
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    throw new PluginCommandRefusal(`the host file ${path} cannot be read`);
-  }
-  try {
-    const host: unknown = JSON.parse(text);
-    if (isObject(host)) return host;
-  } catch {
-    // reported below with the same words: not a JSON object
-  }
+  const text = attempt(() => readFileSync(path, "utf8"));
+  if (!text.ok) throw new PluginCommandRefusal(`the host file ${path} cannot be read`);
+  const parsed = attempt((): unknown => JSON.parse(text.value));
+  if (parsed.ok && isObject(parsed.value)) return parsed.value;
   throw new PluginCommandRefusal(`the host file ${path} is not a JSON object`);
 }
 

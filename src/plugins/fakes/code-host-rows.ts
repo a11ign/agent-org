@@ -471,12 +471,15 @@ function adapterOver(world: FakeRowsWorld, scope: string): GithubTicketAdapter {
     },
     publish(event) {
       for (const { filter, handler } of subscribers) {
-        if (filter.kinds !== undefined && !filter.kinds.includes(event.kind)) continue;
-        if (filter.ref !== undefined && filter.ref.id !== event.ref.id) continue;
-        handler(event);
+        if (isWanted(event, filter)) handler(event);
       }
     },
   };
+}
+
+/** Whether `event` is of a kind and an item that `filter` asks for. A filter that names neither takes every event. */
+function isWanted(event: PortEvent, filter: { kinds?: readonly string[]; ref?: ItemRef }): boolean {
+  return (filter.kinds === undefined || filter.kinds.includes(event.kind)) && (filter.ref === undefined || filter.ref.id === event.ref.id);
 }
 
 function flagsOf(row: FakeRow): TicketFlag[] {

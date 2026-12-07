@@ -117,14 +117,18 @@ function untrack(pid: number): void {
 }
 
 async function main(): Promise<void> {
-  let answer: CheckAnswer;
-  try {
-    answer = await foundOf(JSON.parse(process.argv[2] ?? "") as CheckRequest);
-  } catch (error) {
-    answer = { error: error instanceof Error ? error.message : String(error) };
-  }
+  const answer = await answerOf(process.argv[2] ?? "");
   // A plugin may leave a timer or a socket open: the answer is printed, and the process ends.
   process.stdout.write(JSON.stringify(answer), () => process.exit(0));
+}
+
+/** What the request written in `argument` found, or why it found nothing. */
+async function answerOf(argument: string): Promise<CheckAnswer> {
+  try {
+    return await foundOf(JSON.parse(argument) as CheckRequest);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /** What `request` asks for, run here: the messaging plugin's checks, or the named plugin's (none for a plugin the host file does not load). */

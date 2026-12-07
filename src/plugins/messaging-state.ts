@@ -6,6 +6,7 @@
 // unreadable file is a state with its reason, never a thrown error, so a list or a doctor run says it and goes on.
 import { readFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { attemptAsync, messageOf } from "../lib/attempt.ts";
 import { MessagingConfigRefusal, readMessagingConfig } from "../messaging/config.ts";
 import { loadMessagingModule, messagingPluginDeps, pluginSettingsOf } from "../messaging/plugin.ts";
 import { projectPathOf } from "../ticket-mode/settings-read.ts";
@@ -16,28 +17,30 @@ const isObject = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** The messaging state for the host file at `hostPath`: a host file that cannot be read says so. */
 export async function messagingStateOfFile(hostPath: string, projectPath?: string): Promise<MessagingState> {
-  try {
+  const read = await attemptAsync(async () => {
     const host: unknown = JSON.parse(readFileSync(hostPath, "utf8"));
-    if (isObject(host)) return await messagingStateOf(host, projectPath);
-  } catch {
-    // falls through to the state below
-  }
-  return { provider: null, why: `the host file ${hostPath} cannot be read, so project.json is not found` };
+    return isObject(host) ? await messagingStateOf(host, projectPath) : null;
+  });
+  return (read.ok ? read.value : null) ?? { provider: null, why: `the host file ${hostPath} cannot be read, so project.json is not found` };
 }
 
 /** The messaging state of the primary project (or `projectPath`, a test's) for a parsed host file. */
 export async function messagingStateOf(host: Record<string, unknown>, projectPath?: string): Promise<MessagingState> {
   try {
     const path = projectPath ?? (await projectPathOf({}, host));
-    if (path === null) return { provider: null, why: "this machine declares no project, so messaging is not configured" };
-    const messaging = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>).messaging;
-    if (!isObject(messaging)) return { provider: null, why: "project.json has no messaging key, so messaging is off" };
-    if (typeof messaging.provider !== "string") return { provider: null, why: "project.json's messaging key names no provider" };
-    const { provider, enabled, ...settings } = messaging;
-    return { provider: String(provider), enabled: enabled !== false, settings };
+    return path === null ? { provider: null, why: "this machine declares no project, so messaging is not configured" } : stateOfProjectFile(path);
   } catch (error) {
-    return { provider: null, why: `project.json could not be read: ${error instanceof Error ? error.message : String(error)}` };
+    return { provider: null, why: `project.json could not be read: ${messageOf(error)}` };
   }
+}
+
+/** What the `messaging` key of the project file at `path` says. Throws for a file that cannot be read or parsed. */
+function stateOfProjectFile(path: string): MessagingState {
+  const messaging = (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>).messaging;
+  if (!isObject(messaging)) return { provider: null, why: "project.json has no messaging key, so messaging is off" };
+  if (typeof messaging.provider !== "string") return { provider: null, why: "project.json's messaging key names no provider" };
+  const { provider, enabled, ...settings } = messaging;
+  return { provider: String(provider), enabled: enabled !== false, settings };
 }
 
 /**

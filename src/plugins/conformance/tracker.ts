@@ -173,12 +173,7 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
     for (const comment of read.comments as unknown[]) {
       expect(isObject(comment) && isString(comment.author) && isString(comment.body) && isString(comment.createdAt) && !Number.isNaN(Date.parse(comment.createdAt)), "readComments() must give each comment as { author, createdAt, body }, the time an ISO time");
     }
-    let refused = false;
-    try {
-      await source.readComments!(probe.missing);
-    } catch {
-      refused = true;
-    }
+    const refused = await throws(() => source.readComments!(probe.missing));
     expect(refused, `readComments() must throw for ${probe.missing}, which the tracker has none of`);
   }),
   "detachPlan of a title the ticket has no attachment under changes nothing and is no error": optional("detachPlan", async ({ source, probe }) => {
@@ -214,12 +209,7 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
     expect(isObject(undone) && ["integration", "person", "unknown", "none"].includes(String(undone.by)), "undoAutomaticCompletion() must resolve { reopened, by, note }, by one of integration, person, unknown or none");
     expect(undone.reopened === null || undone.by === "integration", "only a completion by the integration is moved back: reopened is null for every other");
     expect(undone.note === null || isString(undone.note), "the note is text or null");
-    let refused = false;
-    try {
-      await source.undoAutomaticCompletion!(probe.missing, "undone by the conformance suite");
-    } catch {
-      refused = true;
-    }
+    const refused = await throws(() => source.undoAutomaticCompletion!(probe.missing, "undone by the conformance suite"));
     expect(refused, `undoAutomaticCompletion() must throw for ${probe.missing}, which the tracker has none of`);
   }),
   "updateTicketText writes the fields it is given and no others": optional("updateTicketText", async ({ source, probe }) => {
@@ -271,12 +261,7 @@ const CONDITIONAL: Readonly<Record<string, Conditional<Subject>>> = {
   },
   "comment posts on a ticket in any state, and is refused for a key the tracker has none of": optional("comment", async ({ source, probe }) => {
     await source.comment!(probe.known, "commented by the conformance suite");
-    let refused = false;
-    try {
-      await source.comment!(probe.missing, "commented by the conformance suite");
-    } catch {
-      refused = true;
-    }
+    const refused = await throws(() => source.comment!(probe.missing, "commented by the conformance suite"));
     expect(refused, `comment() must throw for ${probe.missing}, which the tracker has none of`);
   }),
   "complete finishes a ticket once and leaves a finished one alone": optional("complete", async ({ source, probe }) => {

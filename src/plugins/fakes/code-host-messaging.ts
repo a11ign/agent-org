@@ -78,11 +78,7 @@ export function messagingOperations(world: FakeRowsWorld): Operations {
  * a row, a pull request, a run or the latest release the world holds. What it holds none of is GitHub's 404.
  */
 function restDocumentOf(world: FakeRowsWorld, path: string): unknown {
-  if (world.reports.messaging.rest.has(path)) {
-    const seeded = world.reports.messaging.rest.get(path);
-    if (seeded instanceof Error) throw seeded; // a path a test seeds with an `Error` is a read GitHub refuses (HTTP 502), for that path alone
-    return seeded;
-  }
+  if (world.reports.messaging.rest.has(path)) return seededDocument(world.reports.messaging.rest.get(path));
   const [route, query = ""] = path.split("?");
   const params = new URLSearchParams(query);
   let match: RegExpExecArray | null;
@@ -96,15 +92,12 @@ function restDocumentOf(world: FakeRowsWorld, path: string): unknown {
     throw notFound(path);
   }
   if ((match = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(route)) !== null) {
-    const row = isHome(world, match[1]) ? world.rows.get(Number(match[2])) : world.foreignRows.get(`${match[1]}#${match[2]}`);
-    if (row === undefined) throw notFound(path);
+    const row = foundAt(path, rowHeld(world, match[1], match[2]));
     return pageOf(row.comments, params).map((comment) => commentDocument(match![1], row, comment));
   }
   if ((match = /^repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(route)) !== null) {
-    const row = isHome(world, match[1]) ? world.rows.get(Number(match[2])) : world.foreignRows.get(`${match[1]}#${match[2]}`);
-    if (row !== undefined) return { number: row.number, state: row.state.toLowerCase(), labels: row.labels.map((name) => ({ name })) };
-    const pull = isHome(world, match[1]) ? world.pulls.get(Number(match[2])) : undefined;
-    if (pull !== undefined) return { number: pull.number, state: stateOfPull(pull), labels: pull.labels.map((name) => ({ name })), pull_request: {} };
+    const issue = issueDocument(world, match[1], match[2]);
+    if (issue !== undefined) return issue;
   }
   if ((match = /^repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(route)) !== null && isHome(world, match[1]) && world.pulls.has(Number(match[2]))) {
     const held = world.pulls.get(Number(match[2]))!;
@@ -117,6 +110,31 @@ function restDocumentOf(world: FakeRowsWorld, path: string): unknown {
     return { tag_name: world.reports.messaging.latestReleases.get(match[1]), draft: false, prerelease: false };
   }
   throw notFound(path);
+}
+
+/** A path a test seeds with an `Error` is a read GitHub refuses (HTTP 502), for that path alone: throws such a `seeded` value, and answers any other. */
+function seededDocument(seeded: unknown): unknown {
+  if (seeded instanceof Error) throw seeded;
+  return seeded;
+}
+
+/** The row of `repo` numbered `number` that `world` holds, if it holds it. */
+function rowHeld(world: FakeRowsWorld, repo: string, number: string): FakeRow | undefined {
+  return isHome(world, repo) ? world.rows.get(Number(number)) : world.foreignRows.get(`${repo}#${number}`);
+}
+
+/** `found`, or GitHub's 404 for `path` when there is nothing. */
+function foundAt<T>(path: string, found: T | undefined): T {
+  if (found === undefined) throw notFound(path);
+  return found;
+}
+
+/** The issue document that `world` gives for `number` of `repo`: a row's, else a home pull request's, else none. */
+function issueDocument(world: FakeRowsWorld, repo: string, number: string): object | undefined {
+  const row = rowHeld(world, repo, number);
+  if (row !== undefined) return { number: row.number, state: row.state.toLowerCase(), labels: row.labels.map((name) => ({ name })) };
+  const pull = isHome(world, repo) ? world.pulls.get(Number(number)) : undefined;
+  return pull === undefined ? undefined : { number: pull.number, state: stateOfPull(pull), labels: pull.labels.map((name) => ({ name })), pull_request: {} };
 }
 
 /** The page `params` ask of `items`, as the REST listings page: `per_page` (30 when absent) and `page` (1 when absent). */

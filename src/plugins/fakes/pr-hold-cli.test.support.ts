@@ -42,16 +42,20 @@ export type HoldRun = { status: number | null; stdout: string; stderr: string; a
 export function holdOverFake(project: HoldProject, spec: HoldSpec, ...argv: string[]): HoldRun {
   const dir = mkdtempSync(join(tmpdir(), "pr-hold-fake-"));
   try {
-    const out = join(dir, "after.json");
-    writeFileSync(join(dir, "spec.json"), JSON.stringify({ ...spec, cli: CLI, out }));
-    // The PATH holds no `gh`: a command that reached for one would fail where it stands instead of reaching GitHub.
-    const result = spawnSync(process.execPath, [CHILD, ...argv], { encoding: "utf8",
-      env: { PATH: dir, HOME: dir, PR_HOLD_FAKE_SPEC: join(dir, "spec.json"), AGENT_ORG_HOST: declareProject(dir, project) } });
-    const after = JSON.parse(readFileSync(out, "utf8")) as Pick<HoldRun, "asked" | "repos">;
-    return { status: result.status, stdout: result.stdout, stderr: result.stderr, ...after };
+    return runChild(dir, { project, spec }, argv);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+function runChild(dir: string, { project, spec }: { project: HoldProject; spec: HoldSpec }, argv: string[]): HoldRun {
+  const out = join(dir, "after.json");
+  writeFileSync(join(dir, "spec.json"), JSON.stringify({ ...spec, cli: CLI, out }));
+  // The PATH holds no `gh`: a command that reached for one would fail where it stands instead of reaching GitHub.
+  const result = spawnSync(process.execPath, [CHILD, ...argv], { encoding: "utf8",
+    env: { PATH: dir, HOME: dir, PR_HOLD_FAKE_SPEC: join(dir, "spec.json"), AGENT_ORG_HOST: declareProject(dir, project) } });
+  const after = JSON.parse(readFileSync(out, "utf8")) as Pick<HoldRun, "asked" | "repos">;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, ...after };
 }
 
 /** The host's own declaration with `tracker` and `code` replaced, so the keys the test names are declared exactly as the first repository is; returns the host file. */
