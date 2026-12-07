@@ -221,14 +221,25 @@ test("A11-172: a head that cannot be claimed shows on its pull request's line, a
 /** Runs `act` with the board's log (stderr) captured, and returns the lines it wrote. */
 async function logged(act: () => Promise<void>): Promise<string[]> {
   const written: string[] = [];
+  const restore = captureStderrInto(written);
+  await actThenRestore(act, restore);
+  return written;
+}
+
+/** Swaps the board's log (stderr) for one that pushes each chunk to `written`, and returns the function that puts it back. */
+function captureStderrInto(written: string[]): () => void {
   const write = process.stderr.write;
   process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof process.stderr.write;
+  return () => { process.stderr.write = write; };
+}
+
+/** Runs `act`, then `restore`, whether `act` returned or threw. */
+async function actThenRestore(act: () => Promise<void>, restore: () => void): Promise<void> {
   try {
     await act();
   } finally {
-    process.stderr.write = write;
+    restore();
   }
-  return written;
 }
 
 test("A11-172: the claim problem is said once in the log for all its pull requests, however many sweeps meet it, and again when it comes back", async () => {

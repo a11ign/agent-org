@@ -31,26 +31,14 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 3
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 3
     }
   },
   "plugins/atomic-reviewer/codex-trust.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 7
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 11
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 20
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "max-lines-per-function": {
-      "count": 3
     }
   },
   "plugins/atomic-reviewer/conformance.test.ts": {
@@ -110,9 +98,6 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 20
     },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
     "max-lines": {
       "count": 1
     },
@@ -122,16 +107,10 @@
   },
   "plugins/atomic-reviewer/port.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 25
-    },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 18
+      "count": 24
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 89
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 2
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -143,7 +122,7 @@
       "count": 1
     },
     "max-lines-per-function": {
-      "count": 8
+      "count": 5
     },
     "max-params": {
       "count": 5
@@ -152,9 +131,6 @@
   "plugins/atomic-reviewer/prompt.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 5
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 2
     }
   },
   "plugins/atomic-reviewer/prompt.ts": {
@@ -185,9 +161,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 3
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 4
     }
   },
   "plugins/atomic-reviewer/reviewer-dialog.ts": {
@@ -214,9 +187,6 @@
   "plugins/atomic-reviewer/two-pools.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 13
-    },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 2
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 18
