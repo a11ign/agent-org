@@ -91,16 +91,16 @@ const readingsAt = (now: string, world: World) => releaseBehindReadings({ now: a
 // --- the reading
 
 test("the worker replay: a release older than the oldest unreleased commit by over 24 hours trips, naming 0.3.0 and 6a943efd3", () => {
-  const [r, ...rest] = readingsAt("2026-10-09T10:00:00Z", replayWorld());
+  const [reading, ...rest] = readingsAt("2026-10-09T10:00:00Z", replayWorld());
   assert.equal(rest.length, 0);
-  assert.equal(r.status, "tripped");
-  assert.equal(r.signal, SIGNAL);
-  assert.match(r.detail, /a11ign\/screenreader-worker is BEHIND ITS OWN main/);
-  assert.match(r.detail, /latest release @a11ign\/screenreader-worker@0\.3\.0 \(2026-10-06T05:28:37Z\)/, "the release: name, version and time; the 0.0.0- reservation is not it");
-  assert.match(r.detail, /oldest unreleased commit on a releasable path 6a943efd3 \(2026-10-08T09:45:15Z, #25\)/);
-  assert.match(r.detail, /2 more unreleased \(057ac7742, b613115e3\)/);
-  assert.equal(r.discriminator, `${SIGNAL}@${WORKER}@${sha("6a943efd3")}`, "the oldest commit keys it, so a later commit does not re-raise it");
-  assert.equal(r.firstTrippedAt, at("2026-10-08T09:45:15Z") + BEHIND_AFTER_MS);
+  assert.equal(reading.status, "tripped");
+  assert.equal(reading.signal, SIGNAL);
+  assert.match(reading.detail, /a11ign\/screenreader-worker is BEHIND ITS OWN main/);
+  assert.match(reading.detail, /latest release @a11ign\/screenreader-worker@0\.3\.0 \(2026-10-06T05:28:37Z\)/, "the release: name, version and time; the 0.0.0- reservation is not it");
+  assert.match(reading.detail, /oldest unreleased commit on a releasable path 6a943efd3 \(2026-10-08T09:45:15Z, #25\)/);
+  assert.match(reading.detail, /2 more unreleased \(057ac7742, b613115e3\)/);
+  assert.equal(reading.discriminator, `${SIGNAL}@${WORKER}@${sha("6a943efd3")}`, "the oldest commit keys it, so a later commit does not re-raise it");
+  assert.equal(reading.firstTrippedAt, at("2026-10-08T09:45:15Z") + BEHIND_AFTER_MS);
 });
 
 test("a later commit does not re-key the order; a newer oldest does", () => {
@@ -113,8 +113,8 @@ test("a later commit does not re-key the order; a newer oldest does", () => {
 });
 
 test("the same state at 2026-10-08T11:00Z, under 24 h, is clear", () => {
-  const [r] = readingsAt("2026-10-08T11:00:00Z", replayWorld());
-  assert.equal(r.status, "clear");
+  const [reading] = readingsAt("2026-10-08T11:00:00Z", replayWorld());
+  assert.equal(reading.status, "clear");
 });
 
 test("the same state to the minute: 24 h is not over 24 h, and a minute past it trips", () => {
@@ -124,8 +124,8 @@ test("the same state to the minute: 24 h is not over 24 h, and a minute past it 
 
 test("the same state plus a release at 2026-10-08T11:52Z (0.4.0) is clear: a commit before the release is not after it", () => {
   const world = replayWorld({ time: { ...NPM_TIMES, "0.4.0": "2026-10-08T11:52:00Z" } });
-  const [r] = readingsAt("2026-10-09T12:00:00Z", world);
-  assert.equal(r.status, "clear");
+  const [reading] = readingsAt("2026-10-09T12:00:00Z", world);
+  assert.equal(reading.status, "clear");
   assert.equal(factOf(world) && (factOf(world) as any).release.version, "0.4.0");
   assert.equal(readingsAt("2026-10-09T12:00:00Z", replayWorld())[0].status, "tripped", "CONTROL: without 0.4.0 the same clock trips");
 });
@@ -167,10 +167,10 @@ test("a declared commit does not hide an undeclared newer one, and is named besi
   const world = replayWorld({ commits: [
     { sha: sha("111aaaaaa"), at: "2026-10-07T09:00:00Z", files: [{ filename: "src/old.ts" }], pr: 7, body: "no-release: tooling" },
     { sha: sha("222bbbbbb"), at: "2026-10-08T09:00:00Z", files: [{ filename: "src/new.ts" }], pr: 8, body: "" }] });
-  const [r] = readingsAt("2026-10-10T00:00:00Z", world);
-  assert.equal(r.status, "tripped");
-  assert.match(r.detail, /oldest unreleased commit on a releasable path 222bbbbbb/, "the declared one is not the oldest that counts");
-  assert.match(r.detail, /1 more DECLARED no-release and read as not behind: 111aaaaaa \("tooling"\)/);
+  const [reading] = readingsAt("2026-10-10T00:00:00Z", world);
+  assert.equal(reading.status, "tripped");
+  assert.match(reading.detail, /oldest unreleased commit on a releasable path 222bbbbbb/, "the declared one is not the oldest that counts");
+  assert.match(reading.detail, /1 more DECLARED no-release and read as not behind: 111aaaaaa \("tooling"\)/);
 });
 
 test("the predicate agrees with the gate's: a11ign/toolchain scripts/changeset-required.mjs (row 1, a11ign/a11ign#4127) decides these the same way", () => {
@@ -195,21 +195,21 @@ test("a repository that never released says `never released` and trips on the sa
     : [replayWorld({ releases: [], time: undefined }), { repo: WORKER, release: { kind: "tag" }, releasablePaths: WORKER_PATHS }];
   for (const kind of ["npm", "tag"] as const) {
     const [world, repository] = never(kind);
-    const [r] = releaseBehindReadings({ now: at("2026-10-09T10:00:00Z"), behind: [factOf(world, repository)] });
-    assert.equal(r.status, "tripped", kind);
-    assert.match(r.detail, /latest release never released/, kind);
+    const [reading] = releaseBehindReadings({ now: at("2026-10-09T10:00:00Z"), behind: [factOf(world, repository)] });
+    assert.equal(reading.status, "tripped", kind);
+    assert.match(reading.detail, /latest release never released/, kind);
     assert.equal(releaseBehindReadings({ now: at("2026-10-08T11:00:00Z"), behind: [factOf(world, repository)] })[0].status, "clear", kind);
   }
 });
 
 test("a long unreleased tail is bounded to the oldest 20: found in them it trips and says what it did not read; found in none it is UNKNOWN, never clear", () => {
-  const commits = (shippedFirst: boolean) => Array.from({ length: 25 }, (_, i) => ({ sha: sha(`a${String(i).padStart(2, "0")}`), at: `2026-10-08T${String(i % 24).padStart(2, "0")}:00:00Z`,
+  const commits = ({ shippedFirst }: { shippedFirst: boolean }) => Array.from({ length: 25 }, (_, i) => ({ sha: sha(`a${String(i).padStart(2, "0")}`), at: `2026-10-08T${String(i % 24).padStart(2, "0")}:00:00Z`,
     pr: 100 + i, body: "", files: [{ filename: shippedFirst && i === 0 ? "src/real.ts" : `src/t${i}.test.ts` }] }))
     .map((c, i) => ({ ...c, at: new Date(at("2026-10-07T00:00:00Z") + i * 60_000).toISOString() }));
-  const tripped = readingsAt("2026-10-10T00:00:00Z", replayWorld({ commits: commits(true) }))[0];
+  const tripped = readingsAt("2026-10-10T00:00:00Z", replayWorld({ commits: commits({ shippedFirst: true }) }))[0];
   assert.equal(tripped.status, "tripped");
   assert.match(tripped.detail, /5 newer commit\(s\) not examined/);
-  const unread = readingsAt("2026-10-10T00:00:00Z", replayWorld({ commits: commits(false) }))[0];
+  const unread = readingsAt("2026-10-10T00:00:00Z", replayWorld({ commits: commits({ shippedFirst: false }) }))[0];
   assert.equal(unread.status, "unknown", "20 test-only commits examined, 5 not: nothing was found, and 'clear' would claim the 5 were read");
   assert.match(unread.detail, /5 newer commit\(s\) not examined/);
 });
@@ -338,11 +338,11 @@ test("the signal is in the readings only when the fact is given, and its order n
 
 test("the tick says an unread repository on stderr and offers nothing; a level one is silent", () => {
   const said: string[] = [];
-  const io = { log: (l: string) => said.push(l), readAutoOff: () => undefined as never };
+  const io = { log: (line: string) => said.push(line), readAutoOff: () => undefined as never };
   assert.deepEqual(orgHealthTick({ ...QUIET, releaseBehind: null } as never, io), []);
   assert.match(said.join(""), /org-health: release-behind-main UNKNOWN -- the dora repositories could not be listed/);
   const silent: string[] = [];
-  assert.deepEqual(orgHealthTick({ ...QUIET, now: at("2026-10-08T11:00:00Z"), releaseBehind: [factOf(replayWorld())] } as never, { ...io, log: (l: string) => silent.push(l) }), []);
+  assert.deepEqual(orgHealthTick({ ...QUIET, now: at("2026-10-08T11:00:00Z"), releaseBehind: [factOf(replayWorld())] } as never, { ...io, log: (line: string) => silent.push(line) }), []);
   assert.deepEqual(silent, []);
 });
 

@@ -186,12 +186,12 @@ testEach("a dialog raises one order to its owner, and a raised one is not raised
       assert.deepEqual(Object.keys(first.raised), ["reviewer-lab-45"], "the limit-menu seat is remembered for nothing");
     },
   },
-], (c) => {
-  const first = tick(c.panes, {});
-  assert.equal(first.orders.length, 1, c.countMessage);
+], (scenario) => {
+  const first = tick(scenario.panes, {});
+  assert.equal(first.orders.length, 1, scenario.countMessage);
   assert.equal(first.orders[0].owner, "product-manager");
   assert.ok(first.orders[0].text.includes(REVIEWER_QUESTION));
-  c.check(first);
+  scenario.check(first);
 });
 
 test("(5b) a dialog answered and met again later is a new incident; a pane that could not be read is not an answer", () => {

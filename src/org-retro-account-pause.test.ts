@@ -48,10 +48,10 @@ function reportWith(accountLimitLog: string | null | undefined, text: string = j
 /** The 20-tick journal: every tick starts, and offers a Ready row that nobody takes (UNDELIVERED), one minute into the tick. */
 function journal(ticks: number = TICKS): string {
   const out: string[] = [];
-  for (let i = 0; i < ticks; i += 1) {
-    const at = SINCE + i * TICK_GAP;
+  for (let tickIndex = 0; tickIndex < ticks; tickIndex += 1) {
+    const at = SINCE + tickIndex * TICK_GAP;
     out.push(`${stamp(at)} host a11ign-work-tick[1]: Starting a11ign-work-tick.service`);
-    out.push(`${stamp(at + MINUTE)} host a11ign-work-tick[1]: UNDELIVERED engineers/ready-row-unclaimed/${2000 + i}`);
+    out.push(`${stamp(at + MINUTE)} host a11ign-work-tick[1]: UNDELIVERED engineers/ready-row-unclaimed/${2000 + tickIndex}`);
   }
   return out.join("\n") + "\n";
 }
@@ -138,22 +138,22 @@ test("case 3: an unreadable pause log has no pause to report", () => {
 testEach("cases 2 and 3: the idle minutes are whole and the verdict is worse", [
   { name: "no pause file: the verdict is worse, and the report says not paused", log: "", rendered: /Claude work pause: not paused/ },
   { name: "an unreadable pause log prints unknown, with the verdict unchanged", log: null, rendered: /Claude work pause: unknown \(account-limit\.ndjson could not be read/ },
-], (c) => {
-  const report = reportWith(c.log);
+], (scenario) => {
+  const report = reportWith(scenario.log);
   assert.equal(report.idle?.idleMinutes, 40);
   assert.equal(report.idle?.pausedIdleMinutes, 0);
   const previous = { status: "read", date: "2026-10-14", numbers: { idleMinutes: 4 } } as never;
   const idle = compareReadings({ idleMinutes: 40 }, previous, [], report.pause).find((r) => r.id === "idleMinutes");
   assert.equal(idle?.verdict, "worse");
-  assert.match(renderReport(report), c.rendered);
+  assert.match(renderReport(report), scenario.rendered);
 });
 
 // the reader on its own: a pause outside the window does not move the idle count
 
 test("idleStats with no pause intervals is the count it was before the pause existed", () => {
-  const lines = [0, 1, 2].flatMap((i) => [
-    { at: SINCE + i * TICK_GAP, message: "Starting a11ign-work-tick.service" },
-    { at: SINCE + i * TICK_GAP + MINUTE, message: "UNDELIVERED engineers/ready-row-unclaimed/1" },
+  const lines = [0, 1, 2].flatMap((tickIndex) => [
+    { at: SINCE + tickIndex * TICK_GAP, message: "Starting a11ign-work-tick.service" },
+    { at: SINCE + tickIndex * TICK_GAP + MINUTE, message: "UNDELIVERED engineers/ready-row-unclaimed/1" },
   ]);
   assert.deepEqual(idleStats(lines), { ticksWithIdleOffer: 3, idleMinutes: 6, ticks: 3, pausedIdleMinutes: 0 });
 });

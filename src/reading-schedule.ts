@@ -40,9 +40,9 @@ export function readingsPosted(comments: readonly { body?: string | null }[] | n
 /** The body's declared readings in reading order. A repeated number keeps its FIRST line, so a later edit cannot quietly move a reading. */
 export function readingsDeclared(body: string | null | undefined): Reading[] {
   const byNumber = new Map<number, Reading>();
-  for (const m of String(body ?? "").matchAll(READING_FIELD)) {
-    const n = Number(m[1]);
-    if (!byNumber.has(n) && roundTripsUtc(m[2])) byNumber.set(n, { n, at: m[2] });
+  for (const match of String(body ?? "").matchAll(READING_FIELD)) {
+    const readingNumber = Number(match[1]);
+    if (!byNumber.has(readingNumber) && roundTripsUtc(match[2])) byNumber.set(readingNumber, { n: readingNumber, at: match[2] });
   }
   return [...byNumber.values()].sort((a, b) => a.n - b.n);
 }

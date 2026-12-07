@@ -39,7 +39,7 @@ function fakeWorld() {
   return { world, calls, rows };
 }
 
-const tick = (prs: Pr[], enabled = true) => {
+const tick = (prs: Pr[], { enabled = true }: { enabled?: boolean } = {}) => {
   const lines: string[] = [];
   const filed = fileOutsideIdleTriage(prs, { declared: IDENTITIES, nowMs: NOW, run: noGh, log: (line) => lines.push(line), enabled });
   return { filed, lines };
@@ -69,7 +69,7 @@ test("the row wakes no session: nothing is filed to a session, and the row is bo
 
 test("with the flag OFF nothing is filed and the code host is not asked", () => {
   const filed = fakeWorld();
-  const { filed: count } = tick([outsidePr(7, IDLE), outsidePr(8, IDLE)], false);
+  const { filed: count } = tick([outsidePr(7, IDLE), outsidePr(8, IDLE)], { enabled: false });
   assert.equal(count, 0);
   assert.deepEqual(filed.calls, [], "a flag-off tick reads and writes nothing");
   assert.equal(filed.world.rows.size, 0);
@@ -77,7 +77,7 @@ test("with the flag OFF nothing is filed and the code host is not asked", () => 
 
 test("with the flag ON the same pull request IS filed, so the flag-off test is not an empty fixture", () => {
   const filed = fakeWorld();
-  assert.equal(tick([outsidePr(7, IDLE)], true).filed, 1);
+  assert.equal(tick([outsidePr(7, IDLE)], { enabled: true }).filed, 1);
   assert.ok(filed.calls.length > 0);
 });
 

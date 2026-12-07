@@ -56,7 +56,7 @@ const verdictComment = (number: number, verdict: string) => ({
   body: [`**Review of #${number} at \`${HEAD.slice(0, 8)}\``, `${verdict}: the acceptance is not met.`].join("\n"),
 });
 
-const decided = (prs: Pr[], prOwnerRouting: boolean) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting, ownerlessAsk: false }) as Order[];
+const decided = (prs: Pr[], { prOwnerRouting }: { prOwnerRouting: boolean }) => decide({ prs, readyRows: [], nowMs: NOW, required: REQUIRED, identities: IDENTITIES, prOwnerRouting, ownerlessAsk: false }) as Order[];
 const onlySubject = (orders: Order[], number: number) => orders.filter((o) => o.subject === `pr-agent-org#${number}`);
 
 test("the flag is read by the machinery's own switch, and absent or off is OFF", () => {
@@ -74,24 +74,24 @@ test("an outside pull request is an outside pull request: the author is not a de
 
 test("OUTSIDE, RED: flag on, no order at all; flag off, the red pull request is ordered to its owner (positive control)", () => {
   const prs = [prOf(1001, { statusCheckRollup: RED })];
-  assert.equal(onlySubject(decided(prs, true), 1001).length, 0);
-  assert.ok(onlySubject(decided(prs, false), 1001).some((o) => o.cause === "pr-checks-failing"), "POSITIVE CONTROL: flag off still orders the red build");
+  assert.equal(onlySubject(decided(prs, { prOwnerRouting: true }), 1001).length, 0);
+  assert.ok(onlySubject(decided(prs, { prOwnerRouting: false }), 1001).some((o) => o.cause === "pr-checks-failing"), "POSITIVE CONTROL: flag off still orders the red build");
 });
 
 test("OUTSIDE, CONFLICTING: flag on, no conflict order; flag off, the conflict is ordered (positive control)", () => {
   const prs = [prOf(1002, { mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" })];
-  assert.equal(onlySubject(decided(prs, true), 1002).length, 0);
-  assert.ok(onlySubject(decided(prs, false), 1002).length > 0, "POSITIVE CONTROL: flag off orders the conflicted pull request");
+  assert.equal(onlySubject(decided(prs, { prOwnerRouting: true }), 1002).length, 0);
+  assert.ok(onlySubject(decided(prs, { prOwnerRouting: false }), 1002).length > 0, "POSITIVE CONTROL: flag off orders the conflicted pull request");
 });
 
 test("OUTSIDE, NOT-CONVINCED: flag on, the verdict earns no order to anyone; flag off, the not-convinced verdict is ordered back (positive control)", () => {
   const prs = [prOf(1003, { comments: [verdictComment(1003, "Not convinced")] })];
-  assert.equal(onlySubject(decided(prs, true), 1003).length, 0);
-  assert.ok(onlySubject(decided(prs, false), 1003).length > 0, "POSITIVE CONTROL: flag off orders the author after the not-convinced verdict");
+  assert.equal(onlySubject(decided(prs, { prOwnerRouting: true }), 1003).length, 0);
+  assert.ok(onlySubject(decided(prs, { prOwnerRouting: false }), 1003).length > 0, "POSITIVE CONTROL: flag off orders the author after the not-convinced verdict");
 });
 
 test("OUTSIDE, GREEN AND UNREVIEWED: flag on, the review order is kept and is the only one", () => {
-  const orders = onlySubject(decided([prOf(1004)], true), 1004);
+  const orders = onlySubject(decided([prOf(1004)], { prOwnerRouting: true }), 1004);
   assert.deepEqual(orders.map((o) => o.cause), ["draft-awaiting-verdict"]);
   assert.match(orders[0].session, /^reviewer-/, "the review goes to a reviewer seat, never to ceo");
   assert.notEqual(orders[0].session, "ceo");
@@ -100,21 +100,21 @@ test("OUTSIDE, GREEN AND UNREVIEWED: flag on, the review order is kept and is th
 test("CHAIRMAN-AUTHORED, RED AND CONFLICTING: flag on, no follow-up; flag off, both are ordered (positive control)", () => {
   const red = [prOf(1005, { ...CHAIRMAN_AUTHOR, statusCheckRollup: RED })];
   const conflicting = [prOf(1006, { ...CHAIRMAN_AUTHOR, mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" })];
-  assert.equal(onlySubject(decided(red, true), 1005).length, 0);
-  assert.equal(onlySubject(decided(conflicting, true), 1006).length, 0);
-  assert.ok(onlySubject(decided(red, false), 1005).length > 0, "POSITIVE CONTROL: flag off orders the chairman's red build");
-  assert.ok(onlySubject(decided(conflicting, false), 1006).length > 0, "POSITIVE CONTROL: flag off orders the chairman's conflict");
+  assert.equal(onlySubject(decided(red, { prOwnerRouting: true }), 1005).length, 0);
+  assert.equal(onlySubject(decided(conflicting, { prOwnerRouting: true }), 1006).length, 0);
+  assert.ok(onlySubject(decided(red, { prOwnerRouting: false }), 1005).length > 0, "POSITIVE CONTROL: flag off orders the chairman's red build");
+  assert.ok(onlySubject(decided(conflicting, { prOwnerRouting: false }), 1006).length > 0, "POSITIVE CONTROL: flag off orders the chairman's conflict");
 });
 
 test("CHAIRMAN-AUTHORED, GREEN AND UNREVIEWED: flag on, the review is kept and is the only order", () => {
-  const orders = onlySubject(decided([prOf(1007, CHAIRMAN_AUTHOR)], true), 1007);
+  const orders = onlySubject(decided([prOf(1007, CHAIRMAN_AUTHOR)], { prOwnerRouting: true }), 1007);
   assert.deepEqual(orders.map((o) => o.cause), ["draft-awaiting-verdict"]);
 });
 
 test("the org's own pull request keeps its follow-ups with the flag on: nothing about routing reaches INSIDE work", () => {
   const prs = [prOf(1008, { ...ORG_AUTHOR, statusCheckRollup: RED })];
-  const on = onlySubject(decided(prs, true), 1008);
-  const off = onlySubject(decided(prs, false), 1008);
+  const on = onlySubject(decided(prs, { prOwnerRouting: true }), 1008);
+  const off = onlySubject(decided(prs, { prOwnerRouting: false }), 1008);
   assert.ok(on.some((o) => o.cause === "pr-checks-failing"), "an INSIDE red pull request is still ordered");
   assert.deepEqual(on, off);
 });
@@ -138,11 +138,11 @@ const BEFORE_1325 = [
 ];
 
 test("flag off is byte-identical to `main` before #1325: the mixed set decides exactly the orders pinned from there", () => {
-  assert.deepEqual(keyed(decided(MIXED(), false)), BEFORE_1325);
+  assert.deepEqual(keyed(decided(MIXED(), { prOwnerRouting: false })), BEFORE_1325);
 });
 
 test("flag on, the same mixed set loses exactly the outside and chairman follow-ups, and the set order keeps only the org's own pull request", () => {
-  assert.deepEqual(keyed(decided(MIXED(), true)), [
+  assert.deepEqual(keyed(decided(MIXED(), { prOwnerRouting: true })), [
     BEFORE_1325[1], BEFORE_1325[2], BEFORE_1325[3],
     ["product-manager", "pr-review-blocked", "pr-review-blocked", "product-manager/pr-review-blocked/agent-org#1015:REFUSED"],
   ]);
@@ -151,8 +151,8 @@ test("flag on, the same mixed set loses exactly the outside and chairman follow-
 test("OUTSIDE AND CHAIRMAN, REFUSED AND UNLABELLED: flag on, neither is in the set order product-manager gets; flag off, both are (positive control)", () => {
   const prs = [prOf(1016, REFUSED), prOf(1017, { ...CHAIRMAN_AUTHOR, ...REFUSED })];
   const setOrders = (orders: Order[]) => orders.filter((o) => o.cause === "pr-review-blocked");
-  assert.deepEqual(setOrders(decided(prs, true)), [], "the set order has no subject `pr-<ref>`, so it is filtered by its members, before it is built");
-  const off = setOrders(decided(prs, false));
+  assert.deepEqual(setOrders(decided(prs, { prOwnerRouting: true })), [], "the set order has no subject `pr-<ref>`, so it is filtered by its members, before it is built");
+  const off = setOrders(decided(prs, { prOwnerRouting: false }));
   assert.equal(off.length, 1, "POSITIVE CONTROL: flag off sends the set to product-manager");
   assert.equal(off[0].causeKey, "product-manager/pr-review-blocked/agent-org#1016:REFUSED.agent-org#1017:REFUSED");
 });

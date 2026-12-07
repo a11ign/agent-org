@@ -26,15 +26,15 @@ const row = (i: number, unit: string, message: string) => `${at(i)} agents ${uni
 
 /** `TICKS` complete ticks each printing `line`, as `journalctl -o short-iso` would. */
 function ticksOf(line: string) {
-  return parseTicks(Array.from({ length: TICKS }, (_, i) => [
-    row(i, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
-    row(i, "node", line),
-    row(i, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
+  return parseTicks(Array.from({ length: TICKS }, (_, tickIndex) => [
+    row(tickIndex, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
+    row(tickIndex, "node", line),
+    row(tickIndex, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
   ].join("\n")).join("\n"));
 }
 
 /** The line `holdingLines` prints for one holder, with its episode open when `open`. */
-function readoutOf(holder: string, rows: number[], heldRows: number[] = [], open = false): string {
+function readoutOf(holder: string, rows: number[], { heldRows = [], open = false }: { heldRows?: number[]; open?: boolean } = {}): string {
   const holdings = new Map<string, Holding>([[holder, { rows, heldRows }]]);
   const episodes: Record<string, Episode> = open ? { [holder]: { since: 0, rows, heldRows, fired: true } } : {};
   const [line] = holdingLines(holdings, { episodes, unattributed: 0 });
@@ -42,12 +42,12 @@ function readoutOf(holder: string, rows: number[], heldRows: number[] = [], open
 }
 
 const UNKEYED = readoutOf("worker-agent-org-741", [742, 792]);
-const BEHIND = readoutOf("worker-4899", [752, 796], [4899]);
-const BEHIND_SEVERAL = readoutOf("worker-4899", [752, 796], [4899, 4900]);
+const BEHIND = readoutOf("worker-4899", [752, 796], { heldRows: [4899] });
+const BEHIND_SEVERAL = readoutOf("worker-4899", [752, 796], { heldRows: [4899, 4900] });
 const KEYED = "blocking-impact: worker-agent-org-741 shelves 2 rows: agent-org#742 agent-org#792";
 const KEYED_BEHIND = "blocking-impact: worker-4899 shelves 2 rows behind agent-org#4899: agent-org#752 agent-org#796";
-const EPISODE = readoutOf("worker-agent-org-741", [742, 792, 800, 801, 802], [], true);
-const EPISODE_BELOW = readoutOf("worker-agent-org-741", [742, 792], [], true);
+const EPISODE = readoutOf("worker-agent-org-741", [742, 792, 800, 801, 802], { open: true });
+const EPISODE_BELOW = readoutOf("worker-agent-org-741", [742, 792], { open: true });
 const NO_LIST = "blocking-impact: worker-agent-org-741 shelves 2 rows:";
 const UNATTRIBUTED = "blocking-impact: 2 B4 shelvings name a row or pull request nobody is known to hold";
 

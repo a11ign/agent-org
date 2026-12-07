@@ -74,7 +74,7 @@ test("a refusal, a 422 or a timeout is not low confidence: 20 decisions with 10 
 });
 
 test("decisions older than the window are not counted: the same 20 are low inside it and nothing outside it", () => {
-  const old = decisions("model-routing", "score", { total: 20, held: 20 }).map((l) => ({ ...l, at: NOW - 2 * DAY }));
+  const old = decisions("model-routing", "score", { total: 20, held: 20 }).map((decision) => ({ ...decision, at: NOW - 2 * DAY }));
   assert.deepEqual(keysOf(readingOf(old)), []);
   assert.deepEqual(keysOf(readingOf(old, 3 * DAY)), ["model-routing/score"]);
 });
@@ -125,91 +125,91 @@ const closedRow = (question: string, closedAt: number, number = 4700): Tracked =
   ({ number, title: improvementTitle({ use: "model-routing", question }), state: "CLOSED", closedAt: new Date(closedAt).toISOString() });
 
 test("ONE row is filed for a low question, and it names the question, its share, its mean and median, the window and the method", () => {
-  const t = tracker([]);
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf(LOW), io(t, f));
+  const fakeTracker = tracker([]);
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf(LOW), io(fakeTracker, fakeFiler));
   assert.deepEqual(outcomes, { "model-routing/score": { filed: "#5000" } });
-  assert.deepEqual(t.world.labelsCreated, [`class:${CLASS_ID}`], "the class label was made sure of before the row was filed");
-  assert.equal(f.argvs.length, 1);
-  const body = bodyFromArgv(f.argvs[0]) as string;
+  assert.deepEqual(fakeTracker.world.labelsCreated, [`class:${CLASS_ID}`], "the class label was made sure of before the row was filed");
+  assert.equal(fakeFiler.argvs.length, 1);
+  const body = bodyFromArgv(fakeFiler.argvs[0]) as string;
   assert.match(body, /model-routing\/score/);
   assert.match(body, /10 of 24 decisions \(42%\)/);
   assert.match(body, /mean confidence of 0\.7\d and a median of 0\.9/);
   assert.match(body, /2026-10-09T08:00:00\.000Z and 2026-10-10T08:00:00\.000Z/);
   for (const part of ["`what`, `not_for` and `examples`", "`levels`", "closed rows", "MAX_STATE_BYTES", "`confidence` page"]) assert.ok(body.includes(part), `the method names ${part}`);
-  assert.ok(f.argvs[0].includes(`class:${CLASS_ID}`), "carries the class label");
-  assert.ok(!f.argvs[0].includes("--kind"), "an improvement is not a defect, so it owes no Class: line");
+  assert.ok(fakeFiler.argvs[0].includes(`class:${CLASS_ID}`), "carries the class label");
+  assert.ok(!fakeFiler.argvs[0].includes("--kind"), "an improvement is not a defect, so it owes no Class: line");
 });
 
 test("two low questions file two rows, and a question that is not low files none", () => {
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf([...TWO_LOW, ...decisions("model-routing", "mechanical", { total: 30, held: 1 })]), io(tracker([]), f));
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf([...TWO_LOW, ...decisions("model-routing", "mechanical", { total: 30, held: 1 })]), io(tracker([]), fakeFiler));
   assert.deepEqual(Object.keys(outcomes).sort(), ["model-routing/score", "model-routing/subsystems"]);
-  assert.deepEqual(f.argvs.map((argv) => argv[argv.indexOf("--title") + 1]).sort(), [improvementTitle({ use: "model-routing", question: "score" }), improvementTitle({ use: "model-routing", question: "subsystems" })]);
+  assert.deepEqual(fakeFiler.argvs.map((argv) => argv[argv.indexOf("--title") + 1]).sort(), [improvementTitle({ use: "model-routing", question: "score" }), improvementTitle({ use: "model-routing", question: "subsystems" })]);
 });
 
 test("NO SECOND ROW while one is open: the open row's question is skipped and its neighbour is still filed", () => {
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf(TWO_LOW), io(tracker([openRow("score")]), f));
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf(TWO_LOW), io(tracker([openRow("score")]), fakeFiler));
   assert.deepEqual(outcomes["model-routing/score"], { skipped: "#4800 is open for it" });
   assert.deepEqual(outcomes["model-routing/subsystems"], { filed: "#5000" });
-  assert.equal(f.argvs.length, 1);
+  assert.equal(fakeFiler.argvs.length, 1);
   // The twin: the same question with no open row IS filed, so "skipped" is the open row's doing and not a filer that files nothing.
   assert.deepEqual(fileLowConfidence(readingOf(LOW), io(tracker([]), filer())), { "model-routing/score": { filed: "#5000" } });
 });
 
 test("a row open for ANOTHER question, or a closed one from before the window, does not hold this question back", () => {
-  const f = filer();
+  const fakeFiler = filer();
   const rows = [openRow("subsystems"), closedRow("score", NOW - 3 * DAY)];
-  assert.deepEqual(fileLowConfidence(readingOf(LOW), io(tracker(rows), f)), { "model-routing/score": { filed: "#5000" } });
+  assert.deepEqual(fileLowConfidence(readingOf(LOW), io(tracker(rows), fakeFiler)), { "model-routing/score": { filed: "#5000" } });
 });
 
 test("a row that CLOSED inside the window holds the question back, because the window still holds the decisions that made it low", () => {
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([closedRow("score", NOW - 2 * HOUR)]), f));
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([closedRow("score", NOW - 2 * HOUR)]), fakeFiler));
   assert.match((outcomes["model-routing/score"] as { skipped: string }).skipped, /#4700 closed inside the window/);
-  assert.equal(f.argvs.length, 0);
+  assert.equal(fakeFiler.argvs.length, 0);
 });
 
 test("a tracker that cannot be read files nothing: not seeing an open row is not seeing none", () => {
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([], { listFails: "HTTP 502" }), f));
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([], { listFails: "HTTP 502" }), fakeFiler));
   assert.match((outcomes["model-routing/score"] as { refused: string }).refused, /no open row could be ruled out: HTTP 502/);
-  assert.equal(f.argvs.length, 0);
+  assert.equal(fakeFiler.argvs.length, 0);
 });
 
 test("a listing that filled its limit is refused, never read as the whole", () => {
   const many = Array.from({ length: 200 }, (_, i) => openRow(`other-${i}`, 100 + i));
-  const f = filer();
-  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker(many), f));
+  const fakeFiler = filer();
+  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker(many), fakeFiler));
   assert.match((outcomes["model-routing/score"] as { refused: string }).refused, /limit/);
-  assert.equal(f.argvs.length, 0);
+  assert.equal(fakeFiler.argvs.length, 0);
 });
 
 test("a refusal by row-file is that question's `refused`, its first non-empty stderr line, and the next run tries again", () => {
-  const f = filer({ refuse: "row-file: REFUSING to file -- a title an open row already has" });
-  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([]), f));
+  const fakeFiler = filer({ refuse: "row-file: REFUSING to file -- a title an open row already has" });
+  const outcomes = fileLowConfidence(readingOf(LOW), io(tracker([]), fakeFiler));
   assert.deepEqual(outcomes, { "model-routing/score": { refused: "row-file: REFUSING to file -- a title an open row already has" } });
 });
 
 test("NO PROVIDER, NO FILING, NO NOISE: with no use switched on, nothing is filed and gh is not asked anything", () => {
-  const t = tracker([]);
-  const f = filer();
-  assert.deepEqual(fileLowConfidence(readingOf(TWO_LOW), io(t, f, new Set())), {});
-  assert.deepEqual([t.world.calls, t.world.labelsCreated], [[], []], "the code host was not touched");
-  assert.equal(f.argvs.length, 0);
+  const fakeTracker = tracker([]);
+  const fakeFiler = filer();
+  assert.deepEqual(fileLowConfidence(readingOf(TWO_LOW), io(fakeTracker, fakeFiler, new Set())), {});
+  assert.deepEqual([fakeTracker.world.calls, fakeTracker.world.labelsCreated], [[], []], "the code host was not touched");
+  assert.equal(fakeFiler.argvs.length, 0);
   // The twin: the same reading with the use on files, so the empty set is what silenced it.
   assert.equal(Object.keys(fileLowConfidence(readingOf(TWO_LOW), io(tracker([]), filer()))).length, 2);
 });
 
 test("a use that is switched off is not filed even when another is on, and an empty reading asks gh nothing", () => {
-  const t = tracker([]);
-  const f = filer();
+  const fakeTracker = tracker([]);
+  const fakeFiler = filer();
   const lines = [...decisions("wake-triage", "route", { total: 30, held: 20 }), ...decisions("model-routing", "score", { total: 30, held: 2 })];
-  assert.deepEqual(fileLowConfidence(readingOf(lines), io(t, f)), {});
-  assert.deepEqual([t.world.calls, t.world.labelsCreated], [[], []], "no candidate of an on use, so the tracker is not read");
+  assert.deepEqual(fileLowConfidence(readingOf(lines), io(fakeTracker, fakeFiler)), {});
+  assert.deepEqual([fakeTracker.world.calls, fakeTracker.world.labelsCreated], [[], []], "no candidate of an on use, so the tracker is not read");
   assert.deepEqual(Object.keys(fileLowConfidence(readingOf(lines), io(tracker([]), filer(), new Set(["wake-triage"])))), ["wake-triage/route"]);
-  assert.deepEqual(fileLowConfidence(readingOf([]), io(t, f)), {});
+  assert.deepEqual(fileLowConfidence(readingOf([]), io(fakeTracker, fakeFiler)), {});
 });
 
 // ---- THE ROW'S OWN SHAPE ----
@@ -275,7 +275,7 @@ test("the command's --question exits 0 when settled, 1 when still low and 2 when
   const log = join(dir, "decisions");
   const at = Date.now() - HOUR;
   const lines = [...decisions("model-routing", "score", { total: 24, held: 10 }), ...decisions("model-routing", "mechanical", { total: 24, held: 1 }), ...decisions("model-routing", "few", { total: 5, held: 5 })]
-    .map((l) => JSON.stringify({ ...l, at }));
+    .map((decision) => JSON.stringify({ ...decision, at }));
   writeFileSync(log, `${lines.join("\n")}\n`);
   const check = (key: string) => cli([`--question=${key}`, "--since=1d", `--log=${log}`]);
   assert.equal(check("model-routing/mechanical").status, 0);

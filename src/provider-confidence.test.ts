@@ -165,7 +165,7 @@ test("the CLI prints the reading of a log file, takes `--since 24h` as the row s
   const log = join(dir, "decisions");
   const recent = decision("model-routing", { score: underFloor(0.61) }, Date.now() - HOUR);
   const old = decision("model-routing", { score: given(3, 0.99) }, Date.now() - 3 * DAY);
-  writeFileSync(log, `${[recent, old].map((l) => JSON.stringify(l)).join("\n")}\n`);
+  writeFileSync(log, `${[recent, old].map((entry) => JSON.stringify(entry)).join("\n")}\n`);
   // HOME is the temporary directory so the host declaration is not the live one's.
   const run = (...args: string[]) => spawnSync(process.execPath, [join(import.meta.dirname, "provider-confidence.ts"), ...args], { encoding: "utf8", env: { ...process.env, HOME: dir } });
   const day = run("--since", "24h", `--log=${log}`);

@@ -165,13 +165,13 @@ function tagRelease(gh: Gh, repo: string): Release | null {
 function readCommits(gh: Gh, repository: Repository, release: Release | null): Extract<RepoFact, { release: unknown; }> {
   const since = release === null ? null : release.at;
   const listed = repository.releasablePaths.map((path) => pathCommits(gh, repository.repo, path, since));
-  const bySha = new Map(listed.flatMap((l) => l.commits).filter((c) => since === null || c.at > since).map((c) => [c.sha, c]));
+  const bySha = new Map(listed.flatMap((listing) => listing.commits).filter((c) => since === null || c.at > since).map((c) => [c.sha, c]));
   const oldestFirst = [...bySha.values()].sort((a, b) => a.at - b.at);
-  const commits = oldestFirst.slice(0, MAX_EXAMINED).map((c) => {
-    const touches = touchesShipped(gh, repository.repo, c.sha, repository.releasablePaths);
-    return { sha: c.sha, at: c.at, touches, ...(touches ? pullOf(gh, repository.repo, c.sha) : { pr: null, declared: null }) };
+  const commits = oldestFirst.slice(0, MAX_EXAMINED).map((commit) => {
+    const touches = touchesShipped(gh, repository.repo, commit.sha, repository.releasablePaths);
+    return { sha: commit.sha, at: commit.at, touches, ...(touches ? pullOf(gh, repository.repo, commit.sha) : { pr: null, declared: null }) };
   });
-  return { repo: repository.repo, release, commits, unexamined: oldestFirst.length - commits.length, truncated: listed.some((l) => l.truncated) };
+  return { repo: repository.repo, release, commits, unexamined: oldestFirst.length - commits.length, truncated: listed.some((listing) => listing.truncated) };
 }
 
 /** @param {Gh} gh @param {string} repo @param {string} sha @returns {{ pr: number | null, declared: string | null }} the pull request(s) the commit came in by, and the first `no-release:` reason among them */

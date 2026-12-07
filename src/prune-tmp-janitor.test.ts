@@ -180,12 +180,12 @@ testEach("a fixture a running process holds is REFUSED, and its neighbour is jud
       assert.match(report.refused.find((entry) => entry.path === held)!.reason, /a running process holds this/);
     },
   },
-], (c) => {
-  const root = fresh(c.label);
-  const held = fixture(root, c.heldName, { hoursOld: 30 });
-  const other = fixture(root, c.otherName, { hoursOld: c.otherHours });
+], (scenario) => {
+  const root = fresh(scenario.label);
+  const held = fixture(root, scenario.heldName, { hoursOld: 30 });
+  const other = fixture(root, scenario.otherName, { hoursOld: scenario.otherHours });
   const report = run(root, { procRoot: procHolding(held) });
-  c.check(held, other, report);
+  scenario.check(held, other, report);
 });
 
 // A11-60: the prefixes the 2026-10-17 pile carried, which the list did not name until that day (`FIXTURE_PREFIXES` after its first sixteen).

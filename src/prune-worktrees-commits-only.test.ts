@@ -87,7 +87,7 @@ function tree(primary: Primary, name: string) {
 }
 
 const salvageRefs = (primary: Primary) =>
-  git(primary.root, "for-each-ref", "--format=%(refname) %(objectname)", SALVAGE_REF_PREFIX).split("\n").filter((l) => l !== "").map((l) => l.split(" "));
+  git(primary.root, "for-each-ref", "--format=%(refname) %(objectname)", SALVAGE_REF_PREFIX).split("\n").filter((line) => line !== "").map((line) => line.split(" "));
 const sha = (cwd: string, rev: string) => git(cwd, "rev-parse", "--verify", rev).trim();
 /** `git` as `pruneWorktrees` runs it, so a test can make exactly one command fail. */
 const realRun = (cmd: string, args: string[], opts: { cwd: string }) => execFileSync(cmd, args, { ...opts, env: sandboxGitEnv(), encoding: "utf8" });
@@ -150,12 +150,12 @@ testEach("#4620 COMMITS CONTROL 2b/3: a branch ref that reads back as a DIFFEREN
     },
     reason: /reads back as .*, not /,
   },
-], (c) => {
-  const { primary, path } = c.arrange();
-  const report = pruneWorktrees(primary.root, { now: QUIET(), ...REMOVE_BY_REF, run: c.run(primary) });
+], (scenario) => {
+  const { primary, path } = scenario.arrange();
+  const report = pruneWorktrees(primary.root, { now: QUIET(), ...REMOVE_BY_REF, run: scenario.run(primary) });
   assert.deepEqual(report.removed, []);
   assert.ok(existsSync(path));
-  assert.match(report.dirty[0].reason ?? "", c.reason);
+  assert.match(report.dirty[0].reason ?? "", scenario.reason);
 });
 
 test("#4620 COMMITS CONTROL 3/3: a DETACHED tree whose commits no ref holds stays DIRTY (only its edits are pinned, never its history)", () => {
@@ -237,19 +237,19 @@ testEach("a failed `git stash create` names git's stderr in the reason, not only
       assert.match(reason, /holds 1 intent-to-add entry \(pkg\/ita-1\.txt\)/, reason);
     },
   },
-], (c) => {
-  const { primary, path } = c.arrange();
+], (scenario) => {
+  const { primary, path } = scenario.arrange();
   const run = (cmd: string, args: string[], opts: { cwd: string }) => {
-    if (args.includes("stash")) throw Object.assign(new Error("Command failed: git stash create"), { stderr: c.thrown });
+    if (args.includes("stash")) throw Object.assign(new Error("Command failed: git stash create"), { stderr: scenario.thrown });
     return realRun(cmd, args, opts);
   };
   const report = pruneWorktrees(primary.root, { now: QUIET(), ...REMOVE_BY_REF, run });
   assert.deepEqual(report.removed, []);
   assert.ok(existsSync(path), "the tree stands");
   const reason = report.dirty[0].reason ?? "";
-  assert.ok(reason.endsWith(c.tail), reason);
+  assert.ok(reason.endsWith(scenario.tail), reason);
   assert.ok(!reason.includes("Command failed"), "the command line is not what the reader is left with");
-  c.check(reason);
+  scenario.check(reason);
 });
 
 /** A tree with a tracked edit and `count` intent-to-add entries (`git add -N`) under `pkg/`, which `git stash create` cannot carry. */

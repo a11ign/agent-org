@@ -173,7 +173,7 @@ test("7c. NO OWED COMMIT IS DROPPED, AND ONE THAT CANNOT BE ASKED DOES NOT STARV
   const { deps, said, state, ran } = rig({ commits: many, answers });
   outsideTrunk(deps);
   assert.equal(state()?.owed.length, 250, "every commit is still owed or answered: 250 asked-or-waiting, none dropped (5 asked and stuck, 245 waiting)");
-  assert.deepEqual(said.filter((l) => /dropped/.test(l)), []);
+  assert.deepEqual(said.filter((line) => /dropped/.test(line)), []);
   assert.deepEqual(state()?.owed.slice(-MAX_SHAS_PER_RUN), [...stuck], "the stuck ones went to the back");
   ran.length = 0;
   outsideTrunk({ ...deps, force: true, now: NOW + 1 });

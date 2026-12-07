@@ -366,8 +366,8 @@ export function main(argv: string[] = process.argv.slice(2),
 function flagAfter(args: string[], flag: string): string | null {
   const eq = args.find((a) => a.startsWith(`${flag}=`));
   if (eq) return eq.slice(flag.length + 1);
-  const i = args.indexOf(flag);
-  return i >= 0 && i + 1 < args.length ? args[i + 1] : null;
+  const flagIndex = args.indexOf(flag);
+  return flagIndex >= 0 && flagIndex + 1 < args.length ? args[flagIndex + 1] : null;
 }
 
 /**
@@ -1160,7 +1160,7 @@ export function sendToGitHub(mode: string, rest: string[],
   // at least contained the answer.
   const fact: (args: string[], fallback: string) => string = (args, fallback): string => { try { return git(args) || fallback; } catch { return fallback; } };
   const head = () => fact(["rev-parse", "--short", "HEAD"], "(unknown)");
-  const head8 = () => fact(["rev-parse", "--short=8", "HEAD"], "(unknown)");
+  const eightCharHead = () => fact(["rev-parse", "--short=8", "HEAD"], "(unknown)");
   // Read ONCE per create, and only after the create has been attempted: the arm and the label must name the same branch even
   // if the checkout moves mid-call, and no other mode pays a git read it never uses.
   let branchRead: { value: string | null } | null = null;
@@ -1197,7 +1197,7 @@ export function sendToGitHub(mode: string, rest: string[],
   labelCreatedPr(mode, rest, { run, err, owner: owner(), labelExists, branch: branch() });
   // #2929: only a create that LANDED and was armed -- the failed create and the failed arm returned above with their
   // own line, and this one never stands in for either. Last, so it is the line still on screen when the turn ends.
-  if (mode === "create") err(ciPendingLine({ head: head8() }));
+  if (mode === "create") err(ciPendingLine({ head: eightCharHead() }));
   return 0;
 }
 

@@ -31,7 +31,7 @@ const send = (mode: string, rest: string[], over: Partial<Parameters<typeof send
   const attached: { entry: { dir: string; id: string; }; steps: string[][]; }[] = [];
   const code = sendToGitHub(mode, rest, {
     run: (a) => { ran.push(a); refusedWith("status" in over ? over.status : QUEUED_EXIT)(); },
-    git: (a) => (a.includes("--abbrev-ref") ? "agent/x" : "abc1234"), err: (l) => { said.push(l); },
+    git: (a) => (a.includes("--abbrev-ref") ? "agent/x" : "abc1234"), err: (line) => { said.push(line); },
     owner: () => "ceo", labelExists: () => true, queued: () => HELD,
     attach: (entry, steps) => { attached.push({ entry, steps }); }, ...over,
   });
@@ -39,27 +39,27 @@ const send = (mode: string, rest: string[], over: Partial<Parameters<typeof send
 };
 
 test("#4898: a create the wrapper HELD returns the queued code, says QUEUED NOT FAILED, and does not tell the author to retry or ask", () => {
-  const r = send("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
-  assert.equal(r.code, EXIT_QUEUED);
+  const outcome = send("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
+  assert.equal(outcome.code, EXIT_QUEUED);
   assert.equal(EXIT_QUEUED, QUEUED_EXIT, "the code the wrapper exits and the code this CLI exits are one number");
-  assert.notEqual(r.code, EXIT_NOTHING_SENT, "a held call is not 'nothing sent': a caller reading 1 would send it again");
-  assert.match(r.said, /QUEUED, NOT FAILED/);
-  assert.match(r.said, /1790000000-42 after 23:15:07Z/, "the entry and the time it is made");
-  assert.match(r.said, /Do NOT rerun pr-open/);
-  assert.match(r.said, /do not ask a human/);
-  assert.doesNotMatch(r.said, /retry the same command|nothing was sent, so/i);
-  assert.deepEqual(r.ran.map((a) => a[1]), ["create"], "only the create was attempted: the arm of a PR that does not exist yet is never run now");
+  assert.notEqual(outcome.code, EXIT_NOTHING_SENT, "a held call is not 'nothing sent': a caller reading 1 would send it again");
+  assert.match(outcome.said, /QUEUED, NOT FAILED/);
+  assert.match(outcome.said, /1790000000-42 after 23:15:07Z/, "the entry and the time it is made");
+  assert.match(outcome.said, /Do NOT rerun pr-open/);
+  assert.match(outcome.said, /do not ask a human/);
+  assert.doesNotMatch(outcome.said, /retry the same command|nothing was sent, so/i);
+  assert.deepEqual(outcome.ran.map((a) => a[1]), ["create"], "only the create was attempted: the arm of a PR that does not exist yet is never run now");
 });
 
 test("#4898: the arm and the owner label are ATTACHED to the held entry, in order, and only for a create", () => {
-  const r = send("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
-  assert.equal(r.attached.length, 1);
-  assert.deepEqual(r.attached[0].entry, HELD);
-  const heads = r.attached[0].steps.map((s) => s[0]);
+  const outcome = send("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
+  assert.equal(outcome.attached.length, 1);
+  assert.deepEqual(outcome.attached[0].entry, HELD);
+  const heads = outcome.attached[0].steps.map((s) => s[0]);
   assert.deepEqual(heads, ["fake-arm", "fake-label"], "arm first, then the session label");
-  assert.ok(r.attached[0].steps[1].includes("session:ceo"));
-  assert.ok(r.attached[0].steps[0].includes("--head"), "the arm is built from the arguments the author gave");
-  assert.doesNotMatch(r.said, /NOT ATTACHED/);
+  assert.ok(outcome.attached[0].steps[1].includes("session:ceo"));
+  assert.ok(outcome.attached[0].steps[0].includes("--head"), "the arm is built from the arguments the author gave");
+  assert.doesNotMatch(outcome.said, /NOT ATTACHED/);
 
   const draft = send("create", ["--draft", "--head", "agent/x"]);
   assert.deepEqual(draft.attached[0].steps.map((s) => s[0]), ["fake-label"], "a draft is not armed, but is still labelled");
@@ -89,11 +89,11 @@ test("#4898: follow-ups that cannot travel with the entry are SAID, with the one
 
 test("#4898: POSITIVE CONTROL -- any other failure of the create is still exit 1, nothing sent, with the cause, and attaches nothing", () => {
   for (const status of [1, 4, undefined]) {
-    const r = send("create", ["--head", "agent/x"], { status });
-    assert.equal(r.code, EXIT_NOTHING_SENT, `status ${status}`);
-    assert.doesNotMatch(r.said, /QUEUED/);
-    assert.match(r.said, /gh refused/);
-    assert.deepEqual(r.attached, []);
+    const outcome = send("create", ["--head", "agent/x"], { status });
+    assert.equal(outcome.code, EXIT_NOTHING_SENT, `status ${status}`);
+    assert.doesNotMatch(outcome.said, /QUEUED/);
+    assert.match(outcome.said, /gh refused/);
+    assert.deepEqual(outcome.attached, []);
   }
 });
 
@@ -124,7 +124,7 @@ test("#4898 THROUGH THE DEFAULT `run`: the code host's runner is asked for the t
   substituteCodeHost(host);
   const said: string[] = [];
   const attached: string[][][] = [];
-  const code = sendToGitHub("create", ["--draft", "--head", "agent/x"], { git: () => "x", err: (l) => { said.push(l); }, owner: () => null,
+  const code = sendToGitHub("create", ["--draft", "--head", "agent/x"], { git: () => "x", err: (line) => { said.push(line); }, owner: () => null,
     attach: (_entry, steps) => { attached.push(steps); } });
   assert.equal(code, EXIT_QUEUED);
   assert.match(said.join(""), /QUEUED, NOT FAILED.*as 9-9 after/s);
@@ -145,24 +145,24 @@ const sendOk = (mode: string, rest: string[]) => {
 };
 
 test("#4968: a create without --draft sends no --draft and is armed straight after", () => {
-  const r = sendOk("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
-  assert.equal(r.code, 0);
-  assert.ok(!r.ran[0].includes("--draft"), "the wrapper never adds --draft");
-  assert.equal(r.ran[1][0], "fake-arm", "armed at creation, as a docs-and-tests PR always was");
-  assert.deepEqual(r.ran[1].slice(2), ["--head", "agent/x", "--title", "t", "--body", "b"], "the arm is built from the arguments the author gave");
+  const outcome = sendOk("create", ["--head", "agent/x", "--title", "t", "--body", "b"]);
+  assert.equal(outcome.code, 0);
+  assert.ok(!outcome.ran[0].includes("--draft"), "the wrapper never adds --draft");
+  assert.equal(outcome.ran[1][0], "fake-arm", "armed at creation, as a docs-and-tests PR always was");
+  assert.deepEqual(outcome.ran[1].slice(2), ["--head", "agent/x", "--title", "t", "--body", "b"], "the arm is built from the arguments the author gave");
 });
 
 test("#4968: an explicit --draft creates a draft that is NOT armed", () => {
-  const r = sendOk("create", ["--draft", "--head", "agent/x", "--title", "t", "--body", "b"]);
-  assert.ok(r.ran[0].includes("--draft"), "the explicit not-now is passed through");
-  assert.deepEqual(r.ran.map((a) => a[1]), ["create"], "no merge step follows a draft");
-  assert.equal(r.ran.some((a) => a[0] === "fake-arm"), false);
+  const outcome = sendOk("create", ["--draft", "--head", "agent/x", "--title", "t", "--body", "b"]);
+  assert.ok(outcome.ran[0].includes("--draft"), "the explicit not-now is passed through");
+  assert.deepEqual(outcome.ran.map((a) => a[1]), ["create"], "no merge step follows a draft");
+  assert.equal(outcome.ran.some((a) => a[0] === "fake-arm"), false);
   assert.deepEqual(armAfterCreate("create", ["--draft"]), []);
 });
 
 test("#4968: edit never arms, draft or not", () => {
-  const r = sendOk("edit", ["--body", "b"]);
-  assert.deepEqual(r.ran.map((a) => a[1]), ["edit"]);
+  const outcome = sendOk("edit", ["--body", "b"]);
+  assert.deepEqual(outcome.ran.map((a) => a[1]), ["edit"]);
   assert.deepEqual(armAfterCreate("edit", ["--head", "agent/x"]), []);
   assert.equal(armAfterCreate("create", ["--head", "agent/x"]).length, 1, "positive control: a plain create does arm");
   assert.deepEqual(labelAfterCreate("edit", ["--head", "agent/x"], "ceo"), [], "nor does an edit label");
@@ -196,39 +196,39 @@ const checkWith = (openPulls: (repo: string) => Pull[] | null, { body = SPANS, c
 
 test("#923 done-when 1 (POSITIVE CONTROL): a Closes of a two-repository row, with an open pull request in the other repository naming the row, is REFUSED, "
   + "and the refusal names that pull request and the `Closes: none -- first half of` spelling", () => {
-  const r = checkWith(openIn(SECOND, SECOND_NAMES_ROW));
-  assert.ok(r.refusal !== null, "refused");
-  assert.equal(r.note, null);
-  assert.ok(r.refusal.includes(`${SECOND}#4969`), "the pull request that holds the other half is named");
-  assert.ok(r.refusal.includes(`Closes: none -- first half of ${ROW}`), "the spelling for this pull request is named");
+  const outcome = checkWith(openIn(SECOND, SECOND_NAMES_ROW));
+  assert.ok(outcome.refusal !== null, "refused");
+  assert.equal(outcome.note, null);
+  assert.ok(outcome.refusal.includes(`${SECOND}#4969`), "the pull request that holds the other half is named");
+  assert.ok(outcome.refusal.includes(`Closes: none -- first half of ${ROW}`), "the spelling for this pull request is named");
 });
 
 test("#923 POSITIVE CONTROL (Refs): a `Refs` line in the other half's open pull request names the row too, and refuses", () => {
-  const r = checkWith(openIn(SECOND, [{ number: 4970, body: `Refs ${ROW}\n` }]));
-  assert.ok(r.refusal !== null && r.refusal.includes(`${SECOND}#4970`));
+  const outcome = checkWith(openIn(SECOND, [{ number: 4970, body: `Refs ${ROW}\n` }]));
+  assert.ok(outcome.refusal !== null && outcome.refusal.includes(`${SECOND}#4970`));
 });
 
 test("#923 done-when 2 (NEGATIVE CONTROL): the same row with NO other open pull request passes", () => {
-  const r = checkWith(openIn(SECOND, []));
-  assert.equal(r.refusal, null, "nothing names the row, so the Closes stands");
-  assert.notEqual(r.note, null, "and the pass says what it read");
+  const outcome = checkWith(openIn(SECOND, []));
+  assert.equal(outcome.refusal, null, "nothing names the row, so the Closes stands");
+  assert.notEqual(outcome.note, null, "and the pass says what it read");
 });
 
 test("#923 done-when 2 (NEGATIVE CONTROL): a single-repository row passes, even with an open pull request in the other repository naming it", () => {
-  const r = checkWith(openIn(SECOND, SECOND_NAMES_ROW), { body: ONE_REPO });
-  assert.equal(r.refusal, null, "one repository's Region has no other half to be open");
+  const outcome = checkWith(openIn(SECOND, SECOND_NAMES_ROW), { body: ONE_REPO });
+  assert.equal(outcome.refusal, null, "one repository's Region has no other half to be open");
 });
 
 test("#923 done-when 2 (NEGATIVE CONTROL): an open pull request that names ANOTHER row does not refuse", () => {
-  const r = checkWith(openIn(SECOND, [{ number: 4971, body: `Closes ${REPO}#924\n` }]));
-  assert.equal(r.refusal, null);
+  const outcome = checkWith(openIn(SECOND, [{ number: 4971, body: `Closes ${REPO}#924\n` }]));
+  assert.equal(outcome.refusal, null);
 });
 
 test("#923 done-when 2 (NEGATIVE CONTROL): an unreadable open-pull list REFUSES, naming the repository whose list it could not read", () => {
-  const r = checkWith(() => null);
-  assert.ok(r.refusal !== null, "refused, not passed as an empty list");
-  assert.ok(r.refusal.includes(SECOND), "the repository is named");
-  assert.match(r.refusal, /could not be read/);
+  const outcome = checkWith(() => null);
+  assert.ok(outcome.refusal !== null, "refused, not passed as an empty list");
+  assert.ok(outcome.refusal.includes(SECOND), "the repository is named");
+  assert.match(outcome.refusal, /could not be read/);
 });
 
 test("#923 POSITIVE CONTROL (main): `create` of that Closes is refused by pr-open before anything is sent, and the Acceptance does not run", () => {
@@ -272,12 +272,12 @@ const draftMain = (argv: string[]) => {
 };
 
 test("a11ign#5036: `--draft` with no Draft-because line is REFUSED before anything is sent or run, and the remedy is named", () => {
-  const r = draftMain(["create", "--draft", "--repo", REPO, "--title", "t", "--body", "## Acceptance\n\ntrue\n\nCloses #1\n"]);
-  assert.equal(r.code, EXIT_NOTHING_SENT);
-  assert.deepEqual(r.sent, [], "nothing was sent to GitHub");
-  assert.equal(r.acceptance, 0, "refused before the Acceptance ran");
-  assert.match(r.said, /--draft` without a reason/);
-  assert.match(r.said, /Draft-because: <reason>/);
+  const outcome = draftMain(["create", "--draft", "--repo", REPO, "--title", "t", "--body", "## Acceptance\n\ntrue\n\nCloses #1\n"]);
+  assert.equal(outcome.code, EXIT_NOTHING_SENT);
+  assert.deepEqual(outcome.sent, [], "nothing was sent to GitHub");
+  assert.equal(outcome.acceptance, 0, "refused before the Acceptance ran");
+  assert.match(outcome.said, /--draft` without a reason/);
+  assert.match(outcome.said, /Draft-because: <reason>/);
 });
 
 test("a11ign#5036: a Draft-because line with a reason lets `--draft` through, and an EMPTY one does not", () => {
@@ -295,21 +295,21 @@ test("a11ign#5036 (NEGATIVE CONTROL): a create without --draft, and an edit, are
 // agent-org#952: `pr:open create --repo R` with no `--head` armed with `gh pr merge --auto --merge --repo R` and NO selector, which gh refuses
 // ("argument required when using the --repo flag"), so the PR was left unarmed and its session label never ran. The create was made from the
 // tree's own branch, so the arm and the label name that branch when `--repo` is given. Without `--repo` the argv is what it always was.
-const REPO_952 = "a11ign/agent-org";
+const AGENT_ORG_REPO = "a11ign/agent-org";
 test("#952: the arm and the label are built from the tree's branch AND the arguments the author gave, which is the code host's to turn into the steps (the real argument lists: plugins/github/rows/pullwork-rows.test.ts)", () => {
-  assert.deepEqual(armAfterCreate("create", ["--repo", REPO_952, "--title", "t"], "agent/x"), [["fake-arm", "agent/x", "--repo", REPO_952, "--title", "t"]]);
-  assert.deepEqual(labelAfterCreate("create", ["--repo", REPO_952], "ceo", "agent/x"), [["fake-label", "session:ceo", "agent/x", "--repo", REPO_952]]);
+  assert.deepEqual(armAfterCreate("create", ["--repo", AGENT_ORG_REPO, "--title", "t"], "agent/x"), [["fake-arm", "agent/x", "--repo", AGENT_ORG_REPO, "--title", "t"]]);
+  assert.deepEqual(labelAfterCreate("create", ["--repo", AGENT_ORG_REPO], "ceo", "agent/x"), [["fake-label", "session:ceo", "agent/x", "--repo", AGENT_ORG_REPO]]);
 });
 
 test("#952 (NEGATIVE CONTROL): --draft arms nothing with --repo, and an owner who is not a live session labels nothing", () => {
-  assert.deepEqual(armAfterCreate("create", ["--draft", "--repo", REPO_952], "agent/x"), []);
-  assert.deepEqual(labelAfterCreate("create", ["--repo", REPO_952], null, "agent/x"), [], "a tree nobody stamped");
-  assert.deepEqual(labelAfterCreate("create", ["--repo", REPO_952], "nobody-lives-here", "agent/x"), [], "an owner no live session answers for");
+  assert.deepEqual(armAfterCreate("create", ["--draft", "--repo", AGENT_ORG_REPO], "agent/x"), []);
+  assert.deepEqual(labelAfterCreate("create", ["--repo", AGENT_ORG_REPO], null, "agent/x"), [], "a tree nobody stamped");
+  assert.deepEqual(labelAfterCreate("create", ["--repo", AGENT_ORG_REPO], "nobody-lives-here", "agent/x"), [], "an owner no live session answers for");
 });
 
 test("#952 THROUGH sendToGitHub: the arm and the label of a `--repo` create reach `run` naming the branch", () => {
   const ran: string[][] = [];
-  const rest = ["--repo", REPO_952, "--title", "t", "--body", "b"];
+  const rest = ["--repo", AGENT_ORG_REPO, "--title", "t", "--body", "b"];
   const code = sendToGitHub("create", rest, {
     run: (a) => { ran.push(a); }, git: (a) => (a.includes("--abbrev-ref") ? "agent/x" : "abc1234"), err: () => {},
     owner: () => "ceo", labelExists: () => true,
@@ -323,7 +323,7 @@ test("#952 (READ ONCE): the tree's branch is read once per create, and the arm a
   const ran: string[][] = [];
   let reads = 0;
   const git = (a: string[]) => (a.includes("--abbrev-ref") ? `agent/${++reads}` : "abc1234");
-  const code = sendToGitHub("create", ["--repo", REPO_952, "--title", "t", "--body", "b"], {
+  const code = sendToGitHub("create", ["--repo", AGENT_ORG_REPO, "--title", "t", "--body", "b"], {
     run: (a) => { ran.push(a); }, git, err: () => {}, owner: () => "ceo", labelExists: () => true,
   });
   assert.equal(code, 0);
@@ -335,10 +335,10 @@ test("#952 (NO READ OUTSIDE CREATE): an edit reads no branch at all, so the happ
   let reads = 0;
   const git = (a: string[]) => { if (a.includes("--abbrev-ref")) reads++; return "abc1234"; };
   const ran: string[][] = [];
-  const code = sendToGitHub("edit", ["42", "--repo", REPO_952, "--title", "t"], {
+  const code = sendToGitHub("edit", ["42", "--repo", AGENT_ORG_REPO, "--title", "t"], {
     run: (a) => { ran.push(a); }, git, err: () => {}, owner: () => "ceo", labelExists: () => true,
   });
   assert.equal(code, 0);
   assert.equal(reads, 0);
-  assert.deepEqual(ran, [["fake-pull-write", "edit", "42", "--repo", REPO_952, "--title", "t"]]);
+  assert.deepEqual(ran, [["fake-pull-write", "edit", "42", "--repo", AGENT_ORG_REPO, "--title", "t"]]);
 });

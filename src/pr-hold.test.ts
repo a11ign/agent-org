@@ -194,8 +194,8 @@ test("a pull request nobody holds yields nothing, and is the positive control fo
 
 const dir = mkdtempSync(join(tmpdir(), "hold-holders-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
-let n = 0;
-const freshState = () => { const path = join(dir, `state-${n++}`); mkdirSync(join(path, "worker-state"), { recursive: true }); return path; };
+let nextStateNumber = 0;
+const freshState = () => { const path = join(dir, `state-${nextStateNumber++}`); mkdirSync(join(path, "worker-state"), { recursive: true }); return path; };
 const quiet = () => {};
 
 test("`holdHolderOrdersNow` wakes on the tick that crosses 30 minutes, persists the clock, and a second call at the same time is silent", () => {
@@ -214,7 +214,7 @@ test("`holdHolderOrdersNow` reads declarations from the state directory, and is 
   assert.deepEqual([run(0), run(60), run(200)].flat(), [], "declared blocked: left alone");
   assert.deepEqual(run(200, null), [], "a refused pull-request list is silence");
   const lines: string[] = [];
-  const unreadable = holdHolderOrdersNow({ prs: [heldPr()], now: HELD_AT + 60 * MINUTE, stateDir: freshState(), agents: () => { throw new Error("herdr refused"); }, log: (l) => lines.push(l) });
+  const unreadable = holdHolderOrdersNow({ prs: [heldPr()], now: HELD_AT + 60 * MINUTE, stateDir: freshState(), agents: () => { throw new Error("herdr refused"); }, log: (line) => lines.push(line) });
   assert.deepEqual(unreadable, [], "a listing that throws is no order, not a crashed tick");
   assert.match(lines.join(""), /hold-holders: could not run \(herdr refused\)/);
 });
