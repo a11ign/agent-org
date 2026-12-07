@@ -101,17 +101,28 @@ export function ghSpawnReachedFrom(entry: string, { read = readFileSync, exists 
 
 type SpawnWalk = { read: typeof readFileSync; exists: typeof existsSync; imports: typeof localImports; repoRoot: string; scripts: Record<string, string>; seen: Set<string> };
 
-function firstGhSpawner(file: string, walk: SpawnWalk): string | null {
-  if (walk.seen.has(file) || !walk.exists(file)) return null;
+function firstGhSpawner(entry: string, walk: SpawnWalk): string | null {
+  const pending = [entry];
+  while (pending.length > 0) {
+    const { spawner, leads } = visitForGh(pending.pop() as string, walk);
+    if (spawner === null) pending.push(...leads); else return spawner;
+  }
+  return null;
+}
+
+type Visit = { spawner: string | null; leads: string[] };
+
+function visitForGh(file: string, walk: SpawnWalk): Visit {
+  if (walk.seen.has(file) || !walk.exists(file)) return { spawner: null, leads: [] };
   walk.seen.add(file);
   const text = String(walk.read(file));
   // A SHELL SCRIPT IS A LEAF. It spawns `gh` as a word rather than as a call, and this repository's
   // shell scripts import nothing -- so reading it is the whole walk, and handing its text to the
   // JavaScript comment stripper and the JavaScript spawn pattern would answer a question it is not.
-  if (file.endsWith(".sh")) return shellSpawnsGh(text) ? file : null;
+  if (file.endsWith(".sh")) return { spawner: shellSpawnsGh(text) ? file : null, leads: [] };
   const code = stripComments(text);
-  if (SPAWNS_GH.test(code) || ASKS_CODE_HOST.test(code)) return file;
-  return leadsFrom(file, code, walk).reduceRight<string | null>((found, lead) => found ?? firstGhSpawner(lead, walk), null);
+  if (SPAWNS_GH.test(code) || ASKS_CODE_HOST.test(code)) return { spawner: file, leads: [] };
+  return { spawner: null, leads: leadsFrom(file, code, walk) };
 }
 
 function leadsFrom(file: string, code: string, { imports, repoRoot, scripts, exists }: SpawnWalk): string[] {

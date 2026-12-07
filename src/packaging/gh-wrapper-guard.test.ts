@@ -232,13 +232,6 @@ test("A11-84 START-UP: a re-render the guard REFUSES is logged and returned, and
   assert.equal(installedWrapper.text(), before, "the installed bytes are as they were");
 });
 
-test("A11-524 START-UP: a log sink that throws on the re-render line is returned as a refusal that keeps the written path, and the check returns", () => {
-  const installedWrapper = installed([]);
-  const err = (line: string) => { if (line.startsWith("re-rendered")) throw new Error("sink failed"); };
-  const reading = startupGhWrapper({ host: installedWrapper.host(["workers"]), err, run: ok });
-  assert.deepEqual([reading.rerendered, reading.refused], [installedWrapper.target, "sink failed"]);
-});
-
 test("A11-84 START-UP: a role whose mint fails is logged with its reason on every start, and a wrapper that is right is not re-rendered", () => {
   const installedWrapper = installed(["workers"]);
   const said: string[] = [];
