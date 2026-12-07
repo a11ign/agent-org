@@ -7625,11 +7625,8 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 20
     },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
     "max-lines-per-function": {
-      "count": 2
+      "count": 1
     },
     "max-params": {
       "count": 1
@@ -7667,23 +7664,17 @@
   "src/mcp/board-client.test.ts": {
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 1
     }
   },
   "src/mcp/board-client.ts": {
     "clean-code-book/ai-no-inline-comments": {
-      "count": 8
-    },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 3
+      "count": 7
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 5
     },
     "max-lines-per-function": {
-      "count": 2
+      "count": 1
     },
     "max-params": {
       "count": 1
@@ -7716,12 +7707,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 6
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "max-lines-per-function": {
-      "count": 1
     },
     "max-params": {
       "count": 1
@@ -7790,9 +7775,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 1
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 1
     }
   },
   "src/mcp/log-tools.ts": {
@@ -7850,9 +7832,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 2
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 2
     }
   },
   "src/mcp/pane-tool.ts": {
@@ -7872,9 +7851,6 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 8
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 2
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 11
     },
@@ -7886,13 +7862,7 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 2
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 1
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 1
-    },
-    "clean-code-book/max-block-statements": {
       "count": 1
     }
   },
@@ -7944,17 +7914,8 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 15
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 8
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 7
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
-    "max-lines-per-function": {
-      "count": 2
     }
   },
   "src/mcp/server.test.ts": {
@@ -7963,9 +7924,6 @@
     },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 3
-    },
-    "clean-code-book/max-block-statements": {
-      "count": 3
     }
   },
   "src/mcp/server.ts": {
@@ -7973,9 +7931,6 @@
       "count": 8
     },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 1
-    },
-    "clean-code-book/max-block-statements": {
       "count": 1
     },
     "max-params": {
@@ -7991,13 +7946,7 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 1
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 1
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
-      "count": 1
-    },
-    "clean-code-book/max-block-statements": {
       "count": 1
     }
   },
@@ -8083,9 +8032,6 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 6
     },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
     "jsdoc/no-types": {
       "count": 10
     },
@@ -8152,9 +8098,6 @@
     "clean-code-book/ai-no-inline-comments": {
       "count": 24
     },
-    "clean-code-book/error-handling-is-one-thing": {
-      "count": 2
-    },
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 11
     },
@@ -8169,20 +8112,14 @@
     "clean-code-book/jsdoc-names-every-parameter": {
       "count": 14
     },
-    "clean-code-book/max-block-statements": {
-      "count": 1
-    },
     "complexity": {
       "count": 1
     },
     "jsdoc/no-types": {
       "count": 2
     },
-    "max-depth": {
-      "count": 1
-    },
     "max-lines-per-function": {
-      "count": 2
+      "count": 1
     }
   },
   "src/merge-guard/staleness-rule.ts": {

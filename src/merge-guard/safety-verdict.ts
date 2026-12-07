@@ -108,17 +108,15 @@ function testsFirstValue(body: string): string | null {
   const lines = body.split(/\r\n|\r|\n/);
   for (const [index, line] of lines.entries()) {
     const found = TESTS_FIRST_HEADING.exec(line) ?? TESTS_FIRST_INLINE.exec(line);
-    if (!found) continue;
-    const inline = (found[1] ?? "").trim();
-    if (inline.length > 0) return inline;
-    const rest: string[] = [];
-    for (const later of lines.slice(index + 1)) {
-      if (MARKDOWN_HEADING.test(later)) break;
-      rest.push(later);
-    }
-    return rest.join("\n");
+    if (found) return (found[1] ?? "").trim() || textBeforeNextHeading(lines.slice(index + 1));
   }
   return null;
+}
+
+/** `lines` up to the first markdown heading, joined. PURE. */
+function textBeforeNextHeading(lines: readonly string[]): string {
+  const heading = lines.findIndex((line) => MARKDOWN_HEADING.test(line));
+  return lines.slice(0, heading === -1 ? lines.length : heading).join("\n");
 }
 
 /**

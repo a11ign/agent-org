@@ -61,34 +61,42 @@ export function readBoardClients(env: Record<string, string | undefined> = proce
 export function boardClientOf(port: number, key: string, { request = fetch, service = BOARD_SERVICE }: ClientOptions = {}): BoardClient {
   const base = `http://127.0.0.1:${port}`;
   async function call(method: "GET" | "POST", path: string, body?: Readonly<Record<string, unknown>>, timeoutMs: number = CALL_MS): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await request(`${base}${path}`, {
-        method, signal: AbortSignal.timeout(timeoutMs),
-        headers: { "x-ticket-token": key, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      });
-    } catch (error) {
-      const cause = (error as { cause?: { code?: string } })?.cause?.code ?? (error as Error)?.message ?? String(error);
-      throw new BoardUnreachable(`${service.what} at ${base} is not answering (${cause}): is ${service.command} running?`);
-    }
+    const response = await responseOrUnreachable(() => request(`${base}${path}`, {
+      method, signal: AbortSignal.timeout(timeoutMs),
+      headers: { "x-ticket-token": key, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    }), { service, base });
     if (!response.ok) throw await refusalOf(response);
     return response.json();
   }
   return { read: (path, options) => call("GET", path, undefined, options?.timeoutMs), send: (path, body) => call("POST", path, body) };
 }
 
+/** What `send` answers; THROWS {@link BoardUnreachable}, naming the `service` at `base`, when it gets no response. */
+async function responseOrUnreachable(send: () => Promise<Response>, { service, base }: Readonly<{ service: Service; base: string }>): Promise<Response> {
+  try {
+    return await send();
+  } catch (error) {
+    const cause = (error as { cause?: { code?: string } })?.cause?.code ?? (error as Error)?.message ?? String(error);
+    throw new BoardUnreachable(`${service.what} at ${base} is not answering (${cause}): is ${service.command} running?`);
+  }
+}
+
 /** The sentence a failed response carries: its `error`, else its text, else its status. */
 async function refusalOf(response: Response): Promise<BoardRefusal> {
   const text = await response.text().catch(() => "");
-  let said = text.trim();
+  const said = errorSentenceOf(text);
+  return new BoardRefusal(response.status, said === "" ? `the board answered ${response.status}` : said);
+}
+
+/** The `error` string of a JSON body; any other `text`, JSON or not, is the reason as it came, trimmed. PURE. */
+function errorSentenceOf(text: string): string {
   try {
     const parsed = JSON.parse(text) as { error?: unknown };
-    if (typeof parsed?.error === "string") said = parsed.error;
+    return typeof parsed?.error === "string" ? parsed.error : text.trim();
   } catch {
-    // Not JSON: the text as it came is the reason.
+    return text.trim();
   }
-  return new BoardRefusal(response.status, said === "" ? `the board answered ${response.status}` : said);
 }
 
 /** The sentence an agent is answered with for a call that failed: the board's own, or why it was not reached. */

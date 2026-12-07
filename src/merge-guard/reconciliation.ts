@@ -73,16 +73,21 @@ export function appendJsonl(path: string, entry: object) {
  * The most recently recorded verdict for a PR, or null if none was ever recorded.
  */
 export function latestVerdictFor(logPath: string, prNumber: number): { prNumber: number; at: string; code: number; reasonKinds: string[]; } | null {
-  let text;
+  const text = writtenLogText(logPath);
+  if (text === null) return null;
+  const entries = text.split("\n").filter(Boolean).map((line) => JSON.parse(line))
+    .filter((entry) => entry.prNumber === prNumber);
+  return entries.length > 0 ? entries[entries.length - 1] : null;
+}
+
+/** The text of the log at `logPath`, or null when none was ever written. THROWS any other read failure. */
+function writtenLogText(logPath: string): string | null {
   try {
-    text = readFileSync(logPath, "utf8");
+    return readFileSync(logPath, "utf8");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
-  const entries = text.split("\n").filter(Boolean).map((line) => JSON.parse(line))
-    .filter((entry) => entry.prNumber === prNumber);
-  return entries.length > 0 ? entries[entries.length - 1] : null;
 }
 
 /**

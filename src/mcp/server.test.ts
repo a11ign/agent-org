@@ -23,9 +23,7 @@ const BIN = fileURLToPath(new URL("../bin.ts", import.meta.url));
 /** A host file naming a board on `port`, with its key made in the state directory as the instance makes it. */
 function hostOn(port: number): Readonly<{ host: string; key: string }> {
   const stateDir = tmpDir("mcp-server-");
-  const host = join(stateDir, "host.json");
-  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
-  return { host, key: boardKey(boardKeyPath(stateDir)) };
+  return { host: hostFileOn(port, stateDir), key: boardKey(boardKeyPath(stateDir)) };
 }
 
 const rpc = (id: number, method: string, params: Record<string, unknown> = {}) => ({ jsonrpc: "2.0", id, method, params });
@@ -63,29 +61,23 @@ test("agent-org mcp starts, lists its tools, and answers board_status and needs_
   const stateDir = tmpDir("mcp-key-");
   const key = boardKey(boardKeyPath(stateDir));
   const board = await serveFakeBoard(routes, key);
-  try {
-    const host = join(stateDir, "host.json");
-    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port } }));
-    const { code, stdout, stderr } = await runMcp(childEnv(host), [
-      rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } }),
-      { jsonrpc: "2.0", method: "notifications/initialized" },
-      rpc(2, "tools/list"),
-      rpc(3, "tools/call", { name: "board_status", arguments: {} }),
-      rpc(4, "tools/call", { name: "needs_attention", arguments: {} }),
-    ]);
-    assert.equal(code, 0, stderr);
-    const replies = new Map(stdout.trim().split("\n").map((line) => JSON.parse(line) as { id: number; result: Record<string, unknown> }).map((reply) => [reply.id, reply.result]));
-    assert.equal(replies.size, 4, "one reply per request, none for the notification");
-    assert.equal(replies.get(1)?.protocolVersion, "2025-06-18");
-    assert.deepEqual((replies.get(1)?.serverInfo as { name: string }).name, "agent-org");
-    assert.deepEqual((replies.get(2)?.tools as { name: string }[]).map(({ name }) => name), [...MCP_TOOL_NAMES]);
-    const textOf = (id: number) => ((replies.get(id)?.content as { text: string }[])[0]).text;
-    assert.match(textOf(3), /^Board: active, version v0.360.0, not paused\n/);
-    assert.match(textOf(4), /^3 items need attention, most urgent first:\n- \[session-ask\] A11-256/);
-    assert.ok(board.calls.length > 0 && board.calls.every(({ path }) => path.startsWith("/api/")), "every answer came from the board's API");
-  } finally {
-    await board.close();
-  }
+  const { code, stdout, stderr } = await closingAfter(board, () => runMcp(childEnv(hostFileOn(board.port, stateDir)), [
+    rpc(1, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } }),
+    { jsonrpc: "2.0", method: "notifications/initialized" },
+    rpc(2, "tools/list"),
+    rpc(3, "tools/call", { name: "board_status", arguments: {} }),
+    rpc(4, "tools/call", { name: "needs_attention", arguments: {} }),
+  ]));
+  assert.equal(code, 0, stderr);
+  const replies = new Map(stdout.trim().split("\n").map((line) => JSON.parse(line) as { id: number; result: Record<string, unknown> }).map((reply) => [reply.id, reply.result]));
+  assert.equal(replies.size, 4, "one reply per request, none for the notification");
+  assert.equal(replies.get(1)?.protocolVersion, "2025-06-18");
+  assert.deepEqual((replies.get(1)?.serverInfo as { name: string }).name, "agent-org");
+  assert.deepEqual((replies.get(2)?.tools as { name: string }[]).map(({ name }) => name), [...MCP_TOOL_NAMES]);
+  const textOf = (id: number) => ((replies.get(id)?.content as { text: string }[])[0]).text;
+  assert.match(textOf(3), /^Board: active, version v0.360.0, not paused\n/);
+  assert.match(textOf(4), /^3 items need attention, most urgent first:\n- \[session-ask\] A11-256/);
+  assert.ok(board.calls.length > 0 && board.calls.every(({ path }) => path.startsWith("/api/")), "every answer came from the board's API");
 });
 
 test("A11-480: agent-org mcp's pair_code reads the page's address from the board and mints the code on the page's own port, both with the key", async () => {
@@ -93,17 +85,12 @@ test("A11-480: agent-org mcp's pair_code reads the page's address from the board
   const key = boardKey(boardKeyPath(stateDir));
   const board = await serveFakeBoard({ "GET /api/page-address": { page: "https://agents.tail1234.ts.net:9443/", reach: "tailnet" } }, key);
   const page = await serveFakeBoard({ "POST /api/pair-code": { code: "483920", minutes: 10 } }, key);
-  try {
-    const host = join(stateDir, "host.json");
-    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port, uiPort: page.port } }));
-    const result = await callTool(host, "pair_code");
-    assert.equal(result.isError, false);
-    assert.match(result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
-    assert.deepEqual(board.calls.map(({ method, path }) => `${method} ${path}`), ["GET /api/page-address"]);
-    assert.deepEqual(page.calls.map(({ method, path }) => `${method} ${path}`), ["POST /api/pair-code"]);
-  } finally {
-    await Promise.all([board.close(), page.close()]);
-  }
+  const bothServers = { close: async () => { await Promise.all([board.close(), page.close()]); } };
+  const result = await closingAfter(bothServers, () => callTool(hostFileOn(board.port, stateDir, page.port), "pair_code"));
+  assert.equal(result.isError, false);
+  assert.match(result.content[0].text, /^483920\nType it into https:\/\/agents\.tail1234\.ts\.net:9443\/ within 10 minutes\./);
+  assert.deepEqual(board.calls.map(({ method, path }) => `${method} ${path}`), ["GET /api/page-address"]);
+  assert.deepEqual(page.calls.map(({ method, path }) => `${method} ${path}`), ["POST /api/pair-code"]);
 });
 
 test("agent-org mcp refuses to start in a ticket run, saying why, and answers nothing", async () => {
@@ -160,15 +147,9 @@ test("A11-504: agent-org mcp's config reads a setting from the board with the ke
   const key = boardKey(boardKeyPath(stateDir));
   const row = { key: "tickets.providers.tracker.ticketLabel", file: "host.json", value: "Ticket mode", source: "host.json", state: "enabled", masked: false, applies: "board", inForce: null, why: null };
   const board = await serveFakeBoard({ "GET /api/settings/keys?path=tickets.providers.tracker.ticketLabel": { path: row.key, near: [], rows: [row] } }, key);
-  try {
-    const host = join(stateDir, "host.json");
-    writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port: board.port } }));
-    const result = await callTool(host, "config", { path: row.key });
-    assert.equal(result.isError, false);
-    assert.equal(result.content[0].text, "1 setting at tickets.providers.tracker.ticketLabel:\ntickets.providers.tracker.ticketLabel = Ticket mode (host.json)\nread only when the board starts: restart_board puts a change in force");
-  } finally {
-    await board.close();
-  }
+  const result = await closingAfter(board, () => callTool(hostFileOn(board.port, stateDir), "config", { path: row.key }));
+  assert.equal(result.isError, false);
+  assert.equal(result.content[0].text, "1 setting at tickets.providers.tracker.ticketLabel:\ntickets.providers.tracker.ticketLabel = Ticket mode (host.json)\nread only when the board starts: restart_board puts a change in force");
 });
 
 test("A11-505: repo_file is offered after the pull request tools and is this server's under any name", () => {
@@ -213,9 +194,9 @@ async function closingAfter<T>(board: Readonly<{ close: () => Promise<void> }>, 
   }
 }
 
-/** A host file in `stateDir` that names the board on `port`, with the key the board answers to made in `stateDir`. */
-function hostFileOn(port: number, stateDir: string): string {
+/** A host file in `stateDir` that names the board on `port`, and its page on `uiPort` when given. */
+function hostFileOn(port: number, stateDir: string, uiPort?: number): string {
   const host = join(stateDir, "host.json");
-  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port } }));
+  writeFileSync(host, JSON.stringify({ clones: { "agent-org": "/r/agent-org" }, stateDir, tickets: { port, uiPort } }));
   return host;
 }
