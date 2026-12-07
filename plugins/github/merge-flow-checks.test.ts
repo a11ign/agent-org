@@ -46,14 +46,17 @@ function machine(flows: Flows, { clones = Object.fromEntries(Object.keys(flows).
 /** GitHub's answer to a query: an organisation's listing, `null` for an owner in `people` (a user's account), or the repositories it names by alias (`r0`, `r1`, ...). */
 function answerOf(query: string, flows: Flows, { people, unlistable, moved }: Answers): ExecResult {
   const organisation = /organization\(login: "([^"]+)"\)/.exec(query)?.[1];
-  if (organisation !== undefined) {
-    if (people.has(organisation)) return { status: 1, stdout: JSON.stringify({ data: { organization: null }, errors: [{ type: "NOT_FOUND" }] }), stderr: "gh: Could not resolve to an Organization" };
-    if (unlistable.has(organisation)) return { status: 1, stdout: "", stderr: "gh: HTTP 502" };
-    const nodes = Object.entries(flows).filter(([repo]) => repo.startsWith(`${organisation}/`) && !moved.has(repo)).map(([repo, flow]) => nodeOf(repo.split("/")[1], flow));
-    return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), stderr: "" };
-  }
+  if (organisation !== undefined) return listingOf(organisation, flows, { people, unlistable, moved });
   const asked = [...query.matchAll(/repository\(owner: "([^"]+)", name: "([^"]+)"\)/g)].map(([, owner, name]) => `${owner}/${name}`);
   return { status: 0, stdout: JSON.stringify({ data: Object.fromEntries(asked.map((repo, n) => [`r${n}`, nodeOf(repo.split("/")[1], flows[repo] ?? null)])) }), stderr: "" };
+}
+
+/** GitHub's answer to the listing of `organisation`'s repositories from `flows`: a refusal for an owner in `people` or `unlistable`, else every repository of it that has not `moved`. */
+function listingOf(organisation: string, flows: Flows, { people, unlistable, moved }: Answers): ExecResult {
+  if (people.has(organisation)) return { status: 1, stdout: JSON.stringify({ data: { organization: null }, errors: [{ type: "NOT_FOUND" }] }), stderr: "gh: Could not resolve to an Organization" };
+  if (unlistable.has(organisation)) return { status: 1, stdout: "", stderr: "gh: HTTP 502" };
+  const nodes = Object.entries(flows).filter(([repo]) => repo.startsWith(`${organisation}/`) && !moved.has(repo)).map(([repo, flow]) => nodeOf(repo.split("/")[1], flow));
+  return { status: 0, stdout: JSON.stringify({ data: { organization: { repositories: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } } }), stderr: "" };
 }
 
 /** A repository's node as GitHub answers it, named `name`. */

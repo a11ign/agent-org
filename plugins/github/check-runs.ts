@@ -20,11 +20,15 @@ const unreadable = (detailsUrl: string, err: unknown): string => `the log of the
  */
 export function readCheckLog(detailsUrl: string, gh: Gh, log: (line: string) => void): string | null {
   const job = jobOfDetails(detailsUrl);
-  if (job === null) return null;
+  return job === null ? null : readJobLog(job, gh, (err) => log(unreadable(detailsUrl, err)));
+}
+
+/** The log `gh` reads of `job`, or null once `onRefused` has been told why it could not. */
+function readJobLog(job: { repo: string; jobId: number }, gh: Gh, onRefused: (err: unknown) => void): string | null {
   try {
     return gh(logArgs(job));
   } catch (err) {
-    log(unreadable(detailsUrl, err));
+    onRefused(err);
     return null;
   }
 }
@@ -38,11 +42,15 @@ export function jobOfDetails(detailsUrl: string): { repo: string; runId: number;
 /** {@link readCheckLog} without holding the process still (A11-395). */
 export async function readCheckLogAsync(detailsUrl: string, gh: AsyncGh, log: (line: string) => void): Promise<string | null> {
   const job = jobOfDetails(detailsUrl);
-  if (job === null) return null;
+  return job === null ? null : readJobLogAsync(job, gh, (err) => log(unreadable(detailsUrl, err)));
+}
+
+/** {@link readJobLog} of `job` through `gh`, telling `onRefused`, without holding the process still. */
+async function readJobLogAsync(job: { repo: string; jobId: number }, gh: AsyncGh, onRefused: (err: unknown) => void): Promise<string | null> {
   try {
     return await gh(logArgs(job));
   } catch (err) {
-    log(unreadable(detailsUrl, err));
+    onRefused(err);
     return null;
   }
 }

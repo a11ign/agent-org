@@ -120,13 +120,18 @@ function hostAnswering(answer: (args: readonly string[]) => string) {
   const asked: string[][] = [];
   const host = createCodeHost(fake({ exec: (_file, args) => {
     asked.push([...args]);
-    try {
-      return { status: 0, stdout: answer(args), stderr: "" };
-    } catch (cause) {
-      return { status: 1, stdout: "", stderr: (cause as Error).message };
-    }
+    return ranAsGh(answer, args);
   } }), { sleep: () => undefined, error: () => undefined });
   return { host, asked };
+}
+
+/** What `gh` run with `args` leaves when `answer` answers its stdout, or fails with its message as stderr. */
+function ranAsGh(answer: (args: readonly string[]) => string, args: readonly string[]) {
+  try {
+    return { status: 0, stdout: answer(args), stderr: "" };
+  } catch (cause) {
+    return { status: 1, stdout: "", stderr: (cause as Error).message };
+  }
 }
 
 const ARM_REF = { host: "github", id: "a11ign/agent-org#7" };

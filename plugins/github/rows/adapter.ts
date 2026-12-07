@@ -179,25 +179,34 @@ export function githubTicketAdapter(options: GithubAdapterOptions, helpers: Rows
 }
 
 function readOpenItemsOf(repo: Repo, onBudget: ((budget: ApiBudget) => void) | undefined): OpenItemSummary[] | null {
-  const items: OpenItemSummary[] = [];
   try {
-    let after: string | null = null;
-    for (let page = 0; page < OPEN_ITEMS_MAX_PAGES; page++) {
-      const args = ["api", "graphql", "-f", `query=${OPEN_ITEMS_QUERY}`, "-F", `owner=${repo.owner}`, "-F", `name=${repo.name}`];
-      if (after !== null) args.push("-f", `after=${after}`);
-      const parsed = JSON.parse(repo.run(args));
-      const issues = parsed?.errors ? null : parsed?.data?.repository?.issues;
-      if (!Array.isArray(issues?.nodes)) return null;
-      const budget: ApiBudget | null = page === 0 ? repo.vocab.pool.fromRateLimitField(parsed.data) : null;
-      if (budget !== null) onBudget?.(budget);
-      items.push(...issues.nodes.map((node: any) => openItemOf(repo, node)));
-      if (issues.pageInfo?.hasNextPage !== true) return items;
-      after = issues.pageInfo.endCursor;
-    }
-    return null;
+    return readOpenItemsFrom(repo, { after: null, page: 0 }, onBudget);
   } catch {
     return null;
   }
+}
+
+/** The open items of `repo` on the page `cursor` names and on every page after it, the first page's budget going to `onBudget`; `null` when a page cannot be read or the list is longer than {@link OPEN_ITEMS_MAX_PAGES} pages. THROWS for an answer of another shape. */
+function readOpenItemsFrom(repo: Repo, cursor: { after: string | null; page: number }, onBudget: ((budget: ApiBudget) => void) | undefined): OpenItemSummary[] | null {
+  if (cursor.page >= OPEN_ITEMS_MAX_PAGES) return null;
+  const issues = readOpenPage(repo, cursor, onBudget);
+  if (issues === null) return null;
+  const items: OpenItemSummary[] = issues.nodes.map((node: any) => openItemOf(repo, node));
+  if (issues.pageInfo?.hasNextPage !== true) return items;
+  const rest = readOpenItemsFrom(repo, { after: issues.pageInfo.endCursor, page: cursor.page + 1 }, onBudget);
+  return rest === null ? null : [...items, ...rest];
+}
+
+/** The `issues` connection of `repo` at the page `cursor` names, or `null` for an answer with errors or without nodes. The first page's budget goes to `onBudget`. THROWS for an answer that does not parse. */
+function readOpenPage(repo: Repo, cursor: { after: string | null; page: number }, onBudget: ((budget: ApiBudget) => void) | undefined): any | null {
+  const args = ["api", "graphql", "-f", `query=${OPEN_ITEMS_QUERY}`, "-F", `owner=${repo.owner}`, "-F", `name=${repo.name}`];
+  if (cursor.after !== null) args.push("-f", `after=${cursor.after}`);
+  const parsed = JSON.parse(repo.run(args));
+  const issues = parsed?.errors ? null : parsed?.data?.repository?.issues;
+  if (!Array.isArray(issues?.nodes)) return null;
+  const budget: ApiBudget | null = cursor.page === 0 ? repo.vocab.pool.fromRateLimitField(parsed.data) : null;
+  if (budget !== null) onBudget?.(budget);
+  return issues;
 }
 
 /** One open issue's board facts, from its `repository.issues` node. `onBoard` is `null` for a row with more items than the page returned and none of them on the board. */
@@ -211,41 +220,66 @@ function openItemOf(repo: Repo, node: any): OpenItemSummary {
 /** The raw issue node, or `null` when the read was refused, carried errors or named no such issue. */
 function readNode(repo: Repo, id: number): any | null {
   try {
-    const parsed = JSON.parse(repo.run(["api", "graphql", "-f", `query=${ITEM_QUERY}`, "-F", `owner=${repo.owner}`, "-F", `name=${repo.name}`, "-F", `number=${id}`]));
-    const issue = parsed?.errors ? null : parsed?.data?.repository?.issue;
-    return issue !== null && typeof issue === "object" && issue.number === id ? issue : null;
+    return issueNodeIn(JSON.parse(repo.run(["api", "graphql", "-f", `query=${ITEM_QUERY}`, "-F", `owner=${repo.owner}`, "-F", `name=${repo.name}`, "-F", `number=${id}`])), id);
   } catch {
     return null;
   }
 }
 
+/** The issue `id` in the parsed answer `parsed`, or `null` when the answer carried errors or named another issue. */
+function issueNodeIn(parsed: any, id: number): any | null {
+  const issue = parsed?.errors ? null : parsed?.data?.repository?.issue;
+  return issue !== null && typeof issue === "object" && issue.number === id ? issue : null;
+}
+
 function changeStateOf(repo: Repo, target: ItemRef, change: StateChange): boolean {
   const node = readNode(repo, target.id);
   if (node === null) throw new Error(`changeState: could not read ${target.scope}#${target.id}, so nothing was written`);
-  const { labels, tables, board } = repo.vocab;
-  const have = new Set(labelsOf(node));
-  const add = new Set<string>();
-  const remove = new Set<string>();
-  let status: string | null = null;
-  if (change.state !== undefined) {
-    const want = tables.stateLabel[change.state];
-    for (const label of tables.stateOfLabel.keys()) if (label !== want && have.has(label)) remove.add(label);
-    if (want !== undefined && !have.has(want)) add.add(want);
-    const named = STATUS_OF[change.state];
-    if (named !== null && statusOf(node, board.number) !== named) status = named;
-  }
-  for (const flag of change.addFlags ?? []) if (!have.has(labelOfFlag(flag, labels))) add.add(labelOfFlag(flag, labels));
-  for (const flag of change.removeFlags ?? []) if (have.has(labelOfFlag(flag, labels)) && !add.has(labelOfFlag(flag, labels))) remove.add(labelOfFlag(flag, labels));
-  if (add.size === 0 && remove.size === 0 && status === null) return false;
-  // ONE EDIT FOR THE LABELS, THEN THE BOARD STATUS (decision 1): the labels are what the gate claims on, so they land first.
-  if (add.size > 0 || remove.size > 0) {
-    const args = ["issue", "edit", String(target.id), "--repo", target.scope];
-    if (add.size > 0) args.push("--add-label", [...add].join(","));
-    if (remove.size > 0) args.push("--remove-label", [...remove].join(","));
-    repo.run(args);
-  }
-  if (status !== null) repo.moveStatus(target.id, status);
+  const edit = editOf(repo.vocab, node, change);
+  if (edit.add.size === 0 && edit.remove.size === 0 && edit.status === null) return false;
+  writeEdit(repo, target, edit);
   return true;
+}
+
+/** What a change writes: the labels to add and to remove, and the board Status to move to (`null` for none). */
+type StateEdit = { add: Set<string>; remove: Set<string>; status: string | null };
+
+/** What `change` writes to the issue `node`, leaving out what the issue already has, in the project's `vocab`. */
+function editOf(vocab: Vocab, node: any, change: StateChange): StateEdit {
+  const have = new Set(labelsOf(node));
+  const byState = stateLabelEdits(vocab.tables, have, change.state);
+  const edit: StateEdit = { add: new Set(byState.add), remove: new Set(byState.remove), status: change.state === undefined ? null : statusToWrite(node, vocab.board.number, change.state) };
+  for (const flag of change.addFlags ?? []) if (!have.has(labelOfFlag(flag, vocab.labels))) edit.add.add(labelOfFlag(flag, vocab.labels));
+  for (const flag of change.removeFlags ?? []) if (have.has(labelOfFlag(flag, vocab.labels)) && !edit.add.has(labelOfFlag(flag, vocab.labels))) edit.remove.add(labelOfFlag(flag, vocab.labels));
+  return edit;
+}
+
+/** The state labels a change to `state` adds and removes, in the `tables`' words and given the labels `have`: none for no state. */
+function stateLabelEdits(tables: StateTables, have: ReadonlySet<string>, state: TicketState | undefined): { add: string[]; remove: string[] } {
+  if (state === undefined) return { add: [], remove: [] };
+  const want = tables.stateLabel[state];
+  return { add: want !== undefined && !have.has(want) ? [want] : [], remove: [...tables.stateOfLabel.keys()].filter((label) => label !== want && have.has(label)) };
+}
+
+/** The board Status a change to `state` moves the issue `node` to on board `boardNumber`, or `null` when the state has no Status or the issue is on it already. */
+function statusToWrite(node: any, boardNumber: number, state: TicketState): string | null {
+  const named = STATUS_OF[state];
+  return named !== null && statusOf(node, boardNumber) !== named ? named : null;
+}
+
+/** Writes `edit` for `target` in `repo`: the labels in one edit, then the board Status. */
+function writeEdit(repo: Repo, target: ItemRef, edit: StateEdit): void {
+  // ONE EDIT FOR THE LABELS, THEN THE BOARD STATUS (decision 1): the labels are what the gate claims on, so they land first.
+  if (edit.add.size > 0 || edit.remove.size > 0) editLabels(repo, target, edit);
+  if (edit.status !== null) repo.moveStatus(target.id, edit.status);
+}
+
+/** Edits the labels of `target` in `repo` by the labels `edit` adds and removes. */
+function editLabels(repo: Repo, target: ItemRef, edit: StateEdit): void {
+  const args = ["issue", "edit", String(target.id), "--repo", target.scope];
+  if (edit.add.size > 0) args.push("--add-label", [...edit.add].join(","));
+  if (edit.remove.size > 0) args.push("--remove-label", [...edit.remove].join(","));
+  repo.run(args);
 }
 
 /** A flag as the label that carries it. */
@@ -257,12 +291,13 @@ export function labelOfFlag(flag: TicketFlag, { answerPrefix, lanePrefix }: Rows
 }
 
 function emit(subscribers: Set<Subscriber>, event: PortEvent): void {
-  for (const { filter, handler } of subscribers) {
-    if (filter.kinds !== undefined && !filter.kinds.includes(event.kind)) continue;
-    const isOtherRef = filter.ref !== undefined && (filter.ref.tracker !== event.ref.tracker || filter.ref.scope !== event.ref.scope || filter.ref.id !== event.ref.id);
-    if (isOtherRef) continue;
-    handler(event);
-  }
+  for (const { filter, handler } of subscribers) if (wantsEvent(filter, event)) handler(event);
+}
+
+/** Whether a subscriber with `filter` is told of `event`: its kind is one the filter names, if it names any, and it is about the filter's item, if the filter names one. */
+function wantsEvent(filter: EventFilter, event: PortEvent): boolean {
+  if (filter.kinds !== undefined && !filter.kinds.includes(event.kind)) return false;
+  return filter.ref === undefined || (filter.ref.tracker === event.ref.tracker && filter.ref.scope === event.ref.scope && filter.ref.id === event.ref.id);
 }
 
 function relationsOf(repo: Repo, node: any): ItemRelations {
@@ -279,23 +314,22 @@ function relationsOf(repo: Repo, node: any): ItemRelations {
   };
 }
 
-function eventsOf(node: any, items: any[], { labels, tables }: Vocab): ItemEvent[] {
+function eventsOf(node: any, items: any[], vocab: Vocab): ItemEvent[] {
   const out: ItemEvent[] = [{ at: String(node.createdAt), actor: node.author?.login ?? null, kind: "item-opened" }];
-  for (const item of items) {
-    const at = String(item.createdAt);
-    if (item.__typename === "IssueComment") {
-      if (DECIDED_BY.test(String(item.body ?? ""))) out.push({ at, actor: item.author?.login ?? null, kind: "decision-posted" });
-      continue;
-    }
-    const label = String(item.label?.name ?? "");
-    const added = item.__typename === "LabeledEvent";
-    if (tables.stateOfLabel.has(label)) out.push({ at, actor: item.actor?.login ?? null, kind: "state-changed", detail: `${tables.stateOfLabel.get(label)}${added ? "" : " removed"}` });
-    else if (label === CHAIRMAN_PRIORITY_LABEL || flagOfLabel(label, labels) !== null) {
-      const flag = label === CHAIRMAN_PRIORITY_LABEL ? "chairman-priority" : flagOfLabel(label, labels);
-      out.push({ at, actor: item.actor?.login ?? null, kind: added ? "flag-added" : "flag-removed", detail: String(flag) });
-    }
-  }
+  for (const item of items) out.push(...eventsOfItem(item, vocab));
   return out;
+}
+
+/** The events one timeline `item` is, in the vocabulary's `labels` and `tables`: a posted decision, a change of state or a flag added or removed; none for any other item. */
+function eventsOfItem(item: any, { labels, tables }: Vocab): ItemEvent[] {
+  const at = String(item.createdAt);
+  if (item.__typename === "IssueComment") return DECIDED_BY.test(String(item.body ?? "")) ? [{ at, actor: item.author?.login ?? null, kind: "decision-posted" }] : [];
+  const label = String(item.label?.name ?? "");
+  const added = item.__typename === "LabeledEvent";
+  if (tables.stateOfLabel.has(label)) return [{ at, actor: item.actor?.login ?? null, kind: "state-changed", detail: `${tables.stateOfLabel.get(label)}${added ? "" : " removed"}` }];
+  if (label !== CHAIRMAN_PRIORITY_LABEL && flagOfLabel(label, labels) === null) return [];
+  const flag = label === CHAIRMAN_PRIORITY_LABEL ? "chairman-priority" : flagOfLabel(label, labels);
+  return [{ at, actor: item.actor?.login ?? null, kind: added ? "flag-added" : "flag-removed", detail: String(flag) }];
 }
 
 /** A label as the flag it carries, or `null` for a label that is not one. `chairman-priority` is decided by the caller from WHO added it. */
@@ -308,15 +342,17 @@ function flagOfLabel(label: string, { answerPrefix, lanePrefix, outOfRelease }: 
 function flagsOf(repo: Repo, node: any, events: any[]): TicketFlag[] {
   const flags = new Set<TicketFlag>();
   for (const label of labelsOf(node)) {
-    if (label === CHAIRMAN_PRIORITY_LABEL) {
-      const adder = newestAdder(events, label);
-      if (adder !== null && repo.chairmanLogins.includes(adder)) flags.add("chairman-priority");
-      continue;
-    }
-    const flag = flagOfLabel(label, repo.vocab.labels);
+    const flag = carriedFlagOf(repo, label, events);
     if (flag !== null) flags.add(flag);
   }
   return [...flags];
+}
+
+/** The flag the label `label` carries in `repo` on an issue with the timeline `events`, or `null`. `chairman-priority` is carried only when a chairman added the label. */
+function carriedFlagOf(repo: Repo, label: string, events: any[]): TicketFlag | null {
+  if (label !== CHAIRMAN_PRIORITY_LABEL) return flagOfLabel(label, repo.vocab.labels);
+  const adder = newestAdder(events, label);
+  return adder !== null && repo.chairmanLogins.includes(adder) ? "chairman-priority" : null;
 }
 
 /** LABELS DECIDE, the board Status fills in: the labels are what the gate has always claimed on, so a disagreement reads as they say. */

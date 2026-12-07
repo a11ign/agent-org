@@ -125,8 +125,13 @@ export async function main(argv: string[], env: Record<string, string | undefine
     console.error("app token: A11Y_APP_ID, A11Y_APP_KEY_PATH and A11Y_APP_TOKEN_DIR must all be set; the wrapper sets them from the host's declaration");
     return 2;
   }
+  const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
+  return printToken({ role, app, cacheDir, deps });
+}
+
+/** Prints the token `appToken` answers for `role`, `app`, `cacheDir` and `deps`, and answers 0, or says why not on stderr and answers 1. */
+async function printToken({ role, app, cacheDir, deps }: { role: GithubRole, app: AppIdentity, cacheDir: string, deps: AppTokenDeps }): Promise<number> {
   try {
-    const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
     process.stdout.write((await appToken({ role, app, cacheDir, deps })).token);
     return 0;
   } catch (error) {
@@ -147,12 +152,7 @@ export async function appToken({ role, app, cacheDir, deps = {} }: {
   const cached = readCached(path);
   if (cached !== null && cached.expiresAt - now > REFRESH_MARGIN_SECONDS) return { ...cached, source: "cache" };
   const readKey = deps.readKey ?? ((keyPath: string) => readFileSync(keyPath, "utf8"));
-  let privateKey: string;
-  try {
-    privateKey = readKey(app.keyPath);
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} cannot be read`, { cause });
-  }
+  const privateKey = readPrivateKey(readKey, app.keyPath);
   const fetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
   const minted = await mintInstallationToken({ app, privateKey, fetch, now, apiBase: deps.apiBase });
   writeSecret(path, formatTokenFile(minted));
@@ -163,12 +163,7 @@ export async function appToken({ role, app, cacheDir, deps = {} }: {
 export async function mintInstallationToken({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
   app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
 }): Promise<InstallationToken> {
-  let jwt: string;
-  try {
-    jwt = appJwt({ appId: app.appId, privateKey, now });
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
-  }
+  const jwt = signJwt(app, privateKey, now);
   const installation = await installationFor(app, { fetch, jwt, apiBase });
   const url = `${apiBase}/app/installations/${installation}/access_tokens`;
   const granted = await callGithub(fetch, { url, method: "POST", jwt, expect: HTTP_CREATED, stage: "token" }) as { token?: unknown, expires_at?: unknown };
@@ -179,6 +174,15 @@ export async function mintInstallationToken({ app, privateKey, fetch, now, apiBa
   return { token: granted.token, expiresAt };
 }
 
+/** The JWT of `app` signed with `privateKey` at `now`, or a failure at the `key` stage naming the key's path when it cannot sign. */
+function signJwt(app: AppIdentity, privateKey: string, now: number): string {
+  try {
+    return appJwt({ appId: app.appId, privateKey, now });
+  } catch (cause) {
+    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
+  }
+}
+
 /** The app's RS256 JWT, which authenticates it (not an installation) for the two calls that trade it for a token. */
 export function appJwt({ appId, privateKey, now }: { appId: string, privateKey: string, now: number }): string {
   const header = base64url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
@@ -187,17 +191,38 @@ export function appJwt({ appId, privateKey, now }: { appId: string, privateKey: 
   return `${header}.${claims}.${base64url(signature)}`;
 }
 
-async function callGithub(fetch: Fetch, { url, method, jwt, expect, stage }: { url: string, method: string, jwt: string, expect: number, stage: MintStage }) {
-  let reply: Reply;
+/** The key `readKey` reads at `keyPath`, or a failure at the `key` stage naming the path when it cannot be read. */
+function readPrivateKey(readKey: (path: string) => string, keyPath: string): string {
   try {
-    reply = await fetch(url, { method, headers: { authorization: `Bearer ${jwt}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" } });
+    return readKey(keyPath);
   } catch (cause) {
-    throw new AppTokenFailure(stage, `${method} ${new URL(url).pathname} did not answer`, { cause });
+    throw new AppTokenFailure("key", `${keyPath} cannot be read`, { cause });
   }
+}
+
+type GithubRequest = { url: string, method: string, jwt: string, expect: number, stage: MintStage };
+
+async function callGithub(fetch: Fetch, request: GithubRequest) {
+  const { url, method, expect, stage } = request;
+  const reply = await sendRequest(fetch, request);
   const body = await reply.text();
   if (reply.status !== expect) {
     throw new AppTokenFailure(stage, `${method} ${new URL(url).pathname} answered ${reply.status}: ${body.slice(0, 200)}`);
   }
+  return parseJson(body, request);
+}
+
+/** The reply `fetch` gets for the `url` and `method` of a request signed with `jwt`, or a failure at its `stage` when nothing answers. */
+async function sendRequest(fetch: Fetch, { url, method, jwt, stage }: GithubRequest): Promise<Reply> {
+  try {
+    return await fetch(url, { method, headers: { authorization: `Bearer ${jwt}`, accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" } });
+  } catch (cause) {
+    throw new AppTokenFailure(stage, `${method} ${new URL(url).pathname} did not answer`, { cause });
+  }
+}
+
+/** `body` parsed as JSON, or a failure at the `stage` of the request to `url` by `method` when it is not JSON. */
+function parseJson(body: string, { url, method, stage }: GithubRequest): unknown {
   try {
     return JSON.parse(body) as unknown;
   } catch (cause) {
@@ -239,23 +264,28 @@ export async function permissionsMain(argv: string[], env: Record<string, string
     console.error("app token: A11Y_APP_ID and A11Y_APP_KEY_PATH must both be set; doctor sets them from the host's declaration");
     return 2;
   }
+  const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
+  return printGrant(app, deps);
+}
+
+/** Prints the grant `readGrant` answers for `app` and `deps` as JSON and answers 0, or says why not on stderr and answers 1. */
+async function printGrant(app: AppIdentity, deps: AppTokenDeps): Promise<number> {
   try {
-    const app = { appId, keyPath, ...(installationId ? { installationId } : {}) };
-    const readKey = deps.readKey ?? ((path: string) => readFileSync(path, "utf8"));
-    let privateKey: string;
-    try {
-      privateKey = readKey(keyPath);
-    } catch (cause) {
-      throw new AppTokenFailure("key", `${keyPath} cannot be read`, { cause });
-    }
-    const fetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
-    const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))();
-    process.stdout.write(JSON.stringify(await installationGrant({ app, privateKey, fetch, now, apiBase: deps.apiBase })));
+    process.stdout.write(JSON.stringify(await readGrant(app, deps)));
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     return 1;
   }
+}
+
+/** The grant of `app`'s installation, read with a key read through `deps` (the default reads the file at the app's key path). */
+async function readGrant(app: AppIdentity, deps: AppTokenDeps): Promise<InstallationGrant> {
+  const readKey = deps.readKey ?? ((path: string) => readFileSync(path, "utf8"));
+  const privateKey = readPrivateKey(readKey, app.keyPath);
+  const fetch = deps.fetch ?? ((url, init) => globalThis.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
+  const now = (deps.now ?? (() => Math.floor(Date.now() / 1000)))();
+  return installationGrant({ app, privateKey, fetch, now, apiBase: deps.apiBase });
 }
 
 /**
@@ -265,12 +295,7 @@ export async function permissionsMain(argv: string[], env: Record<string, string
 export async function installationGrant({ app, privateKey, fetch, now, apiBase = GITHUB_API }: {
   app: AppIdentity, privateKey: string, fetch: Fetch, now: number, apiBase?: string,
 }): Promise<InstallationGrant> {
-  let jwt: string;
-  try {
-    jwt = appJwt({ appId: app.appId, privateKey, now });
-  } catch (cause) {
-    throw new AppTokenFailure("key", `${app.keyPath} is not a private key that can sign`, { cause });
-  }
+  const jwt = signJwt(app, privateKey, now);
   const installation = await installationFor(app, { fetch, jwt, apiBase });
   const body = await callGithub(fetch, { url: `${apiBase}/app/installations/${installation}`, method: "GET", jwt, expect: HTTP_OK, stage: "installation" }) as { permissions?: unknown, app_slug?: unknown, html_url?: unknown };
   const held = typeof body.permissions === "object" && body.permissions !== null ? Object.entries(body.permissions).filter((entry): entry is [string, string] => typeof entry[1] === "string") : [];

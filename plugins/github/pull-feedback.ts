@@ -87,17 +87,30 @@ export async function readPullFeedback(url: string, self: string, snapshots: Pul
   Promise<PullFeedback | null> {
   const pull = pullOf(url);
   if (pull === null) return null;
-  const repository = `${pull.owner}/${pull.repo}`;
+  return feedbackOrNull(pull, snapshots, { self, policy, alsoIgnore, reviewComments });
+}
+
+/** What {@link readPullFeedback} is asked besides the pull request and its snapshots: the account to leave out, the accounts to ignore too, the policy and the review-comment matchers. */
+type FeedbackAsk = { self: string; policy: CodeHostPolicy; alsoIgnore: readonly string[]; reviewComments: readonly ReviewCommentMatcher[] };
+
+/** The feedback on `pull` from `snapshots` as `ask` says, or null when the read fails or the answer is of an unexpected shape. */
+async function feedbackOrNull(pull: { owner: string; repo: string; number: number }, snapshots: PullSnapshots, ask: FeedbackAsk): Promise<PullFeedback | null> {
   try {
-    const read = await snapshots.pull(repository, pull.number);
-    const pr = read?.node;
-    if (read === null || pr === undefined || typeof pr.state !== "string") return null;
-    const files = await changedFiles(pull, pr.files, snapshots);
-    return { ...feedbackOf(pr, self, alsoIgnore, policy, await flowRequiresOf(snapshots, repository, pr, read.flow)), ...commentReviewFeedback(pr, reviewComments), files: files.paths, filesComplete: files.complete };
+    return await feedbackFromSnapshot(pull, snapshots, ask);
   } catch {
     // An answer of an unexpected shape is no reading either.
     return null;
   }
+}
+
+/** The feedback on `pull` from `snapshots` as `ask` says, or null when the snapshot has no such pull request. THROWS for a read that fails or an answer of an unexpected shape. */
+async function feedbackFromSnapshot(pull: { owner: string; repo: string; number: number }, snapshots: PullSnapshots, ask: FeedbackAsk): Promise<PullFeedback | null> {
+  const repository = `${pull.owner}/${pull.repo}`;
+  const read = await snapshots.pull(repository, pull.number);
+  const pr = read?.node;
+  if (read === null || pr === undefined || typeof pr.state !== "string") return null;
+  const files = await changedFiles(pull, pr.files, snapshots);
+  return { ...feedbackOf(pr, ask.self, ask.alsoIgnore, ask.policy, await flowRequiresOf(snapshots, repository, pr, read.flow)), ...commentReviewFeedback(pr, ask.reviewComments), files: files.paths, filesComplete: files.complete };
 }
 
 /** The owner, repository and number of a GitHub pull request's web address, or null for any other address. */
@@ -131,15 +144,29 @@ const isFilesPage = (page: any): page is FilesPage =>
 export async function changedFiles(pull: { owner: string; repo: string; number: number }, first: unknown, snapshots: PullSnapshots):
   Promise<{ paths: string[]; complete: boolean }> {
   const paths: string[] = [];
-  let page = first;
-  for (let pages = 1; ; pages += 1) {
-    if (!isFilesPage(page)) return { paths, complete: false };
-    paths.push(...page.nodes.map((file) => file.path));
-    if (!page.pageInfo.hasNextPage) return { paths, complete: true };
-    if (pages >= MAX_FILE_PAGES || typeof page.pageInfo.endCursor !== "string") return { paths, complete: false };
-    page = await snapshots.moreFiles(`${pull.owner}/${pull.repo}`, pull.number, page.pageInfo.endCursor);
-    if (page === null || typeof page !== "object") throw new Error("a page of the changed files did not answer");
+  let pages = 1;
+  let step = readFilesPage(first, pages, paths);
+  while (typeof step === "string") {
+    pages += 1;
+    step = readFilesPage(await morePageOf(snapshots, pull, step), pages, paths);
   }
+  return step;
+}
+
+/** Adds the paths of `page`, the number `pages` of the pages read so far, to `paths`: the end cursor of the page after it when one is to be read, else what {@link changedFiles} answers. */
+function readFilesPage(page: unknown, pages: number, paths: string[]): { paths: string[]; complete: boolean } | string {
+  if (!isFilesPage(page)) return { paths, complete: false };
+  paths.push(...page.nodes.map((file) => file.path));
+  if (!page.pageInfo.hasNextPage) return { paths, complete: true };
+  if (pages >= MAX_FILE_PAGES || typeof page.pageInfo.endCursor !== "string") return { paths, complete: false };
+  return page.pageInfo.endCursor;
+}
+
+/** The page of the changed files of `pull` that follows `cursor`, read through `snapshots`. THROWS for an answer that is no object. */
+async function morePageOf(snapshots: PullSnapshots, pull: { owner: string; repo: string; number: number }, cursor: string): Promise<unknown> {
+  const page = await snapshots.moreFiles(`${pull.owner}/${pull.repo}`, pull.number, cursor);
+  if (page === null || typeof page !== "object") throw new Error("a page of the changed files did not answer");
+  return page;
 }
 
 type Review = { state: string; submittedAt?: string; author: Login; commit?: { oid?: string } | null };

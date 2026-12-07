@@ -23,9 +23,13 @@ if (import.meta.url === pathToFileURL(process.argv[1] ? realpathSync(process.arg
       console.error(`${owner} is not an organisation the account gh acts as here can list, or it has no repository`);
       process.exitCode = REFUSED;
     } else {
-      const row = mergeFlowRow(readings);
-      console.log(`${row.ok ? "ok" : "FAIL"} ${row.name}: ${row.detail}${row.fix === null ? "" : `\nfix: ${row.fix.split(" | ").join("\n     ")}`}`);
-      process.exitCode = row.ok ? 0 : 1;
+      printRow(mergeFlowRow(readings));
     }
   }
+}
+
+/** Prints the `row` doctor draws and exits 1 while it fails, 0 when it holds. */
+function printRow(row: ReturnType<typeof mergeFlowRow>): void {
+  console.log(`${row.ok ? "ok" : "FAIL"} ${row.name}: ${row.detail}${row.fix === null ? "" : `\nfix: ${row.fix.split(" | ").join("\n     ")}`}`);
+  process.exitCode = row.ok ? 0 : 1;
 }

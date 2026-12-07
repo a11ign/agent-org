@@ -6,7 +6,7 @@
 // The snapshot answers GraphQL's shape, and `ghViewOf` gives the policy the shape `gh pr view --json` gave it.
 import type { Review, ReviewState } from "../../src/plugins/contracts/code-host.ts";
 import type { CodeHostPolicy } from "../../src/plugins/manifest.ts";
-import { flowGateOf, rollupOf, type PullNode, type PullSnapshots, type RepoFlow } from "./pull-snapshot.ts";
+import { flowGateOf, rollupOf, type PullNode, type PullRead, type PullSnapshots, type RepoFlow } from "./pull-snapshot.ts";
 
 /** The fields of `gh pr view --json` that {@link ghViewOf} supplies: the policy may name no other (a field it names that is not here THROWS the read, which a test of the real policy holds to). */
 export const VIEW_FIELDS: readonly string[] = ["headRefOid", "reviews", "author", "isCrossRepository", "isDraft", "statusCheckRollup", "body", "state", "number", "baseRefName", "headRefName", "title", "url", "updatedAt", "checkEvents"];
@@ -55,6 +55,10 @@ export const PEEK_MS = 60_000;
  */
 export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snapshots: PullSnapshots; now?: () => number }>): ReviewReads {
   const read = new Map<string, { state: ReviewState; at: number }>();
+  const remember = (url: string, state: ReviewState): void => {
+    for (const [other, last] of read) if (now() - last.at >= PEEK_MS) read.delete(other);
+    read.set(url, { state, at: now() });
+  };
   return {
     /**
      * The pull request's state as the reviewer sees it: its head, whether its author is the org's own (`INSIDE`), its reviews, and whether its REQUIRED checks have settled green (A11-175). A rollup
@@ -71,26 +75,7 @@ export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snap
       if (options?.fresh === true) snapshots.invalidate(pull.repository);
       const got = await snapshots.pull(pull.repository, pull.number);
       if (got === null) return null;
-      try {
-        const pr = ghViewOf(got.node);
-        if (typeof pr.headRefOid !== "string") return null;
-        const reviews: Review[] = (pr.reviews ?? []).map((review: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
-          author: String(review.author?.login ?? ""), state: String(review.state ?? ""), commit: String(review.commit?.oid ?? ""),
-          at: Date.parse(String(review.submittedAt ?? "")) || 0,
-        }));
-        // A rollup of more than one page is not all seen: green checks seen say nothing of the ones not, so it is never settled, and no check is named unrequired.
-        const { cut } = rollupOf(got.node);
-        const allGreen = !cut && judge.settledOf(pr);
-        const required = allGreen || cut ? undefined : await waitedOnChecksOf(got.node, got.flow, pull.repository, snapshots);
-        const settled = !cut && (allGreen || judge.settledOf(pr, required));
-        const unrequiredRed = cut ? [] : judge.unrequiredRedOf(pr, required);
-        const state: ReviewState = { head: pr.headRefOid, trust: judge.trustOf(pr), reviews, settled, ...(unrequiredRed.length === 0 ? {} : { unrequiredRed }), view: { ...pr, number: pull.number } };
-        for (const [other, last] of read) if (now() - last.at >= PEEK_MS) read.delete(other);
-        read.set(url, { state, at: now() });
-        return state;
-      } catch {
-        return null;
-      }
+      return stateOrNull({ url, pull, got, judge, snapshots, remember });
     },
 
     /**
@@ -110,6 +95,50 @@ export function createReviewReads({ snapshots, now = Date.now }: Readonly<{ snap
       return last !== undefined && now() - last.at < PEEK_MS ? last.state : null;
     },
   };
+}
+
+/** What the read of one pull request's state is given: its address, its snapshot, the policy's judge, the snapshots to read more from and how to remember the answer. */
+type StateAsk = {
+  url: string; pull: { repository: string; number: number }; got: PullRead; judge: ReturnType<CodeHostPolicy["review"]>; snapshots: PullSnapshots; remember: (url: string, state: ReviewState) => void;
+};
+
+/** The state of the pull request `ask` names, or null when GitHub does not say or the answer is of another shape: no reading, which is not a verdict. */
+async function stateOrNull(ask: StateAsk): Promise<ReviewState | null> {
+  try {
+    return await stateOf(ask);
+  } catch {
+    return null;
+  }
+}
+
+/** The state of the pull request `ask` names, remembered once read, or null when its head is not given. THROWS for an answer of another shape. */
+async function stateOf(ask: StateAsk): Promise<ReviewState | null> {
+  const pr = ghViewOf(ask.got.node);
+  if (typeof pr.headRefOid !== "string") return null;
+  const state = await judgedStateOf(ask, pr);
+  ask.remember(ask.url, state);
+  return state;
+}
+
+/** The state of the pull request `ask` names as the policy's judge reads `pr`, its view, whose head is known. */
+async function judgedStateOf(ask: StateAsk, pr: Record<string, any>): Promise<ReviewState> {
+  const { judge, got, pull } = ask;
+  const reviews = reviewsOf(pr);
+  // A rollup of more than one page is not all seen: green checks seen say nothing of the ones not, so it is never settled, and no check is named unrequired.
+  const { cut } = rollupOf(got.node);
+  const allGreen = !cut && judge.settledOf(pr);
+  const required = allGreen || cut ? undefined : await waitedOnChecksOf(got.node, got.flow, pull.repository, ask.snapshots);
+  const settled = !cut && (allGreen || judge.settledOf(pr, required));
+  const unrequiredRed = cut ? [] : judge.unrequiredRedOf(pr, required);
+  return { head: pr.headRefOid, trust: judge.trustOf(pr), reviews, settled, ...(unrequiredRed.length === 0 ? {} : { unrequiredRed }), view: { ...pr, number: pull.number } };
+}
+
+/** The reviews of the pull request's view `pr`, each as the reviewer reads it. */
+function reviewsOf(pr: Record<string, any>): Review[] {
+  return (pr.reviews ?? []).map((review: { author?: { login?: string }; state?: string; commit?: { oid?: string }; submittedAt?: string }) => ({
+    author: String(review.author?.login ?? ""), state: String(review.state ?? ""), commit: String(review.commit?.oid ?? ""),
+    at: Date.parse(String(review.submittedAt ?? "")) || 0,
+  }));
 }
 
 /** The pull request's repository (`owner/name`) and number, or null for a url that is none. */

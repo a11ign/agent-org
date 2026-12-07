@@ -49,17 +49,21 @@ export function createCallCounter({ now = Date.now, log = () => undefined }: Cal
 
   /** Closes the window that has run out and writes its line, and the minute's line when a minute has passed since the last one. */
   function settle(at: number): void {
-    if (sweepStart !== null && at - sweepStart >= SWEEP_MS) {
-      lastSweep = { at: new Date(sweepStart).toISOString(), calls: sweepCalls };
-      log(`github: sweep of ${new Date(sweepStart).toISOString()} made ${plural(sweepCalls)}`);
-      sweepStart = null;
-      sweepCalls = 0;
-    }
-    if (at - minuteLogged >= MINUTE_MS) {
-      prune(at);
-      log(`github: ${plural(recent.length)} in the last minute (${total} since start, ${unchanged} answered 304)`);
-      minuteLogged = at;
-    }
+    if (sweepStart !== null && at - sweepStart >= SWEEP_MS) closeSweep(sweepStart);
+    if (at - minuteLogged >= MINUTE_MS) logMinute(at);
+  }
+
+  function closeSweep(start: number): void {
+    lastSweep = { at: new Date(start).toISOString(), calls: sweepCalls };
+    log(`github: sweep of ${new Date(start).toISOString()} made ${plural(sweepCalls)}`);
+    sweepStart = null;
+    sweepCalls = 0;
+  }
+
+  function logMinute(at: number): void {
+    prune(at);
+    log(`github: ${plural(recent.length)} in the last minute (${total} since start, ${unchanged} answered 304)`);
+    minuteLogged = at;
   }
 
   return {

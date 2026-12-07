@@ -14,13 +14,10 @@ const jsonLines = (out: string): any[] => out.split("\n").filter((line) => line.
 
 export function reportedOpenIssueNumbersOf({ repo, run }: { repo: string; run: RowsRun }): { numbers: number[] } | AuditUnreadable {
   const raw = run(["api", `search/issues?q=${encodeURIComponent(`repo:${repo} is:issue is:open`)}`, "--paginate", "--jq", ".items[].number"]);
-  const numbers: number[] = [];
-  for (const line of raw.split("\n").filter(Boolean)) {
-    const parsed = Number(line.trim());
-    if (!Number.isFinite(parsed)) return unreadable(`GitHub's reported open-issue numbers included a non-number line -- refusing to guess. Got: ${line.slice(0, 200)}`);
-    numbers.push(parsed);
-  }
-  return { numbers };
+  const lines = raw.split("\n").filter(Boolean);
+  const nonNumber = lines.find((line) => !Number.isFinite(Number(line.trim())));
+  if (nonNumber !== undefined) return unreadable(`GitHub's reported open-issue numbers included a non-number line -- refusing to guess. Got: ${nonNumber.slice(0, 200)}`);
+  return { numbers: lines.map((line) => Number(line.trim())) };
 }
 
 export function issueListingOf({ repo, state, limit, fields, milestone, what, run }: {
@@ -28,54 +25,41 @@ export function issueListingOf({ repo, state, limit, fields, milestone, what, ru
 }): ListedPage<ListedIssue> {
   const read = entriesOf(run(["issue", "list", "--repo", repo, "--state", state, "--limit", String(limit), "--json", fields.join(","), ...(milestone === undefined ? [] : ["--milestone", milestone])]), what);
   if (!("entries" in read)) return read;
-  const rows: ListedIssue[] = [];
-  for (const entry of read.entries) {
-    const listed = listedIssueOf(entry, fields);
-    if ("unreadable" in listed) return listed;
-    rows.push(listed);
-  }
-  return { rows };
+  const listed = read.entries.map((entry) => listedIssueOf(entry, fields));
+  const refused = listed.find((one): one is AuditUnreadable => "unreadable" in one);
+  return refused ?? { rows: listed as ListedIssue[] };
 }
 
 /** The fields asked for that the entry carries, each as it gave it; the labels as their names. */
 function listedIssueOf(entry: unknown, fields: readonly ListedIssueField[]): ListedIssue | AuditUnreadable {
   const raw = (typeof entry === "object" && entry !== null ? entry : {}) as Record<string, unknown>;
-  const listed: Record<string, unknown> = {};
-  for (const field of fields) {
-    if (!(field in raw)) continue;
-    if (field !== "labels") {
-      listed[field] = raw[field];
-      continue;
-    }
-    if (!Array.isArray(raw.labels)) continue;
-    const names = labelNamesOf(raw.number, raw.labels);
-    if (!Array.isArray(names)) return names;
-    listed.labels = names;
-  }
-  return listed as ListedIssue;
+  const names = fields.includes("labels") && Array.isArray(raw.labels) ? labelNamesOf(raw.number, raw.labels) : undefined;
+  if (names !== undefined && !Array.isArray(names)) return names;
+  const carriedFields = fields.filter((field) => field in raw && (field !== "labels" || names !== undefined));
+  return Object.fromEntries(carriedFields.map((field) => [field, field === "labels" ? names : raw[field]])) as ListedIssue;
 }
 
 /** The names of a row's labels, or the words for a label that has none. */
 function labelNamesOf(number: unknown, labels: unknown[]): string[] | AuditUnreadable {
-  const names: string[] = [];
-  for (const label of labels) {
-    const name = (label as { name?: unknown })?.name;
-    if (typeof name !== "string") return unreadable(`issue #${number} has a label with no name -- refusing to guess. Got: ${JSON.stringify(label)}`);
-    names.push(name);
-  }
-  return names;
+  const nameless = labels.findIndex((label) => typeof (label as { name?: unknown })?.name !== "string");
+  if (nameless !== -1) return unreadable(`issue #${number} has a label with no name -- refusing to guess. Got: ${JSON.stringify(labels[nameless])}`);
+  return labels.map((label) => (label as { name: string }).name);
 }
 
 /** The entries of a `--json` list read: the parsed list, or the words for an answer that is not JSON or not a list. */
 function entriesOf(raw: string, what: string): { entries: unknown[] } | AuditUnreadable {
-  let parsed: unknown;
+  const read = jsonParsedFrom(raw);
+  if (read === null) return unreadable(`gh's ${what} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
+  if (!Array.isArray(read.parsed)) return unreadable(`gh's ${what} response was not a list -- refusing to guess. Got: ${JSON.stringify(read.parsed).slice(0, 300)}`);
+  return { entries: read.parsed };
+}
+
+function jsonParsedFrom(raw: string): { parsed: unknown } | null {
   try {
-    parsed = JSON.parse(raw);
+    return { parsed: JSON.parse(raw) };
   } catch {
-    return unreadable(`gh's ${what} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
+    return null;
   }
-  if (!Array.isArray(parsed)) return unreadable(`gh's ${what} response was not a list -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
-  return { entries: parsed };
 }
 
 export function pullListingOf({ repo, state, limit, fields, what, run }: {
@@ -114,19 +98,21 @@ function aliasedRepoNodes<Value>({ repo, alias, numbers, select, response, run, 
   const [owner, name] = repo.split("/");
   const fields = numbers.map((n, i) => `${alias}${i}: ${select(n)}`).join(" ");
   const raw = run(["api", "graphql", "-f", `query={ repository(owner: "${owner}", name: "${name}") { ${fields} } }`]);
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return unreadable(`gh's ${response} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
-  }
-  const node = (parsed as any)?.data?.repository;
-  if (!node || typeof node !== "object") return unreadable(`gh's ${response} response had no repository -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}`);
+  const read = jsonParsedFrom(raw);
+  if (read === null) return unreadable(`gh's ${response} response was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}`);
+  const node = (read.parsed as any)?.data?.repository;
+  if (!node || typeof node !== "object") return unreadable(`gh's ${response} response had no repository -- refusing to guess. Got: ${JSON.stringify(read.parsed).slice(0, 300)}`);
+  return valuesOfNodes({ node, alias, numbers, response, readNodes });
+}
+
+function valuesOfNodes<Value>({ node, alias, numbers, response, readNodes }: {
+  node: Record<string, any>; alias: string; numbers: number[]; response: string; readNodes: (node: Record<string, any>, index: number) => Value | AuditUnreadable;
+}): { values: Map<number, Value> } | AuditUnreadable {
   const values = new Map<number, Value>();
+  const at = (index: number) => node[`${alias}${index}`];
   for (let index = 0; index < numbers.length; index++) {
-    const read = node[`${alias}${index}`];
-    if (!read || typeof read.number !== "number") return unreadable(`${alias === "p" ? "PR" : "issue"} #${numbers[index]} is missing from the ${response} response -- refusing to guess. Got: ${JSON.stringify(read ?? null).slice(0, 300)}`);
-    values.set(read.number, readNodes(read, index) as Value);
+    if (typeof at(index)?.number !== "number") return unreadable(`${alias === "p" ? "PR" : "issue"} #${numbers[index]} is missing from the ${response} response -- refusing to guess. Got: ${JSON.stringify(at(index) ?? null).slice(0, 300)}`);
+    values.set(at(index).number, readNodes(at(index), index) as Value);
   }
   return { values };
 }

@@ -49,23 +49,41 @@ export async function runsInProgressAsync(detailsUrls: readonly string[], head: 
   for (const { repo, runId } of runsOf(detailsUrls)) wanted.set(repo, [...(wanted.get(repo) ?? []), runId]);
   if (wanted.size === 0) return null;
   let running = false;
-  for (const [repo, cancelled] of wanted) {
-    let listed: readonly ListedRun[] | null;
-    try {
-      listed = parseRuns(await gh(headRunsArgs(repo, head)));
-    } catch {
-      return null;
-    }
-    if (listed === null) return null;
-    const workflows = new Set<number>();
-    for (const runId of cancelled) {
-      const found = listed.find(({ id }) => id === runId);
-      if (found === undefined) return null;
-      workflows.add(found.workflow_id);
-    }
-    if (listed.some(({ workflow_id, status }) => workflows.has(workflow_id) && status !== "completed")) running = true;
+  for await (const found of inProgressByRepo(wanted, head, gh)) {
+    if (found === null) return null;
+    running = running || found;
   }
   return running;
+}
+
+/** What {@link repoRunsInProgress} answers for each repository of `wanted` (each with its cancelled run ids) at `head` with `gh`, in order and one at a time: a repository is read only once the answer for the one before it has been taken. */
+async function* inProgressByRepo(wanted: ReadonlyMap<string, readonly number[]>, head: string, gh: AsyncGh): AsyncGenerator<boolean | null> {
+  for (const entry of wanted) yield await repoRunsInProgress(entry, head, gh);
+}
+
+/** Whether a run of the workflow of any cancelled run in `entry` (a repository and its cancelled run ids) has not completed at `head`, read with `gh`, or null when the answer is not known. */
+async function repoRunsInProgress(entry: readonly [string, readonly number[]], head: string, gh: AsyncGh): Promise<boolean | null> {
+  const [repo, cancelled] = entry;
+  const listed = await listedRunsOrNull(repo, head, gh);
+  if (listed === null) return null;
+  const workflows = workflowsOf(listed, cancelled);
+  if (workflows === null) return null;
+  return listed.some(({ workflow_id, status }) => workflows.has(workflow_id) && status !== "completed");
+}
+
+/** The runs listed at `head` of `repo` as `gh` reads them, or null when the read is refused or the answer is not a list of runs. */
+async function listedRunsOrNull(repo: string, head: string, gh: AsyncGh): Promise<readonly ListedRun[] | null> {
+  try {
+    return parseRuns(await gh(headRunsArgs(repo, head)));
+  } catch {
+    return null;
+  }
+}
+
+/** The workflows of the `cancelled` runs among `listed`, or null when `listed` does not hold every one of them. */
+function workflowsOf(listed: readonly ListedRun[], cancelled: readonly number[]): Set<number> | null {
+  const found = cancelled.flatMap((runId) => listed.find(({ id }) => id === runId) ?? []);
+  return found.length === cancelled.length ? new Set(found.map(({ workflow_id }) => workflow_id)) : null;
 }
 
 /** The runs listed at `head`, or null when the answer is not a list of runs. */

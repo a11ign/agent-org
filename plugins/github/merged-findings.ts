@@ -31,15 +31,20 @@ const isMerged = (pull: { number: number; title: string; state: string } | undef
  */
 export async function readMergedFindings(url: string, snapshots: PullSnapshots, gh: AsyncGh): Promise<MergedFindings | null> {
   try {
-    const address = pullOf(url);
-    if (address === null) return null;
-    const pull = (await snapshots.pull(address.repository, address.number))?.node as { number: number; title: string; body: string | null; state: string } | undefined;
-    if (!isMerged(pull)) return null;
-    return { title: pull.title, number: pull.number, body: pull.body ?? "", sections: addedSections(await gh(["api", "-H", "Accept: application/vnd.github.v3.diff", `repos/${address.repository}/pulls/${address.number}`])) };
+    return await findingsOfPull(url, snapshots, gh);
   } catch (error) {
     void error; // no read is "cannot say", which the caller asks again on
     return null;
   }
+}
+
+/** The findings of the merged pull request at `url`, read from `snapshots` and, for its diff, with `gh`, or null for a pull request that is no pull request or has not merged. */
+async function findingsOfPull(url: string, snapshots: PullSnapshots, gh: AsyncGh): Promise<MergedFindings | null> {
+  const address = pullOf(url);
+  if (address === null) return null;
+  const pull = (await snapshots.pull(address.repository, address.number))?.node as { number: number; title: string; body: string | null; state: string } | undefined;
+  if (!isMerged(pull)) return null;
+  return { title: pull.title, number: pull.number, body: pull.body ?? "", sections: addedSections(await gh(["api", "-H", "Accept: application/vnd.github.v3.diff", `repos/${address.repository}/pulls/${address.number}`])) };
 }
 
 /**
@@ -48,37 +53,62 @@ export async function readMergedFindings(url: string, snapshots: PullSnapshots, 
  * covers it. PURE.
  */
 export function addedSections(diff: string): FindingsSection[] {
-  const sections: FindingsSection[] = [];
-  let file: string | null = null;
-  let open: { file: string; heading: string; lines: string[] } | null = null;
-  let fenced = false;
-  const close = () => {
-    if (open !== null) sections.push({ file: open.file, heading: open.heading, text: cut(open.lines.join("\n").trim()) });
-    open = null;
-  };
-  for (const line of diff.split("\n")) {
+  const reader = new SectionReader();
+  for (const line of diff.split("\n")) reader.read(line);
+  return reader.finish();
+}
+
+/** The read of a diff: the sections it has closed, the file it is in (null when that is no write-up), the section it has open and whether it is inside a fenced code block. */
+class SectionReader {
+  private readonly sections: FindingsSection[] = [];
+  private file: string | null = null;
+  private open: { file: string; heading: string; lines: string[] } | null = null;
+  private fenced = false;
+
+  /** Reads one `line` of the diff. */
+  read(line: string): void {
     const header = fileOfHeader(line);
     if (header !== null) {
-      close();
-      fenced = false;
-      file = header.endsWith(".md") && !NOT_WRITE_UP.test(header) ? header : null;
-      continue;
+      this.startFile(header);
+      return;
     }
-    if (file === null) continue;
-    // A hunk starts with the fence state unknown, taken as closed. A context line is in the new file as well as the old, so it moves the fence state like an added one; a removed line is in neither.
-    if (line.startsWith("@@")) fenced = false;
-    if (line.startsWith(" ") && line.slice(1).trimStart().startsWith("```")) fenced = !fenced;
-    if (!line.startsWith("+") || line.startsWith("+++")) continue;
-    const added = line.slice(1);
-    if (added.trimStart().startsWith("```")) fenced = !fenced;
-    const heading = fenced ? null : HEADING.exec(added);
-    if (heading !== null) {
-      close();
-      open = { file, heading: added.trim(), lines: [] };
-    } else if (open !== null) {
-      open.lines.push(added);
-    }
+    if (this.file === null) return;
+    this.trackFence(line);
+    if (!line.startsWith("+") || line.startsWith("+++")) return;
+    this.readAdded(this.file, line.slice(1));
   }
-  close();
-  return sections;
+
+  /** Closes the last section and returns every one the diff added. */
+  finish(): FindingsSection[] {
+    this.close();
+    return this.sections;
+  }
+
+  private startFile(header: string): void {
+    this.close();
+    this.fenced = false;
+    this.file = header.endsWith(".md") && !NOT_WRITE_UP.test(header) ? header : null;
+  }
+
+  private trackFence(line: string): void {
+    // A hunk starts with the fence state unknown, taken as closed. A context line is in the new file as well as the old, so it moves the fence state like an added one; a removed line is in neither.
+    if (line.startsWith("@@")) this.fenced = false;
+    if (line.startsWith(" ") && line.slice(1).trimStart().startsWith("```")) this.fenced = !this.fenced;
+  }
+
+  private readAdded(file: string, added: string): void {
+    if (added.trimStart().startsWith("```")) this.fenced = !this.fenced;
+    const heading = this.fenced ? null : HEADING.exec(added);
+    if (heading === null) {
+      this.open?.lines.push(added);
+      return;
+    }
+    this.close();
+    this.open = { file, heading: added.trim(), lines: [] };
+  }
+
+  private close(): void {
+    if (this.open !== null) this.sections.push({ file: this.open.file, heading: this.open.heading, text: cut(this.open.lines.join("\n").trim()) });
+    this.open = null;
+  }
 }

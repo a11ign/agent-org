@@ -43,13 +43,26 @@ const REPO = "a11ign/a11ign";
 
 const SWEEP = fileURLToPath(new URL("../../../src/auto-arm-sweep.ts", import.meta.url));
 
+function assertSweepArms(name: string, fixture: unknown) {
+  const out = driveSweep(fixture);
+  assert.equal(out.merged, true, `${name}: ${out.said}`);
+  assert.match(out.said, /SWEEP: #3460 /);
+}
+
 /** The real sweep over ONE open PR (#3460), a fake `gh` answering from its arguments; `ejection` is the queue read, or "fail". */
 function driveSweep(ejection: unknown | "fail") {
   const dir = mkdtempSync(join(tmpdir(), "arm-refuses-ejected-"));
   try {
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "ejection.json"), JSON.stringify(ejection));
-    writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
+    return sweepIn(dir, ejection);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function sweepIn(dir: string, ejection: unknown | "fail") {
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "ejection.json"), JSON.stringify(ejection));
+  writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
   *timelineItems*) ${ejection === "fail" ? "echo 'HTTP 502' >&2; exit 1" : `cat "${dir}/ejection.json"`} ;;
@@ -60,14 +73,11 @@ case "$*" in
   *"check-runs"*) echo 9 ;;
 esac
 `);
-    chmodSync(join(dir, "bin", "gh"), 0o755);
-    const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
-      GITHUB_REPOSITORY: REPO, [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
-    const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
-    return { said: run.stdout + run.stderr, status: run.status, merged: calls.some((c) => c.startsWith("pr merge")) };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  chmodSync(join(dir, "bin", "gh"), 0o755);
+  const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
+    GITHUB_REPOSITORY: REPO, [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
+  return { said: run.stdout + run.stderr, status: run.status, merged: calls.some((c) => c.startsWith("pr merge")) };
 }
 
 test("#3487 (1) sweep, as a process: #3460's timeline is SKIPPED with the ejection time and nothing is merged", () => {
@@ -79,11 +89,7 @@ test("#3487 (1) sweep, as a process: #3460's timeline is SKIPPED with the ejecti
 });
 
 test("#3487 (2)(3) sweep CONTROLS, as a process: every changed fixture IS armed", () => {
-  for (const [name, fixture] of Object.entries(CONTROLS)) {
-    const out = driveSweep(fixture);
-    assert.equal(out.merged, true, `${name}: ${out.said}`);
-    assert.match(out.said, /SWEEP: #3460 /);
-  }
+  for (const [name, fixture] of Object.entries(CONTROLS)) assertSweepArms(name, fixture);
 });
 
 test("#3487 (4) sweep, as a process: a refused queue read arms nothing and is reported as a lookup that failed", () => {

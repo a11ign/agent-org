@@ -30,8 +30,11 @@ const jobsArgs = (repo: string, runId: number): string[] => ["api", `repos/${rep
 /** The `gh` arguments that read the runs of the merge group at `groupCommit` of `repo`. */
 const groupRunsArgs = (repo: string, groupCommit: string): string[] => ["api", `repos/${repo}/actions/runs?event=merge_group&head_sha=${groupCommit}&per_page=${PER_PAGE}`];
 
+/** One run of a merge group as far as the board reads it. */
+type GroupRun = { id: number; html_url: string; conclusion?: unknown };
+
 /** Whether `runs` is a list of at least one run that names its id and its page. */
-const isRunList = (runs: unknown): runs is { id: number; html_url: string; conclusion?: unknown }[] =>
+const isRunList = (runs: unknown): runs is GroupRun[] =>
   Array.isArray(runs) && runs.length > 0 && runs.every((run) => Number.isInteger(run?.id) && typeof run.html_url === "string");
 
 /**
@@ -41,19 +44,28 @@ const isRunList = (runs: unknown): runs is { id: number; html_url: string; concl
 export function readQueueFailure(url: string, groupCommit: string, gh: Gh): QueueFailure | null {
   const repo = groupOf(url, groupCommit);
   if (repo === null) return null;
+  return failureOfGroup(repo, groupCommit, gh);
+}
+
+/** The failure of the merge group at `groupCommit` of `repo`, read with `gh`, or null when any of its reads is refused or answers in another shape. */
+function failureOfGroup(repo: string, groupCommit: string, gh: Gh): QueueFailure | null {
   try {
-    const runs = groupRunsIn(gh(groupRunsArgs(repo, groupCommit)));
-    if (runs === null) return null;
-    const failed = runs.filter((run) => FAILED.has(run.conclusion));
-    const first = failed[0] ?? runs[0];
-    return { runId: first.id, runUrl: first.html_url, jobs: failed.flatMap((run) => failedJobsIn(repo, run, gh(jobsArgs(repo, run.id)))) };
+    return failureOfRuns(repo, groupRunsIn(gh(groupRunsArgs(repo, groupCommit))), gh);
   } catch {
     return null;
   }
 }
 
+/** The failure behind `runs` of `repo`, reading the jobs of every failed run with `gh`, or null when `runs` is null. */
+function failureOfRuns(repo: string, runs: GroupRun[] | null, gh: Gh): QueueFailure | null {
+  if (runs === null) return null;
+  const failed = runs.filter((run) => FAILED.has(run.conclusion));
+  const first = failed[0] ?? runs[0];
+  return { runId: first.id, runUrl: first.html_url, jobs: failed.flatMap((run) => failedJobsIn(repo, run, gh(jobsArgs(repo, run.id)))) };
+}
+
 /** The runs of a merge group as the first answer gives them, or null when they are not a list of at least one run. */
-function groupRunsIn(text: string): { id: number; html_url: string; conclusion?: unknown }[] | null {
+function groupRunsIn(text: string): GroupRun[] | null {
   const runs: unknown = JSON.parse(text).workflow_runs;
   return isRunList(runs) ? runs : null;
 }
@@ -79,17 +91,26 @@ function failedJobsIn(repo: string, run: { id: number }, text: string): QueueFai
 export async function readQueueFailureAsync(url: string, groupCommit: string, gh: AsyncGh): Promise<QueueFailure | null> {
   const repo = groupOf(url, groupCommit);
   if (repo === null) return null;
+  return failureOfGroupAsync(repo, groupCommit, gh);
+}
+
+/** {@link failureOfGroup} without holding the process still (A11-395): `repo`, `groupCommit` and `gh` as there. */
+async function failureOfGroupAsync(repo: string, groupCommit: string, gh: AsyncGh): Promise<QueueFailure | null> {
   try {
-    const runs = groupRunsIn(await gh(groupRunsArgs(repo, groupCommit)));
-    if (runs === null) return null;
-    const failed = runs.filter((run) => FAILED.has(run.conclusion));
-    const first = failed[0] ?? runs[0];
-    const jobs: QueueFailureJob[] = [];
-    for (const run of failed) jobs.push(...failedJobsIn(repo, run, await gh(jobsArgs(repo, run.id))));
-    return { runId: first.id, runUrl: first.html_url, jobs };
+    return await failureOfRunsAsync(repo, groupRunsIn(await gh(groupRunsArgs(repo, groupCommit))), gh);
   } catch {
     return null;
   }
+}
+
+/** {@link failureOfRuns} without holding the process still (A11-395): `repo`, `runs` and `gh` as there, one run's jobs at a time. */
+async function failureOfRunsAsync(repo: string, runs: GroupRun[] | null, gh: AsyncGh): Promise<QueueFailure | null> {
+  if (runs === null) return null;
+  const failed = runs.filter((run) => FAILED.has(run.conclusion));
+  const first = failed[0] ?? runs[0];
+  const jobs: QueueFailureJob[] = [];
+  for (const run of failed) jobs.push(...failedJobsIn(repo, run, await gh(jobsArgs(repo, run.id))));
+  return { runId: first.id, runUrl: first.html_url, jobs };
 }
 
 /** The `gh` arguments that read the labels of pull request `number` of `repo`. */

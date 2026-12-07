@@ -17,20 +17,25 @@ export function openPullNumberOfBranch({ repo, branch, run }: { repo: string; br
  */
 export function pullHeadRefsPageOf({ repo, page, pageSize, run }: { repo: string; page: number; pageSize: number; run: RowsRun }): HeadRefsPage {
   const raw = run(["api", `repos/${repo}/pulls?state=all&per_page=${pageSize}&sort=created&direction=asc&page=${page}`, "--jq", "[.[] | {ref: .head.ref}]"]);
-  let parsed: unknown;
+  const read = jsonParsedFrom(raw);
+  if (read === null) return { unreadable: `gh's PR list (page ${page}) was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
+  if (!Array.isArray(read.parsed)) return { unreadable: `gh's PR list (page ${page}) was not an array -- refusing to guess. Got: ${JSON.stringify(read.parsed).slice(0, 300)}` };
+  return headRefsOf(read.parsed, page);
+}
+
+function jsonParsedFrom(raw: string): { parsed: unknown } | null {
   try {
-    parsed = JSON.parse(raw);
+    return { parsed: JSON.parse(raw) };
   } catch {
-    return { unreadable: `gh's PR list (page ${page}) was not JSON -- refusing to guess. First 200 chars: ${raw.slice(0, 200)}` };
+    return null;
   }
-  if (!Array.isArray(parsed)) return { unreadable: `gh's PR list (page ${page}) was not an array -- refusing to guess. Got: ${JSON.stringify(parsed).slice(0, 300)}` };
-  const refs: string[] = [];
-  for (const [index, row] of parsed.entries()) {
-    const ref = (row as { ref?: unknown })?.ref;
-    if (typeof ref !== "string") return { unreadable: `PR entry ${index} on page ${page} has no head ref -- refusing to guess. Got: ${JSON.stringify(row).slice(0, 200)}` };
-    refs.push(ref);
-  }
-  return { refs };
+}
+
+function headRefsOf(entries: unknown[], page: number): HeadRefsPage {
+  const refOf = (row: unknown) => (row as { ref?: unknown })?.ref;
+  const missing = entries.findIndex((row) => typeof refOf(row) !== "string");
+  if (missing !== -1) return { unreadable: `PR entry ${missing} on page ${page} has no head ref -- refusing to guess. Got: ${JSON.stringify(entries[missing]).slice(0, 200)}` };
+  return { refs: entries.map(refOf) as string[] };
 }
 
 /** `statusCheckRollup` is DELIBERATELY NOT ASKED for: it unions superseded check runs, so a pull request whose latest run succeeded reads as failing (#450). The pull request's own merge state is the bounded question. */

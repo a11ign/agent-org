@@ -43,21 +43,31 @@ const headHoldsBot = (data: Record<string, unknown> | null): boolean => holds((d
 export function readHeadHoldsMergeBot(repository: string, number: number, run: Gh): boolean {
   const parsed = repositoryOf(repository);
   if (parsed === null) return false;
-  try {
-    return headHoldsBot(dataOf(run, headBotQuery(parsed, number)));
-  } catch {
-    return false;
-  }
+  return orElse(() => headHoldsBot(dataOf(run, headBotQuery(parsed, number))), false);
 }
 
 /** {@link readHeadHoldsMergeBot} without holding the process still (A11-356). */
 export async function readHeadHoldsMergeBotAsync(repository: string, number: number, run: AsyncGh): Promise<boolean> {
   const parsed = repositoryOf(repository);
   if (parsed === null) return false;
+  return orElseAsync(async () => headHoldsBot(await dataOfAsync(run, headBotQuery(parsed, number))), false);
+}
+
+/** What `attempt` returns, or `fallback` when it throws. */
+function orElse<T>(attempt: () => T, fallback: T): T {
   try {
-    return headHoldsBot(await dataOfAsync(run, headBotQuery(parsed, number)));
+    return attempt();
   } catch {
-    return false;
+    return fallback;
+  }
+}
+
+/** {@link orElse} for an `attempt` that is awaited here, so a rejection is caught as a throw is, with the same `fallback`. */
+async function orElseAsync<T>(attempt: () => Promise<T>, fallback: T): Promise<T> {
+  try {
+    return await attempt();
+  } catch {
+    return fallback;
   }
 }
 
@@ -76,14 +86,7 @@ const queryOf = (repositories: readonly { owner: string; name: string }[], field
 
 /** The answer's `data`, from the text `gh` printed: a repository GitHub could not read makes `gh` exit non-zero WITH the rest of the answer, so a failure that printed an answer is read too. Null when there is none. */
 function dataOf(run: Gh, query: string): Record<string, unknown> | null {
-  let text: string;
-  try {
-    text = run(["api", "graphql", "-f", `query=${query}`]);
-  } catch (error) {
-    if (!(error instanceof GhFailure)) throw error;
-    text = error.stdout;
-  }
-  return dataIn(text);
+  return dataIn(answerText(run, query));
 }
 
 /** The answer's `data`, from the text `gh` printed, or null when it holds none. */
@@ -96,16 +99,29 @@ function dataIn(text: string): Record<string, unknown> | null {
   }
 }
 
-/** {@link dataOf} without holding the process still (A11-356). */
-async function dataOfAsync(run: AsyncGh, query: string): Promise<Record<string, unknown> | null> {
-  let text: string;
+/** What `run` printed for `query`: a failure of `gh` that printed an answer is that answer, and any other failure is thrown. */
+function answerText(run: Gh, query: string): string {
   try {
-    text = await run(["api", "graphql", "-f", `query=${query}`]);
+    return run(["api", "graphql", "-f", `query=${query}`]);
   } catch (error) {
     if (!(error instanceof GhFailure)) throw error;
-    text = error.stdout;
+    return error.stdout;
   }
-  return dataIn(text);
+}
+
+/** {@link dataOf} without holding the process still (A11-356). */
+async function dataOfAsync(run: AsyncGh, query: string): Promise<Record<string, unknown> | null> {
+  return dataIn(await answerTextAsync(run, query));
+}
+
+/** {@link answerText} without holding the process still: what `run` printed for `query`. */
+async function answerTextAsync(run: AsyncGh, query: string): Promise<string> {
+  try {
+    return await run(["api", "graphql", "-f", `query=${query}`]);
+  } catch (error) {
+    if (!(error instanceof GhFailure)) throw error;
+    return error.stdout;
+  }
 }
 
 /**
@@ -127,11 +143,7 @@ function flowOf(answer: any): MergeFlow | null {
 function readAliased<T>(repositories: readonly string[], fields: string, read: (answer: any) => T | null, run: Gh): Readonly<Record<string, T | null>> {
   const { named, none } = aliasesOf<T>(repositories);
   if (named.length === 0) return none;
-  try {
-    return answeredBy(named, none, dataOf(run, queryOf(named, fields)), read);
-  } catch {
-    return none;
-  }
+  return orElse(() => answeredBy(named, none, dataOf(run, queryOf(named, fields)), read), none);
 }
 
 /** The repositories that are `owner/name`, with the parts, and the answer of each of `repositories` before any is read: null. */
@@ -155,11 +167,7 @@ export const readMergeFlow = (repository: string, run: Gh): MergeFlow | null => 
 export async function readMergeFlowAsync(repository: string, run: AsyncGh): Promise<MergeFlow | null> {
   const { named, none } = aliasesOf<MergeFlow>([repository]);
   if (named.length === 0) return null;
-  try {
-    return answeredBy(named, none, await dataOfAsync(run, queryOf(named, FLOW_FIELDS)), flowOf)[repository] ?? null;
-  } catch {
-    return null;
-  }
+  return orElseAsync(async () => answeredBy(named, none, await dataOfAsync(run, queryOf(named, FLOW_FIELDS)), flowOf)[repository] ?? null, null);
 }
 
 /**
@@ -203,7 +211,13 @@ const pageQuery = (owner: string, after: string | null): string =>
 type Page = "not an organisation" | null | Readonly<{ listed: readonly ListedRepository[]; after: string | undefined }>;
 
 /** The listing of an organisation written once, as steps: each yields the query for a page and is told the `data` that answered it (A11-395), so the synchronous and the asynchronous read below ask in their own way and judge alike. */
-type PageSteps = Generator<string, readonly ListedRepository[] | "not an organisation" | null, Record<string, unknown> | null>;
+type PageSteps = Generator<string, Listing, Record<string, unknown> | null>;
+
+/** What a listing of an organisation comes to: its repositories, that it is no organisation, or null where it could not be read whole. */
+type Listing = readonly ListedRepository[] | "not an organisation" | null;
+
+/** Where the listing stands after a page: finished with a {@link Listing}, or to go on after the cursor `after`. */
+type PageStep = Readonly<{ finished: Listing }> | Readonly<{ after: string | null }>;
 
 /**
  * EVERY REPOSITORY OF ORGANISATION `owner`, with its merge flow (A11-274), so a repository no clone and no list names is read too: a new one is listed the day it is made. One call per hundred repositories. "not an organisation"
@@ -212,26 +226,29 @@ type PageSteps = Generator<string, readonly ListedRepository[] | "not an organis
 export function readOrganisationFlows(owner: string, run: Gh): readonly ListedRepository[] | "not an organisation" | null {
   if (!isOwner(owner)) return null;
   const steps = organisationPages(owner);
-  try {
-    let next = steps.next();
-    while (!next.done) next = steps.next(dataOf(run, next.value));
-    return next.value;
-  } catch {
-    return null;
-  }
+  return orElse(() => listingOf(steps, run), null);
+}
+
+/** The listing `steps` come to, each page read through `run`. THROWS for a read that fails. */
+function listingOf(steps: PageSteps, run: Gh): Listing {
+  let next = steps.next();
+  while (!next.done) next = steps.next(dataOf(run, next.value));
+  return next.value;
 }
 
 function* organisationPages(owner: string): PageSteps {
   const listed: ListedRepository[] = [];
-  let after: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page += 1) {
-    const read = pageOf(owner, yield pageQuery(owner, after));
-    if (read === null || read === "not an organisation") return read;
-    listed.push(...read.listed);
-    if (read.after === undefined) return listed;
-    after = read.after;
-  }
-  return null;
+  let step: PageStep = { after: null };
+  for (let page = 0; page < MAX_PAGES && "after" in step; page += 1) step = yield* readPage(owner, step.after, listed);
+  return "finished" in step ? step.finished : null;
+}
+
+/** One page of `owner`'s listing, asked after the cursor `after` and added to `listed`: the listing when this page ends it or could not be read, else the cursor of the next page. */
+function* readPage(owner: string, after: string | null, listed: ListedRepository[]): Generator<string, PageStep, Record<string, unknown> | null> {
+  const read = pageOf(owner, yield pageQuery(owner, after));
+  if (read === null || read === "not an organisation") return { finished: read };
+  listed.push(...read.listed);
+  return read.after === undefined ? { finished: listed } : { after: read.after };
 }
 
 /** The page in `data`, an answer of {@link pageQuery}. */
@@ -262,13 +279,14 @@ function repositoryFlowOf(answer: any): RepositoryFlow | null {
 export async function readOrganisationFlowsAsync(owner: string, run: AsyncGh): Promise<readonly ListedRepository[] | "not an organisation" | null> {
   if (!isOwner(owner)) return null;
   const steps = organisationPages(owner);
-  try {
-    let next = steps.next();
-    while (!next.done) next = steps.next(await dataOfAsync(run, next.value));
-    return next.value;
-  } catch {
-    return null;
-  }
+  return orElseAsync(() => listingOfAsync(steps, run), null);
+}
+
+/** {@link listingOf} of `steps` through `run`, without holding the process still: the pages are read one after the other. */
+async function listingOfAsync(steps: PageSteps, run: AsyncGh): Promise<Listing> {
+  let next = steps.next();
+  while (!next.done) next = steps.next(await dataOfAsync(run, next.value));
+  return next.value;
 }
 
 /** What {@link readRepositoryFlows} makes of the answers `read` by name: each repository's listing, or null. */
@@ -293,9 +311,5 @@ function archivedFlowOf(answer: any): { archived: boolean; flow: RepositoryFlow 
 export async function readRepositoryFlowsAsync(repositories: readonly string[], run: AsyncGh): Promise<Readonly<Record<string, ListedRepository | null>>> {
   const { named, none } = aliasesOf<{ archived: boolean; flow: RepositoryFlow }>(repositories);
   if (named.length === 0) return listedByName(repositories, none);
-  try {
-    return listedByName(repositories, answeredBy(named, none, await dataOfAsync(run, queryOf(named, REPOSITORY_FIELDS)), archivedFlowOf));
-  } catch {
-    return listedByName(repositories, none);
-  }
+  return orElseAsync(async () => listedByName(repositories, answeredBy(named, none, await dataOfAsync(run, queryOf(named, REPOSITORY_FIELDS)), archivedFlowOf)), listedByName(repositories, none));
 }

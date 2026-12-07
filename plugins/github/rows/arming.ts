@@ -75,17 +75,21 @@ export type ArmMergeSeams = { sleep?: (ms: number) => unknown; attempts?: number
  */
 export function armMergeOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, seams: ArmMergeSeams = {}): { armed: boolean; reason: string } {
   const { sleep = sleepFor, attempts = SETTLE_ATTEMPTS, intervalMs = SETTLE_INTERVAL_MS, error = console.error } = seams;
-  const nothingLeftToArm = (reason: string | null) => ({ armed: false, reason: `${reason} -- nothing was left to arm` });
   try {
     armPullAuto({ repo, number, run });
     return { armed: true, reason: "auto-merge enabled" };
   } catch (refusal) {
-    const settled = settledStateOf({ number, repo, run }, { sleep, attempts, intervalMs });
-    if (settled !== null) return nothingLeftToArm(settledReason(settled));
-    const armed = armedReasonUnlessUnreadable({ number, repo, run }, error);
-    if (armed !== null) return nothingLeftToArm(armed);
-    throw refusal;
+    return outcomeOfRefusedArm(refusal, { number, repo, run }, { sleep, attempts, intervalMs, error });
   }
+}
+
+function outcomeOfRefusedArm(refusal: unknown, pull: { number: string; repo: string; run: RowsRun }, seams: Required<ArmMergeSeams>): { armed: boolean; reason: string } {
+  const nothingLeftToArm = (reason: string | null) => ({ armed: false, reason: `${reason} -- nothing was left to arm` });
+  const settled = settledStateOf(pull, seams);
+  if (settled !== null) return nothingLeftToArm(settledReason(settled));
+  const armed = armedReasonUnlessUnreadable(pull, seams.error);
+  if (armed !== null) return nothingLeftToArm(armed);
+  throw refusal;
 }
 
 /** Why the pull request is armed already, or `null` for neither armed nor readable: a read that fails is said. */
@@ -104,13 +108,18 @@ export function armedReasonOf({ repo, number, run }: { repo: string; number: str
 }
 
 /** The state of the pull request once the arm was refused, asked up to `attempts` times with `sleep` between; `null` when it never reads as settled. A read that fails is said and counts as unread. */
-function settledStateOf({ number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, attempts, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
-  for (let asked = 0; asked < attempts; asked += 1) {
-    if (asked > 0) sleep(intervalMs);
-    const state = stateOrUnread({ repo, number, run });
-    if (state !== null && SETTLED_STATES.includes(state)) return state;
+function settledStateOf(pull: { number: string; repo: string; run: RowsRun }, seams: Required<Pick<ArmMergeSeams, "sleep" | "attempts" | "intervalMs">>): string | null {
+  for (let asked = 0; asked < seams.attempts; asked += 1) {
+    const state = settledStateAsked(asked, pull, seams);
+    if (state !== null) return state;
   }
   return null;
+}
+
+function settledStateAsked(asked: number, { number, repo, run }: { number: string; repo: string; run: RowsRun }, { sleep, intervalMs }: Required<Pick<ArmMergeSeams, "sleep" | "intervalMs">>): string | null {
+  if (asked > 0) sleep(intervalMs);
+  const state = stateOrUnread({ repo, number, run });
+  return state !== null && SETTLED_STATES.includes(state) ? state : null;
 }
 
 /** Pull request `number`'s state in `repo`, read through `run` as `pullStateOf` reads it, or `null` when the read fails: the failure is said, and the read counts as unread. */

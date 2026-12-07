@@ -14,12 +14,17 @@ const commentArgs = (repo: string, number: number, comment: string): string[] =>
 export function closePull(url: string, comment: string, gh: Gh): void {
   const pull = pullAt(url);
   const repo = `${pull.owner}/${pull.repo}`;
+  closeOrThrow(repo, pull.number, gh);
+  postComment(repo, pull.number, comment, gh);
+}
+
+/** Closes pull request `number` of `repo` through `gh`. THROWS, in GitHub's own first line, for a close GitHub refuses. */
+function closeOrThrow(repo: string, number: number, gh: Gh): void {
   try {
-    gh(closeArgs(repo, pull.number));
+    gh(closeArgs(repo, number));
   } catch (err) {
     throw new Error(firstLine(err));
   }
-  postComment(repo, pull.number, comment, gh);
 }
 
 /** The pull request at `url`. THROWS for an address that is no pull request. */
@@ -40,15 +45,16 @@ function firstLine(err: unknown): string {
 export async function closePullAsync(url: string, comment: string, gh: AsyncGh): Promise<void> {
   const pull = pullAt(url);
   const repo = `${pull.owner}/${pull.repo}`;
+  await closeOrThrowAsync(repo, pull.number, gh);
+  await postCommentAsync(commentArgs(repo, pull.number, comment), gh);
+}
+
+/** {@link closeOrThrow} for pull request `number` of `repo` through `gh`, without holding the process still. */
+async function closeOrThrowAsync(repo: string, number: number, gh: AsyncGh): Promise<void> {
   try {
-    await gh(closeArgs(repo, pull.number));
+    await gh(closeArgs(repo, number));
   } catch (err) {
     throw new Error(firstLine(err));
-  }
-  try {
-    await gh(commentArgs(repo, pull.number, comment));
-  } catch (err) {
-    void err; // closed without its comment
   }
 }
 
@@ -78,5 +84,14 @@ function postComment(repo: string, number: number, comment: string, gh: Gh): voi
     gh(commentArgs(repo, number, comment));
   } catch (err) {
     void err; // closed without its comment
+  }
+}
+
+/** {@link postComment} without holding the process still: runs `gh` with the `args` that post the comment, and a refusal leaves the pull request closed without its comment. */
+async function postCommentAsync(args: string[], gh: AsyncGh): Promise<void> {
+  try {
+    await gh(args);
+  } catch (err) {
+    void err;
   }
 }

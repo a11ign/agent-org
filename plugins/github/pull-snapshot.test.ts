@@ -38,17 +38,19 @@ function github(world: Record<string, Repo>, refused: string[] = []) {
     if (held === undefined) return JSON.stringify({ data: { repository: null }, errors: [{ type: "NOT_FOUND" }] });
     const query = value("query") ?? "";
     const head = { isPrivate: held.private === true, bot: held.bot === true ? { __typename: "Blob" } : null };
-    if (query.includes("pullRequests(states: OPEN")) {
-      const after = value("after");
-      const pages = held.pages ?? [held.pulls];
-      const index = after === undefined ? 0 : Number(after);
-      return JSON.stringify({ data: { repository: { ...head, pullRequests: { pageInfo: { hasNextPage: index + 1 < pages.length, endCursor: String(index + 1) }, nodes: pages[index] } } } });
-    }
+    if (query.includes("pullRequests(states: OPEN")) return openPullsAnswer(held, head, value("after"));
     const number = Number(value("number"));
     const found = [...held.pulls, ...(held.closed ?? [])].find((each) => each.number === number);
     return JSON.stringify({ data: { repository: { ...head, pullRequest: found ?? null } } });
   };
   return { gh, calls };
+}
+
+/** The answer to the open-pull-requests query for the repository `held`, with `head` as its fields and the page that follows the cursor `after` (the first when there is none). */
+function openPullsAnswer(held: Repo, head: Record<string, unknown>, after: string | undefined): string {
+  const pages = held.pages ?? [held.pulls];
+  const index = after === undefined ? 0 : Number(after);
+  return JSON.stringify({ data: { repository: { ...head, pullRequests: { pageInfo: { hasNextPage: index + 1 < pages.length, endCursor: String(index + 1) }, nodes: pages[index] } } } });
 }
 
 /** A clock the test moves. */
@@ -74,12 +76,7 @@ test("A11-365: with 10 open pull requests across 3 repositories, a sweep of ever
       await host.openPullUrlsOf(repo);
       await host.openDependencyPulls?.(repo);
     }
-    for (const url of everyUrl) {
-      assert.notEqual(await host.readReviewState(url), null, url);
-      assert.notEqual(await host.readPullFeedback(url, "worker-bot"), null, url);
-      assert.equal(await host.readPullState(url), "OPEN", url);
-      assert.notEqual(await host.readReplies?.(url, { since: 0, authors: ["worker-bot"] }), null, url);
-    }
+    for (const url of everyUrl) await readEveryReader(host, url);
   };
   await sweep();
   assert.equal(calls.length, 3, `${calls.map((args) => args.find((arg) => arg.startsWith("repo="))).join(", ")}`);
@@ -90,6 +87,14 @@ test("A11-365: with 10 open pull requests across 3 repositories, a sweep of ever
   await sweep();
   assert.equal(calls.length, 3, "a second sweep in the same window is served by the same snapshots: it costs nothing");
 });
+
+/** Reads the pull request at `url` with every reader of `host` and asserts each one answered. */
+async function readEveryReader(host: ReturnType<typeof createCodeHost>, url: string): Promise<void> {
+  assert.notEqual(await host.readReviewState(url), null, url);
+  assert.notEqual(await host.readPullFeedback(url, "worker-bot"), null, url);
+  assert.equal(await host.readPullState(url), "OPEN", url);
+  assert.notEqual(await host.readReplies?.(url, { since: 0, authors: ["worker-bot"] }), null, url);
+}
 
 test("A11-365: a snapshot is kept for a sweep, then read again, and a repository is read when it is first asked for and not before", async () => {
   const { gh, calls } = github({ "o/r": { pulls: [pull("o/r", 1)] }, "o/s": { pulls: [pull("o/s", 2)] } });

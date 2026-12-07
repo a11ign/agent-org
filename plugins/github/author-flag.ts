@@ -24,14 +24,19 @@ export function main(argv: readonly string[] = process.argv.slice(2), { read = (
     err("usage: author-flag.ts <machinery-canary.json>\n");
     return 2;
   }
-  let text: string | null = null;
-  try {
-    text = read(path);
-  } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") err(`gh-author-fallback: ${path} could not be read (${String((cause as Error).message).split("\n")[0]}), so the switch is off\n`);
-  }
+  const text = readCanary(path, read, err);
   out(`${authorFallbackRefusalOn(text) ? "on" : "off"}\n`);
   return 0;
+}
+
+/** The text `read` gives for `path`, or `null` when it cannot: a file that is absent is quiet, any other failure is said through `err`. */
+function readCanary(path: string, read: (path: string) => string, err: (text: string) => void): string | null {
+  try {
+    return read(path);
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code !== "ENOENT") err(`gh-author-fallback: ${path} could not be read (${String((cause as Error).message).split("\n")[0]}), so the switch is off\n`);
+    return null;
+  }
 }
 
 /**
@@ -42,6 +47,11 @@ export function main(argv: readonly string[] = process.argv.slice(2), { read = (
  */
 export function authorFallbackRefusalOn(text: string | null): boolean {
   if (text === null || text.trim() === "") return false;
+  return flagOnIn(text);
+}
+
+/** Whether the parsed `text` of a canary state holds the switch with `on: true`; text that does not parse is OFF. */
+function flagOnIn(text: string): boolean {
   try {
     const parsed = JSON.parse(text) as { flags?: Record<string, { on?: unknown } | undefined> };
     return parsed?.flags?.[REFUSE_AUTHOR_FALLBACK_FLAG]?.on === true;

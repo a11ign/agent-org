@@ -27,18 +27,38 @@ const BODY = "Closes #3422\n\nAcceptance:\n```bash\npnpm test\n```";
 
 const SWEEP = fileURLToPath(new URL("../../../src/auto-arm-sweep.ts", import.meta.url));
 
+function assertSweepArms(name: string, fixture: Parameters<typeof driveSweep>[0]) {
+  const out = driveSweep(fixture);
+  assert.equal(out.merged, true, `${name}: ${out.said}`);
+  assert.doesNotMatch(out.said, /SKIPPED/, name);
+}
+
+function assertEdgeListUnreadable(rows: Record<number, unknown | "fail">) {
+  const out = driveSweep({ rows });
+  assert.equal(out.merged, false, out.said);
+  assert.match(out.said, /SWEEP: #3507 SKIPPED -- could not read closing row #3422's blocked-by edges/);
+  assert.equal(out.status, 1, "the sweep's existing `could not arm` code: inconclusive, never fine");
+}
+
 /** The real sweep over ONE open PR (#3507), a fake `gh` answering from its arguments. `rows` is the edge list per row, or "fail". */
 function driveSweep({ rows, body = BODY, existingComment = "" }: { rows: Record<number, unknown | "fail">; body?: string; existingComment?: string }) {
   const dir = mkdtempSync(join(tmpdir(), "arm-refuses-blocker-"));
   try {
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "body.txt"), body);
-    writeFileSync(join(dir, "comments.json"), JSON.stringify({ comments: [{ body: existingComment }] }));
-    const issueCases = Object.entries(rows).map(([row, answer]) => {
-      writeFileSync(join(dir, `row-${row}.json`), JSON.stringify(answer));
-      return `  *"issue view ${row} "*) ${answer === "fail" ? "echo 'HTTP 502' >&2; exit 1" : `cat "${dir}/row-${row}.json"`} ;;`;
-    }).join("\n");
-    writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
+    return sweepIn(dir, { rows, body, existingComment });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function sweepIn(dir: string, { rows, body, existingComment }: { rows: Record<number, unknown | "fail">; body: string; existingComment: string }) {
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "body.txt"), body);
+  writeFileSync(join(dir, "comments.json"), JSON.stringify({ comments: [{ body: existingComment }] }));
+  const issueCases = Object.entries(rows).map(([row, answer]) => {
+    writeFileSync(join(dir, `row-${row}.json`), JSON.stringify(answer));
+    return `  *"issue view ${row} "*) ${answer === "fail" ? "echo 'HTTP 502' >&2; exit 1" : `cat "${dir}/row-${row}.json"`} ;;`;
+  }).join("\n");
+  writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
 ${issueCases}
@@ -53,15 +73,12 @@ ${issueCases}
   *"check-runs"*) echo 9 ;;
 esac
 `);
-    chmodSync(join(dir, "bin", "gh"), 0o755);
-    const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
-      GITHUB_REPOSITORY: REPO, [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
-    const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
-    return { said: run.stdout + run.stderr, status: run.status, merged: calls.some((c) => c.startsWith("pr merge")),
-      commented: calls.filter((c) => c.startsWith("pr comment")) };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  chmodSync(join(dir, "bin", "gh"), 0o755);
+  const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
+    GITHUB_REPOSITORY: REPO, [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
+  return { said: run.stdout + run.stderr, status: run.status, merged: calls.some((c) => c.startsWith("pr merge")),
+    commented: calls.filter((c) => c.startsWith("pr comment")) };
 }
 
 test("#3544 (1) sweep, as a process: #3507 over #3422's real edges is SKIPPED naming the blocker, nothing is merged, one comment is posted", () => {
@@ -85,20 +102,11 @@ test("#3544 (2) sweep CONTROLS, as a process: the blocker CLOSED, no edges, and 
     "Closes: none": { rows: {}, body: "Closes: none — docs only" },
     "an empty body": { rows: {}, body: "" },
   };
-  for (const [name, fixture] of Object.entries(controls)) {
-    const out = driveSweep(fixture);
-    assert.equal(out.merged, true, `${name}: ${out.said}`);
-    assert.doesNotMatch(out.said, /SKIPPED/, name);
-  }
+  for (const [name, fixture] of Object.entries(controls)) assertSweepArms(name, fixture);
 });
 
 test("#3544 (3) sweep, as a process: an unreadable edge list arms nothing and is reported as a lookup that failed", () => {
-  for (const rows of [{ 3422: "fail" as const }, { 3422: { labels: [] } }]) {
-    const out = driveSweep({ rows });
-    assert.equal(out.merged, false, out.said);
-    assert.match(out.said, /SWEEP: #3507 SKIPPED -- could not read closing row #3422's blocked-by edges/);
-    assert.equal(out.status, 1, "the sweep's existing `could not arm` code: inconclusive, never fine");
-  }
+  for (const rows of [{ 3422: "fail" as const }, { 3422: { labels: [] } }]) assertEdgeListUnreadable(rows);
 });
 
 test("#3544 (4) sweep, as a process: the second of two closing rows is the one named", () => {
