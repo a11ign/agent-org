@@ -128,11 +128,11 @@ function binaryAt(entry: Dirent, { dir, names, depth }: { dir: string; names: re
 export function checkBuilds(probe: ChromiumProbe): ChromiumReport {
   const json = probe.browsersJson();
   if (json === null) return { builds: [], unchecked: "playwright-core is not installed in this checkout" };
-  return finishedCheck(probe, json);
+  return reportsOrUnchecked(probe, json);
 }
 
 /** The reports `probe` gives for the builds `json` names. A check that cannot finish is unchecked, never passed: a missing `ldd` or a damaged browsers file must not read as a working build. */
-function finishedCheck(probe: ChromiumProbe, json: string): ChromiumReport {
+function reportsOrUnchecked(probe: ChromiumProbe, json: string): ChromiumReport {
   try {
     const revisions = browserRevisions(json);
     return { builds: BUILDS.map((build) => buildReport(probe, build, revisions[build])), unchecked: null };

@@ -215,7 +215,7 @@ function commandOptions(args: string[]): OnboardOptions {
 /** This machine's wiring of onboard: `home` is the person's, and `services` starts what onboard starts. */
 function machineDeps(home: string, services: ServiceDeps): OnboardDeps {
   return {
-    ...processDeps(home), ...diskDeps(), ...terminalDeps(), ...installDeps(home), ...programDeps(home),
+    ...processDeps(home), ...diskDeps(), ...promptingDeps(), ...installDeps(home), ...programDeps(home),
     // herdr is started the way `agent-org start herdr` starts it: a server that runs outside its unit is refused, and said, never started beside (`--move` moves it, at a quiet moment).
     startServices: (names) => startEach(names, async (name) => (name === "herdr" ? startHerdr({ move: false }, defaultMoveDeps(services)) : startService(name, services))),
     out: console,
@@ -238,7 +238,7 @@ function diskDeps() {
   } satisfies Partial<OnboardDeps>;
 }
 
-function terminalDeps() {
+function promptingDeps() {
   return {
     cwd: process.cwd(), codeHost: () => loadedCodeHost(process.env), prompts: clackPrompts(), now: () => new Date(), fetch: (input, init) => fetch(input, init),
     color: Boolean(process.stdout.isTTY) && !process.env.NO_COLOR,
@@ -507,10 +507,11 @@ async function setUpPlugin({ plugin, module }: LoadResult["unbuilt"][number], bl
 /** Runs `steps` in order through `stepDeps`, each given the block's `settings` as the steps before it left them. */
 async function runSteps(steps: readonly OnboardStep[], settings: PluginSettings, stepDeps: OnboardStepDeps): Promise<StepResult[]> {
   const answers: StepResult[] = [];
+  let current = settings;
   for (const step of steps) {
     // A step that THROWS refuses onboard by its sentence: it asked for something that cannot be done (a key's path that is not absolute), and nothing is written.
-    const answer = await step.run({ ...settings, ...decidedBy(answers) }, stepDeps).catch((error: unknown) => { throw new OnboardRefusal(error instanceof Error ? error.message : String(error)); });
-    answers.push(answer);
+    answers.push(await step.run(current, stepDeps).catch((error: unknown) => { throw new OnboardRefusal(error instanceof Error ? error.message : String(error)); }));
+    current = { ...current, ...decidedBy(answers.slice(-1)) };
   }
   return answers;
 }
