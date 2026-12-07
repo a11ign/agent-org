@@ -574,8 +574,8 @@ function word(value: unknown, field: string, fallback: string): string {
 function connectorPatterns(value: unknown, list = "tickets.connectors"): readonly string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new TicketSettingsRefusal(list, `must be a list, each ${CONNECTOR_SHAPE}`);
-  return Object.freeze(value.map((pattern: unknown, i) => {
-    const field = `${list}[${i}]`;
+  return Object.freeze(value.map((pattern: unknown, index) => {
+    const field = `${list}[${index}]`;
     if (typeof pattern !== "string" || !pattern.startsWith("^mcp__")) throw new TicketSettingsRefusal(field, `must be ${CONNECTOR_SHAPE}, not ${JSON.stringify(pattern)}`);
     refuseUnlessRegularExpression(pattern, field);
     return pattern;
@@ -622,8 +622,8 @@ function publishWhenOf(publish: BlockReport): PublishWhen {
 function reviewCommentsOf(value: unknown): readonly ReviewCommentMatcher[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.reviewComments", `must be a list of ${REVIEW_COMMENT_SHAPE}, not ${JSON.stringify(value)}`);
-  return Object.freeze(value.map((matcher: unknown, i) => {
-    const field = `tickets.reviewComments[${i}]`;
+  return Object.freeze(value.map((matcher: unknown, index) => {
+    const field = `tickets.reviewComments[${index}]`;
     if (!isObject(matcher)) throw new TicketSettingsRefusal(field, `must be ${REVIEW_COMMENT_SHAPE}`);
     if (typeof matcher.author !== "string" || matcher.author.trim() === "") throw new TicketSettingsRefusal(`${field}.author`, "must be the login of the account that posts the review comment");
     if (typeof matcher.startsWith !== "string" || matcher.startsWith.trim() === "") throw new TicketSettingsRefusal(`${field}.startsWith`, "must be the text the review comment's body starts with, not blank");
@@ -634,8 +634,8 @@ function reviewCommentsOf(value: unknown): readonly ReviewCommentMatcher[] {
 function denyRules(value: unknown): readonly DenyRule[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw new TicketSettingsRefusal("tickets.deny", `must be a list of ${DENY_RULE_SHAPE}`);
-  return Object.freeze(value.map((rule: unknown, i) => {
-    const field = `tickets.deny[${i}]`;
+  return Object.freeze(value.map((rule: unknown, index) => {
+    const field = `tickets.deny[${index}]`;
     const isDenyRule = (candidate: unknown): candidate is { pattern: string; reason: string } => isObject(candidate) && typeof candidate.pattern === "string"
       && candidate.pattern !== "" && typeof candidate.reason === "string" && candidate.reason !== "";
     if (!isDenyRule(rule)) {

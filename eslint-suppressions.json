@@ -2761,12 +2761,6 @@
     "clean-code-book/max-block-statements": {
       "count": 10
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
-    "clean-code-book/no-flag-argument": {
-      "count": 1
-    },
     "max-lines": {
       "count": 1
     }
@@ -2780,9 +2774,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 9
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
     },
     "clean-code-book/no-complex-condition": {
       "count": 1
@@ -21417,9 +21408,6 @@
     "clean-code-book/max-block-statements": {
       "count": 17
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 1
-    },
     "complexity": {
       "count": 3
     },
@@ -24851,9 +24839,6 @@
     "clean-code-book/max-block-statements": {
       "count": 1
     },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 2
-    },
     "complexity": {
       "count": 2
     },
@@ -26259,9 +26244,6 @@
     },
     "clean-code-book/max-block-statements": {
       "count": 1
-    },
-    "clean-code-book/name-length-matches-scope": {
-      "count": 3
     },
     "clean-code-book/no-complex-condition": {
       "count": 1

@@ -710,10 +710,10 @@ export function childOrder(children: readonly string[], blockers: ReadonlyMap<st
 }
 
 /** Two tracker keys in identifier order: by team, then by number as a number, so `A11-9` comes before `A11-10`. PURE. */
-export function byIdentifier(a: string, b: string): number {
-  const [, teamA = a, numberA = "0"] = /^(.*)-(\d+)$/.exec(a) ?? [];
-  const [, teamB = b, numberB = "0"] = /^(.*)-(\d+)$/.exec(b) ?? [];
-  return teamA.localeCompare(teamB) || Number(numberA) - Number(numberB) || a.localeCompare(b);
+export function byIdentifier(left: string, right: string): number {
+  const [, teamLeft = left, numberLeft = "0"] = /^(.*)-(\d+)$/.exec(left) ?? [];
+  const [, teamRight = right, numberRight = "0"] = /^(.*)-(\d+)$/.exec(right) ?? [];
+  return teamLeft.localeCompare(teamRight) || Number(numberLeft) - Number(numberRight) || left.localeCompare(right);
 }
 
 /**

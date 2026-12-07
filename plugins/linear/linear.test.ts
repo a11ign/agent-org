@@ -131,11 +131,11 @@ test("a ticket carries its parent's key, and null when it has none", async () =>
 });
 
 test("download() fetches each Linear upload the description links to, with the key, and skips one that will not load", async () => {
-  const a = "https://uploads.linear.app/org/a/one";
-  const b = "https://uploads.linear.app/org/b/two.jpg";
-  const ticket = { key: "NBF-1", description: `![one](${a}) text ![two](${b}) again ${a} and https://example.com/not-ours.png` } as Ticket;
-  assert.deepEqual(uploadLinks(ticket.description), [a, b], "each upload once, in order, and only Linear's");
-  const { fetch, requests } = linear([attached()], { [a]: { status: 200, body: "PNG", type: "image/png" }, [b]: { status: 403 } });
+  const loadable = "https://uploads.linear.app/org/a/one";
+  const refused = "https://uploads.linear.app/org/b/two.jpg";
+  const ticket = { key: "NBF-1", description: `![one](${loadable}) text ![two](${refused}) again ${loadable} and https://example.com/not-ours.png` } as Ticket;
+  assert.deepEqual(uploadLinks(ticket.description), [loadable, refused], "each upload once, in order, and only Linear's");
+  const { fetch, requests } = linear([attached()], { [loadable]: { status: 200, body: "PNG", type: "image/png" }, [refused]: { status: 403 } });
   const dir = tmpDir("ticket-linear-download-");
   const paths = await linearSource({ key: "k", fetch }).download(ticket, dir);
   assert.equal(paths.length, 1);
@@ -451,10 +451,11 @@ const blocked = (...blockers: string[]) => ({ data: { issues: { nodes: [{ id: "u
   ...blockers.map((identifier) => ({ type: "blocks", issue: { identifier } })),
   { type: "related", issue: { identifier: "NBF-3" } },
 ] } }] } } });
-const created = (success: boolean) => ({ data: { issueRelationCreate: { success } } });
+const created = { data: { issueRelationCreate: { success: true } } };
+const notCreated = { data: { issueRelationCreate: { success: false } } };
 
 test("addBlockers() records each blocker Linear does not have yet as blocking the ticket, on the blocker, with the blocked ticket as the related one", async () => {
-  const { fetch, requests } = linear([blocked("NBF-1"), { data: { k0: { nodes: [{ id: "uuid-2" }] }, k1: { nodes: [{ id: "uuid-3" }] } } }, created(true), created(true)]);
+  const { fetch, requests } = linear([blocked("NBF-1"), { data: { k0: { nodes: [{ id: "uuid-2" }] }, k1: { nodes: [{ id: "uuid-3" }] } } }, created, created]);
   await linearSource({ key: "k", fetch }).addBlockers!("NBF-4", ["NBF-1", "NBF-2", "NBF-3", "NBF-2"]);
   const bodies = requests.map((r) => JSON.parse(String(r.init.body)));
   assert.match(bodies[0].query, /inverseRelations\(includeArchived: true\) \{ nodes \{ type issue \{ identifier \} \} \}/, "it reads what Linear has first, archived blockers included");
@@ -471,7 +472,7 @@ test("addBlockers() makes nothing when Linear has every relation already, so a c
 });
 
 test("addBlockers() is refused when Linear answers success false, and when it has no ticket by either key", async () => {
-  await assert.rejects(linearSource({ key: "k", fetch: linear([blocked(), { data: { k0: { nodes: [{ id: "uuid-2" }] } } }, created(false)]).fetch }).addBlockers!("NBF-4", ["NBF-2"]),
+  await assert.rejects(linearSource({ key: "k", fetch: linear([blocked(), { data: { k0: { nodes: [{ id: "uuid-2" }] } } }, notCreated]).fetch }).addBlockers!("NBF-4", ["NBF-2"]),
     /Linear did not record that NBF-2 blocks NBF-4/);
   await assert.rejects(linearSource({ key: "k", fetch: linear([{ data: { issues: { nodes: [] } } }]).fetch }).addBlockers!("NBF-404", ["NBF-2"]), /Linear matched no ticket for NBF-404 \(filter: team key NBF, number 404, archived tickets included\)/);
   await assert.rejects(linearSource({ key: "k", fetch: linear([blocked(), { data: { k0: { nodes: [] } } }]).fetch }).addBlockers!("NBF-4", ["NBF-404"]), /Linear matched no ticket for NBF-404 \(filter: team key NBF, number 404, archived tickets included\)/);

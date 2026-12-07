@@ -535,11 +535,11 @@ export function uploadLinks(description: string): string[] {
   return [...new Set(description.match(UPLOADS) ?? [])];
 }
 
-/** The name the `n`th download is saved as: its attachment title when that names a file, or else `attachment-<n>` and an extension. PURE. */
-export function downloadName(n: number, link: string, title: string | null, contentType: string): string {
-  if (title !== null && FILE_NAME.test(title)) return `attachment-${n}-${title}`;
+/** The name the `position`th download is saved as: its attachment title when that names a file, or else `attachment-<position>` and an extension. PURE. */
+export function downloadName(position: number, link: string, title: string | null, contentType: string): string {
+  if (title !== null && FILE_NAME.test(title)) return `attachment-${position}-${title}`;
   const extension = extname(new URL(link).pathname) || (contentType.startsWith("image/") ? `.${contentType.slice(6).split(";")[0]}` : "");
-  return `attachment-${n}${extension}`;
+  return `attachment-${position}${extension}`;
 }
 
 /** The uploads attached to a ticket. */
@@ -570,12 +570,12 @@ async function eachIssue<T>(client: Client, keys: readonly string[], fields: str
   const parsed = keys.map((key) => [key, TICKET_KEY.exec(key)] as const).filter((pair): pair is readonly [string, RegExpExecArray] => pair[1] !== null);
   for (let start = 0; start < parsed.length; start += STATE_BATCH) {
     const batch = parsed.slice(start, start + STATE_BATCH);
-    const params = batch.map((_, i) => `$t${i}: String!, $n${i}: Float!`).join(", ");
-    const reads = batch.map((_, i) => `k${i}: issues(first: 1, includeArchived: true, filter: { team: { key: { eq: $t${i} } }, number: { eq: $n${i} } }) { nodes { ${fields} } }`).join(" ");
-    const variables = Object.fromEntries(batch.flatMap(([, parts], i) => [[`t${i}`, parts[1].toUpperCase()], [`n${i}`, Number(parts[2])]]));
+    const params = batch.map((_, slot) => `$t${slot}: String!, $n${slot}: Float!`).join(", ");
+    const reads = batch.map((_, slot) => `k${slot}: issues(first: 1, includeArchived: true, filter: { team: { key: { eq: $t${slot} } }, number: { eq: $n${slot} } }) { nodes { ${fields} } }`).join(" ");
+    const variables = Object.fromEntries(batch.flatMap(([, parts], slot) => [[`t${slot}`, parts[1].toUpperCase()], [`n${slot}`, Number(parts[2])]]));
     const data: Record<string, { nodes: T[] }> = await query(client, `query(${params}) { ${reads} }`, variables);
-    batch.forEach(([key], i) => {
-      const [node] = data[`k${i}`]?.nodes ?? [];
+    batch.forEach(([key], slot) => {
+      const [node] = data[`k${slot}`]?.nodes ?? [];
       if (node !== undefined) found.set(key, node);
     });
   }

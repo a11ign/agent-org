@@ -819,9 +819,9 @@ function subcommandsIn(text: string): string[] {
   const found: string[] = [];
   for (const segment of text.split(/&&|\|\||[;|&\n()`]/)) {
     const words = segment.match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g) ?? [];
-    words.forEach((word, i) => {
+    words.forEach((word, position) => {
       if (!/^(?:\S*\/)?git$/.test(word)) return;
-      let next = i + 1;
+      let next = position + 1;
       while (next < words.length && words[next].startsWith("-")) next += GIT_VALUE_OPTIONS.has(words[next]) ? 2 : 1;
       found.push(words[next] ?? "");
     });
