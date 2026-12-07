@@ -77,46 +77,46 @@ function fakeBoard(options: { epicValue?: string | null; epicUnreadable?: boolea
 }
 
 test("#516 POSITIVE CONTROL: a parent whose epic has a Roadmap value and no --roadmap= is REFUSED, with the option list, before anything is filed", () => {
-  const r = file(["--parent=4437"], fakeBoard({ epicValue: "Self-healing org" }));
-  assert.equal(r.code, 1, r.log.stderr);
-  assert.equal(r.log.spawned.length, 0, "refused before `gh issue create`, so nothing is left behind");
-  assert.match(r.log.stderr, /REFUSING to file/);
-  assert.match(r.log.stderr, /Self-healing org/, "names the value the epic carries");
-  for (const option of OPTIONS) assert.ok(r.log.stderr.includes(`\`${option.name}\``), `lists ${option.name}`);
-  assert.equal(r.world.filing.optionsSet.length, 0);
+  const outcome = file(["--parent=4437"], fakeBoard({ epicValue: "Self-healing org" }));
+  assert.equal(outcome.code, 1, outcome.log.stderr);
+  assert.equal(outcome.log.spawned.length, 0, "refused before `gh issue create`, so nothing is left behind");
+  assert.match(outcome.log.stderr, /REFUSING to file/);
+  assert.match(outcome.log.stderr, /Self-healing org/, "names the value the epic carries");
+  for (const option of OPTIONS) assert.ok(outcome.log.stderr.includes(`\`${option.name}\``), `lists ${option.name}`);
+  assert.equal(outcome.world.filing.optionsSet.length, 0);
 });
 
 test("#516: an unknown --roadmap= is refused with the option list; nothing is filed", () => {
-  const r = file(["--parent=4437", "--roadmap=Sideways"], fakeBoard({ epicValue: "Clean boundaries" }));
-  assert.equal(r.code, 1);
-  assert.equal(r.log.spawned.length, 0);
-  assert.match(r.log.stderr, /`--roadmap=Sideways` names no option/);
-  assert.match(r.log.stderr, /Manager redesign/);
+  const outcome = file(["--parent=4437", "--roadmap=Sideways"], fakeBoard({ epicValue: "Clean boundaries" }));
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.log.spawned.length, 0);
+  assert.match(outcome.log.stderr, /`--roadmap=Sideways` names no option/);
+  assert.match(outcome.log.stderr, /Manager redesign/);
 });
 
 test("#516: a parent whose epic has a value and --roadmap=<option> files the row, sets the value on ITS item, and reads it back", () => {
-  const r = file(["--parent=4437", "--roadmap=Self-healing org"], fakeBoard({ epicValue: "Self-healing org" }));
-  assert.equal(r.code, 0, r.log.stderr);
-  assert.equal(r.log.spawned.length, 1);
-  assert.deepEqual(r.world.filing.optionsSet, [{ itemId: "PVTI_900", projectId: "PVT_1", fieldId: "PVTSSF_roadmap", optionId: "OPT_3" }]);
-  assert.equal((r.items.get(ROW) as { value: string | null }[])[0].value, "Self-healing org");
-  assert.match(r.log.stdout, /issues\/900\n$/);
-  assert.doesNotMatch(r.log.stderr, /differs from/, "agreeing with the epic is silent");
+  const outcome = file(["--parent=4437", "--roadmap=Self-healing org"], fakeBoard({ epicValue: "Self-healing org" }));
+  assert.equal(outcome.code, 0, outcome.log.stderr);
+  assert.equal(outcome.log.spawned.length, 1);
+  assert.deepEqual(outcome.world.filing.optionsSet, [{ itemId: "PVTI_900", projectId: "PVT_1", fieldId: "PVTSSF_roadmap", optionId: "OPT_3" }]);
+  assert.equal((outcome.items.get(ROW) as { value: string | null }[])[0].value, "Self-healing org");
+  assert.match(outcome.log.stdout, /issues\/900\n$/);
+  assert.doesNotMatch(outcome.log.stderr, /differs from/, "agreeing with the epic is silent");
 });
 
 test("#516: our own flag never reaches gh, and --parent still does", () => {
-  const r = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries" }));
-  const filed = r.log.spawned[0];
+  const outcome = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries" }));
+  const filed = outcome.log.spawned[0];
   assert.ok(filed.includes("--parent=4437"));
   assert.ok(!filed.some((a) => a.startsWith("--roadmap")), `gh was given ${filed}`);
   assert.ok(!withFiledBy(["--roadmap=x", "--title", "t"], "worker-516", BODY).some((a) => a.startsWith("--roadmap")));
 });
 
 test("#516: an epic with NO Roadmap value changes nothing -- the row is filed and no field is written", () => {
-  const r = file(["--parent=4437"], fakeBoard({ epicValue: null }));
-  assert.equal(r.code, 0, r.log.stderr);
-  assert.equal(r.log.spawned.length, 1);
-  assert.equal(r.world.filing.optionsSet.length, 0);
+  const outcome = file(["--parent=4437"], fakeBoard({ epicValue: null }));
+  assert.equal(outcome.code, 0, outcome.log.stderr);
+  assert.equal(outcome.log.spawned.length, 1);
+  assert.equal(outcome.world.filing.optionsSet.length, 0);
 });
 
 test("#516: a --roadmap= given under an epic with no value is still checked and set, never silently ignored", () => {
@@ -129,53 +129,53 @@ test("#516: a --roadmap= given under an epic with no value is still checked and 
 });
 
 test("#516: no --parent and no --roadmap= reads no epic and writes no field", () => {
-  const r = file([], fakeBoard({ epicValue: "Clean boundaries" }));
-  assert.equal(r.code, 0, r.log.stderr);
-  assert.deepEqual(r.world.filing.roadmapReads, []);
-  assert.equal(r.world.filing.optionsSet.length, 0);
+  const outcome = file([], fakeBoard({ epicValue: "Clean boundaries" }));
+  assert.equal(outcome.code, 0, outcome.log.stderr);
+  assert.deepEqual(outcome.world.filing.roadmapReads, []);
+  assert.equal(outcome.world.filing.optionsSet.length, 0);
 });
 
 test("#516: --roadmap= with no --parent= is refused: the value comes from the epic", () => {
-  const r = file(["--roadmap=Clean boundaries"], fakeBoard());
-  assert.equal(r.code, 1);
-  assert.equal(r.log.spawned.length, 0);
-  assert.match(r.log.stderr, /no `--parent=`/);
+  const outcome = file(["--roadmap=Clean boundaries"], fakeBoard());
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.log.spawned.length, 0);
+  assert.match(outcome.log.stderr, /no `--parent=`/);
 });
 
 test("#516: a failed set is reported and exits non-zero -- it is not a warning", () => {
-  const r = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", editFails: true }));
-  assert.equal(r.code, 2);
-  assert.equal(r.log.spawned.length, 1, "the row WAS filed; the failure is the value");
-  assert.match(r.log.stderr, /FILED as #900/);
-  assert.match(r.log.stderr, /could not be set to `Clean boundaries`/);
-  assert.doesNotMatch(r.log.stdout, /issues\/900/, "no success URL is printed for a row without its value");
+  const outcome = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", editFails: true }));
+  assert.equal(outcome.code, 2);
+  assert.equal(outcome.log.spawned.length, 1, "the row WAS filed; the failure is the value");
+  assert.match(outcome.log.stderr, /FILED as #900/);
+  assert.match(outcome.log.stderr, /could not be set to `Clean boundaries`/);
+  assert.doesNotMatch(outcome.log.stdout, /issues\/900/, "no success URL is printed for a row without its value");
 });
 
 test("#516: a set that the read-back does not confirm is a failure too", () => {
-  const r = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", editIgnored: true }));
-  assert.equal(r.code, 2);
-  assert.match(r.log.stderr, /read-back shows `Roadmap` = no value, not `Clean boundaries`/);
+  const outcome = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", editIgnored: true }));
+  assert.equal(outcome.code, 2);
+  assert.match(outcome.log.stderr, /read-back shows `Roadmap` = no value, not `Clean boundaries`/);
 });
 
 test("#516: an epic that cannot be READ is a refusal, never 'no value' -- absence is not proof", () => {
-  const r = file(["--parent=4437"], fakeBoard({ epicValue: "Clean boundaries", epicUnreadable: true }));
-  assert.equal(r.code, 1);
-  assert.equal(r.log.spawned.length, 0);
-  assert.match(r.log.stderr, /could not read the Roadmap value of a11ign\/a11ign#4437/);
+  const outcome = file(["--parent=4437"], fakeBoard({ epicValue: "Clean boundaries", epicUnreadable: true }));
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.log.spawned.length, 0);
+  assert.match(outcome.log.stderr, /could not read the Roadmap value of a11ign\/a11ign#4437/);
 });
 
 test("#516: a board with no Roadmap field cannot give a row one -- refused before filing", () => {
-  const r = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", fieldMissing: true }));
-  assert.equal(r.code, 1);
-  assert.equal(r.log.spawned.length, 0);
-  assert.match(r.log.stderr, /has no `Roadmap` field/);
+  const outcome = file(["--parent=4437", "--roadmap=Clean boundaries"], fakeBoard({ epicValue: "Clean boundaries", fieldMissing: true }));
+  assert.equal(outcome.code, 1);
+  assert.equal(outcome.log.spawned.length, 0);
+  assert.match(outcome.log.stderr, /has no `Roadmap` field/);
 });
 
 test("#516: naming a different option than the epic's is allowed, and says so", () => {
-  const r = file(["--parent=4437", "--roadmap=Manager redesign"], fakeBoard({ epicValue: "Clean boundaries" }));
-  assert.equal(r.code, 0, r.log.stderr);
-  assert.match(r.log.stderr, /WARNING .* differs from a11ign\/a11ign#4437's `Roadmap` \(`Clean boundaries`\)/);
-  assert.equal((r.items.get(ROW) as { value: string | null }[])[0].value, "Manager redesign");
+  const outcome = file(["--parent=4437", "--roadmap=Manager redesign"], fakeBoard({ epicValue: "Clean boundaries" }));
+  assert.equal(outcome.code, 0, outcome.log.stderr);
+  assert.match(outcome.log.stderr, /WARNING .* differs from a11ign\/a11ign#4437's `Roadmap` \(`Clean boundaries`\)/);
+  assert.equal((outcome.items.get(ROW) as { value: string | null }[])[0].value, "Manager redesign");
 });
 
 test("#516: the parent is read in every spelling gh takes, and an epic in another repository is read there", () => {
@@ -188,7 +188,7 @@ test("#516: the parent is read in every spelling gh takes, and an epic in anothe
   assert.deepEqual(parentRef("https://github.com/a11ign/a11ign/issues/4437", "a11ign/agent-org"), { repo: "a11ign/a11ign", number: 4437 });
   assert.deepEqual(parentRef("a11ign/a11ign#4437", "a11ign/agent-org"), { repo: "a11ign/a11ign", number: 4437 });
   assert.equal(parentRef("the epic", "a11ign/agent-org"), null);
-  const r = file(["--parent=a11ign/a11ign#4437"], fakeBoard({ epicValue: "Clean boundaries" }));
-  assert.equal(r.code, 1);
-  assert.ok(r.world.filing.roadmapReads.includes(EPIC));
+  const outcome = file(["--parent=a11ign/a11ign#4437"], fakeBoard({ epicValue: "Clean boundaries" }));
+  assert.equal(outcome.code, 1);
+  assert.ok(outcome.world.filing.roadmapReads.includes(EPIC));
 });

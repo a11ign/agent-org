@@ -86,8 +86,8 @@ const verdict = (world: World, calls?: WatchedCall[][], option: "on" | "off" | "
  */
 function fakeGh(world: World): WatchedCall[] {
   const host = createFakeCodeHost();
-  const w = host.rowsWorld;
-  w.repo = TRACKER;
+  const rowsWorld = host.rowsWorld;
+  rowsWorld.repo = TRACKER;
   const labelled = world.labelled ?? {};
   const emergency = world.emergency ?? {};
   const claimed = new Map((world.claimed ?? []).map((row) => [row.number, row]));
@@ -95,20 +95,20 @@ function fakeGh(world: World): WatchedCall[] {
     const row = claimed.get(number);
     const labels = [...(number === ASKER ? ["ready"] : []), ...(number in labelled ? [CHAIRMAN_PRIORITY_LABEL] : []), ...(number in emergency ? [EMERGENCY_PRIORITY_LABEL] : []), ...(row === undefined ? [] : ["in-progress"])];
     const body = number in emergency ? emergency[number].body : number === ASKER ? bodyOf(SHARED) : row === undefined ? "" : bodyOf(...row.files);
-    w.rows.set(number, fakeRow(w, number, { title: "A row", labels, body, blockedBy: number === ASKER ? world.blockedBy ?? [] : [] }));
+    rowsWorld.rows.set(number, fakeRow(rowsWorld, number, { title: "A row", labels, body, blockedBy: number === ASKER ? world.blockedBy ?? [] : [] }));
   }
   for (const [number, actor] of Object.entries(labelled)) {
-    w.gate.events.set(Number(number), [{ event: "labeled", label: CHAIRMAN_PRIORITY_LABEL, actor, at: "2026-10-10T08:00:00Z" }]);
+    rowsWorld.gate.events.set(Number(number), [{ event: "labeled", label: CHAIRMAN_PRIORITY_LABEL, actor, at: "2026-10-10T08:00:00Z" }]);
   }
   for (const [number, { actor }] of Object.entries(emergency)) {
-    const events = w.gate.events.get(Number(number));
+    const events = rowsWorld.gate.events.get(Number(number));
     const added = actor === null ? new Error("HTTP 502") : [{ event: "labeled" as const, label: EMERGENCY_PRIORITY_LABEL, actor, at: "2026-10-10T08:00:00Z" }];
-    w.gate.events.set(Number(number), added instanceof Error ? added : [...(Array.isArray(events) ? events : []), ...added]);
+    rowsWorld.gate.events.set(Number(number), added instanceof Error ? added : [...(Array.isArray(events) ? events : []), ...added]);
   }
   for (const [number, item] of Object.entries(world.incidents ?? {})) {
-    w.rows.set(Number(number), fakeRow(w, Number(number), { title: "An incident", labels: item.labels, body: item.body, state: item.state === "open" ? "OPEN" : "CLOSED" }));
+    rowsWorld.rows.set(Number(number), fakeRow(rowsWorld, Number(number), { title: "An incident", labels: item.labels, body: item.body, state: item.state === "open" ? "OPEN" : "CLOSED" }));
   }
-  w.rules.otherRepos.set(AGENT_ORG.repo, new Map((world.prs ?? []).map((pr) => [pr.number, { number: pr.number, body: pr.closes === undefined ? "" : `Closes ${TRACKER}#${pr.closes}\n`, headRefName: `agent/x-${pr.number}`,
+  rowsWorld.rules.otherRepos.set(AGENT_ORG.repo, new Map((world.prs ?? []).map((pr) => [pr.number, { number: pr.number, body: pr.closes === undefined ? "" : `Closes ${TRACKER}#${pr.closes}\n`, headRefName: `agent/x-${pr.number}`,
     labels: [], isDraft: false, armed: false, merged: false, mergedAt: null, createdAt: "2026-10-10T08:00:00Z", comments: [], files: [pr.path] }])));
   const watched = watchedRows(host);
   substituteCodeHost(watched.host);

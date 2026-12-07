@@ -202,7 +202,7 @@ function facts(row: number) {
   // #35's schema migration" and carries the `blocked` label -- and neither its region nor its symbols say
   // so. Reading the LABEL is not the prose-parsing this tool refuses elsewhere: it is the same
   // authoritative record `row-claim` already trusts for `in-progress`.
-  const blockedLabel = (issue.labels ?? []).some((l: any) => l?.name === BLOCKED_LABEL);
+  const blockedLabel = (issue.labels ?? []).some((label: any) => label?.name === BLOCKED_LABEL);
   // THE ROW'S OWN STATE, and it was in this query's reach the whole time. See `startability`.
   const state = typeof issue.state === "string" ? issue.state : null;
   const closedAt = typeof issue.closedAt === "string" ? issue.closedAt : null;

@@ -85,7 +85,7 @@ test("NEGATIVE CONTROL: with gh silent, the refusal and the ledger line read as 
   assert.doesNotMatch(first, /gh said/);
   const logPath = ledgerFor("silent");
   recordClaimRefusal(refusal, { logPath, now: NOW });
-  const line = readFileSync(logPath, "utf8").split("\n").find((l) => l !== "") ?? "";
+  const line = readFileSync(logPath, "utf8").split("\n").find((entry) => entry !== "") ?? "";
   assert.doesNotMatch(line, /gh said/);
   assert.match(line, /could not read issue #1246 from a11ign\/agent-org -- refusing to guess whether it is claimed\. Command failed: /);
 });

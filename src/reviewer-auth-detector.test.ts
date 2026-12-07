@@ -202,13 +202,13 @@ test("#2401 (Acceptance 3): a reviewer whose `last_refresh` moved while it produ
 });
 
 test("#2401: the incident is a JUDGMENT keyed on the failed set and the refresh, so the same failure is not re-asked and a new one is", () => {
-  const a = reviewerAuthOrders([{ session: "reviewer-1", signals: ["pane"] }], T0)[0];
+  const original = reviewerAuthOrders([{ session: "reviewer-1", signals: ["pane"] }], T0)[0];
   const same = reviewerAuthOrders([{ session: "reviewer-1", signals: ["pane", "refresh-silence"] }], T0)[0];
   const moved = reviewerAuthOrders([{ session: "reviewer-1", signals: ["pane"] }], T0 + MIN)[0];
   const other = reviewerAuthOrders([{ session: "reviewer-1", signals: ["pane"] }, { session: "reviewer-3", signals: ["pane"] }], T0)[0];
-  assert.equal(a.causeKey, same.causeKey, "one failed instance, one refresh: one question however many signals");
-  assert.notEqual(a.causeKey, moved.causeKey);
-  assert.notEqual(a.causeKey, other.causeKey);
+  assert.equal(original.causeKey, same.causeKey, "one failed instance, one refresh: one question however many signals");
+  assert.notEqual(original.causeKey, moved.causeKey);
+  assert.notEqual(original.causeKey, other.causeKey);
   assert.deepEqual(reviewerAuthOrders([], T0), []);
   assert.ok(JUDGMENT_CAUSES.includes("reviewer-auth-failed"));
   assert.ok(!START_CAUSES.includes("reviewer-auth-failed"), "it starts no work, so a drain does not withhold it");
@@ -227,11 +227,11 @@ test("#2401: EVERY `last_refresh` change is a ledger line with the live-instance
     "the same refresh is recorded once, however many ticks read it");
   const failing = refreshLedgerLines({ ledger, lastRefresh: T0, live,
     failures: [{ session: "reviewer-2399", signals: ["refresh-silence"] }], now: T0 + 40 * MIN });
-  assert.deepEqual((failing as Line[]).map((l) => [l.type, l.session, l.lastRefresh]),
+  assert.deepEqual((failing as Line[]).map((line) => [line.type, line.session, line.lastRefresh]),
     [["failure", "reviewer-2399", new Date(T0).toISOString()]], "the failure names the refresh it followed");
   const next = refreshLedgerLines({ ledger: [...first, ...failing] as never, lastRefresh: T0 + 3_600_000, live: live.slice(0, 1),
     failures: [], now: T0 + 3_600_000 });
-  assert.deepEqual((next as Line[]).map((l) => [l.type, l.live, l.firstRecorded]), [["refresh", 1, false]]);
+  assert.deepEqual((next as Line[]).map((line) => [line.type, line.live, line.firstRecorded]), [["refresh", 1, false]]);
   assert.deepEqual(refreshLedgerLines({ ledger: [], lastRefresh: null, live, failures: [], now: T0 }), [],
     "an unreadable credential records nothing rather than a refresh at no time");
   assert.deepEqual(refreshLedgerLines({ ledger: [...first, ...failing] as never, lastRefresh: T0, live,
@@ -250,8 +250,8 @@ test("#2401: the tick appends the ledger file -- one `refresh` line per change, 
     const late = T0 + 5 * MIN + REVIEWER_SILENCE_MS + MIN;
     reviewerAuthTick({ orders: [OWES(2398)], dir, authFile: auth, now: late, run, log: () => {} });
     reviewerAuthTick({ orders: [OWES(2398)], dir, authFile: auth, now: late + MIN, run, log: () => {} });
-    const lines = readFileSync(join(dir, REVIEWER_REFRESH_LEDGER_FILE), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    assert.deepEqual(lines.map((l) => [l.type, l.live ?? l.session]), [["refresh", 1], ["failure", "reviewer-2398"]]);
+    const lines = readFileSync(join(dir, REVIEWER_REFRESH_LEDGER_FILE), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(lines.map((line) => [line.type, line.live ?? line.session]), [["refresh", 1], ["failure", "reviewer-2398"]]);
     assert.ok(!JSON.stringify(lines).includes("SECRET"), "no token reaches the ledger");
 
   });
@@ -265,7 +265,7 @@ test("#2401: a ledger that cannot be appended is SAID and the order is still ret
     mkdirSync(join(dir, REVIEWER_REFRESH_LEDGER_FILE)); // a directory where the ledger file should be
     const said: string[] = [];
     const orders = reviewerAuthTick({ orders: [OWES(2398)], dir, authFile: auth,
-      now: T0 + 5 * MIN + REVIEWER_SILENCE_MS + MIN, run: () => "{}", log: (l) => said.push(l) });
+      now: T0 + 5 * MIN + REVIEWER_SILENCE_MS + MIN, run: () => "{}", log: (line) => said.push(line) });
     assert.equal(orders.length, 1, "the incident still reaches `ceo`");
     assert.match(said.join(""), /could not append .*reviewer-refreshes/);
   });
@@ -313,7 +313,7 @@ test("#2401 THE GATE: `main` emits the incident to `ceo` beside the reviewer's o
     writeFileSync(join(home, ".codex/auth.json"), authFile(new Date(T0 + MIN).toISOString()));
     const ran = spawnSync(process.execPath, [GATE_ENTRY], { encoding: "utf8",
       env: { ...process.env, HOME: home, PATH: `${bin}:${process.env.PATH ?? ""}` } });
-    const orders = ran.stdout.split("\n").filter(Boolean).map((l) => JSON.parse(l));
+    const orders = ran.stdout.split("\n").filter(Boolean).map((line) => JSON.parse(line));
     assert.ok(orders.some((o) => o.session === "reviewer-9001" && o.cause === "draft-awaiting-verdict"),
       `the reviewer's own order is addressed to reviewer-<n>; got ${ran.stdout} ${ran.stderr}`);
     const incident = orders.find((o) => o.cause === "reviewer-auth-failed");

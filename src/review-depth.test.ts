@@ -15,17 +15,17 @@ const JEV = { provider: "jev", keyPath: "/fake/key", minConfidence: 0.9 };
 const state = (paths: string[], extra: Partial<DepthState> = {}): DepthState => ({ paths, added: 10, removed: 2, title: "a change", ...extra });
 
 type Answers = { docsOrTestsOnly: string; changesBehaviour: string; deletesCode: string };
-function provider(a: Answers, confidence = 0.95) {
+function provider(scripted: Answers, confidence = 0.95) {
   const calls: { body: any }[] = [];
   const fn = (async (_url: string, init: any) => {
     calls.push({ body: JSON.parse(init.body) });
-    const answers = Object.fromEntries(Object.entries(a).map(([k, choice]) => [k, { type: "choice", choice, probabilities: {}, confidence }]));
+    const answers = Object.fromEntries(Object.entries(scripted).map(([k, choice]) => [k, { type: "choice", choice, probabilities: {}, confidence }]));
     return { ok: true, status: 200, json: async () => ({ answers }) };
   }) as unknown as typeof fetch;
   return { fn, calls };
 }
-const deps = (fn?: typeof fetch, triage: unknown = JEV, switches = true) => ({
-  host: hostWith(triage), fetch: fn, readKey: () => "k", state: freshState(), diagnostic: () => {}, switches: { "review-depth": switches } as const,
+const deps = (fn?: typeof fetch, triage: unknown = JEV, { enabled = true }: { enabled?: boolean } = {}) => ({
+  host: hostWith(triage), fetch: fn, readKey: () => "k", state: freshState(), diagnostic: () => {}, switches: { "review-depth": enabled } as const,
 });
 const unasked = (): { fn: typeof fetch; calls: number } => { const o = { calls: 0, fn: (async () => { o.calls++; throw new Error("asked"); }) as unknown as typeof fetch }; return o; };
 
@@ -52,7 +52,7 @@ test("provider-absent, key-missing and use-switched-off are normal, and ask nobo
   const cases: [string, (fn: typeof fetch) => ReturnType<typeof deps>][] = [
     ["no triage block", (fn) => ({ ...deps(fn), host: hostWith() })],
     ["provider none", (fn) => deps(fn, { provider: "none" })],
-    ["switched off", (fn) => deps(fn, JEV, false)],
+    ["switched off", (fn) => deps(fn, JEV, { enabled: false })],
     ["key missing", (fn) => ({ ...deps(fn), readKey: () => { throw new Error("ENOENT /fake/key"); } })],
   ];
   for (const [name, make] of cases) {
@@ -88,10 +88,10 @@ test("low confidence, a refusal, a timeout and a throw are normal, never light",
 });
 
 test("the request carries a trimmed state: no body, at most 40 paths, a clipped title", async () => {
-  const p = provider({ docsOrTestsOnly: "no", changesBehaviour: "yes", deletesCode: "no" });
+  const net = provider({ docsOrTestsOnly: "no", changesBehaviour: "yes", deletesCode: "no" });
   const paths = Array.from({ length: 60 }, (_, i) => `src/f${i}.ts`);
-  await reviewDepth(state(paths, { title: "t".repeat(500), closesPaths: ["src/row-region.ts"] }), deps(p.fn));
-  const sent = p.calls[0].body.state;
+  await reviewDepth(state(paths, { title: "t".repeat(500), closesPaths: ["src/row-region.ts"] }), deps(net.fn));
+  const sent = net.calls[0].body.state;
   assert.deepEqual(Object.keys(sent).sort(), ["added", "pathCount", "paths", "removed", "title"]);
   assert.deepEqual([sent.paths.length, sent.pathCount, sent.title.length], [40, 60, 120]);
 });

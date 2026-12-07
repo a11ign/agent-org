@@ -35,10 +35,10 @@ const row = (i: number, unit: string, message: string) => `${at(i)} agents ${uni
 
 /** `TICKS` complete ticks each printing `line`, as `journalctl -o short-iso` would. */
 function ticksOf(line: string) {
-  return parseTicks(Array.from({ length: TICKS }, (_, i) => [
-    row(i, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
-    row(i, "node", line),
-    row(i, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
+  return parseTicks(Array.from({ length: TICKS }, (_, tickIndex) => [
+    row(tickIndex, "systemd", "Starting a11ign-work-tick.service - a11ign: ask work-gate whether there is work..."),
+    row(tickIndex, "node", line),
+    row(tickIndex, "systemd", "Finished a11ign-work-tick.service - a11ign: ask work-gate whether there is work."),
   ].join("\n")).join("\n"));
 }
 
@@ -51,7 +51,7 @@ const READS = fileURLToPath(new URL("./work-gate/reads/read-memo-and-exit.ts", i
 const READS_MODULE = fileURLToPath(new URL("./work-gate/reads.ts", import.meta.url));
 
 /** The gate gets its `gate-rest:` line from the tick's own formatter: 15 of 21 conditional reads answered 304, the figures the digest measured. */
-const GATE_REST = tickReadingLines(budgetOf(), { asked: 21, notModified: 15 }).find((l) => l.startsWith("gate-rest: "));
+const GATE_REST = tickReadingLines(budgetOf(), { asked: 21, notModified: 15 }).find((line) => line.startsWith("gate-rest: "));
 
 /**
  * The gate's `read memo:` line, as its process writes it at exit. The child imports the reads with `argv[1]` set to work-gate.ts, which is what makes
@@ -73,7 +73,7 @@ function readMemoLine(): string | undefined {
       encoding: "utf8", env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
     });
     assert.equal(result.status, 0, result.stderr);
-    return result.stderr.split("\n").find((l) => l.startsWith("read memo: "));
+    return result.stderr.split("\n").find((line) => line.startsWith("read memo: "));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -97,13 +97,13 @@ testEach("the shipped allowlist allows a counter line, with a reason that names 
     },
     writer: /src\/work-gate\/reads\/read-memo-and-exit\.ts/,
   },
-], (c) => {
-  const line = c.line();
-  c.lineCheck(line);
+], (scenario) => {
+  const line = scenario.line();
+  scenario.lineCheck(line);
   const entry = entryFor(line ?? "");
   assert.ok(entry, "an entry matches the line");
   assert.notEqual(entry.reason.trim(), "", "the entry carries its reason");
-  assert.match(entry.reason, c.writer, "the reason names the file that writes it");
+  assert.match(entry.reason, scenario.writer, "the reason names the file that writes it");
 });
 
 test("40 ticks of each counter are offered with an empty allowlist and not with the shipped one", () => {

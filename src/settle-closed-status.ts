@@ -61,7 +61,7 @@ export function unsettledVerdict(unsettled: Refusal[]): { degraded: boolean; oth
  * (`settle-closed-rows.ts`) is a third path, and a log that cannot tell it from a merge's settle cannot
  * answer whether the board pass is now doing all the work.
  *
- * @param {number} n
+ * @param {number} rowNumber
  * @param {{ moveStatus: (n: number, status: string) =>
  *   ({ moved: true } | { moved: false, reason: string, notOnBoard: boolean }),
  *   currentStatus?: (n: number) => string | null,
@@ -72,7 +72,7 @@ export function unsettledVerdict(unsettled: Refusal[]): { degraded: boolean; oth
  *   repair that did not happen (both close-rows paths exited 0 with no Status moved until #1299), and a caller
  *   that cannot see its cause fails every CI run on a token that cannot read the Project.
  */
-export function settleClosedStatus(n: number, { moveStatus, currentStatus = () => null, log = console.log,
+export function settleClosedStatus(rowNumber: number, { moveStatus, currentStatus = () => null, log = console.log,
   prefix = "CLOSE-ROWS" }: {
         moveStatus: (n: number, status: string) => ({ moved: true; } | { moved: false; reason: string; notOnBoard: boolean; });
         currentStatus?: (n: number) => string | null;
@@ -81,30 +81,30 @@ export function settleClosedStatus(n: number, { moveStatus, currentStatus = () =
     }): SettleOutcome {
   let status: string | null;
   try {
-    status = currentStatus(n);
+    status = currentStatus(rowNumber);
   } catch (error) {
     // #1360, `ceo`'s ruling: a Status read that fails REFUSES with its cause, and the move never reads again. In CI
     // the Project is unreadable until #546, so letting the move try would spend a second failed read per row.
-    const reason = `could not read #${n}'s Status before moving it to "${RESTING_STATUS}" -- `
+    const reason = `could not read #${rowNumber}'s Status before moving it to "${RESTING_STATUS}" -- `
       + `${(error as Error).message}`;
-    log(`${prefix}: #${n} CLOSED but Status NOT moved -- ${reason}`);
-    return { settled: false, refused: [{ row: n, cause: refusalCause(reason), message: reason }] };
+    log(`${prefix}: #${rowNumber} CLOSED but Status NOT moved -- ${reason}`);
+    return { settled: false, refused: [{ row: rowNumber, cause: refusalCause(reason), message: reason }] };
   }
   if (status === RESTING_STATUS) {
-    log(`${prefix}: #${n} Status is already ${RESTING_STATUS} -- no move.`);
+    log(`${prefix}: #${rowNumber} Status is already ${RESTING_STATUS} -- no move.`);
     return { settled: true, refused: [] };
   }
-  const result = moveStatus(n, RESTING_STATUS);
+  const result = moveStatus(rowNumber, RESTING_STATUS);
   if (result.moved) {
-    log(`${prefix}: #${n} Status -> ${RESTING_STATUS}.`);
+    log(`${prefix}: #${rowNumber} Status -> ${RESTING_STATUS}.`);
     return { settled: true, refused: [] };
   }
   if (result.notOnBoard) {
-    log(`${prefix}: #${n} is not on the Project -- no Status to move.`);
+    log(`${prefix}: #${rowNumber} is not on the Project -- no Status to move.`);
     return { settled: true, refused: [] };
   }
-  log(`${prefix}: #${n} CLOSED but Status NOT moved -- ${result.reason}`);
-  return { settled: false, refused: [{ row: n, cause: refusalCause(result.reason), message: result.reason }] };
+  log(`${prefix}: #${rowNumber} CLOSED but Status NOT moved -- ${result.reason}`);
+  return { settled: false, refused: [{ row: rowNumber, cause: refusalCause(result.reason), message: result.reason }] };
 }
 
 /**

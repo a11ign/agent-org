@@ -77,8 +77,8 @@ const resultOf = (pr: EvalPr, got: Label | null): Result => ({ pr, got, agreed: 
 const resultsMissing = (miss: number[], as: "opposite" | null = "opposite"): Result[] => SET.map((pr, at) => resultOf(pr, miss.includes(at) ? (as === null ? null : pr.label === "convinced" ? "not convinced" : "convinced") : pr.label));
 
 test("score: nine of eleven with every `not convinced` agreeing passes", () => {
-  const s = score(resultsMissing([5, 6]), { need: 9, of: 11 });
-  assert.deepEqual([s.agreed, s.total, s.negatives, s.pass], [9, 11, { agreed: 5, total: 5 }, true]);
+  const scored = score(resultsMissing([5, 6]), { need: 9, of: 11 });
+  assert.deepEqual([scored.agreed, scored.total, scored.negatives, scored.pass], [9, 11, { agreed: 5, total: 5 }, true]);
 });
 
 test("score: ten of eleven FAILS when the one missed is a `not convinced` (the row's whole point), and eight of eleven fails on the count", () => {
@@ -87,10 +87,10 @@ test("score: ten of eleven FAILS when the one missed is a `not convinced` (the r
 });
 
 test("score: a pull request with no verdict is a disagreement, not a skip", () => {
-  const s = score(resultsMissing([5, 6, 7], null), { need: 9, of: 11 });
-  assert.equal(s.agreed, 8);
-  assert.equal(s.total, 11);
-  assert.equal(s.pass, false);
+  const scored = score(resultsMissing([5, 6, 7], null), { need: 9, of: 11 });
+  assert.equal(scored.agreed, 8);
+  assert.equal(scored.total, 11);
+  assert.equal(scored.pass, false);
 });
 
 test("score: without a requirement `pass` is null, so a report is not a verdict", () => {
@@ -118,7 +118,7 @@ test("evaluateOne: the reviewer is handed the three files and the skill, and an 
   assert.match(prompt, /`row-review` skill/);
   assert.match(prompt, /post nothing/);
   for (const name of ["pull-request.md", "row.md", "diff.patch"]) assert.ok(prompt.includes(name), `the prompt names ${name}`);
-  const files = Object.fromEntries(["pull-request.md", "row.md", "diff.patch"].map((name) => [name, readFileSync(/- [^:\n]+: (\S*[/])?(?=)/.test(prompt) ? (prompt.split("\n").find((l) => l.includes(name)) as string).replace(/^.*: /, "") : "", "utf8")]));
+  const files = Object.fromEntries(["pull-request.md", "row.md", "diff.patch"].map((name) => [name, readFileSync(/- [^:\n]+: (\S*[/])?(?=)/.test(prompt) ? (prompt.split("\n").find((line) => line.includes(name)) as string).replace(/^.*: /, "") : "", "utf8")]));
   assert.match(files["pull-request.md"], /title of a11ign\/agent-org#1138/);
   assert.match(files["row.md"], /row a11ign\/agent-org#1139/.test("") ? /x/ : /row a11ign\/agent-org#2138/, "the row is the one the body closes");
   assert.match(files["diff.patch"], /\+changed line/);
@@ -175,7 +175,7 @@ test("installSkill puts the shipped skill where Codex reads a project's skills, 
 /** A reviewer that answers every pull request with its blind label, except those named `wrong` (by number), which get the opposite. The pull request is found from the title in the prompt's file. */
 function answering(wrong: number[]) {
   return (opts: { cwd: string; prompt: string; }) => {
-    const file = (opts.prompt.split("\n").find((l) => l.includes("pull-request.md")) as string).replace(/^.*: /, "");
+    const file = (opts.prompt.split("\n").find((line) => line.includes("pull-request.md")) as string).replace(/^.*: /, "");
     const title = readFileSync(file, "utf8").split("\n")[0];
     const number = Number(/#(\d+)$/.exec(title)?.[1]);
     const pr = SET.find((p) => p.number === number) as EvalPr;
@@ -242,18 +242,18 @@ function world(reviewer: (opts: { cwd: string; prompt: string; model: string; ef
 testEach("main: the row's Acceptance spelling (`--set name --require 9/11`) passes when the reviewer agrees on all eleven", [
   { name: "all eleven agree", argv: ["--set", "blind-2026-10-12", "--require", "9/11"], first: /agreement 11\/11 \(not convinced 5\/5\), required 9\/11/, second: /^PASS$/m },
   { name: "a subset without a requirement runs just those and reports no verdict", argv: ["--set", "blind-2026-10-12", "--only", "agent-org#1063,agent-org#1138"], first: /agreement 2\/2/, second: /no requirement asked/ },
-], async (c) => {
-  const { code, out } = await run(c.argv, answering([]));
+], async (scenario) => {
+  const { code, out } = await run(scenario.argv, answering([]));
   assert.equal(code, 0);
-  assert.match(out, c.first);
-  assert.match(out, c.second);
+  assert.match(out, scenario.first);
+  assert.match(out, scenario.second);
 });
 
 test("main: two wrong approvals of positives still pass at 9/11, and the report names the two", async () => {
   const { code, out } = await run(["--set=blind-2026-10-12", "--require=9/11"], answering([1068, 1100]));
   assert.equal(code, 0);
   assert.match(out, /agreement 9\/11/);
-  assert.equal(out.split("\n").filter((l) => l.startsWith("DISAGREE")).length, 2);
+  assert.equal(out.split("\n").filter((line) => line.startsWith("DISAGREE")).length, 2);
 });
 
 test("main: one `not convinced` approved is exit 1 even at ten of eleven", async () => {

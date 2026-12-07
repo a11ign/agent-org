@@ -153,15 +153,15 @@ test("ADOPTION: a branch carrying this row's number that origin holds is adopted
   }
 });
 
-testEach("REFUSAL: another row's branch is refused by name, with the remedy for that shape, and no tree or claim is made", REFUSALS, (c) => {
+testEach("REFUSAL: another row's branch is refused by name, with the remedy for that shape, and no tree or claim is made", REFUSALS, (scenario) => {
   const fx = repository();
   try {
-    c.seed(fx);
+    scenario.seed(fx);
     const order: string[] = [];
-    const result = claimIn(fx, { branch: c.branch, records: c.records, order });
+    const result = claimIn(fx, { branch: scenario.branch, records: scenario.records, order });
     assert.equal(result.claimed, false);
     if (result.claimed) return;
-    for (const { pattern, message } of c.reasons) assert.match(result.reason, pattern, message);
+    for (const { pattern, message } of scenario.reasons) assert.match(result.reason, pattern, message);
     assert.equal(existsSync(fx.tree), false, "no tree is made");
     assert.deepEqual(order, [], "the claim is never asked");
   } finally {

@@ -77,8 +77,8 @@ test("the floor split pools the buckets under 0.7 against 0.7 and over", () => {
 });
 
 test("the answer scored is the one the provider GAVE, not the fallback that replaced it", () => {
-  const lines = Array.from({ length: 10 }, (_unused, i) => JSON.stringify({
-    use: "model-routing", id: `row-${1000 + i}`, via: "jev", at: NOW, answers: {
+  const lines = Array.from({ length: 10 }, (_unused, rowOffset) => JSON.stringify({
+    use: "model-routing", id: `row-${1000 + rowOffset}`, via: "jev", at: NOW, answers: {
       score: { value: 5, confidence: 0.5, fellBack: true, asked: 3, reason: "3 at 0.5, under the floor 0.7" },
       mechanical: { value: "no", confidence: 0.3, fellBack: true, asked: "yes", reason: "yes at 0.3, under the floor 0.7" },
     },

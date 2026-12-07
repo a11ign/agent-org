@@ -46,7 +46,7 @@ function claimIn(fx: ReturnType<typeof repository>, { exec, claimed = true, orde
 }
 
 /** A checkout with a bare origin holding `main`, committing `pnpm-lock.yaml` only when `lockfile` is true. */
-function repository(lockfile: boolean) {
+function repository({ lockfile = true }: { lockfile?: boolean } = {}) {
   const dir = mkdtempSync(resolve(tmpdir(), "row-claim-installs-"));
   const origin = resolve(dir, "origin.git");
   const checkout = resolve(dir, "checkout");
@@ -82,7 +82,7 @@ const recorder = (calls: { cmd: string; args: string[]; cwd: string }[], order: 
   };
 
 test("POSITIVE CONTROL: a claim that makes a worktree of a repository with a lockfile runs `pnpm install --frozen-lockfile --ignore-scripts` IN that tree, after the claim, probes it and says `installed`", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const calls: Parameters<typeof recorder>[0] = [];
     const order: string[] = [];
@@ -105,7 +105,7 @@ test("POSITIVE CONTROL: a claim that makes a worktree of a repository with a loc
 });
 
 test("a repository with no lockfile is claimed exactly as before: no install, nothing on the result, the line unchanged", () => {
-  const fx = repository(false);
+  const fx = repository({ lockfile: false });
   try {
     const calls: Parameters<typeof recorder>[0] = [];
     const result = claimIn(fx, { exec: recorder(calls) });
@@ -120,7 +120,7 @@ test("a repository with no lockfile is claimed exactly as before: no install, no
 });
 
 test("a tree that already has `node_modules` is not installed over, ", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const calls: Parameters<typeof recorder>[0] = [];
     // The stamp is the claim's last act on the tree before the install, so a `node_modules` made there is one the tree had when the install looked.
@@ -134,7 +134,7 @@ test("a tree that already has `node_modules` is not installed over, ", () => {
 });
 
 test("a FAILING install leaves the claim made and says so, with the first error line, in the claim's line", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const failure = Object.assign(new Error("Command failed: pnpm install --frozen-lockfile --ignore-scripts"), {
       stderr: "WARN deprecated thing@1.0.0: old\n ERR_PNPM_OUTDATED_LOCKFILE  Cannot install with \"frozen-lockfile\"\n",
@@ -152,7 +152,7 @@ test("a FAILING install leaves the claim made and says so, with the first error 
 });
 
 test("an install that leaves no `rstest` binary is `not ready:` and names it; a probe that fails says so; the claim stands either way", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const result = claimIn(fx, { exec: recorder([], [], { bin: false }) });
     assert.equal(result.claimed, true, "the row is still the worker's");
@@ -161,7 +161,7 @@ test("an install that leaves no `rstest` binary is `not ready:` and names it; a 
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
-  const broken = repository(true);
+  const broken = repository();
   try {
     const base = recorder([], []);
     const exec: Exec = (cmd, args, where) => {
@@ -179,7 +179,7 @@ test("an install that leaves no `rstest` binary is `not ready:` and names it; a 
 });
 
 test("a failure with no stderr (a timeout, `pnpm` missing) is still a line: the message's first line", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const result = claimIn(fx, { exec: recorder([], [], { fail: Object.assign(new Error("spawnSync pnpm ENOENT"), { code: "ENOENT" }) }) });
     assert.equal(result.claimed, true);
@@ -190,7 +190,7 @@ test("a failure with no stderr (a timeout, `pnpm` missing) is still a line: the 
 });
 
 test("a claim that is REFUSED installs nothing, and an ADOPTED tree (somebody's work) is not installed in", () => {
-  const fx = repository(true);
+  const fx = repository();
   try {
     const calls: Parameters<typeof recorder>[0] = [];
     const refused = claimIn(fx, { exec: recorder(calls), claimed: false });
@@ -199,7 +199,7 @@ test("a claim that is REFUSED installs nothing, and an ADOPTED tree (somebody's 
   } finally {
     rmSync(fx.dir, { recursive: true, force: true });
   }
-  const adopted = repository(true);
+  const adopted = repository();
   try {
     const calls: Parameters<typeof recorder>[0] = [];
     git(adopted.checkout, "worktree", "add", "--quiet", "-b", BRANCH, adopted.tree, "origin/main");

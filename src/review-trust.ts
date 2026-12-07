@@ -128,12 +128,12 @@ export function isDeclaredLogin(login: string, declared: DeclaredIdentities): bo
  */
 export function outsideReviewArgs(args: readonly string[]): string[] {
   const kept: string[] = [];
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === "-c" && /^sandbox_mode=/.test(args[i + 1] ?? "")) {
-      i++;
+  for (let argIndex = 0; argIndex < args.length; argIndex++) {
+    if (args[argIndex] === "-c" && /^sandbox_mode=/.test(args[argIndex + 1] ?? "")) {
+      argIndex++;
       continue;
     }
-    kept.push(args[i]);
+    kept.push(args[argIndex]);
   }
   return [...kept, "-c", 'sandbox_mode="read-only"'];
 }
@@ -260,17 +260,17 @@ export function outsideVerdictBlock(paneText: string | null, pr: number | string
   const begin = new RegExp(`^BEGIN REVIEW VERDICT #${pr} at ([0-9a-f]{40})$`);
   const end = `END REVIEW VERDICT #${pr}`;
   let found: OutsideVerdict | null = null;
-  for (let i = 0; i < lines.length; i++) {
-    const opened = begin.exec(control(lines[i]));
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+    const opened = begin.exec(control(lines[lineIndex]));
     if (opened === null) continue;
-    const closing = lines.findIndex((line, at) => at > i && control(line) === end);
+    const closing = lines.findIndex((line, at) => at > lineIndex && control(line) === end);
     if (closing === -1) continue;
-    const inner = lines.slice(i + 1, closing).filter((line) => line !== "");
+    const inner = lines.slice(lineIndex + 1, closing).filter((line) => line !== "");
     const word = /^verdict: (convinced|not-convinced)$/.exec(inner[0] ?? "");
     const body = inner.slice(1).join("\n").trim();
     if (word === null || body === "") continue;
     found = { head: opened[1], verdict: word[1] as OutsideVerdict["verdict"], body };
-    i = closing;
+    lineIndex = closing;
   }
   return found;
 }

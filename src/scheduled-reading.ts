@@ -144,19 +144,19 @@ function declarationOf(row: ScheduledRow, reposRoot: string): Declaration | { re
   return { command, measure, checkout: join(reposRoot, name) };
 }
 
-async function measureAndPost(row: ScheduledRow, n: number, declaration: Declaration, deps: TakeDueReadingDeps): Promise<ReadingRun> {
+async function measureAndPost(row: ScheduledRow, readingNumber: number, declaration: Declaration, deps: TakeDueReadingDeps): Promise<ReadingRun> {
   let value: number;
   try {
     value = await declaration.measure(declaration.checkout, deps.run ?? defaultRun);
   } catch (cause) {
     const why = cause instanceof Error ? cause.message : String(cause);
-    return { kind: "failed", n, reason: `\`${declaration.command}\` failed in ${declaration.checkout}: ${why}` };
+    return { kind: "failed", n: readingNumber, reason: `\`${declaration.command}\` failed in ${declaration.checkout}: ${why}` };
   }
   const verdict = judgeExpectation(row.body, value);
   const at = new Date(deps.now).toISOString();
-  const comment = readingComment({ n, value, command: declaration.command, at, verdict });
+  const comment = readingComment({ n: readingNumber, value, command: declaration.command, at, verdict });
   await deps.post(row.number, comment);
-  return { kind: "posted", n, value, comment, verdict };
+  return { kind: "posted", n: readingNumber, value, comment, verdict };
 }
 
 /** The two lines the row's record needs, plus the bound's verdict when one was declared. */
@@ -178,10 +178,10 @@ function verdictLine(verdict: ExpectVerdict | null, value: number): string | nul
 export function judgeExpectation(body: string | null | undefined, value: number): ExpectVerdict | null {
   const text = fieldValue(body, EXPECT_FIELD);
   if (text === null) return null;
-  const m = EXPECT_BOUND.exec(text);
-  if (!m) return { kind: "unreadable", text };
-  const op = m[1] === "=" || m[1] === undefined ? "==" : m[1];
-  const limit = Number(m[2]);
+  const match = EXPECT_BOUND.exec(text);
+  if (!match) return { kind: "unreadable", text };
+  const op = match[1] === "=" || match[1] === undefined ? "==" : match[1];
+  const limit = Number(match[2]);
   const holds = { "<=": value <= limit, ">=": value >= limit, "<": value < limit, ">": value > limit, "==": value === limit }[op];
   return { kind: holds ? "met" : "not-met", bound: `${op} ${limit}` };
 }

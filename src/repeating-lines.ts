@@ -104,16 +104,16 @@ const journalctl = (args: string[]) => execFileSync("journalctl", args, { encodi
  * could not be made is not an answer, and the other failure (no order) is the silence this detector exists to end.
  *
  * @param {{ run?: (args: string[]) => string, allow?: ReturnType<typeof loadAllowlist> | (() => ReturnType<typeof loadAllowlist>),
- *           k?: number, log?: (line: string) => void, settle?: (groups: RepeatingGroup[]) => RepeatingGroup[] }} [io]
+ *           minTicks?: number, log?: (line: string) => void, settle?: (groups: RepeatingGroup[]) => RepeatingGroup[] }} [io]
  */
-export function repeatingLinesTick({ run = journalctl, allow = loadAllowlist, k = REPEAT_TICKS,
+export function repeatingLinesTick({ run = journalctl, allow = loadAllowlist, minTicks = REPEAT_TICKS,
   log = (line) => process.stderr.write(line), settle }: {
         run?: (args: string[]) => string; allow?: ReturnType<typeof loadAllowlist> | (() => ReturnType<typeof loadAllowlist>);
-        k?: number; log?: (line: string) => void; settle?: (groups: RepeatingGroup[]) => RepeatingGroup[];
+        minTicks?: number; log?: (line: string) => void; settle?: (groups: RepeatingGroup[]) => RepeatingGroup[];
     } = {}) {
   try {
     const ticks = parseTicks(run(["--user", "-u", "a11ign-work-tick", "--since", JOURNAL_SINCE, "-o", "short-iso"]));
-    const groups = repeatingLines({ ticks, k, allow: typeof allow === "function" ? allow() : allow });
+    const groups = repeatingLines({ ticks, minTicks, allow: typeof allow === "function" ? allow() : allow });
     for (const g of groups) {
       log(`${SELF} ${g.atLeast ? ">=" : ""}${g.count} ticks since ${g.since}: ${headline(g).slice(0, 160)}\n`);
     }
@@ -141,18 +141,18 @@ export function repeatingLinesTick({ run = journalctl, allow = loadAllowlist, k 
  * @returns {{session: string, cause: string, subject: string, discriminator: string, prompt: string, causeKey: string}[]}
  */
 export function repeatingLineOrders(groups: RepeatingGroup[]): { session: string; cause: string; subject: string; discriminator: string; prompt: string; causeKey: string; }[] {
-  return groups.slice(0, MAX_GROUPS_PER_TICK).map((g) => {
-    const id = lineId(headline(g));
-    const others = groups.filter((o) => o !== g).map((o) => `"${headline(o).slice(0, 100)}"`);
-    const quoted = g.lines.slice(0, MAX_LINES_QUOTED).map((l) => `  ${l.slice(0, 300)}`).join("\n");
-    const more = g.lines.length > MAX_LINES_QUOTED ? `\n  ... and ${g.lines.length - MAX_LINES_QUOTED} more line(s) of the same fault` : "";
+  return groups.slice(0, MAX_GROUPS_PER_TICK).map((group) => {
+    const id = lineId(headline(group));
+    const others = groups.filter((o) => o !== group).map((o) => `"${headline(o).slice(0, 100)}"`);
+    const quoted = group.lines.slice(0, MAX_LINES_QUOTED).map((line) => `  ${line.slice(0, 300)}`).join("\n");
+    const more = group.lines.length > MAX_LINES_QUOTED ? `\n  ... and ${group.lines.length - MAX_LINES_QUOTED} more line(s) of the same fault` : "";
     return {
       session: "orchestrator",
       cause: "repeating-log-line",
       subject: "repeating-line",
       discriminator: id,
-      prompt: `A LOG LINE HAS REPEATED ${g.atLeast ? "AT LEAST " : ""}${g.count} CONSECUTIVE TICKS (about ${spanOf(g.count)}), `
-        + `first seen ${g.since}${g.atLeast ? " or earlier (the read covers the last 24 hours only)" : ""}:\n${quoted}${more}\n`
+      prompt: `A LOG LINE HAS REPEATED ${group.atLeast ? "AT LEAST " : ""}${group.count} CONSECUTIVE TICKS (about ${spanOf(group.count)}), `
+        + `first seen ${group.since}${group.atLeast ? " or earlier (the read covers the last 24 hours only)" : ""}:\n${quoted}${more}\n`
         + "A LINE THAT REPEATS ABOUT A FAULT IS A DEFECT (the chairman's standing Boy Scout rule, #2848): the tick is not a "
         + "reader of its own stderr, so nothing else would tell anyone, and the two `NOT RELEASED`/`UNDELIVERED` lines this "
         + "was built for were logged for days before a person saw them. Read it with `journalctl --user -u "
@@ -167,20 +167,20 @@ export function repeatingLineOrders(groups: RepeatingGroup[]): { session: string
 }
 
 /**
- * The lines present in the newest `k` or more consecutive complete ticks, grouped by the tick the run began on.
+ * The lines present in the newest `minTicks` or more consecutive complete ticks, grouped by the tick the run began on.
  *
  * GROUPED, because one fault writes many lines: a thrown error is thirty (`at ...` frames) and they all start and run
  * together. Offering thirty orders for one stack trace would be the noise this question exists to remove, and a session
  * gets one order per tick anyway. A group is the lines whose runs began on the same tick; its headline is its first.
  *
- * `k - 1` is not offered, a line that stopped and restarted counts only from its restart (the walk back ends at the
+ * `minTicks - 1` is not offered, a line that stopped and restarted counts only from its restart (the walk back ends at the
  * first tick without it), and an allowlisted line is never offered.
- * @param {{ ticks: { at: string, lines: Map<string, string> }[], k?: number,
+ * @param {{ ticks: { at: string, lines: Map<string, string> }[], minTicks?: number,
  *           allow?: { pattern: RegExp, reason: string }[] }} input
  * @returns {RepeatingGroup[]} longest-running first
  */
-export function repeatingLines({ ticks, k = REPEAT_TICKS, allow = [] }: {
-        ticks: { at: string; lines: Map<string, string>; }[]; k?: number;
+export function repeatingLines({ ticks, minTicks = REPEAT_TICKS, allow = [] }: {
+        ticks: { at: string; lines: Map<string, string>; }[]; minTicks?: number;
         allow?: { pattern: RegExp; reason: string; }[];
     }): RepeatingGroup[] {
   const newest = ticks.at(-1);
@@ -191,7 +191,7 @@ export function repeatingLines({ ticks, k = REPEAT_TICKS, allow = [] }: {
     let start = ticks.length - 1;
     while (start > 0 && ticks[start - 1].lines.has(line)) start -= 1;
     const count = ticks.length - start;
-    if (count < k) continue;
+    if (count < minTicks) continue;
     const group = byStart.get(start) ?? { lines: [], count };
     group.lines.push(raw);
     byStart.set(start, group);
@@ -215,14 +215,14 @@ export function loadAllowlist(path: URL | string = ALLOWLIST_FILE) {
 export function parseAllowlist(parsed: unknown): { pattern: RegExp; reason: string; }[] {
   const entries = (parsed as any)?.allow;
   if (!Array.isArray(entries)) throw new Error("repeating-lines allowlist: `allow` must be an array");
-  return entries.map((e: any, i) => {
-    if (typeof e?.pattern !== "string" || e.pattern === "") {
-      throw new Error(`repeating-lines allowlist: entry ${i} has no \`pattern\``);
+  return entries.map((entry: any, entryIndex) => {
+    if (typeof entry?.pattern !== "string" || entry.pattern === "") {
+      throw new Error(`repeating-lines allowlist: entry ${entryIndex} has no \`pattern\``);
     }
-    if (typeof e?.reason !== "string" || e.reason.trim() === "") {
-      throw new Error(`repeating-lines allowlist: entry ${i} (${e.pattern}) has no \`reason\` -- an exemption must say why`);
+    if (typeof entry?.reason !== "string" || entry.reason.trim() === "") {
+      throw new Error(`repeating-lines allowlist: entry ${entryIndex} (${entry.pattern}) has no \`reason\` -- an exemption must say why`);
     }
-    return { pattern: new RegExp(e.pattern), reason: e.reason };
+    return { pattern: new RegExp(entry.pattern), reason: entry.reason };
   });
 }
 
@@ -240,9 +240,9 @@ export function parseAllowlist(parsed: unknown): { pattern: RegExp; reason: stri
 export function parseTicks(journal: string): { at: string; lines: Map<string, string>; }[] {
   const ticks: { at: string; lines: Map<string, string>; done: boolean; }[] = [];
   for (const entry of journal.split("\n")) {
-    const m = entry.match(/^(\S+) \S+ [^\s[]+(?:\[\d+\])?: (.*)$/);
-    if (!m) continue;
-    const [, at, message] = m;
+    const match = entry.match(/^(\S+) \S+ [^\s[]+(?:\[\d+\])?: (.*)$/);
+    if (!match) continue;
+    const [, at, message] = match;
     if (TICK_START.test(message)) {
       ticks.push({ at, lines: new Map(), done: false });
       continue;

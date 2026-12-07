@@ -51,12 +51,12 @@ const QUESTIONS: Record<string, Question> = {
   deletesCode: { type: "choice", instructions: "Does this change mainly delete code, rather than add or alter it?", criteria: YES_NO, fallback: "no" },
 };
 
-const trimmed = (s: DepthState) => ({
-  paths: s.paths.slice(0, MAX_PATHS).map((p) => p.slice(0, MAX_TEXT)),
-  pathCount: s.paths.length,
-  added: s.added,
-  removed: s.removed,
-  title: s.title.slice(0, MAX_TEXT),
+const trimmed = (state: DepthState) => ({
+  paths: state.paths.slice(0, MAX_PATHS).map((p) => p.slice(0, MAX_TEXT)),
+  pathCount: state.paths.length,
+  added: state.added,
+  removed: state.removed,
+  title: state.title.slice(0, MAX_TEXT),
 });
 
 /** A claim the provider cannot make: it says docs-only of a diff that holds a path code knows is not. The answer is dropped, so the depth falls to `normal`. */
@@ -80,9 +80,9 @@ export async function reviewDepth(state: DepthState, deps: DecisionDeps): Promis
 }
 
 /** Light only when the provider says docs or tests only AND no observable change; a deletion that changes behaviour is the risky case. Code, not the provider, composes the depth. */
-function compose(a: Record<"docsOrTestsOnly" | "changesBehaviour" | "deletesCode", unknown>): Depth {
-  if (a.docsOrTestsOnly === "yes" && a.changesBehaviour === "no") return "light";
-  if (a.changesBehaviour === "yes" && a.deletesCode === "yes") return "full";
+function compose(answers: Record<"docsOrTestsOnly" | "changesBehaviour" | "deletesCode", unknown>): Depth {
+  if (answers.docsOrTestsOnly === "yes" && answers.changesBehaviour === "no") return "light";
+  if (answers.changesBehaviour === "yes" && answers.deletesCode === "yes") return "full";
   return "normal";
 }
 

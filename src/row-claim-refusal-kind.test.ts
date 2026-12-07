@@ -72,9 +72,9 @@ const firstLineOf = (refusal: string): string => refusal.split("\n")[0].trim();
 test("POSITIVE CONTROL: each failure of the claim path writes claim-refused, with its first line as the ref", () => {
   const lines = ledgerOf("failures", FAILURES);
   assert.equal(lines.length, FAILURES.length, "one refusal, one ledger line");
-  FAILURES.forEach((refusal, i) => {
-    assert.equal(lines[i].split("\t")[0], CLAIM_REFUSED_KIND, refusal);
-    assert.equal(lines[i].split("\t")[2], firstLineOf(refusal));
+  FAILURES.forEach((refusal, refusalIndex) => {
+    assert.equal(lines[refusalIndex].split("\t")[0], CLAIM_REFUSED_KIND, refusal);
+    assert.equal(lines[refusalIndex].split("\t")[2], firstLineOf(refusal));
   });
 });
 
@@ -114,8 +114,8 @@ const RETURNS_REFUSAL = /\b(?:claimed|proceed|ok): false\b/;
 /** @returns {string[]} each refusal literal in `source`, its `${...}` read as `X` and its escapes undone; a literal that opens with a variable is left out (its text is classed where the variable is built) */
 function refusalLiterals(source: string): string[] {
   const lines = source.split("\n");
-  return lines.flatMap((line, i) => /^\s*(?:\/\/|\/?\*)/.test(line) ? [] : [...line.matchAll(LITERAL)]
-    .filter(([, key]) => key === "refusal" || RETURNS_REFUSAL.test(`${lines[i - 1] ?? ""}\n${line}`))
+  return lines.flatMap((line, lineIndex) => /^\s*(?:\/\/|\/?\*)/.test(line) ? [] : [...line.matchAll(LITERAL)]
+    .filter(([, key]) => key === "refusal" || RETURNS_REFUSAL.test(`${lines[lineIndex - 1] ?? ""}\n${line}`))
     .filter(([, , quoted]) => !quoted.startsWith("`${"))
     .map(([, , quoted]) => quoted.slice(1, -1).replace(/\$\{[^}]*\}/g, "X").replace(/\\(.)/g, "$1")));
 }

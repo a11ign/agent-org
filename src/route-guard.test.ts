@@ -106,9 +106,9 @@ function reading(parts: ReturnType<typeof tierRows>[]) {
   const results = new Map(parts.flatMap((part) => [...part.results]));
   return firstPassByRoute(starts, results, MIN_ROWS);
 }
-/** `n` rows of one route numbered from `from`, `firstPass` of them merged at once and the rest after a rejection. */
-function tierRows(route: Route, from: number, n: number, firstPass: number) {
-  const starts = Array.from({ length: n }, (_, i) => ({ row: from + i, at: NOW - HOUR, route, via: "jev" }));
+/** `rowCount` rows of one route numbered from `from`, `firstPass` of them merged at once and the rest after a rejection. */
+function tierRows(route: Route, from: number, rowCount: number, firstPass: number) {
+  const starts = Array.from({ length: rowCount }, (_, i) => ({ row: from + i, at: NOW - HOUR, route, via: "jev" }));
   const results = new Map<number, RowResult>(starts.map((start, i) => [start.row, merged(i < firstPass ? 0 : 1)]));
   return { starts, results };
 }

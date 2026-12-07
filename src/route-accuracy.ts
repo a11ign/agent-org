@@ -95,10 +95,10 @@ export const BUCKET_LABELS: readonly string[] = Object.freeze([
 const bucketOf = (confidence: number): number => BUCKET_EDGES.filter((edge) => confidence >= edge).length;
 
 type Tally = { n: number; agreed: number; near: number };
-const bucketFrom = (label: string, { n, agreed, near }: Tally, { withNear }: { withNear: boolean; }): Bucket => ({
-  label, n, agreed, near: withNear ? near : undefined,
-  rate: n >= MIN_SAMPLE ? agreed / n : undefined,
-  nearRate: withNear && n >= MIN_SAMPLE ? near / n : undefined,
+const bucketFrom = (label: string, { n: sampleCount, agreed, near }: Tally, { withNear }: { withNear: boolean; }): Bucket => ({
+  label, n: sampleCount, agreed, near: withNear ? near : undefined,
+  rate: sampleCount >= MIN_SAMPLE ? agreed / sampleCount : undefined,
+  nearRate: withNear && sampleCount >= MIN_SAMPLE ? near / sampleCount : undefined,
 });
 
 // --- the table ---

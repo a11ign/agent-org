@@ -44,9 +44,9 @@ const ROW_ORDER = {
   session: "engineers", cause: "ready-row-unclaimed", causeKey: "engineers/ready-row-unclaimed/2131",
   prompt: "Ready row #2131 is unclaimed.",
 };
-const reviewOrder = (n: number) => ({
-  session: `reviewer-${n}`, cause: "draft-awaiting-verdict", causeKey: `reviewer-${n}/draft-awaiting-verdict/pr-${n}/abc12345`,
-  prompt: `Draft #${n} is green with no verdict at its head.`, trust: INSIDE,
+const reviewOrder = (prNumber: number) => ({
+  session: `reviewer-${prNumber}`, cause: "draft-awaiting-verdict", causeKey: `reviewer-${prNumber}/draft-awaiting-verdict/pr-${prNumber}/abc12345`,
+  prompt: `Draft #${prNumber} is green with no verdict at its head.`, trust: INSIDE,
 });
 
 /** A `herdr` that records every call and answers `workspace create` as the live org does. */
@@ -119,11 +119,11 @@ test("#2508 (2): the floor sits above the runaway's reading, well below the idle
 
 test("#2508 (3a): BELOW the floor the order is refused `no spawn:` naming MemAvailable, the floor and the reading -- and "
   + "NO pane is opened, NO claim is asked, NO precheck is run", () => {
-  const h = recordingHerdr();
-  const c = recordingClaimer();
+  const herdr = recordingHerdr();
+  const claimer = recordingClaimer();
   const asked: string[] = [];
   const out = deliver([ROW_ORDER], agents({}), [], {
-    run: h.run, claimer: c.claimer, claimable: (o) => { asked.push(o.causeKey); return null; },
+    run: herdr.run, claimer: claimer.claimer, claimable: (o) => { asked.push(o.causeKey); return null; },
     memory: spawnMemoryGate({ read: () => meminfo(RUNAWAY_KB), warn: () => assert.fail("a readable file warns of nothing") }),
   });
 
@@ -131,30 +131,30 @@ test("#2508 (3a): BELOW the floor the order is refused `no spawn:` naming MemAva
   assert.equal(out.refused.length, 1);
   assert.match(out.refused[0], /no spawn: held for memory: the host's MemAvailable is 351 MB \(359424 kB, from \/proc\/meminfo\)/);
   assert.ok(out.refused[0].includes(`${FLOOR_KB} kB`), out.refused[0]);
-  assert.deepEqual(h.calls, [], "herdr was not called at all: no workspace, no agent start, no prompt");
-  assert.deepEqual(c.asked, [], "the claim was not made");
+  assert.deepEqual(herdr.calls, [], "herdr was not called at all: no workspace, no agent start, no prompt");
+  assert.deepEqual(claimer.asked, [], "the claim was not made");
   assert.deepEqual(asked, [], "and the claim's PRECHECK was not run either, since the answer is known before it");
 });
 
 test("#2508 (3b): AT the floor the order spawns exactly as it did -- a pane, a claim, and the order delivered", () => {
-  const h = recordingHerdr();
-  const c = recordingClaimer();
+  const herdr = recordingHerdr();
+  const claimer = recordingClaimer();
   const recorded: string[] = [];
   const out = deliver([ROW_ORDER], agents({}), [], {
-    run: h.run, claimer: c.claimer, record: (k) => recorded.push(k),
+    run: herdr.run, claimer: claimer.claimer, record: (k) => recorded.push(k),
     memory: spawnMemoryGate({ read: () => meminfo(FLOOR_KB) }),
   });
 
   assert.deepEqual(out.refused, []);
   assert.match(out.sent[0], /^worker-2131 <- engineers\/ready-row-unclaimed\/2131 \(STARTED /);
-  assert.equal(c.asked.length, 1, "the claim was made");
-  assert.ok(h.calls.some((s) => s.includes("workspace create")), "and a pane opened");
+  assert.equal(claimer.asked.length, 1, "the claim was made");
+  assert.ok(herdr.calls.some((s) => s.includes("workspace create")), "and a pane opened");
   assert.deepEqual(recorded, ["engineers/ready-row-unclaimed/2131"]);
 });
 
 test("#2508 (3c): a `deliver` given NO gate spawns as it did before -- the seam's absence is not a hold", () => {
-  const h = recordingHerdr();
-  const out = deliver([ROW_ORDER], agents({}), [], { run: h.run, claimer: recordingClaimer().claimer });
+  const herdr = recordingHerdr();
+  const out = deliver([ROW_ORDER], agents({}), [], { run: herdr.run, claimer: recordingClaimer().claimer });
   assert.match(out.sent[0] ?? "", /STARTED/, `${out.refused.join(" | ")}`);
 });
 
@@ -163,11 +163,11 @@ test("#2508 (3c): a `deliver` given NO gate spawns as it did before -- the seam'
 test("#2508 (4): an unreadable /proc/meminfo spawns as today AND says the reading was unavailable -- and the two faults "
   + "(no file, no line) are told apart", () => {
   const warned: string[] = [];
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const out = deliver([ROW_ORDER], agents({}), [], {
-    run: h.run, claimer: recordingClaimer().claimer,
+    run: herdr.run, claimer: recordingClaimer().claimer,
     memory: spawnMemoryGate({ read: () => { throw new Error("ENOENT: no such file or directory, open '/proc/meminfo'\nat x"); },
-      warn: (l) => warned.push(l) }),
+      warn: (line) => warned.push(line) }),
   });
   assert.match(out.sent[0] ?? "", /STARTED/, "no reading is not a hold");
   assert.equal(warned.length, 1);
@@ -188,29 +188,29 @@ test("#2508 (5): a held order is NOT consumed -- tick one is below the floor and
   + "spawns once", () => {
   let reading = RUNAWAY_KB;
   const memory = spawnMemoryGate({ read: () => meminfo(reading) });
-  const h = recordingHerdr();
-  const c = recordingClaimer();
+  const herdr = recordingHerdr();
+  const claimer = recordingClaimer();
   const recorded: string[] = [];
-  const deps = { run: h.run, claimer: c.claimer, memory, record: (k: string) => recorded.push(k) };
+  const deps = { run: herdr.run, claimer: claimer.claimer, memory, record: (k: string) => recorded.push(k) };
 
   const first = deliver([ROW_ORDER], agents({}), [], deps);
   assert.equal(first.refused.length, 1, "tick one refuses the order by name");
   assert.deepEqual(recorded, [], "and writes NOTHING to the ledger, which is what lets tick two see it again");
-  assert.equal(c.asked.length, 0);
+  assert.equal(claimer.asked.length, 0);
 
   reading = IDLE_HOST_KB;
   const second = deliver([ROW_ORDER], agents({}), [], deps);
   assert.deepEqual(second.refused, []);
   assert.equal(second.sent.length, 1, "tick two spawns");
-  assert.equal(c.asked.length, 1, "exactly once");
+  assert.equal(claimer.asked.length, 1, "exactly once");
   assert.deepEqual(recorded, [ROW_ORDER.causeKey]);
-  assert.equal(h.calls.filter((s) => s.includes("workspace create")).length, 1, "and one pane");
+  assert.equal(herdr.calls.filter((s) => s.includes("workspace create")).length, 1, "and one pane");
 });
 
 // --- The reviewer path: held too, and only when it would ADD a process
 
 test("#2508 (reviewer): a NEW `reviewer-<n>` is held below the floor BEFORE its checkout or pane; a LIVE one is not asked", () => {
-  const h = recordingHerdr();
+  const herdr = recordingHerdr();
   const git: string[] = [];
   // `link` is #2498's seam: a checkout ends in `linkReviewDependencies`, which REFUSES a tree with no dependencies, and
   // this test has no disk -- so the link is injected, as `wake-reviewer-instance.test.ts` does, never a real `node_modules`.
@@ -218,14 +218,14 @@ test("#2508 (reviewer): a NEW `reviewer-<n>` is held below the floor BEFORE its 
     exists: () => true, root: "/reviews-root", repoRoot: "/primary" };
   const memory = spawnMemoryGate({ read: () => meminfo(RUNAWAY_KB) });
 
-  const held = deliver([reviewOrder(2398)], agents({ ceo: "working" }), [], { run: h.run, checkout, memory });
+  const held = deliver([reviewOrder(2398)], agents({ ceo: "working" }), [], { run: herdr.run, checkout, memory });
   assert.deepEqual(held.sent, []);
   assert.match(held.refused[0], /no spawn: held for memory: the host's MemAvailable is 351 MB/);
-  assert.deepEqual(h.calls, [], "no pane");
+  assert.deepEqual(herdr.calls, [], "no pane");
   assert.deepEqual(git, [], "and no fetch or worktree: the checkout is the first thing a reviewer would have cost");
 
   // A live instance adds no process, so the hold does not apply: the order goes to it as it always did.
-  const live = deliver([reviewOrder(2398)], agents({ "reviewer-2398": "idle" }), [], { run: h.run, checkout: { ...checkout,
+  const live = deliver([reviewOrder(2398)], agents({ "reviewer-2398": "idle" }), [], { run: herdr.run, checkout: { ...checkout,
     git: (_c: string, a: string[]) => (a.join(" ").includes("rev-parse") ? `${"a".repeat(40)}\n` : "") }, memory });
   assert.deepEqual(live.refused, [], live.refused.join(" | "));
   assert.equal(live.sent.length, 1);

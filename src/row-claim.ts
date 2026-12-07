@@ -643,7 +643,7 @@ function releaseRow(issueNumber: number,
 
   const isClosed = before.state === "CLOSED";
   const wasReady = before.labels.includes(WAS_READY_LABEL);
-  const keepsState = before.labels.some((l) => l !== CLAIM_LABEL && STATE_LABELS.includes(l));
+  const keepsState = before.labels.some((label) => label !== CLAIM_LABEL && STATE_LABELS.includes(label));
   const { restoreReady, addLabels } = declineAddLabels({ isClosed, wasReady, blockedReason, answer, keepsState });
   const removeLabels = declineRemoveLabels(status, mySession, { wasReady });
   writeDeclineLabels(issueNumber, removeLabels, addLabels, { landed, closed: isClosed, repo });
@@ -712,12 +712,12 @@ function releaseRow(issueNumber: number,
  * @returns {{ claimed: boolean, started: boolean, sessions: string[], branch: string | null, worktree: string | null }}
  */
 export function claimStatus(labels: string[]): { claimed: boolean; started: boolean; sessions: string[]; branch: string | null; worktree: string | null; } {
-  const branchLabel = labels.find((l) => l.startsWith(BRANCH_LABEL_PREFIX));
-  const worktreeLabel = labels.find((l) => l.startsWith(WORKTREE_LABEL_PREFIX));
+  const branchLabel = labels.find((label) => label.startsWith(BRANCH_LABEL_PREFIX));
+  const worktreeLabel = labels.find((label) => label.startsWith(WORKTREE_LABEL_PREFIX));
   return {
     claimed: labels.includes(CLAIM_LABEL),
     started: labels.includes(STARTED_LABEL),
-    sessions: labels.filter((l) => l.startsWith(SESSION_PREFIX)).map((l) => l.slice(SESSION_PREFIX.length)),
+    sessions: labels.filter((label) => label.startsWith(SESSION_PREFIX)).map((label) => label.slice(SESSION_PREFIX.length)),
     branch: branchLabel ? branchLabel.slice(BRANCH_LABEL_PREFIX.length) : null,
     worktree: worktreeLabel ? worktreeLabel.slice(WORKTREE_LABEL_PREFIX.length) : null,
   };
@@ -945,8 +945,8 @@ function writeDeclineLabels(issueNumber: number, removeLabels: string[], addLabe
   ensureLabelsExist(addLabels, { repo });
   rows().editRowLabels({ repo, number: issueNumber, remove: removeLabels, add: addLabels, run: claimGh });
   const after = fetchLabels(issueNumber, { repo }).labels;
-  const stillThere = removeLabels.filter((l) => after.includes(l));
-  const stillMissing = addLabels.filter((l) => !after.includes(l));
+  const stillThere = removeLabels.filter((label) => after.includes(label));
+  const stillMissing = addLabels.filter((label) => !after.includes(label));
   if (stillThere.length > 0 || stillMissing.length > 0) {
     throw new Error(`row-claim: #${issueNumber}'s decline edit did NOT durably land -- re-reading the row, `
       + `it still carries ${stillThere.length > 0 ? stillThere.join(", ") : "(none)"} and is still missing `
@@ -1846,8 +1846,8 @@ function applyClaimLabels(issueNumber: number, { mySession, extraLabels, landed,
  * @returns {string[]}
  */
 export function labelSetForClaim(labels: readonly string[], add: readonly string[]): string[] {
-  const kept = labels.filter((l) => l !== READY_LABEL && l !== BACKLOG_LABEL);
-  return [...kept, ...add.filter((l) => !kept.includes(l))];
+  const kept = labels.filter((label) => label !== READY_LABEL && label !== BACKLOG_LABEL);
+  return [...kept, ...add.filter((label) => !kept.includes(label))];
 }
 
 /**
@@ -2779,8 +2779,8 @@ export function worktreeCleanliness({ worktree, branch }: { worktree: string; br
   try {
     const lines = git("status", "--porcelain").split("\n").filter(Boolean);
     // The owner stamp is this tree's own marker, not work: a tree cut before `.a11y-owner` was gitignored would otherwise read dirty.
-    const untracked = lines.filter((l) => l.startsWith("??") && l !== `?? ${OWNER_FILE}`);
-    const tracked = lines.filter((l) => !l.startsWith("??"));
+    const untracked = lines.filter((line) => line.startsWith("??") && line !== `?? ${OWNER_FILE}`);
+    const tracked = lines.filter((line) => !line.startsWith("??"));
     if (tracked.length > 0) return { clean: false, why: `it has uncommitted changes to tracked files (${tracked.slice(0, 5).join("; ")})` };
     if (untracked.length > 0) return { clean: false, why: `it has untracked files (${untracked.slice(0, 5).join("; ")})` };
     const ahead = Number(git("rev-list", "--count", "origin/main..HEAD").trim());
