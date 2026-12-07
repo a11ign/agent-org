@@ -3921,7 +3921,7 @@
       "count": 9
     },
     "jsdoc/check-param-names": {
-      "count": 3
+      "count": 1
     },
     "max-depth": {
       "count": 5
@@ -29871,7 +29871,7 @@
       "count": 1
     },
     "jsdoc/check-param-names": {
-      "count": 12
+      "count": 3
     },
     "max-depth": {
       "count": 1
@@ -30338,7 +30338,7 @@
       "count": 5
     },
     "jsdoc/check-param-names": {
-      "count": 24
+      "count": 23
     },
     "max-depth": {
       "count": 1
