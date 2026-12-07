@@ -171,14 +171,21 @@ function itemOfOrder(order: DecisionOrder, scopeOf: (key: string) => string | nu
 let declared: ((key: string) => string | null) | undefined;
 async function declaredScopeOf(): Promise<(key: string) => string | null> {
   if (declared !== undefined) return declared;
+  declared = await readScopeOf();
+  return declared;
+}
+
+async function readScopeOf(): Promise<(key: string) => string | null> {
   try {
     const { homeProjectDeclaration } = await import("../../project-config.ts");
-    const project = homeProjectDeclaration();
-    declared = (key) => (key === "" ? project.repo : project.tracker.find((tracker) => tracker.key === key)?.repo ?? null);
+    return scopeIn(homeProjectDeclaration());
   } catch {
-    declared = () => null;
+    return () => null;
   }
-  return declared;
+}
+
+function scopeIn(project: ReturnType<typeof import("../../project-config.ts").homeProjectDeclaration>): (key: string) => string | null {
+  return (key) => (key === "" ? project.repo : project.tracker.find((tracker) => tracker.key === key)?.repo ?? null);
 }
 
 export default rowOffBoardClass(await declaredScopeOf());

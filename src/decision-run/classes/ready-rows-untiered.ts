@@ -104,12 +104,15 @@ export function itemOf(order: Pick<DecisionOrder, "prompt">): ItemRef | null {
  */
 export function scopeOf(trackerKey: string): string | null {
   try {
-    const trackers = homeProjectDeclaration().tracker;
-    if (trackerKey === "" || trackerKey === trackers[0]?.key) return trackers[0]?.repo ?? null;
-    return trackers.find((t) => t.key === trackerKey)?.repo ?? null;
+    return trackerRepo(homeProjectDeclaration().tracker, trackerKey);
   } catch {
     return null;
   }
+}
+
+function trackerRepo(trackers: ReturnType<typeof homeProjectDeclaration>["tracker"], trackerKey: string): string | null {
+  if (trackerKey === "" || trackerKey === trackers[0]?.key) return trackers[0]?.repo ?? null;
+  return trackers.find((t) => t.key === trackerKey)?.repo ?? null;
 }
 
 /** The question that picks the tier. The default is Haiku; `serveByRun` moves to Sonnet when the provider picks it or answers under its confidence floor. */

@@ -529,8 +529,7 @@ function waitReading(facts: ClaimFacts, waiting: string): Reading {
  * @param {string | null} body @param {string} repo @param {(ref: { repo: string, number: number }) => RefFact | null} readRef @returns {string | null} the unmet line's text
  */
 export function unmetWaitingFor(body: string | null, repo: string, readRef: (ref: { repo: string; number: number; }) => RefFact | null): string | null {
-  for (const wait of parseWaits(body)) {
-    if (!isItemWait(wait)) continue;
+  for (const wait of parseWaits(body).filter(isItemWait)) {
     const fact = readRef({ repo: wait.repo ?? repo, number: wait.number });
     if (fact !== null && conditionHolds(wait, { items: { [wait.key]: fact } }) === false) return wait.text;
   }
@@ -668,22 +667,28 @@ export function holderWorkAtRisk(io: HostReads, { merged, ...home }: {
  */
 export function workAtRisk(io: HostReads, { worktree, branch, repo }: { worktree: string | null; branch: string | null; repo: string; }): { state: "none" | "at-risk" | "unknown"; dirty: number; unpushed: number; why?: string; trees?: string[]; } {
   try {
-    if (worktree !== null && io.exists(worktree)) {
-      const dirty = mustGit(io.git, worktree, ["status", "--porcelain", "--untracked-files=all"])
-        .split("\n").filter((line) => line.trim() !== "").length;
-      const unpushed = Number(mustGit(io.git, worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
-      return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed };
-    }
-    if (branch === null) return { state: "none", dirty: 0, unpushed: 0 };
-    const ref = io.git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
-    if (ref.status === 1) return { state: "none", dirty: 0, unpushed: 0 };
-    if (ref.status !== 0) throw new Unreadable(`git rev-parse refs/heads/${branch} exited ${ref.status}`);
-    const unpushed = Number(mustGit(io.git, repo, ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"]).trim());
-    return { state: unpushed > 0 ? "at-risk" : "none", dirty: 0, unpushed };
+    if (worktree !== null && io.exists(worktree)) return worktreeAtRisk(io, worktree);
+    return branchAtRisk(io, { branch, repo });
   } catch (err) {
     if (!(err instanceof Unreadable)) throw err;
     return { state: "unknown", dirty: 0, unpushed: 0, why: err.message };
   }
+}
+
+function worktreeAtRisk(io: HostReads, worktree: string): ReturnType<typeof workAtRisk> {
+  const dirty = mustGit(io.git, worktree, ["status", "--porcelain", "--untracked-files=all"])
+    .split("\n").filter((line) => line.trim() !== "").length;
+  const unpushed = Number(mustGit(io.git, worktree, ["rev-list", "--count", "HEAD", "--not", "--remotes"]).trim());
+  return { state: dirty > 0 || unpushed > 0 ? "at-risk" : "none", dirty, unpushed };
+}
+
+function branchAtRisk(io: HostReads, { branch, repo }: { branch: string | null; repo: string; }): ReturnType<typeof workAtRisk> {
+  if (branch === null) return { state: "none", dirty: 0, unpushed: 0 };
+  const ref = io.git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`]);
+  if (ref.status === 1) return { state: "none", dirty: 0, unpushed: 0 };
+  if (ref.status !== 0) throw new Unreadable(`git rev-parse refs/heads/${branch} exited ${ref.status}`);
+  const unpushed = Number(mustGit(io.git, repo, ["rev-list", "--count", `refs/heads/${branch}`, "--not", "--remotes"]).trim());
+  return { state: unpushed > 0 ? "at-risk" : "none", dirty: 0, unpushed };
 }
 
 /** @param {GitRun} git @param {string} dir @param {string[]} args @returns {string} */
@@ -755,16 +760,20 @@ function worktreesListed(out: string): { path: string; branch: string | null; }[
  * @param {string} key @param {{ path?: string, read?: typeof readFileSync, declared?: () => readonly { key: string, repo: string }[] }} [from] @returns {CloneAnswer}
  */
 export function cloneOfKey(key: string, { path = hostConfigPath(), read = readFileSync, declared = declaredCodeOrNone }: { path?: string; read?: typeof readFileSync; declared?: () => readonly { key: string; repo: string; }[]; } = {}): CloneAnswer {
-  let host: Readonly<import("../host-config.ts").HostConfig>;
-  try {
-    host = readHostConfig(path, read);
-  } catch (err) {
-    return { refusal: `${path} cannot be read as the host declaration (${String((err as any)?.message ?? err).split("\n")[0]})` };
-  }
-  const found = cloneOfDeclared(host.clones, key, declared());
+  const declaration = hostDeclarationAt(path, read);
+  if ("refusal" in declaration) return declaration;
+  const found = cloneOfDeclared(declaration.host.clones, key, declared());
   if ("clone" in found) return found;
   const [, name] = found.tried;
   return { refusal: `${path} declares no absolute \`clones.${key}\` path${name === undefined ? "" : ` (nor \`clones.${name}\`, the name of the declared repository)`}` };
+}
+
+function hostDeclarationAt(path: string, read: typeof readFileSync): { host: Readonly<import("../host-config.ts").HostConfig>; } | { refusal: string; } {
+  try {
+    return { host: readHostConfig(path, read) };
+  } catch (err) {
+    return { refusal: `${path} cannot be read as the host declaration (${String((err as any)?.message ?? err).split("\n")[0]})` };
+  }
 }
 
 /**
@@ -777,9 +786,8 @@ export function fileMove({ git, mtime }: HostReads, dir: string): number | null 
   const out = mustGit(git, dir, ["status", "--porcelain", "--untracked-files=all", "-z"]);
   const entries = out.split("\0").filter((e) => e !== "");
   let newest = null;
-  for (const entry of entries.slice(0, MAX_PATHS_STAT)) {
-    // A rename's second token is the OLD name, which is not a path that exists; a token without a status is skipped.
-    if (!/^[ MADRCU?!]{2} /.test(entry)) continue;
+  // A rename's second token is the OLD name, which is not a path that exists; a token without a status is skipped.
+  for (const entry of entries.slice(0, MAX_PATHS_STAT).filter((token) => /^[ MADRCU?!]{2} /.test(token))) {
     const at = mtime(`${dir}/${entry.slice(3)}`);
     if (at !== null && (newest === null || at > newest)) newest = at;
   }
@@ -817,16 +825,16 @@ export function newestOwnCommit(git: GitRun, dir: string, ref: string): number |
  * @returns {number | null}
  */
 export function commentMove(comments: RowComment[], record: ClaimRecord, session: string): number | null {
-  let newest = null;
-  for (const comment of comments) {
-    const ownAccount = record.author !== null && comment.author?.login === record.author;
-    if (!ownAccount && decidedBy(comment.body) !== session) continue;
-    if (String(comment.body ?? "").includes(CLAIM_RECORD_MARKER)) continue;
-    const at = Date.parse(String(comment.createdAt ?? ""));
-    const isLaterRecord = !Number.isNaN(at) && at > record.at && (newest === null || at > newest);
-    if (isLaterRecord) newest = at;
-  }
-  return newest;
+  const later = comments.filter((comment) => isHolderProse(comment, record, session))
+    .map((comment) => Date.parse(String(comment.createdAt ?? "")))
+    .filter((at) => !Number.isNaN(at) && at > record.at);
+  return later.length === 0 ? null : Math.max(...later);
+}
+
+function isHolderProse(comment: RowComment, record: ClaimRecord, session: string): boolean {
+  const ownAccount = record.author !== null && comment.author?.login === record.author;
+  if (!ownAccount && decidedBy(comment.body) !== session) return false;
+  return !String(comment.body ?? "").includes(CLAIM_RECORD_MARKER);
 }
 
 /**

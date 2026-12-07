@@ -134,15 +134,17 @@ export function actionsFor(answer: unknown, order: DecisionOrder): readonly Deci
 function shelvedRows(rows: unknown, port: Port): { ref: ItemRef; item: TicketItem }[] | null {
   const isMalformedRows = !Array.isArray(rows) || rows.length === 0 || rows.length > MAX_ROWS || rows.some((r) => typeof r !== "string");
   if (isMalformedRows) return null;
-  const out: { ref: ItemRef; item: TicketItem }[] = [];
-  for (const mention of rows as string[]) {
-    const ref = refOf(mention);
-    const item = ref === null ? null : port.readItem(ref);
-    if (ref === null || item === null || !SHELVED.has(item.state)) return null;
-    if (out.some((o) => o.ref.scope === ref.scope && o.ref.id === ref.id)) return null;
-    out.push({ ref, item });
-  }
-  return out;
+  return (rows as string[]).reduce<ShelvedRow[] | null>((listed, mention) => (listed === null ? null : withShelvedRow(listed, mention, port)), []);
+}
+
+type ShelvedRow = { ref: ItemRef; item: TicketItem };
+
+function withShelvedRow(listed: ShelvedRow[], mention: string, port: Port): ShelvedRow[] | null {
+  const ref = refOf(mention);
+  const item = ref === null ? null : port.readItem(ref);
+  if (ref === null || item === null || !SHELVED.has(item.state)) return null;
+  if (listed.some((o) => o.ref.scope === ref.scope && o.ref.id === ref.id)) return null;
+  return [...listed, { ref, item }];
 }
 
 /** A row mention as an item, or `null` for text that names none or a tracker the project does not declare. */

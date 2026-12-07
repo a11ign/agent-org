@@ -100,11 +100,7 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 });
 
 test("NEGATIVE CONTROL: a row that left the shelf, or cannot be read, yields no action; so does an unreadable record issue", () => {
-  for (const state of ["ready", "in-progress", "done"] as const) {
-    buildQuestion(ORDER, portOf({ "a11ign/a11ign#11": { state } }), NOW);
-    assert.deepEqual(actionsFor(NONE, ORDER), [], state);
-    assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], state);
-  }
+  for (const state of ["ready", "in-progress", "done"] as const) assertNoActionOffShelf(state);
   buildQuestion(ORDER, portOf({ "a11ign/a11ign#11": null }), NOW);
   assert.deepEqual(actionsFor(NONE, ORDER), [], "unreadable row");
   const question = buildQuestion(ORDER, portOf({ "a11ign/a11ign#928": null }), NOW);
@@ -113,6 +109,12 @@ test("NEGATIVE CONTROL: a row that left the shelf, or cannot be read, yields no 
   const never: DecisionOrder = { causeKey: "product-manager/ready-queue-empty/99", session: "product-manager" };
   assert.deepEqual(actionsFor(NONE, never), [], "never asked");
 });
+
+function assertNoActionOffShelf(state: "ready" | "in-progress" | "done"): void {
+  buildQuestion(ORDER, portOf({ "a11ign/a11ign#11": { state } }), NOW);
+  assert.deepEqual(actionsFor(NONE, ORDER), [], state);
+  assert.deepEqual(actionsFor(PROMOTE_ANSWER, ORDER), [], state);
+}
 
 test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-check is missing, no head was given or the run re-read another head", () => {
   const ROW_A_KEY = "a11ign/a11ign#11";
@@ -127,14 +129,16 @@ test("NEGATIVE CONTROL: a promotion is no action while an edge stands, the Open-
     ["no head re-read", {}, ORDER, { answer: "promote", text: "x", rows: ["#11"] }],
     ["one of two rows blocked", { [ROW_A_KEY]: {}, "a11ign/agent-org#12": { flags: ["hold"] } }, ORDER, { ...PROMOTE_ANSWER, rows: ["#11", "agent-org#12"] }],
   ];
-  for (const [name, items, order, answer] of cases) {
-    const question = buildQuestion(order, portOf(items), NOW);
-    assert.deepEqual(actionsFor(answer, order), [], name);
-    // Saying why is still available, so the rows carry the reason.
-    assert.equal(actionsFor(NONE, order).length, 2, name);
-    if (name === "no head given") assert.deepEqual(question.allowed, [NONE_PROMOTABLE, ESCALATE]);
-  }
+  for (const refused of cases) assertNotPromoted(refused);
 });
+
+function assertNotPromoted([name, items, order, answer]: [string, Items, ServeOrder, unknown]): void {
+  const question = buildQuestion(order, portOf(items), NOW);
+  assert.deepEqual(actionsFor(answer, order), [], name);
+  // Saying why is still available, so the rows carry the reason.
+  assert.equal(actionsFor(NONE, order).length, 2, name);
+  if (name === "no head given") assert.deepEqual(question.allowed, [NONE_PROMOTABLE, ESCALATE]);
+}
 
 test("through serveByRun: one examined row posts; an answer naming several rows or `escalate` falls back to the seat", async () => {
   const run = async (structured: unknown) => {

@@ -112,10 +112,8 @@ export function buildBrief(input: BriefInput, port: Pick<TicketPort, "readItem">
   if (withMemoryTrimmed !== null) return done(withMemoryTrimmed);
 
   // 2. The decision entries, oldest first, with the memory excerpt already gone.
-  let kept = full.decisions;
-  while (kept.length > 0) {
-    kept = kept.slice(1);
-    const text = make({ ...full, memory: "", decisions: kept }, [TRIM_MEMORY, TRIM_DECISIONS]);
+  for (let dropped = 1; dropped <= full.decisions.length; dropped += 1) {
+    const text = make({ ...full, memory: "", decisions: full.decisions.slice(dropped) }, [TRIM_MEMORY, TRIM_DECISIONS]);
     if (bytes(text) <= DYNAMIC_CAP_BYTES) return done(text);
   }
 

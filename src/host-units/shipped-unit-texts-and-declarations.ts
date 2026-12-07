@@ -544,23 +544,34 @@ const SEAT_LABEL = /^[A-Za-z0-9._-]+$/;
  * @param {ShippedDeps} [deps] @returns {string[] | null}
  */
 export function autoMemorySeatLabels({ projectRoot, read = readFileSync }: ShippedDeps = {}): string[] | null {
-  let path: string;
+  const roster = rosterFileOf(projectRoot);
+  if ("labels" in roster) return roster.labels;
+  return seatLabelsIn(roster.path, read);
+}
+
+function rosterFileOf(projectRoot: string | undefined): { path: string } | { labels: [] | null } {
   try {
-    path = roleBriefPath("sessions.json", projectRoot).absolute;
+    return { path: roleBriefPath("sessions.json", projectRoot).absolute };
   } catch (cause) {
     const declaresNone = cause instanceof ProjectDeclarationRefusal && cause.field === "roles" && cause.message.includes("it is missing");
-    return declaresNone ? [] : null;
+    return { labels: declaresNone ? [] : null };
   }
+}
+
+function seatLabelsIn(path: string, read: typeof readFileSync): string[] | null {
   try {
-    const roster = JSON.parse(String(read(path, "utf8"))) as { live?: unknown };
-    if (!Array.isArray(roster.live)) return null;
-    return (roster.live as { name?: unknown, spare?: unknown, family?: unknown }[])
-      .filter((entry) => entry.spare !== true && entry.family === undefined)
-      .map((entry) => entry.name)
-      .filter((name): name is string => typeof name === "string" && SEAT_LABEL.test(name) && name !== SEAT_KEEPING_AUTO_MEMORY);
+    return liveSeatLabels(JSON.parse(String(read(path, "utf8"))));
   } catch {
     return null;
   }
+}
+
+function liveSeatLabels(roster: { live?: unknown }): string[] | null {
+  if (!Array.isArray(roster.live)) return null;
+  return (roster.live as { name?: unknown, spare?: unknown, family?: unknown }[])
+    .filter((entry) => entry.spare !== true && entry.family === undefined)
+    .map((entry) => entry.name)
+    .filter((name): name is string => typeof name === "string" && SEAT_LABEL.test(name) && name !== SEAT_KEEPING_AUTO_MEMORY);
 }
 
 /**
@@ -632,18 +643,20 @@ export const identityDeclarations = (unitText: string | null) => environmentDecl
  * @param {string | null} unitText @param {string} variable @returns {{value: string, line: string}[]}
  */
 export function environmentDeclarations(unitText: string | null, variable: string): { value: string; line: string; }[] {
-  const declared = [];
+  let declared: { value: string; line: string }[] = [];
   for (const line of logicalLines(unitText)) {
     const assignment = /^Environment\s*=(.*)$/.exec(line);
-    if (!assignment) continue;
-    const words = systemdWords(assignment[1]);
-    if (words.length === 0) { declared.length = 0; continue; }
-    for (const word of words) {
-      const eq = word.indexOf("=");
-      if (eq > 0 && word.slice(0, eq) === variable) declared.push({ value: word.slice(eq + 1), line });
-    }
+    if (assignment) declared = declaredAfter(declared, { words: systemdWords(assignment[1]), line }, variable);
   }
   return declared;
+}
+
+function declaredAfter(declared: { value: string; line: string }[], { words, line }: { words: string[]; line: string }, variable: string): { value: string; line: string }[] {
+  if (words.length === 0) return [];
+  return [...declared, ...words.flatMap((word) => {
+    const eq = word.indexOf("=");
+    return eq > 0 && word.slice(0, eq) === variable ? [{ value: word.slice(eq + 1), line }] : [];
+  })];
 }
 
 /**
@@ -655,19 +668,22 @@ export function environmentDeclarations(unitText: string | null, variable: strin
  * @param {string} text @returns {string[]}
  */
 function systemdWords(text: string): string[] {
-  const words = [];
-  let word = null;
-  let quote = null;
-  for (let charIndex = 0; charIndex < text.length; charIndex++) {
-    const char = text[charIndex];
-    if (char === "\\" && charIndex + 1 < text.length) { word = (word ?? "") + escapedCharacter(text[++charIndex]); continue; }
-    if (quote !== null) { if (char === quote) quote = null; else word += char; continue; }
-    if (char === '"' || char === "'") { quote = char; word ??= ""; continue; }
-    if (/\s/.test(char)) { if (word !== null) words.push(word); word = null; continue; }
-    word = (word ?? "") + char;
-  }
-  if (word !== null) words.push(word);
-  return words;
+  let scan: UnitScan = { words: [], word: null, quote: null, next: 0 };
+  while (scan.next < text.length) scan = readUnitChar(text, scan);
+  return scan.word === null ? scan.words : [...scan.words, scan.word];
+}
+
+type UnitScan = { words: string[]; word: string | null; quote: string | null; next: number };
+
+function readUnitChar(text: string, scan: UnitScan): UnitScan {
+  const { words, word, quote, next } = scan;
+  const char = text[next];
+  if (char === "\\" && next + 1 < text.length) return { ...scan, word: (word ?? "") + escapedCharacter(text[next + 1]), next: next + 2 };
+  const advanced = { ...scan, next: next + 1 };
+  if (quote !== null) return char === quote ? { ...advanced, quote: null } : { ...advanced, word: (word ?? "") + char };
+  if (char === '"' || char === "'") return { ...advanced, quote: char, word: word ?? "" };
+  if (/\s/.test(char)) return { ...advanced, words: word === null ? words : [...words, word], word: null };
+  return { ...advanced, word: (word ?? "") + char };
 }
 
 /**
@@ -685,16 +701,14 @@ function escapedCharacter(char: string): string {
  * @param {string | null | undefined} unitText @returns {string[]}
  */
 function logicalLines(unitText: string | null | undefined): string[] {
-  const lines = [];
   let pending = "";
-  for (const raw of String(unitText ?? "").split("\n")) {
+  const joined = String(unitText ?? "").split("\n").map((raw) => {
     const line = (pending + raw).trim();
-    if (line.endsWith("\\")) { pending = `${line.slice(0, -1)} `; continue; }
-    pending = "";
-    if (line !== "" && !/^[#;]/.test(line)) lines.push(line);
-  }
-  if (pending.trim() !== "") lines.push(pending.trim());
-  return lines;
+    pending = line.endsWith("\\") ? `${line.slice(0, -1)} ` : "";
+    return pending === "" ? line : "";
+  });
+  const lines = joined.filter((line) => line !== "" && !/^[#;]/.test(line));
+  return pending.trim() === "" ? lines : [...lines, pending.trim()];
 }
 
 /** Node's inline-code options: what follows is CODE to evaluate (a unit's load check, `node -e "import('./x.ts')"`), so there is no script file to name. */
@@ -766,20 +780,8 @@ export function programCandidates(command: string, { repoRoot = REPO_ROOT,
   /** @param {string} text */
   const follow = (text: string) => {
     for (const stage of String(text).split(/\|\||&&|[|;]/)) {
-      const argv = stage.trim().split(/\s+/).filter(Boolean);
-      const tool = basename(argv[0] ?? "");
-      // node's own leading options (`--import=<preload>`, #3038) are not the script; `bash -c` stays unread, as `isPath` says.
-      const script = tool === "node" ? scriptOfNode(argv.slice(1)) : argv[1];
-      // The project's scripts run the tool through its one bin (`agent-org worktrees:prune`, #2975), which is the table's program, not a path.
-      const command = agentOrgCommand([tool, ...argv.slice(1)]);
-      if (command !== null && Object.hasOwn(COMMANDS, command)) entries.push(resolve(TOOL_SRC, (COMMANDS as Record<string, string>)[command]));
-      else if ((tool === "node" || SHELLS.has(tool)) && isPath(script)) {
-        // systemd expands `%h` (and `$HOME`) in ExecStart before anything runs, so the file it starts is under the home, not the WorkingDirectory (#1112).
-        const path = expandLeadingHome(script, home);
-        entries.push(resolve(repoRoot, path));
-        if (cwd !== undefined) entries.push(resolve(cwd, path));
-      }
-      else if (PACKAGE_RUNNERS.has(tool) && argv[1] === "run" && argv[2]) followScript(argv[2]);
+      const runs = stageRuns(stage, { repoRoot, cwd, home });
+      if ("script" in runs) followScript(runs.script); else entries.push(...runs.files);
     }
   };
   /** @param {string} name */
@@ -790,6 +792,28 @@ export function programCandidates(command: string, { repoRoot = REPO_ROOT,
   };
   follow(command);
   return [...new Set(entries)];
+}
+
+type ScriptBases = { repoRoot: string; cwd: string | undefined; home: string };
+
+type StageRuns = { files: string[] } | { script: string };
+
+function stageRuns(stage: string, bases: ScriptBases): StageRuns {
+  const argv = stage.trim().split(/\s+/).filter(Boolean);
+  const tool = basename(argv[0] ?? "");
+  // node's own leading options (`--import=<preload>`, #3038) are not the script; `bash -c` stays unread, as `isPath` says.
+  const script = tool === "node" ? scriptOfNode(argv.slice(1)) : argv[1];
+  // The project's scripts run the tool through its one bin (`agent-org worktrees:prune`, #2975), which is the table's program, not a path.
+  const command = agentOrgCommand([tool, ...argv.slice(1)]);
+  if (command !== null && Object.hasOwn(COMMANDS, command)) return { files: [resolve(TOOL_SRC, (COMMANDS as Record<string, string>)[command])] };
+  if ((tool === "node" || SHELLS.has(tool)) && isPath(script)) return { files: scriptPaths(script, bases) };
+  return PACKAGE_RUNNERS.has(tool) && argv[1] === "run" && argv[2] ? { script: argv[2] } : { files: [] };
+}
+
+function scriptPaths(script: string, { repoRoot, cwd, home }: ScriptBases): string[] {
+  // systemd expands `%h` (and `$HOME`) in ExecStart before anything runs, so the file it starts is under the home, not the WorkingDirectory (#1112).
+  const path = expandLeadingHome(script, home);
+  return [resolve(repoRoot, path), ...(cwd === undefined ? [] : [resolve(cwd, path)])];
 }
 
 /**

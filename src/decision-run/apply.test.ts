@@ -31,6 +31,13 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REF: ItemRef = { tracker: "github", scope: "a11ign/agent-org", id: 901 };
 const SINCE = "2026-10-11T10:00:00Z";
 
+function assertStaleAndUnwritten(events: readonly ItemEvent[]): void {
+  const tracker = stub(events);
+  const result = applyDecision(tracker.port, input());
+  assert.equal(result.outcome, "stale");
+  assert.deepEqual(tracker.writes, []);
+}
+
 function stub(events: readonly ItemEvent[] | null) {
   const writes: string[] = [];
   const posted: unknown[] = [];
@@ -78,12 +85,7 @@ test("an event exactly at sinceAt is the brief's own and is not a change", () =>
 });
 
 test("NEGATIVE CONTROL: an event newer than sinceAt is stale and writes nothing, wherever it sits in the tail", () => {
-  for (const events of [[OLD, NEW], [NEW, OLD]]) {
-    const tracker = stub(events);
-    const result = applyDecision(tracker.port, input());
-    assert.equal(result.outcome, "stale");
-    assert.deepEqual(tracker.writes, []);
-  }
+  for (const events of [[OLD, NEW], [NEW, OLD]]) assertStaleAndUnwritten(events);
 });
 
 test("NEGATIVE CONTROL: an event time that cannot be read is stale, never written through", () => {

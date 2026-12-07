@@ -93,28 +93,32 @@ test("NEGATIVE CONTROL: an answer outside `allowed`, or a malformed one, yields 
 });
 
 test("NEGATIVE CONTROL: a row that is no longer ready, or already carries a Tier line, yields no action and allows only `escalate`", () => {
-  for (const item of [itemWith({ state: "in-progress" }), itemWith({ body: `${COMMAND_BODY}\nTier: sonnet -- judgment\n` }), itemWith({ flags: ["tier:haiku" as never] })]) {
-    const question = buildQuestion(ORDER, portOf(item));
-    assert.deepEqual(question.allowed, [ESCALATE]);
-    assert.deepEqual(actionsFor({ answer: "sonnet-line", text: "x" }, ORDER), []);
-    assert.deepEqual(actionsFor({ answer: "haiku-label", text: "x" }, ORDER), []);
-  }
+  for (const item of [itemWith({ state: "in-progress" }), itemWith({ body: `${COMMAND_BODY}\nTier: sonnet -- judgment\n` }), itemWith({ flags: ["tier:haiku" as never] })]) assertOnlyEscalate(item);
   buildQuestion(ORDER, portOf(null));
   assert.deepEqual(actionsFor({ answer: "sonnet-line", text: "x" }, ORDER), [], "unreadable");
   const never: DecisionOrder = { causeKey: "product-manager/ready-rows-untiered/other", prompt: ORDER.prompt as string };
   assert.deepEqual(actionsFor({ answer: "sonnet-line", text: "x" }, never), [], "never asked");
 });
 
+function assertOnlyEscalate(item: TicketItem): void {
+  const question = buildQuestion(ORDER, portOf(item));
+  assert.deepEqual(question.allowed, [ESCALATE]);
+  assert.deepEqual(actionsFor({ answer: "sonnet-line", text: "x" }, ORDER), []);
+  assert.deepEqual(actionsFor({ answer: "haiku-label", text: "x" }, ORDER), []);
+}
+
 test("NEGATIVE CONTROL: `haiku-label` on a row whose Acceptance is not a command is refused by code, and the Sonnet line is still allowed", () => {
-  for (const body of ["## Acceptance\n\nIt looks right.\n", "## Acceptance\n\n```bash\n# nothing yet\n```\n", "no section", "```bash\nnpx x\n```\n"]) {
-    assert.equal(acceptanceIsCommand(body), false, body);
-    const question = buildQuestion(ORDER, portOf(itemWith({ body })));
-    assert.deepEqual(question.allowed, [SONNET_LINE, ESCALATE]);
-    assert.deepEqual(actionsFor({ answer: "haiku-label", text: "mechanical" }, ORDER), [], body);
-    assert.equal(actionsFor({ answer: "sonnet-line", text: "judgment" }, ORDER).length, 1);
-  }
+  for (const body of ["## Acceptance\n\nIt looks right.\n", "## Acceptance\n\n```bash\n# nothing yet\n```\n", "no section", "```bash\nnpx x\n```\n"]) assertHaikuRefused(body);
   assert.equal(acceptanceIsCommand(COMMAND_BODY), true);
 });
+
+function assertHaikuRefused(body: string): void {
+  assert.equal(acceptanceIsCommand(body), false, body);
+  const question = buildQuestion(ORDER, portOf(itemWith({ body })));
+  assert.deepEqual(question.allowed, [SONNET_LINE, ESCALATE]);
+  assert.deepEqual(actionsFor({ answer: "haiku-label", text: "mechanical" }, ORDER), [], body);
+  assert.equal(actionsFor({ answer: "sonnet-line", text: "judgment" }, ORDER).length, 1);
+}
 
 const serve = async (structured: unknown, item: TicketItem, decide?: NonNullable<Parameters<typeof serveByRun>[1]["decide"]>) => {
   const dir = fresh();

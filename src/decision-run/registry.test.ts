@@ -31,6 +31,13 @@ const ROOT = mkdtempSync(join(tmpdir(), "registry-902-"));
 after(() => rmSync(ROOT, { recursive: true, force: true }));
 let made = 0;
 
+async function assertFieldRefused(field: string, over: Record<string, string>): Promise<void> {
+  const err = await refusal(fixture({ "c.ts": classSource("c", over) }));
+  assert.equal(err.file, "c.ts", field);
+  assert.ok(err.message.includes(`\`${field}\``), `${field}: ${err.message}`);
+  assert.ok(!err.message.includes("SECRET-VALUE"), err.message);
+}
+
 function fixture(files: Record<string, string>): string {
   const dir = join(ROOT, `case-${made += 1}`);
   mkdirSync(dir);
@@ -39,13 +46,10 @@ function fixture(files: Record<string, string>): string {
 }
 
 const refusal = async (dir: string): Promise<DecisionClassError> => {
-  try {
-    await loadClasses(dir);
-  } catch (err) {
-    assert.ok(err instanceof DecisionClassError, String(err));
-    return err;
-  }
-  throw new assert.AssertionError({ message: "loadClasses did not refuse" });
+  const err = await loadClasses(dir).then(() => null, (reason: unknown) => reason);
+  if (err === null) throw new assert.AssertionError({ message: "loadClasses did not refuse" });
+  assert.ok(err instanceof DecisionClassError, String(err));
+  return err;
 };
 
 test("POSITIVE CONTROL: every non-test .ts file is a class and the map is keyed by cause", async () => {
@@ -99,12 +103,7 @@ test("NEGATIVE CONTROL: each missing or mistyped field is its own refusal, and n
     ["tierQuestion", { tierQuestion: "\"SECRET-VALUE\"" }],
     ["actionsFor", { actionsFor: "null" }],
   ];
-  for (const [field, over] of cases) {
-    const err = await refusal(fixture({ "c.ts": classSource("c", over) }));
-    assert.equal(err.file, "c.ts", field);
-    assert.ok(err.message.includes(`\`${field}\``), `${field}: ${err.message}`);
-    assert.ok(!err.message.includes("SECRET-VALUE"), err.message);
-  }
+  for (const [field, over] of cases) await assertFieldRefused(field, over);
 });
 
 test("NEGATIVE CONTROL: a file that does not import is refused by file name", async () => {

@@ -54,40 +54,65 @@ const count = (v: unknown): number => (typeof v === "number" && Number.isFinite(
 export async function runDecision(input: DecisionRunInput, deps: DecisionRunDeps): Promise<DecisionRunResult> {
   // A cap that is missing or not positive is refused BEFORE `exec`, and it is `over-budget`: there is no budget to run inside.
   if (!capsValid(input)) return failure("over-budget");
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  return runWithinCaps(input, deps);
+}
+
+async function runWithinCaps(input: DecisionRunInput, deps: DecisionRunDeps): Promise<DecisionRunResult> {
   try {
-    const argv = decisionRunArgv(input);
-    const options: ExecOptions = { stdin: input.brief.dynamic, env: DECISION_RUN_ENV, cwd: deps.cwd, timeoutMs: input.timeoutMs };
-    const deadline = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), input.timeoutMs); });
-    const got = await Promise.race([deps.exec(argv, options), deadline]);
-    if (got === "timeout" || got.timedOut === true) return failure("timeout");
-    let parsed: unknown;
-    try { parsed = JSON.parse(got.stdout); } catch { parsed = undefined; }
-    // `claude` reports a budget stop as a result whose `subtype` names it, and exits non-zero; read the body first so that case keeps its name.
-    if (isRecord(parsed) && parsed.subtype === "error_max_budget_usd") return failure("over-budget");
-    if (got.exitCode !== 0) return failure("exit-nonzero");
-    if (!isRecord(parsed)) return failure("unparseable");
-    if (parsed.is_error === true) return failure("exit-nonzero");
-    const decision = parsed.structured_output;
-    if (decision === undefined) return failure("unparseable");
-    if (checkAgainstSchema(input.schema, decision) !== null) return failure("schema-mismatch");
-    const usage = isRecord(parsed.usage) ? parsed.usage : {};
-    return {
-      ok: true, decision,
-      runId: typeof parsed.session_id === "string" ? parsed.session_id : "",
-      usage: { cacheReadTokens: count(usage.cache_read_input_tokens), cacheCreationTokens: count(usage.cache_creation_input_tokens), costUsd: count(parsed.total_cost_usd) },
-    };
+    const got = await execBeforeDeadline(input, deps);
+    return decisionResult(got, input.schema);
   } catch {
     return failure("exit-nonzero"); // `exec` rejected: the process could not be run at all
+  }
+}
+
+async function execBeforeDeadline(input: DecisionRunInput, deps: DecisionRunDeps): Promise<ExecResult | "timeout"> {
+  const argv = decisionRunArgv(input);
+  const options: ExecOptions = { stdin: input.brief.dynamic, env: DECISION_RUN_ENV, cwd: deps.cwd, timeoutMs: input.timeoutMs };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), input.timeoutMs); });
+  try {
+    return await Promise.race([deps.exec(argv, options), deadline]);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
 }
 
+function decisionResult(got: ExecResult | "timeout", schema: JsonSchema): DecisionRunResult {
+  if (got === "timeout" || got.timedOut === true) return failure("timeout");
+  const parsed = parsedJson(got.stdout);
+  // `claude` reports a budget stop as a result whose `subtype` names it, and exits non-zero; read the body first so that case keeps its name.
+  if (isRecord(parsed) && parsed.subtype === "error_max_budget_usd") return failure("over-budget");
+  if (got.exitCode !== 0) return failure("exit-nonzero");
+  if (!isRecord(parsed)) return failure("unparseable");
+  if (parsed.is_error === true) return failure("exit-nonzero");
+  return structuredDecision(parsed, schema);
+}
+
+function parsedJson(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+function structuredDecision(parsed: Record<string, unknown>, schema: JsonSchema): DecisionRunResult {
+  const decision = parsed.structured_output;
+  if (decision === undefined) return failure("unparseable");
+  if (checkAgainstSchema(schema, decision) !== null) return failure("schema-mismatch");
+  const usage = isRecord(parsed.usage) ? parsed.usage : {};
+  return {
+    ok: true, decision,
+    runId: typeof parsed.session_id === "string" ? parsed.session_id : "",
+    usage: { cacheReadTokens: count(usage.cache_read_input_tokens), cacheCreationTokens: count(usage.cache_creation_input_tokens), costUsd: count(parsed.total_cost_usd) },
+  };
+}
+
 /** A small structural check of `value` against `schema`. Returns the first problem, or null when it conforms. */
 export function checkAgainstSchema(schema: unknown, value: unknown, path = "$"): string | null {
   if (!isRecord(schema)) return null;
-  const { type, enum: allowed, const: constant, required, properties, items, additionalProperties } = schema;
+  const { type, enum: allowed, const: constant, items } = schema;
   if (type !== undefined) {
     const types = Array.isArray(type) ? type : [type];
     if (!types.some((t) => typeof t === "string" && typeMatches(t, value))) return `${path}: expected ${types.join("|")}`;
@@ -95,17 +120,25 @@ export function checkAgainstSchema(schema: unknown, value: unknown, path = "$"):
   if (Array.isArray(allowed) && !allowed.some((a) => JSON.stringify(a) === JSON.stringify(value))) return `${path}: not one of the allowed values`;
   if ("const" in schema && JSON.stringify(constant) !== JSON.stringify(value)) return `${path}: not the const value`;
   if (isRecord(value)) {
-    if (Array.isArray(required)) for (const key of required) if (typeof key === "string" && !(key in value)) return `${path}.${key}: required and missing`;
-    const props = isRecord(properties) ? properties : {};
-    for (const [key, sub] of Object.entries(props)) {
-      if (key in value) { const bad = checkAgainstSchema(sub, value[key], `${path}.${key}`); if (bad) return bad; }
-    }
-    if (additionalProperties === false) for (const key of Object.keys(value)) if (!(key in props)) return `${path}.${key}: not an allowed property`;
+    const bad = objectMismatch(schema, value, path);
+    if (bad !== null) return bad;
   }
   if (Array.isArray(value) && isRecord(items)) {
     for (let i = 0; i < value.length; i += 1) { const bad = checkAgainstSchema(items, value[i], `${path}[${i}]`); if (bad) return bad; }
   }
   return null;
+}
+
+function objectMismatch({ required, properties, additionalProperties }: Record<string, unknown>, value: Record<string, unknown>, path: string): string | null {
+  const missing = Array.isArray(required) ? required.find((key) => typeof key === "string" && !(key in value)) : undefined;
+  if (missing !== undefined) return `${path}.${missing}: required and missing`;
+  const props = isRecord(properties) ? properties : {};
+  for (const [key, sub] of Object.entries(props)) {
+    const bad = key in value ? checkAgainstSchema(sub, value[key], `${path}.${key}`) : null;
+    if (bad) return bad;
+  }
+  const extra = additionalProperties === false ? Object.keys(value).find((key) => !(key in props)) : undefined;
+  return extra === undefined ? null : `${path}.${extra}: not an allowed property`;
 }
 
 function typeMatches(type: string, value: unknown): boolean {
