@@ -19,13 +19,17 @@ const isKept = (value: unknown): value is Kept<unknown> => typeof value === "obj
 /** The answer kept for `path` from `connection`, or null when there is none or it cannot be read. */
 export function readCached<T>(connection: ViewConnection | null, path: string): Kept<T> | null {
   try {
-    const stored = tabStorage()?.getItem(cacheKey(connection, path));
-    if (stored === null || stored === undefined) return null;
-    const kept: unknown = JSON.parse(stored);
-    return isKept(kept) ? (kept as Kept<T>) : null;
+    return keptFrom<T>(tabStorage()?.getItem(cacheKey(connection, path)));
   } catch {
     return null;
   }
+}
+
+/** THROWS when `stored` is not JSON. */
+function keptFrom<T>(stored: string | null | undefined): Kept<T> | null {
+  if (stored === null || stored === undefined) return null;
+  const kept: unknown = JSON.parse(stored);
+  return isKept(kept) ? (kept as Kept<T>) : null;
 }
 
 /** The browser's `sessionStorage`, or null where it is refused (a private window, a blocked site). */
@@ -43,22 +47,29 @@ export function writeCached<T>(connection: ViewConnection | null, path: string, 
   try {
     tabStorage()?.setItem(key, JSON.stringify({ data, readAt: Date.now() }));
   } catch {
-    try {
-      tabStorage()?.removeItem(key);
-    } catch {
-      // Refused storage keeps nothing, and so has nothing older to draw.
-    }
+    dropOlderCopy(key);
+  }
+}
+
+function dropOlderCopy(key: string): void {
+  try {
+    tabStorage()?.removeItem(key);
+  } catch {
+    // Refused storage keeps nothing, and so has nothing older to draw.
   }
 }
 
 /** Drop every answer the tab kept, to make room for what a person typed (`use-drafts.ts`), which matters more. */
 export function clearCached(): void {
   try {
-    const storage = tabStorage();
-    if (storage === null) return;
-    const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "");
-    for (const key of keys.filter((name) => name.startsWith(PREFIX))) storage.removeItem(key);
+    removeKeptAnswers(tabStorage());
   } catch {
     // Refused storage keeps nothing to drop.
   }
+}
+
+function removeKeptAnswers(storage: Storage | null): void {
+  if (storage === null) return;
+  const keys = Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "");
+  for (const key of keys.filter((name) => name.startsWith(PREFIX))) storage.removeItem(key);
 }

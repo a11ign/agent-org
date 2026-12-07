@@ -40,9 +40,7 @@ describe("the entry point", () => {
   });
 
   it("leaves Ctrl+K to the text field on a Mac, where it deletes to the end of the line, and opens on ⌘K there", async () => {
-    const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
-    Object.defineProperty(navigator, "platform", { configurable: true, get: () => "MacIntel" });
-    try {
+    await onAMac(async () => {
       await shellOn(searching(() => []).instance);
       await waitFor(() => button());
       expect(within(button()).getByText("⌘K")).toBeTruthy();
@@ -50,11 +48,19 @@ describe("the entry point", () => {
       expect(screen.queryByRole("dialog", { name: "Search tickets" })).toBeNull();
       pressCmdK();
       expect(palette()).toBeTruthy();
+    });
+  });
+
+  async function onAMac(check: () => Promise<void>): Promise<void> {
+    const platform = Object.getOwnPropertyDescriptor(Navigator.prototype, "platform");
+    try {
+      Object.defineProperty(navigator, "platform", { configurable: true, get: () => "MacIntel" });
+      await check();
     } finally {
       delete (navigator as { platform?: string }).platform;
       if (platform !== undefined) Object.defineProperty(Navigator.prototype, "platform", platform);
     }
-  });
+  }
 
   it("opens nothing over a dialog already open, so one Esc never closes two", async () => {
     await shellOn(searching(() => []).instance);

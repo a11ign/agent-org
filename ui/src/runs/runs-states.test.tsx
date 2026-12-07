@@ -238,17 +238,19 @@ describe("a filter", () => {
   });
 
   it("puts the rail in the sidebar, between Runs and Settings, whether workers are paused or not", async () => {
-    for (const paused of [false, true]) {
-      document.body.innerHTML = "";
-      await pageOn(runsStand({ paused }));
-      const nav = screen.getByRole("navigation", { name: "Run status" });
-      const sidebar = screen.getByRole("complementary", { name: "Atomaut" });
-      expect(sidebar.contains(nav)).toBe(true);
-      const order = [...sidebar.querySelectorAll("nav, a")].filter((element) => element.closest(".topbar-brand, .tabs") === null).map((element) => element.getAttribute("aria-label") ?? element.textContent);
-      expect(order.indexOf("Run status")).toBeGreaterThan(order.indexOf("Main"));
-      expect(order.indexOf("Run status")).toBeLessThan(order.indexOf("Settings"));
-    }
+    for (const stand of [false, true].map((paused) => runsStand({ paused }))) await expectRailInSidebar(stand);
   });
+
+  async function expectRailInSidebar(stand: ReturnType<typeof runsStand>): Promise<void> {
+    document.body.innerHTML = "";
+    await pageOn(stand);
+    const nav = screen.getByRole("navigation", { name: "Run status" });
+    const sidebar = screen.getByRole("complementary", { name: "Atomaut" });
+    expect(sidebar.contains(nav)).toBe(true);
+    const order = [...sidebar.querySelectorAll("nav, a")].filter((element) => element.closest(".topbar-brand, .tabs") === null).map((element) => element.getAttribute("aria-label") ?? element.textContent);
+    expect(order.indexOf("Run status")).toBeGreaterThan(order.indexOf("Main"));
+    expect(order.indexOf("Run status")).toBeLessThan(order.indexOf("Settings"));
+  }
 
   it("draws every status in the rail, a status with no runs dimmed", async () => {
     await pageOn();

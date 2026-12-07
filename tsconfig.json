@@ -18,7 +18,8 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "src/**/*.mjs", "plugins/**/*.ts"],
+  // A script is checked once it is named here. `board-update-check.ts` builds `update()`'s whole dependency object and no test imports it: unchecked, it stopped running when `update()` gained one (A11-524).
+  "include": ["src/**/*.ts", "src/**/*.mjs", "plugins/**/*.ts", "scripts/board-update-check.ts"],
   "exclude": [
     // CANNOT BE CHECKED IN THIS TREE: each imports a sibling module that lives in the project the tool is installed in (`packages/lab/src/packaging/`), which the `gate` job copies
     // in beside the tests and a checkout of this repository alone does not have (TS2307). Removing these needs the siblings here, or a typecheck run in the project's layout; copying

@@ -125,12 +125,14 @@ describe("the flaky tests", () => {
   });
 
   it("draws nothing when no test needs a fix, while the list is loading, and when the read failed", async () => {
-    for (const answer of [flakyView([]), "held", 500] as const) {
-      const page = pageWithFlakes(answer);
-      const bar = await poolBar();
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(bar.querySelector(".pool-flakes")).toBeNull();
-      page.unmount();
-    }
+    for (const answer of [flakyView([]), "held", 500] as const) await expectNoFlakesNote(answer);
   });
+
+  async function expectNoFlakesNote(answer: Parameters<typeof pageWithFlakes>[0]): Promise<void> {
+    const page = pageWithFlakes(answer);
+    const bar = await poolBar();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(bar.querySelector(".pool-flakes")).toBeNull();
+    page.unmount();
+  }
 });

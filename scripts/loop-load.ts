@@ -130,17 +130,27 @@ export type RoundLimits = Readonly<{ rounds: number; forMs: number }>;
 /** How many synchronous spawns the request thread made after it listened: 0 for an instance with one thread, which counts none. PURE. */
 const syncCallsOf = (health: Health | null): number => (health !== null && "requestThreadSyncCalls" in health ? health.requestThreadSyncCalls : 0);
 
+async function measureAndPrint(dir: string): Promise<void> {
+  const result = await measure(dir);
+  process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify(result, null, 2)}\n` : report(result));
+  process.exitCode = result.pass ? 0 : 1;
+}
+
 /** Starts the throwaway instance, waits for a sweep's first `gh` call, and reads every route while the sweeps run. */
 async function measure(dir: string): Promise<Result> {
   const { port, ghLog, stop } = await startThrowawayInstance(dir);
   try {
-    await waitFor("a sweep's first gh call", () => existsSync(ghLog));
-    const { routes, health, rounds } = await readRounds(port);
-    const ghCalls = readFileSync(ghLog, "utf8").split("\n").filter(Boolean).length;
-    return { routes, health, rounds, ghCalls, pass: passes(routes, health, rounds) };
+    return await readUnderSweeps(port, ghLog);
   } finally {
     await stop();
   }
+}
+
+async function readUnderSweeps(port: number, ghLog: string): Promise<Result> {
+  await waitFor("a sweep's first gh call", () => existsSync(ghLog));
+  const { routes, health, rounds } = await readRounds(port);
+  const ghCalls = readFileSync(ghLog, "utf8").split("\n").filter(Boolean).length;
+  return { routes, health, rounds, ghCalls, pass: passes(routes, health, rounds) };
 }
 
 /**
@@ -163,17 +173,12 @@ export function syncHoldsOf(health: Health | null): number | null {
  * starts after `forMs`.
  */
 export async function readRounds(port: number, { rounds, forMs }: RoundLimits = { rounds: ROUNDS, forMs: READS_FOR_MS }): Promise<Readonly<{ routes: readonly RouteTimes[]; health: Health | null; rounds: number }>> {
-  const times = new Map<string, { ms: number[]; statuses: number[] }>(ROUTES.map((route) => [route, { ms: [], statuses: [] }]));
+  const times: ReadTimes = new Map(ROUTES.map((route) => [route, { ms: [], statuses: [] }]));
   let health: Health | null = null;
   const until = Date.now() + forMs;
   let done = 0;
   for (; done < rounds && Date.now() < until; done += 1) {
-    const reads = await Promise.all(ROUTES.map(async (route) => [route, await timedRead(port, route)] as const));
-    for (const [route, read] of reads) {
-      times.get(route)?.ms.push(read.ms);
-      times.get(route)?.statuses.push(read.status);
-      if (route === "/api/health" && read.status === 200) health = JSON.parse(read.body) as Health;
-    }
+    health = await readRound(port, times, health);
     await sleep(ROUND_GAP_MS);
   }
   const routes = ROUTES.map((route) => {
@@ -181,6 +186,25 @@ export async function readRounds(port: number, { rounds, forMs }: RoundLimits = 
     return { route, p50Ms: round(percentile(ms, 50)), p99Ms: round(percentile(ms, 99)), maxMs: round(Math.max(...ms)), statuses: [...new Set(statuses)] };
   });
   return { routes, health, rounds: done };
+}
+
+type ReadTimes = Map<string, { ms: number[]; statuses: number[] }>;
+type TimedRead = Awaited<ReturnType<typeof timedRead>>;
+
+/** Reads every route at once into `times`, and answers the health `port` gave, or `lastHealth` when this round got none. */
+async function readRound(port: number, times: ReadTimes, lastHealth: Health | null): Promise<Health | null> {
+  const reads = await Promise.all(ROUTES.map(async (route) => [route, await timedRead(port, route)] as const));
+  let health = lastHealth;
+  for (const [route, read] of reads) {
+    recordRead(times, route, read);
+    if (route === "/api/health" && read.status === 200) health = JSON.parse(read.body) as Health;
+  }
+  return health;
+}
+
+function recordRead(times: ReadTimes, route: string, read: TimedRead): void {
+  times.get(route)?.ms.push(read.ms);
+  times.get(route)?.statuses.push(read.status);
 }
 
 /** The nearest-rank percentile of `values`. PURE. */
@@ -193,12 +217,16 @@ export function percentile(values: readonly number[], percent: number): number {
 export async function timedRead(port: number, path: string): Promise<Readonly<{ ms: number; status: number; body: string }>> {
   const started = performance.now();
   try {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers: { "x-ticket-token": BOARD_KEY }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
-    const body = await response.text();
-    return { ms: performance.now() - started, status: response.status, body };
+    return await answeredRead(`http://127.0.0.1:${port}${path}`, started);
   } catch {
     return { ms: performance.now() - started, status: 0, body: "" };
   }
+}
+
+async function answeredRead(url: string, started: number): Promise<Readonly<{ ms: number; status: number; body: string }>> {
+  const response = await fetch(url, { headers: { "x-ticket-token": BOARD_KEY }, signal: AbortSignal.timeout(READ_TIMEOUT_MS) });
+  const body = await response.text();
+  return { ms: performance.now() - started, status: response.status, body };
 }
 
 export async function waitFor(what: string, holds: () => boolean | Promise<boolean>): Promise<void> {
@@ -227,17 +255,21 @@ export async function startThrowawayInstance(dir: string, { gated = false, holds
     unfollow();
     if (!(await stopGroup(instance, STOP_GRACE_MS))) process.stderr.write(`loop-load: a process of the instance's group ${instance.pid} is still there after it was killed\n`);
   };
+  await awaitAnswerOrExit({ port, instance, stop });
+  if (instance.exitCode !== null) {
+    await stop();
+    throw new Error(`the instance exited ${instance.exitCode}: ${stderr.trim()}`);
+  }
+  return { port, key: BOARD_KEY, dir, env, ghLog, herdrLog, ghDoneLog, releaseGh, holdBoardThread, stop };
+}
+
+async function awaitAnswerOrExit({ port, instance, stop }: Readonly<{ port: number; instance: ChildProcess; stop: () => Promise<void> }>): Promise<void> {
   try {
     await waitFor("the instance answering", async () => (await timedRead(port, "/api/queue")).status === 200 || instance.exitCode !== null);
   } catch (err) {
     await stop();
     throw err;
   }
-  if (instance.exitCode !== null) {
-    await stop();
-    throw new Error(`the instance exited ${instance.exitCode}: ${stderr.trim()}`);
-  }
-  return { port, key: BOARD_KEY, dir, env, ghLog, herdrLog, ghDoneLog, releaseGh, holdBoardThread, stop };
 }
 
 /** A free port on 127.0.0.1, found by binding port 0 and letting it go. */
@@ -338,9 +370,7 @@ function loopLines(health: Health | null): string[] {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const dir = mkdtempSync(join(tmpdir(), "agent-org-loop-load-"));
   try {
-    const result = await measure(dir);
-    process.stdout.write(process.argv.includes("--json") ? `${JSON.stringify(result, null, 2)}\n` : report(result));
-    process.exitCode = result.pass ? 0 : 1;
+    await measureAndPrint(dir);
   } catch (err) {
     process.stderr.write(`loop-load: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 2;

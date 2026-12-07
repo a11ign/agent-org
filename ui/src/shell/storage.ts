@@ -31,14 +31,19 @@ const reasonOf = (error: unknown): string => (error instanceof Error && error.me
 
 /** The JSON value kept under `name`, told apart from no value and from a value that cannot be read. */
 export function recalledJson(storage: Storage | null, name: string): Recalled {
-  if (storage === null) return unreadable(STORAGE_REFUSED);
-  let saved: string | null;
+  return storage === null ? unreadable(STORAGE_REFUSED) : readBack(storage, name);
+}
+
+function readBack(storage: Storage, name: string): Recalled {
   try {
-    saved = storage.getItem(name);
+    const saved = storage.getItem(name);
+    return saved === null ? ABSENT : keptValueOf(saved, name);
   } catch (error) {
     return unreadable(reasonOf(error));
   }
-  if (saved === null) return ABSENT;
+}
+
+function keptValueOf(saved: string, name: string): Recalled {
   try {
     return { kind: "kept", value: JSON.parse(saved) as unknown };
   } catch {
@@ -48,7 +53,10 @@ export function recalledJson(storage: Storage | null, name: string): Recalled {
 
 /** Keeps `value` as JSON under `name`, or forgets it when it is null: the reason when the browser refused, else null. */
 export function rememberedJson(storage: Storage | null, name: string, value: unknown): string | null {
-  if (storage === null) return STORAGE_REFUSED;
+  return storage === null ? STORAGE_REFUSED : keepOrForget(storage, name, value);
+}
+
+function keepOrForget(storage: Storage, name: string, value: unknown): string | null {
   try {
     if (value === null) storage.removeItem(name);
     else storage.setItem(name, JSON.stringify(value));

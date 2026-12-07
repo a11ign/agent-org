@@ -74,12 +74,17 @@ export function partsOf(text: string, query: string): Part[] {
   const lower = text.toLowerCase();
   let from = 0;
   for (let at = lower.indexOf(wanted); at !== -1; at = lower.indexOf(wanted, from)) {
-    if (at > from) parts.push({ text: text.slice(from, at), hit: false });
-    parts.push({ text: text.slice(at, at + wanted.length), hit: true });
+    parts.push(...throughMatch(text, { from, at, end: at + wanted.length }));
     from = at + wanted.length;
   }
   if (from < text.length) parts.push({ text: text.slice(from), hit: false });
   return parts;
+}
+
+/** The match of `text` between `at` and `end`, after the unmatched stretch since `from` when there is one. */
+function throughMatch(text: string, { from, at, end }: Readonly<{ from: number; at: number; end: number }>): Part[] {
+  const match = { text: text.slice(at, end), hit: true };
+  return at > from ? [{ text: text.slice(from, at), hit: false }, match] : [match];
 }
 
 /** The colour of a tracker status by its type, as the boards draw them: started in amber, completed in green, the rest muted. */

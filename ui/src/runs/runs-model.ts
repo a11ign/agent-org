@@ -102,15 +102,14 @@ export type Paged = Readonly<{ groups: readonly RunGroup[]; shown: number; total
 
 /** The first `limit` rows in display order, and the groups they fall in. A group the limit does not reach is not drawn. PURE. */
 export function paged(groups: readonly RunGroup[], limit: number): Paged {
-  let left = limit;
-  const drawn: RunGroup[] = [];
-  for (const group of groups) {
-    if (left <= 0) break;
-    const runs = group.runs.slice(0, left);
-    left -= runs.length;
-    drawn.push({ ...group, runs });
-  }
+  const drawn = firstRows(groups, limit);
   return { groups: drawn, shown: drawn.reduce((sum, group) => sum + group.runs.length, 0), total: groups.reduce((sum, group) => sum + group.runs.length, 0) };
+}
+
+function firstRows([group, ...later]: readonly RunGroup[], left: number): RunGroup[] {
+  if (group === undefined || left <= 0) return [];
+  const runs = group.runs.slice(0, left);
+  return [{ ...group, runs }, ...firstRows(later, left - runs.length)];
 }
 
 /** The footer's words, or null when every run is shown. PURE. */

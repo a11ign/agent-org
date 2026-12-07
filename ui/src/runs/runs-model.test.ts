@@ -122,6 +122,10 @@ describe("the pages", () => {
     expect(paged(groups, 5).groups.map(({ label }) => label)).toEqual(["Running now", "Ready to merge", "Checked"]);
   });
 
+  it("takes from the limit only the rows a group drew, so a limit between two rows leaves the later groups drawn with none", () => {
+    expect(paged(groups, 3.5).groups.map(({ label, runs }) => [label, runs.length])).toEqual([["Running now", 3], ...groups.slice(1).map(({ label }) => [label, 0])]);
+  });
+
   it("counts the footer over the filter, not the queue", () => {
     const completed = paged(groupsOf(queue, filteredRuns(queue, "completed")), PAGE_SIZE);
     expect(footerOf(completed)).toBe("Showing the latest 50 of 85 runs");

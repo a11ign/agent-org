@@ -51,16 +51,21 @@ const holds = (checkout: string, sha: string): boolean => {
 
 /** A run of a set: the settings with its switch, the real reads and runs, and the board's saved model and effort as defaults. Returns the exit code. */
 async function runEval(): Promise<number> {
-  let settings: TicketSettings;
-  try {
-    settings = runSettings();
-  } catch (error) {
-    process.stderr.write(`REFUSED: ${String((error as Error).message).split("\n")[0]}\n`);
-    return 2;
-  }
+  const settings = runSettingsOrRefuse();
+  if (settings === null) return 2;
   const { model, effort } = readChoice(join(settings.stateDir, "tickets", "choice.json"));
   const store = { resultsDir: join(settings.stateDir, "evals"), revision: revision(), tokenCap: settings.evalTokenCap };
   return main(argv, await realDeps(settings), { defaults: { model, effort }, store, schema: defaultSchema() });
+}
+
+/** Null once the refusal has been said. */
+function runSettingsOrRefuse(): TicketSettings | null {
+  try {
+    return runSettings();
+  } catch (error) {
+    process.stderr.write(`REFUSED: ${String((error as Error).message).split("\n")[0]}\n`);
+    return null;
+  }
 }
 
 /** The commit of this checkout, which holds the brief the eval measures, and whether it has changes not committed, untracked files included. */
@@ -132,7 +137,10 @@ function runSettings(): TicketSettings {
 function wellFormedKey(): KeySetting | null {
   const parsed = parseArgs(argv);
   const text = typeof parsed === "string" ? undefined : parsed.options.get("key");
-  if (text === undefined) return null;
+  return text === undefined ? null : keyOrNull(text);
+}
+
+function keyOrNull(text: string): KeySetting | null {
   try {
     return parseKey(text, defaultSchema());
   } catch {

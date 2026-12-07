@@ -49,8 +49,7 @@ export function useTalk({ client, connection, config, refresh }: ActionInputs): 
     setBusy(false);
     if (!answer.ok) {
       setProblem(answer.refusal);
-      if (tab !== null && isBlank(tab)) tab.close();
-      return;
+      return closeIfBlank(tab);
     }
     refresh();
     setProblem(tab === null ? NO_TERMINAL : null);
@@ -59,4 +58,9 @@ export function useTalk({ client, connection, config, refresh }: ActionInputs): 
   };
 
   return { busy, problem, clear: () => setProblem(null), press: (entry) => void talk(entry) };
+}
+
+/** Closes `tab` only while it is blank: one that has gone somewhere is the person's to close. */
+function closeIfBlank(tab: Window | null): void {
+  if (tab !== null && isBlank(tab)) tab.close();
 }

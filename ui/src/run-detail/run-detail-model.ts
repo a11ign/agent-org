@@ -366,15 +366,17 @@ export const checkRowsOf = (checks: readonly TicketCheck[] | undefined, now: num
 
 /** What a row says beyond its state: an open check's watch and window, or why it was handed to an agent; a closed one's evidence and who closed it, and what became of a failure. PURE. */
 function checkDetail(check: TicketCheck, now: number): string {
-  if (check.state === "open") {
-    const watching = check.watching === null ? [] : [`Watching ${check.watching}${check.windowEnds === null ? "" : ` until ${stampOf(check.windowEnds)} UTC`}`];
-    const handed = check.handedOff === undefined ? [] : [`handed to an agent: ${check.handedOff}`];
-    const due = check.dueAt === undefined ? [] : [`due ${stampOf(check.dueAt).slice(0, 10)}`];
-    const needs = check.needs === undefined ? [] : [`cannot run here: needs ${check.needs.capability}${whereNeedsWent(check.needs)}`];
-    return [...watching, ...due, ...needs, ...handed, `listed ${ageOf(check.listedAt, now)} ago`].join(" · ");
-  }
+  if (check.state === "open") return openCheckDetail(check, now);
   const followUp = check.state !== "failed" || check.followUp === undefined ? [] : [check.followUp === null ? "no follow-up" : `follow-up filed (${check.followUp})`];
   return [check.result ?? "", check.closedBy === undefined ? "" : `closed by ${CLOSED_BY[check.closedBy]}`, ...followUp].filter((part) => part !== "").join(" · ");
+}
+
+function openCheckDetail(check: TicketCheck, now: number): string {
+  const watching = check.watching === null ? [] : [`Watching ${check.watching}${check.windowEnds === null ? "" : ` until ${stampOf(check.windowEnds)} UTC`}`];
+  const handed = check.handedOff === undefined ? [] : [`handed to an agent: ${check.handedOff}`];
+  const due = check.dueAt === undefined ? [] : [`due ${stampOf(check.dueAt).slice(0, 10)}`];
+  const needs = check.needs === undefined ? [] : [`cannot run here: needs ${check.needs.capability}${whereNeedsWent(check.needs)}`];
+  return [...watching, ...due, ...needs, ...handed, `listed ${ageOf(check.listedAt, now)} ago`].join(" · ");
 }
 
 /** Where the check whose `needs` this machine lacks was sent: the machine it was routed to, else the ticket requested for one (none when an instance sends `null` or nothing). PURE. */

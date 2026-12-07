@@ -251,12 +251,14 @@ describe("the Settings sub-nav", () => {
   });
 
   it("is not drawn on Tickets, Runs or a run", async () => {
-    for (const page of ["tickets", "runs", "run"] as const) {
-      const { unmount } = await shellOn(page);
-      expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
-      unmount();
-    }
+    for (const page of ["tickets", "runs", "run"] as const) await expectNoSubNav(page);
   });
+
+  async function expectNoSubNav(page: Parameters<typeof shellOn>[0]): Promise<void> {
+    const { unmount } = await shellOn(page);
+    expect(screen.queryByRole("navigation", { name: "Settings sections" })).toBeNull();
+    unmount();
+  }
 });
 
 describe("projects and goals", () => {
@@ -453,15 +455,17 @@ describe("the shell's unreachable state: what else it covers (A11-195)", () => {
   });
 
   it("is null for a local connection whose reads fail, and for an https one", async () => {
-    for (const connection of [HERE, WORK]) {
-      history.replaceState(null, "", `/runs?connection=${connection.name}`);
-      const fetchWith = probeOn({ connections: [connection], instances: { [connection.name]: { queueFails: { status: 502, error: REFUSAL }, ticketsFail: { status: 502, error: REFUSAL } } } });
-      await waitFor(() => expect(fetchWith.paths).toContain(`/c/${connection.name}/api/queue`));
-      await refocus();
-      expect(value("unreachable")).toBe("none");
-      document.body.innerHTML = "";
-    }
+    for (const connection of [HERE, WORK]) await expectNeverUnreachable(connection);
   });
+
+  async function expectNeverUnreachable(connection: typeof HERE): Promise<void> {
+    history.replaceState(null, "", `/runs?connection=${connection.name}`);
+    const fetchWith = probeOn({ connections: [connection], instances: { [connection.name]: { queueFails: { status: 502, error: REFUSAL }, ticketsFail: { status: 502, error: REFUSAL } } } });
+    await waitFor(() => expect(fetchWith.paths).toContain(`/c/${connection.name}/api/queue`));
+    await refocus();
+    expect(value("unreachable")).toBe("none");
+    document.body.innerHTML = "";
+  }
 
   it("reads the tickets and the config again when the connection answers again, and says it is reconnected; Check now is what asks", async () => {
     const { link, fetchWith } = await droppedRemote();

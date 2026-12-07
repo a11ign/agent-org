@@ -154,12 +154,14 @@ describe("the callout says the backend's own words", () => {
 
 describe("the header", () => {
   it("is the verbs runActions returns, in its order, with the board's words and the backend's titles", () => {
-    for (const state of ["running", "queued", "blocked", "needs", "handback", "awaiting", "ready", "done", "failed", "cancelled"] as const) {
-      const entry = runFor(state);
-      const queue = queueFor(state);
-      expect(headerActionsOf(entry, queue).map(({ verb }) => verb), state).toEqual(runActions(entry, queue.publish, queue.entries));
-    }
+    for (const state of ["running", "queued", "blocked", "needs", "handback", "awaiting", "ready", "done", "failed", "cancelled"] as const) expectRunActionsAsVerbs(state);
   });
+
+  function expectRunActionsAsVerbs(state: Parameters<typeof runFor>[0]): void {
+    const entry = runFor(state);
+    const queue = queueFor(state);
+    expect(headerActionsOf(entry, queue).map(({ verb }) => verb), state).toEqual(runActions(entry, queue.publish, queue.entries));
+  }
 
   it("names Stop and Dismiss as the boards do, and colours them", () => {
     const actions = headerActionsOf(runFor("running"), queueFor("running"));

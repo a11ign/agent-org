@@ -14,8 +14,7 @@ describe("a queue read that fails", () => {
   });
 
   it("keeps the last run under the banner when a read fails over a run already drawn", async () => {
-    rstest.useFakeTimers();
-    try {
+    await onFakeTimers(async () => {
       const state: { fails: Failure | undefined; runs: readonly RunFields[] } = { fails: undefined, runs: RUNS_OF.running.runs };
       const instance: InstanceAnswers = { config: queueingConfig(), get queue() { return queueOf(state.runs); }, get queueFails() { return state.fails; } };
       history.replaceState(null, "", addressOf("running"));
@@ -27,11 +26,18 @@ describe("a queue read that fails", () => {
       await advance(5_000);
       expect(textOf(screen.getByRole("alert"))).toContain("the queue file cannot be read");
       expect(screen.getByRole("heading", { level: 1 })).toBeTruthy();
-    } finally {
-      rstest.useRealTimers();
-    }
+    });
   });
 });
+
+async function onFakeTimers(check: () => Promise<void>): Promise<void> {
+  try {
+    rstest.useFakeTimers();
+    await check();
+  } finally {
+    rstest.useRealTimers();
+  }
+}
 
 describe("the connection", () => {
   it("is read before the page draws anything but the board's skeleton", async () => {
@@ -85,19 +91,21 @@ describe("a run's own read", () => {
   });
 
   it("is drawn from the list alone, with no banner, when the run's own read fails or answers that it is not on the queue", async () => {
-    for (const answer of [{ status: 404, error: "no run A11-183 on the queue" }, { status: 500, error: "the log cannot be read" }]) {
-      cleanup();
-      history.replaceState(null, "", addressOf("running"));
-      render(<RunsApp fetchWith={wrapped((path) => (isRun(path) ? Promise.resolve(new Response(JSON.stringify({ error: answer.error }), { status: answer.status })) : null))} />);
-      expect(textOf(await screen.findByRole("heading", { level: 1 }))).toContain("The fleet is split on Edge again");
-      await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
-      expect(screen.queryByText(STEPS_HEADING)).toBeNull();
-      expect(screen.queryByRole("alert")).toBeNull();
-    }
+    for (const answer of [{ status: 404, error: "no run A11-183 on the queue" }, { status: 500, error: "the log cannot be read" }]) await expectDrawnFromListAlone(answer);
   });
+
+  async function expectDrawnFromListAlone({ status, error }: { status: number; error: string }): Promise<void> {
+    cleanup();
+    history.replaceState(null, "", addressOf("running"));
+    render(<RunsApp fetchWith={wrapped((path) => (isRun(path) ? Promise.resolve(new Response(JSON.stringify({ error }), { status })) : null))} />);
+    expect(textOf(await screen.findByRole("heading", { level: 1 }))).toContain("The fleet is split on Edge again");
+    await act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+    expect(screen.queryByText(STEPS_HEADING)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+
   it("is read again each time the queue answers, so its log follows the status, and once for each answer", async () => {
-    rstest.useFakeTimers();
-    try {
+    await onFakeTimers(async () => {
       const stand = standFetch(detailStand("running"));
       history.replaceState(null, "", addressOf("running"));
       render(<RunsApp fetchWith={stand} />);
@@ -108,8 +116,6 @@ describe("a run's own read", () => {
       const before = [reads(), queues()];
       await advance(5_000);
       expect([reads() - before[0], queues() - before[1]]).toEqual([1, 1]);
-    } finally {
-      rstest.useRealTimers();
-    }
+    });
   });
 });

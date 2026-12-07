@@ -45,10 +45,10 @@ export function useChoices(client: Client, config: ConfigView, readAgain: () => 
     if (answer.ok) {
       setSaved({ base: read.current, choice: answer.data.choice });
       settle(part, { kind: "saved" });
-      return;
+    } else {
+      settle(part, { kind: "failed", sentence: answer.refusal });
+      readAgain();
     }
-    settle(part, { kind: "failed", sentence: answer.refusal });
-    readAgain();
   }
 
   const current = saved !== null && saved.base === config ? saved.choice : config.choice;

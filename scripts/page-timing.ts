@@ -43,37 +43,59 @@ const size = (bytes: number): string => (bytes >= 1_000_000 ? `${(bytes / 1_000_
 
 async function main(): Promise<void> {
   const { values } = parseArgs({ options: { connection: { type: "string" }, runs: { type: "string", default: "20" } } });
-  const runs = Number(values.runs);
-  if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs must be a whole number of 1 or more, not ${values.runs}`);
+  const runs = wholeRuns(values.runs);
   const settings = readTicketSettings();
+  const { connection, all } = chosenConnection(values.connection);
+  const connections = createConnections(all, { local: { port: settings.port, keyPath: boardKeyPath(settings.stateDir) } });
+  await timeThenClose(connections, connection, runs);
+}
+
+function wholeRuns(text: string): number {
+  const runs = Number(text);
+  if (!Number.isInteger(runs) || runs < 1) throw new Error(`--runs must be a whole number of 1 or more, not ${text}`);
+  return runs;
+}
+
+type Connection = ReturnType<typeof readConnections>["connections"][number];
+
+/** The connection `wanted` names, or the first one, and all of them. */
+function chosenConnection(wanted: string | undefined) {
   const read = readConnections();
   if (read.refusal !== null) throw new Error(read.refusal);
-  const name = values.connection ?? read.connections[0]?.name;
+  const name = wanted ?? read.connections[0]?.name;
   const connection = read.connections.find((candidate) => candidate.name === name);
   if (connection === undefined) throw new Error(`no connection ${name ?? ""}: the connections are ${read.connections.map((candidate) => candidate.name).join(", ")}`);
-  const connections = createConnections(read.connections, { local: { port: settings.port, keyPath: boardKeyPath(settings.stateDir) } });
+  return { connection, all: read.connections };
+}
+
+async function timeThenClose(connections: ReturnType<typeof createConnections>, connection: Connection, runs: number): Promise<void> {
   try {
-    const readOf: ReadOf = (path) => proxy(connections, connection.name, { method: "GET", path, body: null });
-    // The newest run of the queue stands for the Run page, when the queue holds one.
-    const [, queue] = await readOf("/api/queue");
-    const key = (queue as { entries?: readonly { ticket: { key: string } }[] })?.entries?.at(-1)?.ticket.key;
-    const timing = await timePages(readOf, runs, key === undefined ? PAGES : { ...PAGES, Run: runPage(key) });
-    console.log(reportOf(timing, `connection ${connection.name} (${connection.kind})`));
+    await printTiming((path) => proxy(connections, connection.name, { method: "GET", path, body: null }), connection, runs);
   } finally {
     connections.close();
   }
 }
 
+async function printTiming(readOf: ReadOf, connection: Connection, runs: number): Promise<void> {
+  // The newest run of the queue stands for the Run page, when the queue holds one.
+  const [, queue] = await readOf("/api/queue");
+  const key = (queue as { entries?: readonly { ticket: { key: string } }[] })?.entries?.at(-1)?.ticket.key;
+  const timing = await timePages(readOf, runs, key === undefined ? PAGES : { ...PAGES, Run: runPage(key) });
+  console.log(reportOf(timing, `connection ${connection.name} (${connection.kind})`));
+}
+
 /** The report: a line per page with its first run, p50 and p95 in ms and any read that did not answer 200, then each read's size. */
 export function reportOf(timing: Timing, heading: string): string {
   const lines = [`${heading}, ${timing.runs} runs of each page`, `${"page".padEnd(10)}${"first".padStart(7)}${"p50".padStart(7)}${"p95".padStart(7)}  ms`];
-  for (const [page, { times, failed }] of Object.entries(timing.pages)) {
-    const sorted = [...times].sort((a, b) => a - b);
-    const failures = failed.size === 0 ? "" : `  not 200: ${[...failed].join(", ")}`;
-    lines.push(`${page.padEnd(10)}${ms(times[0])}${ms(percentile(sorted, 50))}${ms(percentile(sorted, 95))}${failures}`);
-  }
+  for (const [page, timesOfPage] of Object.entries(timing.pages)) lines.push(pageLine(page, timesOfPage));
   lines.push(`sizes: ${[...timing.sizes].map(([path, bytes]) => `${path} ${size(bytes)}`).join(", ")}`);
   return lines.join("\n");
+}
+
+function pageLine(page: string, { times, failed }: PageTimes): string {
+  const sorted = [...times].sort((a, b) => a - b);
+  const failures = failed.size === 0 ? "" : `  not 200: ${[...failed].join(", ")}`;
+  return `${page.padEnd(10)}${ms(times[0])}${ms(percentile(sorted, 50))}${ms(percentile(sorted, 95))}${failures}`;
 }
 
 /** Every page's reads (`pages`: the pages above unless a test names its own), `runs` times over, one page after another. */
@@ -81,16 +103,17 @@ export async function timePages(readOf: ReadOf, runs: number, pages: Readonly<Re
   const timed = Object.fromEntries(Object.keys(pages).map((page) => [page, { times: [] as number[], failed: new Set<string>() }]));
   const sizes = new Map<string, number>();
   for (let run = 0; run < runs; run += 1) {
-    for (const [page, paths] of Object.entries(pages)) {
-      const { ms, reads } = await timePage(readOf, paths);
-      timed[page].times.push(ms);
-      for (const { path, status, bytes } of reads) {
-        if (status !== 200) timed[page].failed.add(`${path} ${status}`);
-        else sizes.set(path, bytes);
-      }
-    }
+    for (const [page, paths] of Object.entries(pages)) recordPage(timed[page], sizes, await timePage(readOf, paths));
   }
   return { runs, pages: timed, sizes };
+}
+
+function recordPage(page: { times: number[]; failed: Set<string> }, sizes: Map<string, number>, { ms, reads }: Awaited<ReturnType<typeof timePage>>): void {
+  page.times.push(ms);
+  for (const { path, status, bytes } of reads) {
+    if (status !== 200) page.failed.add(`${path} ${status}`);
+    else sizes.set(path, bytes);
+  }
 }
 
 /** A page's reads, made at once; its time is the slowest's. */
