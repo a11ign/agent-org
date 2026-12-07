@@ -55,11 +55,7 @@ test("a comment answer yields its body, and an EMPTY body is a real state, not a
 
 test("a 404 document is not a comment: it says what GitHub said, and is NEVER returned as a body", () => {
   assert.deepEqual(commentBodyOf({ repo: "o/r", id: 546, run: () => A_404 }), { kind: "not-a-comment", said: "Not Found", got: A_404 });
-  for (const answer of ['{"body":7}', '{"body":null}', "[]", '["x"]', "null", "3", '{"id":1}']) {
-    const read = commentBodyOf({ repo: "o/r", id: 1, run: () => answer });
-    assert.equal(read.kind, "not-a-comment", answer);
-    assert.equal((read as { said: unknown }).said, null, `${answer}: it carries no message of the code host's`);
-  }
+  for (const answer of ['{"body":7}', '{"body":null}', "[]", '["x"]', "null", "3", '{"id":1}']) assertNotACommentWithoutMessage(answer);
   const long = JSON.stringify({ id: 1, text: "x".repeat(500) });
   assert.equal((commentBodyOf({ repo: "o/r", id: 1, run: () => long }) as { got: string }).got.length, 200, "only the first 200 characters of what came back are shown");
 });
@@ -73,6 +69,13 @@ test("a read that failed THROWS what the run threw, with the error document it p
   const failed = Object.assign(new Error("exit 1"), { stdout: A_404 });
   assert.throws(() => commentBodyOf({ repo: "o/r", id: 546, run: () => { throw failed; } }), (error: Error & { stdout?: string }) => error === failed && error.stdout === A_404);
 });
+
+/** Asserts that `answer` is read as not a comment, and says nothing the code host said. */
+function assertNotACommentWithoutMessage(answer: string): void {
+  const read = commentBodyOf({ repo: "o/r", id: 1, run: () => answer });
+  assert.equal(read.kind, "not-a-comment", answer);
+  assert.equal((read as { said: unknown }).said, null, `${answer}: it carries no message of the code host's`);
+}
 
 // --- host-kernel.ts
 

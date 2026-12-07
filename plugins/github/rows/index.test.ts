@@ -33,15 +33,20 @@ function spawnFindings(source: string): string[] {
     const isModuleSpecifier = (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier);
     if (isModuleSpecifier && CHILD_PROCESS.test(node.moduleSpecifier.text)) found.push(`imports ${node.moduleSpecifier.text}`);
     if (ts.isCallExpression(node)) {
-      const bare = ts.isIdentifier(node.expression) ? node.expression.text : "";
-      const member = ts.isPropertyAccessExpression(node.expression) && !BARE_ONLY.has(node.expression.name.text) ? node.expression.name.text : "";
-      const callee = bare || member;
+      const callee = calleeNameOf(node);
       if (SPAWNERS.has(callee)) found.push(`calls ${callee}()`);
     }
     ts.forEachChild(node, visit);
   };
   visit(ts.createSourceFile("x.ts", source, ts.ScriptTarget.Latest, true));
   return found;
+}
+
+/** The name `call` calls, bare or as a member (`exec` only bare, see `BARE_ONLY`), or "" for any other callee. */
+function calleeNameOf(call: ts.CallExpression): string {
+  const bare = ts.isIdentifier(call.expression) ? call.expression.text : "";
+  const member = ts.isPropertyAccessExpression(call.expression) && !BARE_ONLY.has(call.expression.name.text) ? call.expression.name.text : "";
+  return bare || member;
 }
 
 test("no file of the rows folder starts a process: every operation runs the `run` its caller hands it", () => {

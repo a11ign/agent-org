@@ -47,13 +47,18 @@ const readOf = (run: Run) => (): string => run(["api", "graphql", "-f", "query=q
 /** One refused read, with the line it logged and what it threw. */
 function refusedRead(run: Run) {
   const log: string[] = [];
-  let thrown: unknown = null;
-  try {
-    rows().readUnlessRefused({ what: "OPEN rows labelled ready", run, log: (line) => log.push(line), read: readOf(run) });
-  } catch (error) {
-    thrown = error;
-  }
+  const thrown = thrownBy(() => rows().readUnlessRefused({ what: "OPEN rows labelled ready", run, log: (line) => log.push(line), read: readOf(run) }));
   return { line: log.join("\n"), thrown };
+}
+
+/** What `attempt` throws, or `null` when it throws nothing. */
+function thrownBy(attempt: () => unknown): unknown {
+  try {
+    attempt();
+    return null;
+  } catch (error) {
+    return error;
+  }
 }
 
 beforeEach(() => rows().forgetRefusedReads());

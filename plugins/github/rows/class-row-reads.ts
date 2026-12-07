@@ -21,12 +21,7 @@ const isStrings = (labels: unknown[]): string[] => labels.filter((label): label 
 
 export function closedClassRowsOf({ repo, classLabel, perPage, run }: { repo: string; classLabel: string | null; perPage: number; run: RowsRun }): ClosedClassRowRead[] | null {
   const text = run(closedListingArgs(repo, perPage, classLabel === null ? [] : ["-f", `labels=${classLabel}`], CLOSED_ROW_PROJECTION));
-  let entries: unknown;
-  try {
-    entries = JSON.parse(text);
-  } catch {
-    return null;
-  }
+  const entries = jsonOrNull(text);
   if (!Array.isArray(entries)) return null;
   // One entry that is not a row (no number, no labels) makes the whole answer something that is not a listing.
   if (entries.some((entry) => typeof entry?.number !== "number" || !Array.isArray(entry.labels))) return null;
@@ -34,6 +29,15 @@ export function closedClassRowsOf({ repo, classLabel, perPage, run }: { repo: st
     const closedAt = Date.parse(entry.closed_at);
     return { number: entry.number, title: entry.title, closedAt: Number.isFinite(closedAt) ? closedAt : null, labels: isStrings(entry.labels) };
   });
+}
+
+/** `text` parsed, or `null` when it is not JSON. */
+function jsonOrNull(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 export function closedRowsTitledOf({ repo, perPage, run }: { repo: string; perPage: number; run: RowsRun }): ClosedRowTitled[] | null {

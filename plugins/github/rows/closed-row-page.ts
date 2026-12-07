@@ -46,13 +46,7 @@ export function closedRowPageOf({ owner, name, after, projectNumber, run }: { ow
  * @returns {{ numbers: number[], hasNextPage: boolean, endCursor: string | null }}
  */
 export function closedRowsPageFromRead(raw: string, projectNumber: number): ClosedRowPage {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`settle-closed-rows: gh's closed-row page was not JSON -- refusing to guess whether `
-      + `the board read is complete. First 200 chars: ${raw.slice(0, 200)}`, { cause });
-  }
+  const parsed = parsedPageOf(raw);
   const errors = (parsed as { errors?: unknown })?.errors;
   if (errors) {
     throw new Error(`settle-closed-rows: the closed-row page came back with errors -- refusing to guess. `
@@ -93,6 +87,16 @@ export function closedRowsPageFromRead(raw: string, projectNumber: number): Clos
     hasNextPage: nodes.pageInfo.hasNextPage === true,
     endCursor: typeof nodes.pageInfo.endCursor === "string" ? nodes.pageInfo.endCursor : null,
   };
+}
+
+/** `raw` as JSON; THROWS, refusing to guess whether the board read is complete, when it is not JSON. */
+function parsedPageOf(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`settle-closed-rows: gh's closed-row page was not JSON -- refusing to guess whether `
+      + `the board read is complete. First 200 chars: ${raw.slice(0, 200)}`, { cause });
+  }
 }
 
 /**

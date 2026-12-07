@@ -22,19 +22,27 @@ const SWEEP = fileURLToPath(new URL("../../../src/auto-arm-sweep.ts", import.met
 function driveSweep({ body = BODY, existingComment = "" }: { body?: string; existingComment?: string }) {
   const dir = mkdtempSync(join(tmpdir(), "cross-repo-red-sweep-"));
   try {
-    mkdirSync(join(dir, "bin"));
-    const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
-    put("body.txt", body);
-    put("comments.json", JSON.stringify({ comments: [{ body: existingComment }] }));
-    put("pr.log", LAB81_LEG_LOG);
-    put("trunk.log", "");
-    put("checks.json", JSON.stringify({ total_count: 2, check_runs: [{ name: "gate", conclusion: "success" },
-      { name: LEG, conclusion: "failure", details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/114504845032` }] }));
-    put("push.json", JSON.stringify({ workflow_runs: [{ id: TRUNK_RUN, head_sha: "77283f6e", status: "completed", conclusion: "success",
-      html_url: `https://github.com/${LAB}/actions/runs/${TRUNK_RUN}`, created_at: "2026-10-11T15:35:54Z", event: "push" }] }));
-    put("schedule.json", JSON.stringify({ workflow_runs: [] }));
-    put("jobs.json", JSON.stringify({ jobs: [{ name: "gate", conclusion: "success" }, { name: LEG, conclusion: "success" }] }));
-    writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
+    return sweepIn(dir, { body, existingComment });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The sweep run in the directory `dir`, with the PR's `body` and the `existingComment` it already carries: what it said, its exit status, whether it merged, and the comments it posted. */
+function sweepIn(dir: string, { body, existingComment }: { body: string; existingComment: string }) {
+  mkdirSync(join(dir, "bin"));
+  const put = (name: string, text: string) => writeFileSync(join(dir, name), text);
+  put("body.txt", body);
+  put("comments.json", JSON.stringify({ comments: [{ body: existingComment }] }));
+  put("pr.log", LAB81_LEG_LOG);
+  put("trunk.log", "");
+  put("checks.json", JSON.stringify({ total_count: 2, check_runs: [{ name: "gate", conclusion: "success" },
+    { name: LEG, conclusion: "failure", details_url: `https://github.com/${LAB}/actions/runs/${PR_RUN}/job/114504845032` }] }));
+  put("push.json", JSON.stringify({ workflow_runs: [{ id: TRUNK_RUN, head_sha: "77283f6e", status: "completed", conclusion: "success",
+    html_url: `https://github.com/${LAB}/actions/runs/${TRUNK_RUN}`, created_at: "2026-10-11T15:35:54Z", event: "push" }] }));
+  put("schedule.json", JSON.stringify({ workflow_runs: [] }));
+  put("jobs.json", JSON.stringify({ jobs: [{ name: "gate", conclusion: "success" }, { name: LEG, conclusion: "success" }] }));
+  writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
   *"issue view 5078 "*) echo '{"blockedBy":{"nodes":[],"totalCount":0}}' ;;
@@ -55,15 +63,12 @@ case "$*" in
   *"run view ${TRUNK_RUN} "*) cat "${dir}/trunk.log" ;;
 esac
 `);
-    chmodSync(join(dir, "bin", "gh"), 0o755);
-    const proc = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
-      GITHUB_REPOSITORY: LAB, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
-    const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
-    return { said: proc.stdout + proc.stderr, status: proc.status, merged: calls.some((c) => c.startsWith("pr merge")),
-      commented: calls.filter((c) => c.startsWith("pr comment")) };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  chmodSync(join(dir, "bin", "gh"), 0o755);
+  const proc = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env,
+    GITHUB_REPOSITORY: LAB, PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
+  return { said: proc.stdout + proc.stderr, status: proc.status, merged: calls.some((c) => c.startsWith("pr merge")),
+    commented: calls.filter((c) => c.startsWith("pr comment")) };
 }
 
 test("#992 (5) sweep, as a process: lab#81's reading is SKIPPED naming the files, nothing is merged, one comment is posted", () => {

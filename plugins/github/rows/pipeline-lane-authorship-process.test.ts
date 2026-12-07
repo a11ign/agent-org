@@ -40,16 +40,24 @@ const FIXTURE_PROJECT = fileURLToPath(new URL("../../../src/packaging/fixtures/h
 function driveSweep(author: string, files: string[], tip = "abc123") {
   const dir = mkdtempSync(join(tmpdir(), "pipeline-lane-sweep-"));
   try {
-    const project = join(dir, "project");
-    cpSync(FIXTURE_PROJECT, project, { recursive: true });
-    mkdirSync(join(project, "docs"));
-    writeFileSync(join(project, "docs", "lane-ownership.json"), JSON.stringify(LANES));
-    const hostFile = join(dir, "host.json");
-    writeFileSync(hostFile, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "fixture",
-      projects: [{ id: "fixture", checkout: project }],
-      gh: { workers: join(dir, "workers"), leads: join(dir, "leads"), leadsHeader: [], leadsWorkspaces: [] } }));
-    mkdirSync(join(dir, "bin"));
-    writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
+    return sweepIn(dir, { author, files, tip });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The sweep run in the directory `dir` over the PR of `author` that touches `files`, whose branch is at `tip`: what it said, and whether it merged. */
+function sweepIn(dir: string, { author, files, tip }: { author: string; files: string[]; tip: string }) {
+  const project = join(dir, "project");
+  cpSync(FIXTURE_PROJECT, project, { recursive: true });
+  mkdirSync(join(project, "docs"));
+  writeFileSync(join(project, "docs", "lane-ownership.json"), JSON.stringify(LANES));
+  const hostFile = join(dir, "host.json");
+  writeFileSync(hostFile, JSON.stringify({ schema: 1, home: dir, binDir: join(dir, "bin"), primary: "fixture",
+    projects: [{ id: "fixture", checkout: project }],
+    gh: { workers: join(dir, "workers"), leads: join(dir, "leads"), leadsHeader: [], leadsWorkspaces: [] } }));
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin", "gh"), `#!/bin/bash
 echo "$*" >> "${dir}/calls"
 case "$*" in
   *timelineItems*) echo '{"mergeQueueEntry":null,"timelineItems":{"nodes":[]}}' ;;
@@ -64,14 +72,11 @@ case "$*" in
   *"/files"*) printf '%s\\n' ${files.map((f) => `'${f}'`).join(" ")} ;;
 esac
 `);
-    chmodSync(join(dir, "bin", "gh"), 0o755);
-    const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env, AGENT_ORG_HOST: hostFile,
-      GITHUB_REPOSITORY: "a11ign/a11ign", [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
-    const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
-    return { said: run.stdout + run.stderr, merged: calls.some((c) => c.startsWith("pr merge")) };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  chmodSync(join(dir, "bin", "gh"), 0o755);
+  const run = spawnSync(process.execPath, [SWEEP], { encoding: "utf8", env: { ...process.env, AGENT_ORG_HOST: hostFile,
+    GITHUB_REPOSITORY: "a11ign/a11ign", [SWEEP_WAIT_ENV]: "0", PATH: `${join(dir, "bin")}:${process.env.PATH}` } });
+  const calls = readFileSync(join(dir, "calls"), "utf8").split("\n").filter(Boolean);
+  return { said: run.stdout + run.stderr, merged: calls.some((c) => c.startsWith("pr merge")) };
 }
 
 test("#3254 (2): the SWEEP, a second unattended door that arms, refuses the leads-login pipeline PR arm-pr refused", () => {
@@ -83,11 +88,12 @@ test("#3254 (2): the SWEEP, a second unattended door that arms, refuses the lead
 
 
 test("#816: the SWEEP refuses the managers App's login in both spellings", () => {
-  for (const author of [MANAGERS_BOT, MANAGERS_BARE]) {
+  const assertRefusedByRulingSeven = (author: string): void => {
     const out = driveSweep(author, [WORKFLOW]);
     assert.equal(out.merged, false, out.said);
     assert.match(out.said, /#1756 Ruling item 7/);
-  }
+  };
+  for (const author of [MANAGERS_BOT, MANAGERS_BARE]) assertRefusedByRulingSeven(author);
   assert.equal(driveSweep(BOT, [WORKFLOW]).merged, true);
 });
 

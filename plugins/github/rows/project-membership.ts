@@ -20,12 +20,18 @@ export function isIssueOnBoard(issueNumber: number, { read, tracker }: { read: R
 export function boardItemOf(issueNumber: number, read: ReadGh, tracker: Tracker): any | undefined {
   let cursor: string | null = null;
   do {
-    const page = projectItemsPage(issueNumber, cursor, read, tracker.repo);
-    const onThisProject = page.nodes.find((n) => isBoardOf(tracker, n?.project));
-    if (onThisProject) return onThisProject;
-    cursor = page.hasNextPage ? page.endCursor : null;
+    const step = searchPage(issueNumber, cursor, { read, tracker });
+    if ("cursor" in step) cursor = step.cursor;
+    else return step.item;
   } while (cursor !== null);
   return undefined;
+}
+
+/** The item of issue `issueNumber` on the page of its `projectItems` that starts after `cursor`, read by `read` for the project of `tracker`, or the cursor of the page after it (`null` for the last). */
+function searchPage(issueNumber: number, cursor: string | null, { read, tracker }: { read: ReadGh; tracker: Tracker }): { item: any } | { cursor: string | null } {
+  const page = projectItemsPage(issueNumber, cursor, read, tracker.repo);
+  const item = page.nodes.find((n) => isBoardOf(tracker, n?.project));
+  return item ? { item } : { cursor: page.hasNextPage ? page.endCursor : null };
 }
 
 /**
@@ -40,20 +46,23 @@ function projectItemsPage(issueNumber: number, cursor: string | null, read: Read
     + `{ projectItems(first: ${PROJECT_ITEMS_PAGE}${after}) { pageInfo { hasNextPage endCursor } `
     + `nodes { project { number owner { ... on Organization { login } ... on User { login } } } fieldValueByName(name: "Status") `
     + `{ ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }`;
-  let raw: string;
+  const raw = readMembership(issueNumber, query, read);
+  return pageOfMembership(issueNumber, raw);
+}
+
+/** What `read` prints for the GraphQL `query` of issue `issueNumber`'s Project membership; THROWS, refusing to guess whether it boarded, when `read` is refused. */
+function readMembership(issueNumber: number, query: string, read: ReadGh): string {
   try {
-    raw = read(["api", "graphql", "-f", `query=${query}`]);
+    return read(["api", "graphql", "-f", `query=${query}`]);
   } catch (cause) {
     throw new Error(`row-file: could not read #${issueNumber}'s Project membership -- refusing to guess `
       + `whether it boarded. ${(cause as Error).message}`, { cause });
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (cause) {
-    throw new Error(`row-file: gh's Project-membership response for #${issueNumber} was not JSON -- `
-      + `refusing to guess. First 200 chars: ${raw.slice(0, 200)}`, { cause });
-  }
+}
+
+/** The page of `projectItems` that the response `raw` for issue `issueNumber` carries. Throws, never guesses, on a response that is not JSON or not the shape asked for. */
+function pageOfMembership(issueNumber: number, raw: string): { nodes: any[]; hasNextPage: boolean; endCursor: string | null; } {
+  const parsed = parsedMembership(issueNumber, raw);
   const items = (parsed as any)?.data?.repository?.issue?.projectItems;
   if (!Array.isArray(items?.nodes)) {
     throw new Error(`row-file: gh's Project-membership response for #${issueNumber} did not have the `
@@ -66,6 +75,16 @@ function projectItemsPage(issueNumber: number, cursor: string | null, read: Read
       + "-- refusing to guess whether it is on the Project.");
   }
   return { nodes: items.nodes, hasNextPage, endCursor };
+}
+
+/** `raw` as JSON; THROWS, refusing to guess, when the Project-membership response for issue `issueNumber` is not JSON. */
+function parsedMembership(issueNumber: number, raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch (cause) {
+    throw new Error(`row-file: gh's Project-membership response for #${issueNumber} was not JSON -- `
+      + `refusing to guess. First 200 chars: ${raw.slice(0, 200)}`, { cause });
+  }
 }
 
 /** @param {Tracker} tracker @param {{ number?: unknown, owner?: { login?: unknown } } | undefined} project @returns {boolean} */

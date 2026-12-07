@@ -63,24 +63,32 @@ export function milestoneTitleOfRow({ repo, number, run }: { repo: string; numbe
 
 /** Every project item of one row with its value of the single-select field `field`, paged. THROWS on a failed call or an unexpected shape. */
 export function roadmapItemsOf({ repo, number, field, run }: { repo: string; number: number; field: string; run: RowsRun }): RoadmapItemRead[] {
-  const [owner, name] = repo.split("/");
   const items: RoadmapItemRead[] = [];
   let cursor: string | null = null;
   do {
-    const after = cursor === null ? "" : `, after: "${cursor}"`;
-    const query = `query { repository(owner: "${owner}", name: "${name}") { issue(number: ${number}) `
-      + `{ projectItems(first: ${PROJECT_ITEMS_PAGE}${after}) { pageInfo { hasNextPage endCursor } `
-      + `nodes { id project { number owner { ... on Organization { login } ... on User { login } } } fieldValueByName(name: "${field}") `
-      + `{ ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }`;
-    const page: any = JSON.parse(run(["api", "graphql", "-f", `query=${query}`]))?.data?.repository?.issue?.projectItems;
-    if (!Array.isArray(page?.nodes)) throw new Error(`gh's Project-membership response for ${repo}#${number} did not have the expected shape (is the issue there?)`);
-    for (const node of page.nodes) {
-      items.push({ id: String(node?.id ?? ""), number: Number(node?.project?.number), owner: String(node?.project?.owner?.login ?? ""),
-        value: typeof node?.fieldValueByName?.name === "string" ? node.fieldValueByName.name : null });
-    }
-    cursor = page.pageInfo?.hasNextPage === true ? (page.pageInfo.endCursor ?? null) : null;
+    cursor = collectRoadmapPage(items, { repo, number, field, after: cursor, run });
   } while (cursor !== null);
   return items;
+}
+
+/** Adds the items of the page of row `number`'s project items, read by `run` for the `field` of `repo`, that starts `after` the cursor to `items`, and answers the cursor of the page after it (`null` for the last). THROWS on a failed call or an unexpected shape. */
+function collectRoadmapPage(items: RoadmapItemRead[], { repo, number, field, after, run }: { repo: string; number: number; field: string; after: string | null; run: RowsRun }): string | null {
+  const [owner, name] = repo.split("/");
+  const afterClause = after === null ? "" : `, after: "${after}"`;
+  const query = `query { repository(owner: "${owner}", name: "${name}") { issue(number: ${number}) `
+    + `{ projectItems(first: ${PROJECT_ITEMS_PAGE}${afterClause}) { pageInfo { hasNextPage endCursor } `
+    + `nodes { id project { number owner { ... on Organization { login } ... on User { login } } } fieldValueByName(name: "${field}") `
+    + `{ ... on ProjectV2ItemFieldSingleSelectValue { name } } } } } } }`;
+  const page: any = JSON.parse(run(["api", "graphql", "-f", `query=${query}`]))?.data?.repository?.issue?.projectItems;
+  if (!Array.isArray(page?.nodes)) throw new Error(`gh's Project-membership response for ${repo}#${number} did not have the expected shape (is the issue there?)`);
+  items.push(...page.nodes.map(roadmapItemOf));
+  return page.pageInfo?.hasNextPage === true ? (page.pageInfo.endCursor ?? null) : null;
+}
+
+/** One project item `node` as the roadmap reads it. */
+function roadmapItemOf(node: any): RoadmapItemRead {
+  return { id: String(node?.id ?? ""), number: Number(node?.project?.number), owner: String(node?.project?.owner?.login ?? ""),
+    value: typeof node?.fieldValueByName?.name === "string" ? node.fieldValueByName.name : null };
 }
 
 /** The single-select field `field` of a board, with the ids a write needs and the options the project holds now; `null` when the board has no such field. THROWS when the board cannot be read. */

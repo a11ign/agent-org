@@ -42,12 +42,17 @@ export function rowBodyIn({ repo, number, run }: { repo: string; number: number;
 export function openRestListingOf({ repo, kind, run }: { repo: string; kind: "issues" | "pulls"; run: RowsRun }): object[] {
   const rows: object[] = [];
   for (let page = 1; page <= REST_MAX_PAGES; page++) {
-    const batch: unknown = JSON.parse(run(["api", `repos/${repo}/${kind}?state=open&per_page=${REST_PAGE_SIZE}&page=${page}`]));
-    if (!Array.isArray(batch)) throw new Error(`the open ${kind} of ${repo} did not come back as a list`);
-    rows.push(...(batch as object[]).filter((row) => kind === "pulls" || !("pull_request" in row)));
-    if (batch.length < REST_PAGE_SIZE) return rows;
+    if (collectOpenRestPage(rows, { repo, kind, page, run })) return rows;
   }
   throw new Error(`the open ${kind} of ${repo} run past ${REST_MAX_PAGES} pages`);
+}
+
+/** Adds the open rows of page `page` of the `kind` listing of `repo`, read by `run`, to `rows`, and says whether it was the last page. THROWS when the page is not a list. */
+function collectOpenRestPage(rows: object[], { repo, kind, page, run }: { repo: string; kind: "issues" | "pulls"; page: number; run: RowsRun }): boolean {
+  const batch: unknown = JSON.parse(run(["api", `repos/${repo}/${kind}?state=open&per_page=${REST_PAGE_SIZE}&page=${page}`]));
+  if (!Array.isArray(batch)) throw new Error(`the open ${kind} of ${repo} did not come back as a list`);
+  rows.push(...(batch as object[]).filter((row) => kind === "pulls" || !("pull_request" in row)));
+  return batch.length < REST_PAGE_SIZE;
 }
 
 export function rowFactsIn({ repo, number, run }: { repo: string; number: number; run: RowsRun }): RowFacts {

@@ -98,12 +98,7 @@ async function chain({ repo, names, gh, log, branches, pulls }: { repo: string; 
 
   await gh(["pr", "merge", baseUrl, "--repo", repo, "--merge"]);
   if ((await viewOf(baseUrl, gh)).state !== "MERGED") throw new Error(`${baseUrl} did not merge`);
-  // The stale-base case needs A's branch to survive its merge. A repository that deletes merged branches cannot show it, so that is said, not passed over.
-  try {
-    await shaOf(repo, names.base, gh);
-  } catch {
-    throw new Error(`${names.base} was deleted when ${baseUrl} merged: the repository deletes merged branches, so the stale base does not occur here`);
-  }
+  await requireBranchKept({ repo, branch: names.base, mergedUrl: baseUrl, gh });
   log(`merged ${baseUrl}; its branch ${names.base} is kept`);
 
   const before = await viewOf(stackedUrl, gh);
@@ -114,6 +109,15 @@ async function chain({ repo, names, gh, log, branches, pulls }: { repo: string; 
   const noteSaid = Object.keys(notes).length > 0;
   if (noteSaid) log(`the sweep said something for ${stackedUrl}: ${Object.values(notes).join("; ")}`);
   return after.base === names.scratch && !noteSaid && after.headOid === before.headOid;
+}
+
+/** The stale-base case needs A's branch to survive its merge. A repository that deletes merged branches cannot show it, so this THROWS, which says so and does not pass over it, when `branch` of `repo` is gone, as `gh` reads it, after `mergedUrl` merged. */
+async function requireBranchKept({ repo, branch, mergedUrl, gh }: { repo: string; branch: string; mergedUrl: string; gh: AsyncGh }): Promise<void> {
+  try {
+    await shaOf(repo, branch, gh);
+  } catch {
+    throw new Error(`${branch} was deleted when ${mergedUrl} merged: the repository deletes merged branches, so the stale base does not occur here`);
+  }
 }
 
 /** The commit a branch of `repo` points at. Throws when GitHub has no such branch, which is how a deleted branch shows. */

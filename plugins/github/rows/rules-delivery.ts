@@ -58,13 +58,18 @@ function everyNodeOf(page: (cursor: string | null) => { nodes?: any[]; pageInfo?
   const all: any[] = [];
   let cursor: string | null = null;
   for (let read = 0; read < MAX_PAGES; read += 1) {
-    const { nodes, pageInfo } = page(cursor);
-    all.push(...(nodes ?? []));
-    if (!pageInfo) throw new Error("a connection page carried no `pageInfo`, so its end cannot be read");
-    if (!pageInfo.hasNextPage) return all;
-    cursor = pageInfo.endCursor ?? null;
+    const pageInfo = takeNodes(all, page(cursor));
+    if (pageInfo.hasNextPage) cursor = pageInfo.endCursor ?? null;
+    else return all;
   }
   throw new Error(`a connection did not end within ${MAX_PAGES} pages`);
+}
+
+/** Adds the `nodes` of a connection's page to `all`, and answers the page's `pageInfo`. THROWS when the page carries none, as its end cannot then be read. */
+function takeNodes(all: any[], { nodes, pageInfo }: { nodes?: any[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string | null } }): { hasNextPage?: boolean; endCursor?: string | null } {
+  all.push(...(nodes ?? []));
+  if (!pageInfo) throw new Error("a connection page carried no `pageInfo`, so its end cannot be read");
+  return pageInfo;
 }
 
 /**
