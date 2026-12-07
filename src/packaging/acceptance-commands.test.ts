@@ -15,7 +15,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { classifyCommand, acceptanceReport, testFileArgumentsResolve, unmetCommandClosureRequirements, testFilesAmong, mutationRecordReport, changedFilesOfThisPullRequest, measuredSectionReport } from "../acceptance-commands/acceptance-report-and-closure.ts";
-import { extractAcceptanceSection, unmetCommandRequirements, singleNodeInvocation, runsTheWholeSuite, suiteTestFiles, suiteScriptsFor, endsInsideQuote, endsInOperator, handRunAcceptanceReason, acceptancePathsReason, declaredNewFiles, unresolvedAcceptancePaths, labFetchArtifacts } from "../acceptance-commands/suite-and-checkout-commands.ts";
+import { extractAcceptanceSection, unmetCommandRequirements, singleNodeInvocation, runsTheWholeSuite, suiteTestFiles, suiteScriptsFor, endsInsideQuote, endsInOperator, handRunAcceptanceReason, acceptancePathsReason, declaredNewFiles, unresolvedAcceptancePaths, labFetchArtifacts, labFetchPathHits } from "../acceptance-commands/suite-and-checkout-commands.ts";
 import { testFileRequirements, unmetRequirements, hasFullHistoryDeclaration, jobCapabilities, deriveClosureRequirements, closureRequirementMessage, unmetClosureRequirements, createClosureMemo, SUITE_SCRIPTS, SPAWNS_GH, handRunDeclaration, handRunEvidence, declaredFleetAnswer } from "../acceptance-commands/command-classes-and-declarations.ts";
 import { withGitSandbox, sandboxGitEnv } from "../lib/git-sandbox.ts";
 import { trackedTopLevelDirs } from "../region-paths.ts";
@@ -4132,4 +4132,11 @@ test("A11-524: every `// no-token` line is checked before any is refused, so a n
 
 test("A11-524: a `__proto__` line in the lab's artifact map adds no artifact", () => {
   assert.deepEqual(Object.keys(labFetchArtifacts("lab_artifacts:\n  __proto__: p\n  model: runs/model\n")), ["model"]);
+});
+
+test("A11-524: a read of the lab's path for an artifact the same Acceptance fetches is a hit, once per fetched artifact the map names", () => {
+  const read = "jq -e .ok runs/model-1/report.json";
+  const fetch = "npm run lab:fetch -- -e artifact=report -e artifact=unmapped -e out=mine";
+  const hits = labFetchPathHits(["Acceptance:", "```", fetch, read, "```"].join("\n"), { playbook: "lab_artifacts:\n  report: \"runs/{{ run }}/report.json\"\n" });
+  assert.deepEqual(hits, [{ artifact: "report", labPath: "runs/model-1/report.json", localPath: "runs/fetched/mine.report.json", command: read }]);
 });
