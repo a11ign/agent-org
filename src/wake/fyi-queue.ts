@@ -155,18 +155,21 @@ export function handoffBacklog(handoffs: readonly { session: string; queuedAt?: 
       session: string; waiting: number; oldestMs: number; stale: number;
       decisions: number;
   }> = new Map();
-  for (const handoff of handoffs) {
-    const waited = Math.max(0, now - Number(handoff.queuedAt ?? now));
-    const row = bySession.get(handoff.session)
-      ?? { session: handoff.session, waiting: 0, oldestMs: 0, stale: 0, decisions: 0 };
-    row.waiting += 1;
-    if (declaresDecision(handoff)) row.decisions += 1;
-    row.oldestMs = Math.max(row.oldestMs, waited);
-    if (waited >= HANDOFF_STALE_MS) row.stale += 1;
-    bySession.set(handoff.session, row);
-  }
+  for (const handoff of handoffs) bySession.set(handoff.session, backlogWith(bySession.get(handoff.session), handoff, now));
   return [...bySession.values()]
     .sort((a, b) => b.oldestMs - a.oldestMs || a.session.localeCompare(b.session));
+}
+
+function backlogWith(seen: ReturnType<typeof handoffBacklog>[number] | undefined, handoff: Parameters<typeof handoffBacklog>[0][number], now: number): ReturnType<typeof handoffBacklog>[number] {
+  const waited = Math.max(0, now - Number(handoff.queuedAt ?? now));
+  const row = seen ?? { session: handoff.session, waiting: 0, oldestMs: 0, stale: 0, decisions: 0 };
+  return {
+    session: row.session,
+    waiting: row.waiting + 1,
+    oldestMs: Math.max(row.oldestMs, waited),
+    stale: row.stale + (waited >= HANDOFF_STALE_MS ? 1 : 0),
+    decisions: row.decisions + (declaresDecision(handoff) ? 1 : 0),
+  };
 }
 
 /**
@@ -256,20 +259,22 @@ export function authorOf(prompt: string): string | null {
  * evidence that was read.
  */
 export function readReviewerEndings(path: string, read: typeof readFileSync = readFileSync): { session: string; at: string; }[] {
-  let text;
-  try {
-    text = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return [];
-    throw err;
-  }
-  return text.split("\n").filter((line) => line.trim() !== "").flatMap((line) => {
+  return endingsText(path, read).split("\n").filter((line) => line.trim() !== "").flatMap((line) => {
     try {
       return [JSON.parse(line)];
     } catch {
       return [];
     }
   });
+}
+
+function endingsText(path: string, read: typeof readFileSync): string {
+  try {
+    return String(read(path, "utf8"));
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return "";
+    throw err;
+  }
 }
 
 export function isAbsent(session: string, agents: readonly { label: string; }[]): boolean {
@@ -332,10 +337,8 @@ export function fitBatch<T extends {prompt: string, queuedAt?: number}>(handoffs
   const take: T[] = [];
   let used = BATCH_WRAPPER_BYTES;
   for (const order of queue) {
-    const size = chargeFor(order, queue.length, now, labelBytes);
-    if (take.length > 0 && used + size > budget) break;
-    take.push(order);
-    used += size;
+    used += chargeFor(order, queue.length, now, labelBytes);
+    if (take.length > 0 && used > budget) break; else take.push(order);
   }
   return { take, held: queue.slice(take.length) };
 }
@@ -538,118 +541,152 @@ type DeliverDeps = {
  *   in the same run share ONE reason and must not each reach `escalateStuck` as if they were N unrelated stuck rows.
  */
 export function deliver(orders: readonly { session: string; causeKey: string; prompt: string; cause?: string; title?: string; replaces?: { branch: string; }[]; resume?: boolean; outageNow?: boolean; startFresh?: boolean; briefRole?: string; trust?: ReviewTrust; }[], agents: { label: string; status: string; }[], roster: string[],
-  { run = defaultRun, record, counts, ineligibleReason, env, registerSpawn, drained, claimable, claimer, memory, hostLoad, claimRefused, oneShot, ceoOneShot,
-    launch, reviewerEnv, reviewerToken, registerReviewer, checkout, registry, unavailable, sleep, contextRoot, codexConfig, clock, relane, goneSeats, claimOrders, toolchain,
-    reviewerRefresh, now = Date.now, serve, accountPause, endRun }: DeliverDeps = {}): { sent: string[]; refused: string[]; stuck: string[]; outaged: string[]; settled: string[]; goneSeats: Map<string, string>; tokenFailures: string[]; } {
-  const sent = [];
-  const refused = [];
-  const settled: string[] = [];
+  deps: DeliverDeps = {}): { sent: string[]; refused: string[]; stuck: string[]; outaged: string[]; settled: string[]; goneSeats: Map<string, string>; tokenFailures: string[]; } {
+  const tick = openDeliveryTick(agents, roster, deps);
+  // #1311: THE OUTSIDE VERDICTS ARE POSTED FIRST, from the panes their reviewers wrote, so a verdict is not held behind this tick's other orders. A
+  // failure to read them is one line, not a stopped tick: the verdict is posted on a later tick, since the block stays in the pane.
+  tick.settled.push(...outsideVerdictLines(deps.registry, tick.run));
+  for (const gateOrder of orders) deliverOrder(gateOrder, tick);
+  const { sent, refused, stuck, outaged, settled, gone, tokenFailures } = tick;
+  return { sent, refused, stuck, outaged, settled, goneSeats: gone, tokenFailures };
+}
+
+/** One `deliver` call: its options, and what it has done so far. */
+type DeliveryTick = {
+  deps: DeliverDeps, run: (args: string[]) => string, now: () => number, agents: { label: string, status: string }[], roster: string[],
+  live: { label: string, status: string }[], gone: Map<string, string>, spawnRun: (args: string[]) => string, startHold: () => string | null,
+  engineersStarted: string[], sent: string[], refused: string[], stuck: string[], outaged: string[], settled: string[], tokenFailures: string[],
+};
+type DeliveryOrder = Parameters<typeof deliver>[0][number];
+type PendingOrder = { gateOrder: DeliveryOrder, order: DeliveryOrder, continuation: ReturnType<typeof continuationOf>, restart: boolean };
+type PlacedTarget = Exclude<ReturnType<typeof targetFor>, { refusal: string }>;
+type LandedPrompt = { target: PlacedTarget, at: number, noClear: boolean, note: string | null };
+
+function openDeliveryTick(agents: { label: string; status: string; }[], roster: string[], deps: DeliverDeps): DeliveryTick {
+  const { run = defaultRun, now = Date.now, goneSeats, reviewerRefresh } = deps;
   // #3568: A SEAT THAT ENDED -- released earlier in this tick, or refused with `agent_not_found` by herdr -- IS NOT IN `live`, so no order is routed to it and
   // herdr is not called about it again. Its pool orders go to a free engineer, and what is addressed to it BY NAME is settled by {@link endedSeatLine}.
   const gone = new Map(goneSeats ?? []);
-  const stuck: string[] = [];
-  const outaged: string[] = [];
   const live = agents.filter((a) => !gone.has(a.label)).map((a) => ({ ...a }));
-  let spawned = 0;
   // agent-org#1348: THE TICK KEEPS EACH LIVE REVIEWER'S TOKEN PAST ITS MARGIN, here at the top of every tick and not only when an order is delivered, so a
   // reviewer that is running through a quiet stretch does not reach its expiry with nothing refreshing it.
   const tokenFailures = reviewerRefresh?.(agents) ?? [];
   // agent-org#1025: ONLY `agent start` IS TIMED, and only the spawn paths below use this `run`; the context and prompt calls keep the caller's.
   const starts = startBudgetOf(now);
-  const spawnRun = starts.timed(run);
-  // #1311: THE OUTSIDE VERDICTS ARE POSTED FIRST, from the panes their reviewers wrote, so a verdict is not held behind this tick's other orders. A
-  // failure to read them is one line, not a stopped tick: the verdict is posted on a later tick, since the block stays in the pane.
-  settled.push(...outsideVerdictLines(registry, run));
-  for (const gateOrder of orders) {
-    // A REPEAT ORDER TO A LIVE WORKER'S CLAIM IS NUMBERED BEFORE IT IS ROUTED (#4070), and the cap's order is the one that is routed, so everything below reads `order`.
-    const continuation = continuationOf(gateOrder, live, roster, claimOrders);
-    const order = continuation?.escalated ? escalatedContinuation(gateOrder, continuation) : gateOrder;
-    // A CAUSE THAT KEEPS COMING BACK IS NOT A TIMING PROBLEM. Offering it a seventh time would be the
-    // silent-retry version of the bug this whole change fixes -- work going nowhere while the log looks
-    // busy. Naming it and stopping is the only answer that reaches a person.
-    const already = counts?.get(order.causeKey) ?? 0;
-    // agent-org#1392: A CAPPED CAUSE WHOSE SEAT IS ABSENT IS STARTED AGAIN, NOT CAPPED. The cap counted deliveries to a seat that is gone, and no
-    // run of it can end while the seat is absent. Its RESET is written only when the order is placed (below), so a refused order keeps its count.
-    const restart = already >= MAX_DELIVERIES && isAbsentReviewerSeat(order.session, { registry: registry?.() ?? {}, agents });
-    if (already >= MAX_DELIVERIES && !restart) {
-      recordCapped({ stuck, outaged }, order, already);
-      continue;
-    }
-    // agent-org#904: AN ORDER A RUN SERVED THIS TICK IS NOT PROMPTED TO ITS SEAT. `serve` is the answer `serveOrdersByRun` already holds (a run is asynchronous and this loop is not),
-    // and it is absent, or `null` for an order, unless the project set that order's class to `run` and the run APPLIED its decision. The delivery is recorded like any other, so the
-    // gate does not derive the cause again for the wake window and the cap above counts it; every other order, and every fallback, goes on to the seat below unchanged.
-    // agent-org#1307: WHILE THE ACCOUNT'S PAUSE HOLDS, A RUN IS NOT SERVED EITHER: a `claude -p` decision is a Claude start, and the order is refused below.
-    const servedByRun = accountPause ? null : (serve?.(order) ?? null);
-    if (servedByRun !== null) {
-      record?.(order.causeKey, undefined, undefined, now());
-      sent.push(`${order.session} <- ${order.causeKey} (SERVED BY RUN ${servedByRun.runId} at ${servedByRun.tier})`);
-      continue;
-    }
-    const target = targetFor(order, live, roster, { run: spawnRun, spawned, ineligibleReason, env, registerSpawn, drained, startHold: starts.hold,
-      claimable, claimer, memory, hostLoad, claimRefused, oneShot, ceoOneShot, reviewerEnv, reviewerToken, registerReviewer, checkout, registry, codexConfig, relane, goneSeats: gone, toolchain, accountPause });
-    if ("refusal" in target) {
-      const left = endedSeatLine(order, gone);
-      if (left === null) refused.push(`${order.causeKey}: ${target.refusal}`); else settled.push(left);
-      continue;
-    }
-    // A SESSION OUT OF ALLOWANCE IS NOT DELIVERED TO (#2256), for the reason a `blocked` one is not: a prompt typed into it
-    // is answered by the same limit message, and the ledger would count it as an answer given. Six such counts tripped the
-    // breaker overnight 2026-09-23/24 on eleven causes and put two rows in the chairman's inbox for an outage. A process
-    // this tick started has a fresh allowance question no transcript can answer yet, so it is not asked.
-    const unavailableWhy = whyUnavailable(target, unavailable);
-    if (unavailableWhy !== null) {
-      refused.push(`${order.causeKey}: ${unavailableWhy}`);
-      continue;
-    }
-    // A PROCESS THAT HAS EXISTED FOR TWO SECONDS HAS NOTHING TO CLEAR, and `/clear` is not free: it is a
-    // prompt, a bounded wait and a five-second settle (`CLEAR_SETTLE_MS`) before the order can be typed.
-    // Spending that on a session whose context is its own prefix would be paying the standing path's cost
-    // to reach a floor the spawn already started at -- which is the whole argument for spawning.
-    spawned += engineerStarts(target);
-    // CLEARED BEFORE PROMPTED, except a per-row instance (#2483) and a standing lead whose previous order was recent (#3440). See
-    // `clearContext` for the measurement and for who is cleared: a standing seat's 500th turn costs ~24x its 10th for identical
-    // output, an instance's window is its one row.
-    // A RESUME IS NEVER PRECEDED BY A CLEAR (#2470): its whole point is the context the session still has. Sent to a standing seat it
-    // would wipe exactly what the interrupted turn had built, and the ledger says so with the same `no-clear` mark an instance's carries.
-    const before = contextBefore(order, { run, sleep, contextRoot, clock, target });
-    if ("undelivered" in before) {
-      refused.push(`${order.causeKey}: ${before.undelivered}`);
-      noteGoneSeat(live, gone, target.label, before.undelivered);
-      continue;
-    }
-    const { action: context, note } = before;
-    const noClear = context !== CONTEXT_ACTION.CLEARED;
-    // THE ORDER ID IS THE LEDGER LINE'S OWN TIMESTAMP, minted before the prompt and handed to `record` after it (#4068): the id typed into the
-    // header and the id the ledger records for this delivery are one number, so a turn's header joins its line exactly.
-    const at = now();
-    const failure = promptTarget(order, target, { run, sleep, launch, context, claimer, env, orderId: wakeIdOf(target.label, at) });
-    if (failure !== null) {
-      refused.push(`${order.causeKey}: ${failure}`);
-      noteGoneSeat(live, gone, target.label, failure);
-      continue;
-    }
-    // Woken agents are working NOW, so a second order in this same tick must not go to the same one. A
-    // session this tick STARTED is not in `live` at all, so it is added rather than updated -- without
-    // this, the next refused order in the same tick would find that role absent and start a second
-    // process under a label herdr has just taken.
-    markWorking(live, target.label);
-    // THE TIME THIS ORDER LANDED IS WHAT THE NEXT ONE'S KEEP-OR-CLEAR READS (#3440), so it is written only after the prompt did.
-    if (!target.profile) clock?.recordOrder(target.label);
-    // A POOL ORDER'S RECIPIENT IS RECORDED (#2226): its causeKey names `engineers`, so the ledger alone could
-    // not say who was woken, and the only account of a wrong delivery was the recipient's own prose. A NAMED
-    // order's recipient is already in its key and is not repeated.
-    // A FALLBACK DELIVERY IS RECORDED THE SAME WAY (#2356): the key names the session it was ADDRESSED to.
-    // THE RESTART'S RESET COMES BEFORE ITS DELIVERY LINE (#1392): the next tick counts from the reset, not from the seventh delivery.
-    if (restart) endRun?.(order.causeKey, at);
-    if (record) record(order.causeKey, target.label !== gateOrder.session ? target.label : undefined, { noClear }, at);
-    noteClaimOrders(claimOrders, { gateOrder, target, continuation, at });
-    // WHETHER A CLEAR WAS SENT IS READABLE (#2483): a STARTED line has no history to clear, a standing seat's
-    // line is unchanged, and an instance's says it was left alone -- so the tick log shows no `/clear` to one.
-    sent.push(target.profile
-      ? `${target.label} <- ${order.causeKey} (STARTED ${target.profile.model}/${target.profile.effort})`
-      : `${target.label} <- ${order.causeKey}${noClear ? NO_CLEAR_NOTE : ""}${note === null ? "" : ` [${note}]`}${continuationNote(continuation)}`);
+  return { deps, run, now, agents, roster, live, gone, tokenFailures, spawnRun: starts.timed(run), startHold: starts.hold,
+    engineersStarted: [], sent: [], refused: [], stuck: [], outaged: [], settled: [] };
+}
+
+function deliverOrder(gateOrder: DeliveryOrder, tick: DeliveryTick): void {
+  // A REPEAT ORDER TO A LIVE WORKER'S CLAIM IS NUMBERED BEFORE IT IS ROUTED (#4070), and the cap's order is the one that is routed, so everything below reads `order`.
+  const continuation = continuationOf(gateOrder, tick.live, tick.roster, tick.deps.claimOrders);
+  const order = continuation?.escalated ? escalatedContinuation(gateOrder, continuation) : gateOrder;
+  // A CAUSE THAT KEEPS COMING BACK IS NOT A TIMING PROBLEM. Offering it a seventh time would be the
+  // silent-retry version of the bug this whole change fixes -- work going nowhere while the log looks
+  // busy. Naming it and stopping is the only answer that reaches a person.
+  const already = tick.deps.counts?.get(order.causeKey) ?? 0;
+  // agent-org#1392: A CAPPED CAUSE WHOSE SEAT IS ABSENT IS STARTED AGAIN, NOT CAPPED. The cap counted deliveries to a seat that is gone, and no
+  // run of it can end while the seat is absent. Its RESET is written only when the order is placed (below), so a refused order keeps its count.
+  const restart = already >= MAX_DELIVERIES && isAbsentReviewerSeat(order.session, { registry: tick.deps.registry?.() ?? {}, agents: tick.agents });
+  if (already >= MAX_DELIVERIES && !restart) return recordCapped(tick, order, already);
+  // agent-org#904: AN ORDER A RUN SERVED THIS TICK IS NOT PROMPTED TO ITS SEAT. `serve` is the answer `serveOrdersByRun` already holds (a run is asynchronous and this loop is not),
+  // and it is absent, or `null` for an order, unless the project set that order's class to `run` and the run APPLIED its decision. The delivery is recorded like any other, so the
+  // gate does not derive the cause again for the wake window and the cap above counts it; every other order, and every fallback, goes on to the seat below unchanged.
+  // agent-org#1307: WHILE THE ACCOUNT'S PAUSE HOLDS, A RUN IS NOT SERVED EITHER: a `claude -p` decision is a Claude start, and the order is refused below.
+  const servedByRun = tick.deps.accountPause ? null : (tick.deps.serve?.(order) ?? null);
+  if (servedByRun !== null) return recordServed(order, servedByRun, tick);
+  placeOrder({ gateOrder, order, continuation, restart }, tick);
+}
+
+function recordServed(order: DeliveryOrder, servedByRun: ServedRecord, tick: DeliveryTick): void {
+  const { record } = tick.deps;
+  record?.(order.causeKey, undefined, undefined, tick.now());
+  tick.sent.push(`${order.session} <- ${order.causeKey} (SERVED BY RUN ${servedByRun.runId} at ${servedByRun.tier})`);
+}
+
+function placeOrder(pending: PendingOrder, tick: DeliveryTick): void {
+  const { order } = pending;
+  const target = targetFor(order, tick.live, tick.roster, targetDepsOf(tick));
+  if ("refusal" in target) return leaveUnplaced(order, target.refusal, tick);
+  // A SESSION OUT OF ALLOWANCE IS NOT DELIVERED TO (#2256), for the reason a `blocked` one is not: a prompt typed into it
+  // is answered by the same limit message, and the ledger would count it as an answer given. Six such counts tripped the
+  // breaker overnight 2026-09-23/24 on eleven causes and put two rows in the chairman's inbox for an outage. A process
+  // this tick started has a fresh allowance question no transcript can answer yet, so it is not asked.
+  const unavailableWhy = whyUnavailable(target, tick.deps.unavailable);
+  if (unavailableWhy !== null) {
+    tick.refused.push(`${order.causeKey}: ${unavailableWhy}`);
+    return;
   }
-  return { sent, refused, stuck, outaged, settled, goneSeats: gone, tokenFailures };
+  promptPlaced(pending, target, tick);
+}
+
+function targetDepsOf({ deps, spawnRun, startHold, gone, engineersStarted }: DeliveryTick): Parameters<typeof targetFor>[3] {
+  const { ineligibleReason, env, registerSpawn, drained, claimable, claimer, memory, hostLoad, claimRefused, oneShot, ceoOneShot,
+    reviewerEnv, reviewerToken, registerReviewer, checkout, registry, codexConfig, relane, toolchain, accountPause } = deps;
+  return { run: spawnRun, spawned: engineersStarted.length, ineligibleReason, env, registerSpawn, drained, startHold,
+    claimable, claimer, memory, hostLoad, claimRefused, oneShot, ceoOneShot, reviewerEnv, reviewerToken, registerReviewer, checkout, registry, codexConfig, relane, goneSeats: gone, toolchain, accountPause };
+}
+
+function leaveUnplaced(order: DeliveryOrder, refusal: string, tick: DeliveryTick): void {
+  const left = endedSeatLine(order, tick.gone);
+  if (left === null) tick.refused.push(`${order.causeKey}: ${refusal}`); else tick.settled.push(left);
+}
+
+function promptPlaced(pending: PendingOrder, target: PlacedTarget, tick: DeliveryTick): void {
+  const { order } = pending;
+  const { sleep, contextRoot, clock, launch, claimer, env } = tick.deps;
+  // A PROCESS THAT HAS EXISTED FOR TWO SECONDS HAS NOTHING TO CLEAR, and `/clear` is not free: it is a
+  // prompt, a bounded wait and a five-second settle (`CLEAR_SETTLE_MS`) before the order can be typed.
+  // Spending that on a session whose context is its own prefix would be paying the standing path's cost
+  // to reach a floor the spawn already started at -- which is the whole argument for spawning.
+  // CLEARED BEFORE PROMPTED, except a per-row instance (#2483) and a standing lead whose previous order was recent (#3440). See
+  // `clearContext` for the measurement and for who is cleared: a standing seat's 500th turn costs ~24x its 10th for identical
+  // output, an instance's window is its one row.
+  // A RESUME IS NEVER PRECEDED BY A CLEAR (#2470): its whole point is the context the session still has. Sent to a standing seat it
+  // would wipe exactly what the interrupted turn had built, and the ledger says so with the same `no-clear` mark an instance's carries.
+  if (engineerStarts(target) > 0) tick.engineersStarted.push(target.label);
+  const before = contextBefore(order, { run: tick.run, sleep, contextRoot, clock, target });
+  if ("undelivered" in before) return refuseSeat(order, { label: target.label, why: before.undelivered }, tick);
+  // THE ORDER ID IS THE LEDGER LINE'S OWN TIMESTAMP, minted before the prompt and handed to `record` after it (#4068): the id typed into the
+  // header and the id the ledger records for this delivery are one number, so a turn's header joins its line exactly.
+  const at = tick.now();
+  const failure = promptTarget(order, target, { run: tick.run, sleep, launch, context: before.action, claimer, env, orderId: wakeIdOf(target.label, at) });
+  if (failure !== null) return refuseSeat(order, { label: target.label, why: failure }, tick);
+  recordLanded(pending, { target, at, noClear: before.action !== CONTEXT_ACTION.CLEARED, note: before.note }, tick);
+}
+
+function refuseSeat(order: DeliveryOrder, { label, why }: { label: string; why: string; }, tick: DeliveryTick): void {
+  tick.refused.push(`${order.causeKey}: ${why}`);
+  noteGoneSeat(tick.live, tick.gone, label, why);
+}
+
+function recordLanded(pending: PendingOrder, landed: LandedPrompt, tick: DeliveryTick): void {
+  const { order, gateOrder, continuation, restart } = pending;
+  const { target, at, noClear } = landed;
+  const { clock, endRun, record, claimOrders } = tick.deps;
+  // Woken agents are working NOW, so a second order in this same tick must not go to the same one. A
+  // session this tick STARTED is not in `live` at all, so it is added rather than updated -- without
+  // this, the next refused order in the same tick would find that role absent and start a second
+  // process under a label herdr has just taken.
+  markWorking(tick.live, target.label);
+  // THE TIME THIS ORDER LANDED IS WHAT THE NEXT ONE'S KEEP-OR-CLEAR READS (#3440), so it is written only after the prompt did.
+  if (!target.profile) clock?.recordOrder(target.label);
+  // A POOL ORDER'S RECIPIENT IS RECORDED (#2226): its causeKey names `engineers`, so the ledger alone could
+  // not say who was woken, and the only account of a wrong delivery was the recipient's own prose. A NAMED
+  // order's recipient is already in its key and is not repeated.
+  // A FALLBACK DELIVERY IS RECORDED THE SAME WAY (#2356): the key names the session it was ADDRESSED to.
+  // THE RESTART'S RESET COMES BEFORE ITS DELIVERY LINE (#1392): the next tick counts from the reset, not from the seventh delivery.
+  if (restart) endRun?.(order.causeKey, at);
+  if (record) record(order.causeKey, target.label !== gateOrder.session ? target.label : undefined, { noClear }, at);
+  noteClaimOrders(claimOrders, { gateOrder, target, continuation, at });
+  // WHETHER A CLEAR WAS SENT IS READABLE (#2483): a STARTED line has no history to clear, a standing seat's
+  // line is unchanged, and an instance's says it was left alone -- so the tick log shows no `/clear` to one.
+  tick.sent.push(deliveredLine(pending, landed));
+}
+
+function deliveredLine({ order, continuation }: PendingOrder, { target, noClear, note }: LandedPrompt): string {
+  if (target.profile) return `${target.label} <- ${order.causeKey} (STARTED ${target.profile.model}/${target.profile.effort})`;
+  return `${target.label} <- ${order.causeKey}${noClear ? NO_CLEAR_NOTE : ""}${note === null ? "" : ` [${note}]`}${continuationNote(continuation)}`;
 }
 
 /**
@@ -701,20 +738,26 @@ export function promptTarget(order: { causeKey: string; session: string; prompt:
   const started = target.profile !== undefined;
   const notReady = started ? notReadyWhy(run, target.label, sleep) : null;
   if (notReady !== null) return `${notReady}${abandonedStart(target, { run, claimer, env })}`;
+  const refused = typeOrder(order, target, { run, launch, context, orderId, blocking });
+  if (refused !== null) return refused;
+  const untaken = started ? untakenWhy(run, target.label, sleep) : null;
+  return untaken === null ? null : `${untaken}${abandonedStart(target, { run, claimer, env })}`;
+}
+
+function typeOrder(order: Parameters<typeof promptTarget>[0], target: Parameters<typeof promptTarget>[1], { run, launch, context, orderId, blocking }: Pick<Parameters<typeof promptTarget>[2], "run" | "launch" | "context" | "orderId"> & { blocking: () => BlockingRecord | null; }): string | null {
   try {
     run(["--session", "org", "agent", "prompt", herdrAgentName(target.label),
       addressed(carriedOrder(order, target), target.label,
         { ...launch, spawned: target.claimed, followUp: isFollowUp(target, context), context, orderId, blocking: blocking(), model: (target.profile as { model?: string } | undefined)?.model,
           // #832: the brief a ONE-SHOT order names; absent on every other order, and `addressed`'s default is then the engineer's, byte for byte.
           briefRole: order.briefRole })]);
+    return null;
   } catch (err) {
     // A STARTED PROCESS IS LEFT RUNNING HERE, and the causeKey is NOT recorded. It is a healthy, idle
     // session under a roster label, so the next tick's `route` offers it this same order by the ordinary
     // path; closing it would throw away a working engineer to tidy up a failed prompt.
     return `herdr refused the prompt to "${target.label}" (${firstLine(err)})`;
   }
-  const untaken = started ? untakenWhy(run, target.label, sleep) : null;
-  return untaken === null ? null : `${untaken}${abandonedStart(target, { run, claimer, env })}`;
 }
 
 /**
@@ -899,17 +942,20 @@ function notReadyWhy(run: (args: string[]) => string, label: string, sleep: (ms:
  * @returns `last` is the final reading, or why there was none
  */
 function pollAgent(run: (args: string[]) => string, label: string, { met, boundMs, sleep }: { met: (facts: { status: string; ready: boolean; }) => boolean; boundMs: number; sleep: (ms: number) => void; }): { met: true; } | { met: false; last: string; } {
-  let last = "herdr never answered";
-  for (let waited = 0; ; waited += START_POLL_MS) {
-    try {
-      const facts = readAgent(run, label);
-      if (met(facts)) return { met: true };
-      last = `${facts.status}, interactive_ready=${facts.ready}`;
-    } catch (err) {
-      last = `unreadable: ${herdrReason(err)}`;
-    }
-    if (waited >= boundMs) return { met: false, last };
+  let reading = agentReading(run, label, met);
+  for (let waited = 0; !reading.met && waited < boundMs; waited += START_POLL_MS) {
     sleep(START_POLL_MS);
+    reading = agentReading(run, label, met);
+  }
+  return reading;
+}
+
+function agentReading(run: (args: string[]) => string, label: string, met: (facts: { status: string; ready: boolean; }) => boolean): { met: true; } | { met: false; last: string; } {
+  try {
+    const facts = readAgent(run, label);
+    return met(facts) ? { met: true } : { met: false, last: `${facts.status}, interactive_ready=${facts.ready}` };
+  } catch (err) {
+    return { met: false, last: `unreadable: ${herdrReason(err)}` };
   }
 }
 
@@ -932,14 +978,20 @@ export function readAgent(run: (args: string[]) => string, label: string): { sta
 function untakenWhy(run: (args: string[]) => string, label: string, sleep: (ms: number) => void): string | null {
   const taken = (f: { status: string; }) => PROMPT_TAKEN.has(f.status);
   if (pollAgent(run, label, { met: taken, boundMs: SUBMIT_BOUND_MS, sleep }).met) return null;
-  try {
-    run(["--session", "org", "agent", "send-keys", herdrAgentName(label), "enter"]);
-  } catch (err) {
-    return `"${label}" stayed idle ${SUBMIT_BOUND_MS / 1000}s after its prompt and the Enter was refused (${herdrReason(err)})`;
-  }
+  const refused = enterRefusal(run, label);
+  if (refused !== null) return refused;
   const after = pollAgent(run, label, { met: taken, boundMs: ENTER_BOUND_MS, sleep });
   return after.met ? null : `"${label}" never started a turn: still ${after.last} ${ENTER_BOUND_MS / 1000}s after one Enter, `
     + `${SUBMIT_BOUND_MS / 1000}s after its prompt`;
+}
+
+function enterRefusal(run: (args: string[]) => string, label: string): string | null {
+  try {
+    run(["--session", "org", "agent", "send-keys", herdrAgentName(label), "enter"]);
+    return null;
+  } catch (err) {
+    return `"${label}" stayed idle ${SUBMIT_BOUND_MS / 1000}s after its prompt and the Enter was refused (${herdrReason(err)})`;
+  }
 }
 
 /**
@@ -1050,35 +1102,7 @@ export function compactContext(run: (args: string[]) => string, label: string, s
  */
 function settleAfter(run: (args: string[]) => string, label: string, command: string, sleep: (ms: number) => void): string | null {
   try {
-    // SUBMIT, SETTLE, THEN THE ORDER -- AND THE SETTLE IS A DELAY BECAUSE THERE IS NO SIGNAL.
-    //
-    // `agent prompt` SUBMITS text and returns without waiting for the agent to consume it. Sending the
-    // order straight after typed it into the same input the command was still sitting in, and `ceo`
-    // received one concatenated line:
-    //
-    //     Unknown command: /clearYou are `ceo`, an org session in this repository...
-    //
-    // TWO REPAIRS FAILED BEFORE THIS ONE, and each failed for its own reason:
-    //
-    //   `prompt --wait --until idle`   herdr's help: *"--wait first requires an observed state change
-    //                                  within 5000ms"*. A `/clear` to an already-`done` agent changes
-    //                                  nothing observable, so two of three live wakes returned
-    //                                  `agent_prompt_stalled`.
-    //   `agent wait --until idle`      an ALREADY-idle agent satisfies it instantly, before it has
-    //                                  consumed anything. Still mangled.
-    //
-    // `state_change_seq` does not move for `/clear` either -- measured, it sat at 6221 across one. Claude
-    // Code processes it without any transition herdr can see, and the same is true of `/compact` (#2688):
-    // there is nothing to wait FOR. A bounded delay is the honest mechanism, and calling it a delay rather
-    // than dressing it as a synchronisation primitive is the point: 2s and 5s both produced clean prompts
-    // on the live org, and 5s is the one with margin.
-    //
-    // The `agent wait` first is still worth its cost: it catches an agent that was mid-turn when the
-    // command arrived, where the delay alone would not be enough.
-    run(["--session", "org", "agent", "prompt", herdrAgentName(label), command]);
-    run(["--session", "org", "agent", "wait", herdrAgentName(label), "--until", "idle", "--until", "done",
-      "--timeout", String(CLEAR_TIMEOUT_MS)]);
-    sleep(CLEAR_SETTLE_MS);
+    submitAndSettle(run, label, { command, sleep });
     return null;
   } catch (err) {
     // A REFUSED COMMAND IS NOT A REFUSED WAKE. The order still goes, on a context this command would have
@@ -1088,6 +1112,38 @@ function settleAfter(run: (args: string[]) => string, label: string, command: st
     // neither `agent_not_found` nor `agent_blocked`, and {@link contextBefore} needs the code to tell a gone agent from a busy one.
     return `${label}: ${command} refused (${herdrReason(err, CLEAR_REFUSAL_EXCERPT)})`;
   }
+}
+
+function submitAndSettle(run: (args: string[]) => string, label: string, { command, sleep }: { command: string; sleep: (ms: number) => void; }): void {
+  // SUBMIT, SETTLE, THEN THE ORDER -- AND THE SETTLE IS A DELAY BECAUSE THERE IS NO SIGNAL.
+  //
+  // `agent prompt` SUBMITS text and returns without waiting for the agent to consume it. Sending the
+  // order straight after typed it into the same input the command was still sitting in, and `ceo`
+  // received one concatenated line:
+  //
+  //     Unknown command: /clearYou are `ceo`, an org session in this repository...
+  //
+  // TWO REPAIRS FAILED BEFORE THIS ONE, and each failed for its own reason:
+  //
+  //   `prompt --wait --until idle`   herdr's help: *"--wait first requires an observed state change
+  //                                  within 5000ms"*. A `/clear` to an already-`done` agent changes
+  //                                  nothing observable, so two of three live wakes returned
+  //                                  `agent_prompt_stalled`.
+  //   `agent wait --until idle`      an ALREADY-idle agent satisfies it instantly, before it has
+  //                                  consumed anything. Still mangled.
+  //
+  // `state_change_seq` does not move for `/clear` either -- measured, it sat at 6221 across one. Claude
+  // Code processes it without any transition herdr can see, and the same is true of `/compact` (#2688):
+  // there is nothing to wait FOR. A bounded delay is the honest mechanism, and calling it a delay rather
+  // than dressing it as a synchronisation primitive is the point: 2s and 5s both produced clean prompts
+  // on the live org, and 5s is the one with margin.
+  //
+  // The `agent wait` first is still worth its cost: it catches an agent that was mid-turn when the
+  // command arrived, where the delay alone would not be enough.
+  run(["--session", "org", "agent", "prompt", herdrAgentName(label), command]);
+  run(["--session", "org", "agent", "wait", herdrAgentName(label), "--until", "idle", "--until", "done",
+    "--timeout", String(CLEAR_TIMEOUT_MS)]);
+  sleep(CLEAR_SETTLE_MS);
 }
 
 /**

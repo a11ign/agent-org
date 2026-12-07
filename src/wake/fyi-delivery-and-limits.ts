@@ -189,14 +189,18 @@ export function stateFileVerdict(label: string, clock: OrderClock): { usable: tr
  */
 function regularFileSize(file: string): { bytes: number; } | { refusal: string | null; } {
   try {
-    const stat = statSync(file);
-    if (!stat.isFile()) return { refusal: `state file ${file} is not a regular file, so the window is compacted` };
-    closeSync(openSync(file, "r"));
-    return { bytes: stat.size };
+    return openableFileSize(file);
   } catch (err: any) {
     return err?.code === "ENOENT" ? { refusal: null }
       : { refusal: `state file ${file} could not be read (${String(err?.code ?? err).slice(0, 60)}), so the window is compacted` };
   }
+}
+
+function openableFileSize(file: string): { bytes: number; } | { refusal: string; } {
+  const stat = statSync(file);
+  if (!stat.isFile()) return { refusal: `state file ${file} is not a regular file, so the window is compacted` };
+  closeSync(openSync(file, "r"));
+  return { bytes: stat.size };
 }
 
 /**
@@ -227,15 +231,18 @@ export function instanceCacheRead(label: string, root: string = join(process.env
  */
 export function newestTranscriptRead<T>(label: string, root: string, reader: { readText: (file: string) => string; readHead: (file: string) => string; }, pick: (text: string) => T | null): T | null {
   for (const { file } of newestFirst(transcriptFiles(root))) {
-    if (namesAnotherSession(file, label, reader)) continue;
-    let text;
-    try { text = reader.readText(file); } catch { continue; }
-    // `claudeTurns` stamps every turn with this one session, so a file that is another's has none to find: skip its parse (a head that said nothing).
-    if ((sessionOf(text) ?? UNATTRIBUTED) !== label) continue;
-    const found = pick(text);
+    const found = pickFromTranscript(file, label, { reader, pick });
     if (found !== null) return found;
   }
   return null;
+}
+
+function pickFromTranscript<T>(file: string, label: string, { reader, pick }: { reader: { readText: (file: string) => string; readHead: (file: string) => string; }; pick: (text: string) => T | null; }): T | null {
+  if (namesAnotherSession(file, label, reader)) return null;
+  const text = textOrNull(() => reader.readText(file));
+  // `claudeTurns` stamps every turn with this one session, so a file that is another's has none to find: skip its parse (a head that said nothing).
+  if (text === null || (sessionOf(text) ?? UNATTRIBUTED) !== label) return null;
+  return pick(text);
 }
 
 /**
@@ -244,10 +251,17 @@ export function newestTranscriptRead<T>(label: string, root: string, reader: { r
  * changes no answer. A head with no match says nothing, and a head that cannot be read says nothing -- both fall through to the whole-file read.
  */
 function namesAnotherSession(file: string, label: string, reader: { readHead: (file: string) => string; }) {
-  let head;
-  try { head = reader.readHead(file); } catch { return false; }
-  const named = sessionOf(head);
+  const head = textOrNull(() => reader.readHead(file));
+  const named = head === null ? null : sessionOf(head);
   return named !== null && named !== label;
+}
+
+function textOrNull(read: () => string): string | null {
+  try {
+    return read();
+  } catch {
+    return null;
+  }
 }
 
 /** @returns newest first; equal mtimes keep their given order (the sort is stable) */
@@ -307,18 +321,7 @@ export function targetFor(order: {
   if (deps.accountPause) return { refusal: pauseRefusal(deps.accountPause) };
   // agent-org#459: A READY ROW IS OFFERED TO ITS OWN SPARE OR TO A FRESH WORKER, never to another row's idle instance (`ownRowOnly`).
   const routed = routeWithFallback(order, live, withSpareInstances(roster, live), ownRowOnly(order, deps.ineligibleReason));
-  if (!("refusal" in routed)) {
-    // THE FALLBACK IS TYPED ITS OWN WORDS (#3078): the order's `prompt` is written to the owner, and says the fix is theirs.
-    if (routed.label === order.fallback && typeof order.fallbackPrompt === "string") {
-      return { label: routed.label, order: { prompt: order.fallbackPrompt } };
-    }
-    // AN INSTANCE TAKES ITS OWN PULL REQUEST'S ORDERS ONLY, whatever cause or fallback brought the order here.
-    const wrong = reviewerMismatch(order, routed.label);
-    if (wrong !== null) return { refusal: wrong };
-    // AN ORDER OF ANY OTHER CAUSE, ABOUT THE LIVE REVIEWER'S OWN PULL REQUEST, RE-POINTS ITS TREE TOO (#2771).
-    return reviewerInstance(routed.label) === null ? { label: routed.label }
-      : { label: routed.label, order: repointedForReviewer({ session: routed.label, prompt: order.prompt }, deps.checkout) };
-  }
+  if (!("refusal" in routed)) return routedTarget(order, routed.label, deps.checkout);
   // #3465: A DECLARED FINISHING ORDER OVER THE BOUND TRIES A FREE ENGINEER BEFORE IT IS LEFT TO WAIT; nothing else here is a candidate (`relaneTarget`).
   const relaned = relaneTarget(order, { deferredSince: undefined, now: Date.now(), ...deps.relane, live, roster, ineligibleReason: deps.ineligibleReason, goneSeats: deps.goneSeats });
   if (relaned !== null) return "label" in relaned ? relaned : { refusal: `${routed.refusal}; not re-laned: ${relaned.refusal}` };
@@ -350,6 +353,19 @@ export function targetFor(order: {
   // REGISTERED BEFORE THE PROMPT, because a refused prompt leaves the process running (see `deliver`).
   deps.registerSpawn?.(spawn.label);
   return { label: spawn.label, profile: spawn.profile, claimed: spawn.claimed, workspace: spawn.workspace };
+}
+
+function routedTarget(order: Parameters<typeof targetFor>[0], label: string, checkout: ReviewerDeps["checkout"]): ReturnType<typeof targetFor> {
+  // THE FALLBACK IS TYPED ITS OWN WORDS (#3078): the order's `prompt` is written to the owner, and says the fix is theirs.
+  if (label === order.fallback && typeof order.fallbackPrompt === "string") {
+    return { label, order: { prompt: order.fallbackPrompt } };
+  }
+  // AN INSTANCE TAKES ITS OWN PULL REQUEST'S ORDERS ONLY, whatever cause or fallback brought the order here.
+  const wrong = reviewerMismatch(order, label);
+  if (wrong !== null) return { refusal: wrong };
+  // AN ORDER OF ANY OTHER CAUSE, ABOUT THE LIVE REVIEWER'S OWN PULL REQUEST, RE-POINTS ITS TREE TOO (#2771).
+  return reviewerInstance(label) === null ? { label }
+    : { label, order: repointedForReviewer({ session: label, prompt: order.prompt }, checkout) };
 }
 
 /**

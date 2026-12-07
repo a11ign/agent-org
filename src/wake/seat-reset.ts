@@ -73,20 +73,24 @@ async function closeWorkspaceAsync(session: string, id: string, deps: { run: (ar
  */
 export function tearDownReviewers(agents: { label: string; status: string; }[], ledgerPath: string, say: (line: string) => void = (line) => process.stderr.write(line)) {
   try {
-    const paths = reviewerPathsFrom(ledgerPath);
-    const before = readReviewerRegistry(paths.registry);
-    if (Object.keys(before).length === 0 && restoredReviewers(agents, before).length === 0) return;
-    const appendTo = (path: string) => (line: object) => writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "a" });
-    const { ended, cleared, registry } = endFinishedReviewers(agents, { registry: before, now: Date.now(),
-      run: defaultRun, prState: pullRequestState, removeCheckout: (session, pr, key) => removeReviewCheckout({ session, pr, key }),
-      warn: (line) => say(`${line}\n`), record: appendTo(paths.endings), recordAbsence: appendTo(paths.absences),
-      endRuns: (session) => endSeatRuns(ledgerPath, session) });
-    writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
-    for (const session of ended) say(`ENDED ${session}: its pull request is no longer open\n`);
-    for (const session of cleared) say(`CLEARED ${session}: its pull request is open and it is gone from herdr -- the next tick starts a fresh one\n`);
+    sweepReviewerRegistry(agents, ledgerPath, say);
   } catch (err) {
     say(`reviewer teardown FAILED (${firstLine(err)}): no reviewer instance was ended this tick.\n`);
   }
+}
+
+function sweepReviewerRegistry(agents: { label: string; status: string; }[], ledgerPath: string, say: (line: string) => void) {
+  const paths = reviewerPathsFrom(ledgerPath);
+  const before = readReviewerRegistry(paths.registry);
+  if (Object.keys(before).length === 0 && restoredReviewers(agents, before).length === 0) return;
+  const appendTo = (path: string) => (line: object) => writeFileSync(path, `${JSON.stringify(line)}\n`, { flag: "a" });
+  const { ended, cleared, registry } = endFinishedReviewers(agents, { registry: before, now: Date.now(),
+    run: defaultRun, prState: pullRequestState, removeCheckout: (session, pr, key) => removeReviewCheckout({ session, pr, key }),
+    warn: (line) => say(`${line}\n`), record: appendTo(paths.endings), recordAbsence: appendTo(paths.absences),
+    endRuns: (session) => endSeatRuns(ledgerPath, session) });
+  writeFileSync(paths.registry, `${JSON.stringify(registry)}\n`);
+  for (const session of ended) say(`ENDED ${session}: its pull request is no longer open\n`);
+  for (const session of cleared) say(`CLEARED ${session}: its pull request is open and it is gone from herdr -- the next tick starts a fresh one\n`);
 }
 
 /**
@@ -97,8 +101,7 @@ export function tearDownReviewers(agents: { label: string; status: string; }[], 
 function pullRequestState(pr: number, key: string = ""): string | null {
   try {
     const repo = codeRepositoryOf(key);
-    if (repo === null) return null;
-    return rows().pullStateWordOf({ repo, number: pr, run: defaultGh });
+    return repo === null ? null : rows().pullStateWordOf({ repo, number: pr, run: defaultGh });
   } catch {
     return null;
   }
@@ -142,26 +145,25 @@ export function endFinishedReviewers(agents: { label: string; status: string; }[
         /** agent-org#1392: ends the runs of the seat's causes, once the seat is gone -- a cap that outlived its seat would refuse for ever. */
         endRuns?: (session: string) => void;
     }): { ended: string[]; cleared: string[]; registry: Record<string, ReviewerInstance>; } {
-  const registry = { ...deps.registry };
-  const ended: string[] = [];
-  const cleared: string[] = [];
-  const restored = restoredReviewers(agents, registry);
-  for (const session of [...Object.keys(registry), ...restored]) {
-    const instance = reviewerInstance(session);
-    const state = reviewedPullRequestState(session, instance, deps);
-    if (state === null) continue;
-    if (state === "open" && restored.includes(session)) continue;
-    const reconciled = state === "open" ? reconcileOpenReviewer({ session, pr: Number(instance?.number), agents, before: registry[session] }, deps) : undefined;
-    if (reconciled !== undefined && reconciled !== null) {
-      registry[session] = reconciled;
-      continue;
-    }
-    if (reconciled === undefined && !endFinishedReviewer({ session, instance, state, restored: restored.includes(session) }, agents, deps)) continue;
-    delete registry[session];
-    deps.endRuns?.(session);
-    (reconciled === null ? cleared : ended).push(session);
-  }
-  return { ended, cleared, registry };
+  const sweep: ReviewerSweep = { ended: [], cleared: [], registry: new Map(Object.entries(deps.registry ?? {})) };
+  const restored = restoredReviewers(agents, deps.registry);
+  for (const session of [...sweep.registry.keys(), ...restored]) settleReviewer(session, sweep, { agents, restored: restored.includes(session), deps });
+  return { ended: sweep.ended, cleared: sweep.cleared, registry: Object.fromEntries(sweep.registry) };
+}
+
+type ReviewerSweep = { ended: string[]; cleared: string[]; registry: Map<string, ReviewerInstance>; };
+
+function settleReviewer(session: string, sweep: ReviewerSweep, { agents, restored, deps }: { agents: { label: string; status: string; }[]; restored: boolean; deps: Parameters<typeof endFinishedReviewers>[1]; }) {
+  const instance = reviewerInstance(session);
+  const state = reviewedPullRequestState(session, instance, deps);
+  if (state === null) return;
+  if (state === "open" && restored) return;
+  const reconciled = state === "open" ? reconcileOpenReviewer({ session, pr: Number(instance?.number), agents, before: sweep.registry.get(session) as ReviewerInstance }, deps) : undefined;
+  if (reconciled) { sweep.registry.set(session, reconciled); return; }
+  if (reconciled === undefined && !endFinishedReviewer({ session, instance, state, restored }, agents, deps)) return;
+  sweep.registry.delete(session);
+  deps.endRuns?.(session);
+  (reconciled === null ? sweep.cleared : sweep.ended).push(session);
 }
 
 /**
@@ -437,38 +439,49 @@ export function ledgerPathFrom(argv: string[]): string {
  * A missing file is an empty queue; an unreadable one is NOT (`readLedger`'s rule, same reason).
  */
 export function readHandoffs(path: string, read: (p: any, enc: any) => any = readFileSync): { id: string; session: string; prompt: string; queuedAt: number; decision?: boolean; fyi?: boolean; }[] {
-  let raw;
-  try {
-    raw = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return [];
-    throw err;
-  }
+  const raw = textUnlessMissing(path, read);
   const byId: Map<string, any> = new Map();
   for (const line of raw.split("\n")) {
     const text = line.trim();
-    if (!text) continue;
-    const entry = JSON.parse(text);
-    const retired = deliveredId(entry) ?? droppedId(entry);
-    if (retired !== null) { byId.delete(retired); continue; }
-    if (typeof entry.id !== "string" || typeof entry.session !== "string"
-      || typeof entry.prompt !== "string") {
-      throw new Error(`wake: queued order is missing id/session/prompt: ${text.slice(0, 120)}`);
-    }
-    // FIRST WINS, so `queuedAt` is when the author FIRST asked -- the age that matters is how long the
-    // order has been waiting, not when a duplicate call restated it.
-    const first = byId.get(entry.id);
-    if (!first) byId.set(entry.id, entry);
-    // ...EXCEPT THAT A DECLARED DECISION IS NEVER LOST TO AN EARLIER DUPLICATE (#2222). The id hashes the
-    // target and the text, not the declaration, so an author who sent a report as FYI and re-sent the same
-    // words with `--decision` sent ONE order twice. Letting the first line win would silently demote it --
-    // the dangerous direction, and the whole reason the declaration exists. Only the flag is taken from
-    // the later line: the wait is still measured from the first.
-    else if (declaresDecision(entry) && !declaresDecision(first)) {
-      byId.set(entry.id, { ...first, decision: true, fyi: false });
-    }
+    if (text) foldHandoffLine(byId, text);
   }
   return [...byId.values()];
+}
+
+/** The text at `path` read with `read`: `""` when there is no file, and a THROW for any other failure, because an unreadable file is not an empty one. */
+function textUnlessMissing(path: string, read: (p: any, enc: any) => any): string {
+  try {
+    return String(read(path, "utf8"));
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return "";
+    throw err;
+  }
+}
+
+function foldHandoffLine(byId: Map<string, any>, text: string) {
+  const entry = JSON.parse(text);
+  const retired = deliveredId(entry) ?? droppedId(entry);
+  if (retired !== null) { byId.delete(retired); return; }
+  if (typeof entry.id !== "string" || typeof entry.session !== "string"
+    || typeof entry.prompt !== "string") {
+    throw new Error(`wake: queued order is missing id/session/prompt: ${text.slice(0, 120)}`);
+  }
+  keepFirstQueued(byId, entry);
+}
+
+function keepFirstQueued(byId: Map<string, any>, entry: any) {
+  // FIRST WINS, so `queuedAt` is when the author FIRST asked -- the age that matters is how long the
+  // order has been waiting, not when a duplicate call restated it.
+  const first = byId.get(entry.id);
+  if (!first) byId.set(entry.id, entry);
+  // ...EXCEPT THAT A DECLARED DECISION IS NEVER LOST TO AN EARLIER DUPLICATE (#2222). The id hashes the
+  // target and the text, not the declaration, so an author who sent a report as FYI and re-sent the same
+  // words with `--decision` sent ONE order twice. Letting the first line win would silently demote it --
+  // the dangerous direction, and the whole reason the declaration exists. Only the flag is taken from
+  // the later line: the wait is still measured from the first.
+  else if (declaresDecision(entry) && !declaresDecision(first)) {
+    byId.set(entry.id, { ...first, decision: true, fyi: false });
+  }
 }
 
 /**
@@ -666,26 +679,22 @@ export function deliveryCounts(path: string, read: (p: any, enc: any) => any = r
   const counts: Map<string, number> = new Map();
   /** When each key was last delivered, so a quiet spell can end its run. */
   const lastAt: Map<string, number> = new Map();
-  let raw;
-  try {
-    raw = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return counts;
-    throw err;
-  }
+  const raw = textUnlessMissing(path, read);
   for (const line of raw.split("\n")) {
     const text = line.trim();
-    if (!text) continue;
-    const tab = text.indexOf("\t");
-    const key = ledgerKeyOf(tab < 0 ? text : text.slice(tab + 1));
-    if (!key) continue;
-    if (countMarker(counts, key)) continue;
-    // A QUIET SPELL ALSO ENDS A RUN -- see `RUN_IDLE_RESET_MS`.
-    const at = tab < 0 ? NaN : Number(text.slice(0, tab));
-    counts.set(key, startsNewRun(at, lastAt.get(key)) ? 1 : (counts.get(key) ?? 0) + 1);
-    if (Number.isFinite(at)) lastAt.set(key, at);
+    if (text) countLedgerLine(text, counts, lastAt);
   }
   return counts;
+}
+
+function countLedgerLine(text: string, counts: Map<string, number>, lastAt: Map<string, number>) {
+  const tab = text.indexOf("\t");
+  const key = ledgerKeyOf(tab < 0 ? text : text.slice(tab + 1));
+  if (!key || countMarker(counts, key)) return;
+  // A QUIET SPELL ALSO ENDS A RUN -- see `RUN_IDLE_RESET_MS`.
+  const at = tab < 0 ? NaN : Number(text.slice(0, tab));
+  counts.set(key, startsNewRun(at, lastAt.get(key)) ? 1 : (counts.get(key) ?? 0) + 1);
+  if (Number.isFinite(at)) lastAt.set(key, at);
 }
 
 /**

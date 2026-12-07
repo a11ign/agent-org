@@ -91,17 +91,18 @@ export function resolveEndedHandoffs(handoffs: readonly { id: string; session: s
     if (!asked.has(ref)) asked.set(ref, deps.holder(ref));
     return asked.get(ref) ?? null;
   };
-  const settled: string[] = [];
-  const lines: string[] = [];
+  const outcomes: { id: string; done: boolean; said: string; }[] = [];
   for (const order of handoffs) {
-    const state = targetState(order.session, deps.agents, deps.ended);
-    const line = state === "ended" ? settle(order, readdress(order, deps.agents, holder), deps)
-      : state === "absent" ? settleOrphan(order, holder, deps) : null;
-    if (line === null) continue;
-    lines.push(line.said);
-    if (line.done) settled.push(order.id);
+    const outcome = settleIfGone(order, holder, deps);
+    if (outcome !== null) outcomes.push({ id: order.id, ...outcome });
   }
-  return { settled, lines };
+  return { settled: outcomes.filter((o) => o.done).map((o) => o.id), lines: outcomes.map((o) => o.said) };
+}
+
+function settleIfGone(order: Parameters<typeof resolveEndedHandoffs>[0][number], holder: EndedDeps["holder"], deps: EndedDeps): { done: boolean; said: string; } | null {
+  const state = targetState(order.session, deps.agents, deps.ended);
+  if (state === "ended") return settle(order, readdress(order, deps.agents, holder), deps);
+  return state === "absent" ? settleOrphan(order, holder, deps) : null;
 }
 
 /**
@@ -120,18 +121,24 @@ export function resolveEndedHandoffs(handoffs: readonly { id: string; session: s
 function readdress(order: { session: string; prompt: string; }, agents: readonly { label: string; }[], holder: (ref: number) => { open: boolean; sessions: string[]; } | null): { to: string; ref: number; } | { author: string; ref: number; } | { none: true; looked: number[]; } |
 { unknown: string; } {
   const refs = namedRefs(order.prompt).slice(0, MAX_REFS_LOOKED_UP);
-  const author = authorOf(order.prompt);
   let authorOnly: { author: string; ref: number; } | undefined;
   for (const ref of refs) {
-    const facts = holder(ref);
-    if (facts === null) return { unknown: `could not read who holds #${ref}` };
-    const live = facts.open ? facts.sessions.filter((s) => s !== order.session && !isAbsent(s, agents)) : [];
-    const to = live.find((s) => s !== author);
-    if (to !== undefined) return { to, ref };
+    const found = holderOfRefFor(order, ref, { agents, holder });
     // ONLY THE AUTHOR HOLDS THIS REFERENCE: remembered, not returned -- a later reference may have another live holder.
-    if (live.length > 0 && authorOnly === undefined) authorOnly = { author: (author as string), ref };
+    if (found !== null && "author" in found) authorOnly ??= found;
+    else if (found !== null) return found;
   }
   return authorOnly ?? { none: true, looked: refs };
+}
+
+function holderOfRefFor(order: { session: string; prompt: string; }, ref: number, { agents, holder }: { agents: readonly { label: string; }[]; holder: EndedDeps["holder"]; }): { to: string; ref: number; } | { author: string; ref: number; } | { unknown: string; } | null {
+  const facts = holder(ref);
+  if (facts === null) return { unknown: `could not read who holds #${ref}` };
+  const live = facts.open ? facts.sessions.filter((s) => s !== order.session && !isAbsent(s, agents)) : [];
+  const author = authorOf(order.prompt);
+  const to = live.find((s) => s !== author);
+  if (to !== undefined) return { to, ref };
+  return live.length > 0 ? { author: (author as string), ref } : null;
 }
 
 /**
@@ -183,31 +190,46 @@ export function dropUnknownHandoffs(handoffs: readonly { id: string; session: st
   const now = deps.now ?? Date.now();
   const statePath = join(dirname(deps.queuePath), UNKNOWN_SINCE_FILE);
   const since: Record<string, number> = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {};
-  const next: Record<string, number> = {};
-  const dropped = new Set<string>();
-  const lines: string[] = [];
+  const tally: UnknownTally = { since, next: new Map(), dropped: new Set(), lines: [] };
   for (const order of handoffs) {
     if (deps.paused || !sessionUnknown(order.session, deps)) continue;
-    const first = since[order.id] ?? now;
-    if (now - first < UNKNOWN_SESSION_MS) { next[order.id] = first; continue; }
-    const author = authorOf(order.prompt);
-    const row = namedRefs(order.prompt)[0];
-    const waited = waitedFor(now - first);
-    recordDrop(deps.queuePath, order, { reason: `session "${order.session}" is unknown to the org (no pane, not a standing seat) for ${waited}` }, { now });
-    dropped.add(order.id);
-    lines.push(`DROPPED ${order.id}: "${order.session}" is unknown to the org (no pane, not a standing seat) and has been for ${waited}, so order `
-      + `${order.id}${author === null ? "" : ` from "${author}"`}${row === undefined ? "" : ` carrying #${row}`} has no addressee. It is retired with a record `
-      + "(`dropped`, carrying its text), not as a delivery.\n");
-    if (row === undefined) continue;
-    try {
-      rows().commentOnRow({ number: row, run: deps.post, body: `Order ${order.id} was written for "${order.session}", which the org has not known for ${waited} `
-        + "(no pane, not a standing seat). It was dropped from the queue with a record and nothing was delivered. If the work still needs doing, send it to a session that exists." });
-    } catch (err) {
-      lines.push(`DROP NOT TOLD ON #${row}: ${order.id} was dropped but the comment failed (${firstLine(err)}).\n`);
-    }
+    ageUnknownOrder(order, tally, { ...deps, now });
   }
+  const next = Object.fromEntries(tally.next);
   if (JSON.stringify(next) !== JSON.stringify(since)) writeFileSync(statePath, JSON.stringify(next));
-  return { kept: handoffs.filter((h) => !dropped.has(h.id)), lines };
+  return { kept: handoffs.filter((h) => !tally.dropped.has(h.id)), lines: tally.lines };
+}
+
+type UnknownTally = { since: Record<string, number>; next: Map<string, number>; dropped: Set<string>; lines: string[]; };
+
+function ageUnknownOrder(order: { id: string; session: string; prompt: string; queuedAt?: number; }, tally: UnknownTally, deps: { queuePath: string; post: (args: string[]) => string; now: number; }) {
+  const first = tally.since[order.id] ?? deps.now;
+  if (deps.now - first < UNKNOWN_SESSION_MS) tally.next.set(order.id, first);
+  else {
+    tally.lines.push(...dropUnknownOrder(order, waitedFor(deps.now - first), deps));
+    tally.dropped.add(order.id);
+  }
+}
+
+function dropUnknownOrder(order: { id: string; session: string; prompt: string; queuedAt?: number; }, waited: string, { queuePath, post, now }: { queuePath: string; post: (args: string[]) => string; now: number; }): string[] {
+  recordDrop(queuePath, order, { reason: `session "${order.session}" is unknown to the org (no pane, not a standing seat) for ${waited}` }, { now });
+  const author = authorOf(order.prompt);
+  const row = namedRefs(order.prompt)[0];
+  const said = `DROPPED ${order.id}: "${order.session}" is unknown to the org (no pane, not a standing seat) and has been for ${waited}, so order `
+    + `${order.id}${author === null ? "" : ` from "${author}"`}${row === undefined ? "" : ` carrying #${row}`} has no addressee. It is retired with a record `
+    + "(`dropped`, carrying its text), not as a delivery.\n";
+  const untold = row === undefined ? null : tellRowOfDrop(row, order, { waited, post });
+  return untold === null ? [said] : [said, untold];
+}
+
+function tellRowOfDrop(row: number, order: { id: string; session: string; }, { waited, post }: { waited: string; post: (args: string[]) => string; }): string | null {
+  try {
+    rows().commentOnRow({ number: row, run: post, body: `Order ${order.id} was written for "${order.session}", which the org has not known for ${waited} `
+      + "(no pane, not a standing seat). It was dropped from the queue with a record and nothing was delivered. If the work still needs doing, send it to a session that exists." });
+    return null;
+  } catch (err) {
+    return `DROP NOT TOLD ON #${row}: ${order.id} was dropped but the comment failed (${firstLine(err)}).\n`;
+  }
 }
 
 /**
@@ -285,15 +307,7 @@ export function settle(order: { id: string; session: string; prompt: string; que
     return { done: false, said: `ENDED SESSION, ORDER KEPT ${order.id}: ${gone}; ${outcome.unknown}, so it is `
       + "neither re-addressed nor dropped and is asked again next tick.\n" };
   }
-  if ("to" in outcome) {
-    const entry = queueHandoff(deps.queuePath, { session: outcome.to, decision: order.decision === true, fyi: order.fyi === true,
-      prompt: `${order.prompt}\n\n(Re-addressed by the tick: this was written for "${order.session}", which has ended. `
-        + `You hold #${outcome.ref}, which it names.)`, now: Number(order.queuedAt ?? now), write: deps.write });
-    recordDrop(deps.queuePath, order, { reason: `target ended; re-addressed to the holder of #${outcome.ref}`,
-      reroutedTo: outcome.to }, io);
-    return { done: true, said: `RE-ADDRESSED ${order.id}: ${gone}. #${outcome.ref} is held by live "${outcome.to}", `
-      + `so it now waits there as ${entry.id}.\n` };
-  }
+  if ("to" in outcome) return readdressToHolder(order, outcome, { deps, gone, now });
   if ("author" in outcome) {
     recordDrop(deps.queuePath, order, { reason: `target ended; the only live holder of #${outcome.ref} is its own author "${outcome.author}"` }, io);
     return { done: true, said: `DROPPED ${order.id}: ${gone}, and the only live holder of #${outcome.ref} is "${outcome.author}", `
@@ -306,6 +320,15 @@ export function settle(order: { id: string; session: string; prompt: string; que
     + "(`dropped`, carrying its text), not as a delivery.\n" };
 }
 
+function readdressToHolder(order: Parameters<typeof settle>[0], { to, ref }: { to: string; ref: number; }, { deps, gone, now }: { deps: EndedDeps; gone: string; now: number; }): { done: boolean; said: string; } {
+  const entry = queueHandoff(deps.queuePath, { session: to, decision: order.decision === true, fyi: order.fyi === true,
+    prompt: `${order.prompt}\n\n(Re-addressed by the tick: this was written for "${order.session}", which has ended. `
+      + `You hold #${ref}, which it names.)`, now: Number(order.queuedAt ?? now), write: deps.write });
+  recordDrop(deps.queuePath, order, { reason: `target ended; re-addressed to the holder of #${ref}`, reroutedTo: to }, { write: deps.write, now });
+  return { done: true, said: `RE-ADDRESSED ${order.id}: ${gone}. #${ref} is held by live "${to}", `
+    + `so it now waits there as ${entry.id}.\n` };
+}
+
 /**
  * Who holds a row or pull request, from GitHub's REST issue read (which answers for both, and spends the CORE pool
  * rather than GRAPHQL). `null` for anything GitHub would not say; a reference that does not exist is CLOSED and
@@ -314,13 +337,14 @@ export function settle(order: { id: string; session: string; prompt: string; que
 export function holderOf(ref: number, run: (args: string[]) => string = defaultGh): { open: boolean; sessions: string[]; } | null {
   try {
     const read = rows().issueStateAndLabelsOf({ repo: REPO, number: ref, run });
-    if (read === null) return { open: false, sessions: [] };
-    const sessions = read.labels.filter((label) => label.startsWith(SESSION_PREFIX))
-      .map((label) => label.slice(SESSION_PREFIX.length)).sort();
-    return { open: read.open, sessions };
+    return read === null ? { open: false, sessions: [] } : { open: read.open, sessions: sessionsLabelled(read.labels) };
   } catch {
     return null;
   }
+}
+
+function sessionsLabelled(labels: string[]): string[] {
+  return labels.filter((label) => label.startsWith(SESSION_PREFIX)).map((label) => label.slice(SESSION_PREFIX.length)).sort();
 }
 
 /**
@@ -623,14 +647,7 @@ export function ledgerLine(at: number, key: string, recipient?: string, { noClea
  * retrying it silently for ever is the same defect as never retrying at all, only noisier.
  */
 export function readLedger(path: string, read: (p: any, enc: any) => any = readFileSync, now: number = Date.now(), judgment = new Set()): Set<string> {
-  let raw;
-  try {
-    raw = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return new Set();
-    throw err;
-  }
-  const times = deliveryTimes(raw);
+  const times = deliveryTimes(textUnlessMissing(path, read));
   const live = new Set<string>();
   for (const [key, list] of times) {
     // A JUDGMENT CAUSE GETS A LONGER WINDOW, NOT AN INFINITE ONE. Its answer is durable -- the
@@ -639,11 +656,20 @@ export function readLedger(path: string, read: (p: any, enc: any) => any = readF
     // research row waiting on a ceo ruling. But "durable" is not "eternal": shipped as NEVER EXPIRES,
     // this silenced `ready-queue-empty` for four hours with six agents idle and an empty shelf. See
     // `JUDGMENT_TTL_MS` for that measurement and for why two hours is the number.
-    const cause = key.split("/")[1] ?? "";
-    const ttl = judgment.has(cause) ? JUDGMENT_TTL_MS : WAKE_TTL_MS;
+    const ttl = judgment.has(key.split("/")[1] ?? "") ? JUDGMENT_TTL_MS : WAKE_TTL_MS;
     if (list.length > 0 && now - Math.max(...list) < ttl) live.add(key);
   }
   return live;
+}
+
+/** The text at `path` read with `read`: `""` when there is no file, and a THROW for any other failure, because an unreadable file is not an empty one. */
+function textUnlessMissing(path: string, read: (p: any, enc: any) => any): string {
+  try {
+    return String(read(path, "utf8"));
+  } catch (err) {
+    if ((err as any)?.code === "ENOENT") return "";
+    throw err;
+  }
 }
 
 /**
@@ -652,17 +678,18 @@ export function readLedger(path: string, read: (p: any, enc: any) => any = readF
  */
 function deliveryTimes(raw: string): Map<string, number[]> {
   const times: Map<string, number[]> = new Map();
-  for (const line of raw.split("\n")) {
-    const text = line.trim();
-    const tab = text.indexOf("\t");
-    if (!text || tab < 0) continue;
-    const at = Number(text.slice(0, tab));
-    const key = ledgerKeyOf(text.slice(tab + 1));
-    if (!Number.isFinite(at) || !key) continue;
-    if (key.startsWith(`${VOIDED}\t`)) takeBackDelivery(times, key.slice(VOIDED.length + 1), Number(text.split("\t")[3]));
-    else times.set(key, [...(times.get(key) ?? []), at]);
-  }
+  for (const line of raw.split("\n")) addDeliveryTime(times, line.trim());
   return times;
+}
+
+function addDeliveryTime(times: Map<string, number[]>, text: string) {
+  const tab = text.indexOf("\t");
+  if (!text || tab < 0) return;
+  const at = Number(text.slice(0, tab));
+  const key = ledgerKeyOf(text.slice(tab + 1));
+  if (!Number.isFinite(at) || !key) return;
+  if (key.startsWith(`${VOIDED}\t`)) takeBackDelivery(times, key.slice(VOIDED.length + 1), Number(text.split("\t")[3]));
+  else times.set(key, [...(times.get(key) ?? []), at]);
 }
 
 /**
@@ -695,22 +722,18 @@ export const ENGINEER_BRIEF = roleBriefPath("engineer.md").relative;
  */
 export function escalatedKeys(path: string, read: (p: any, enc: any) => any = readFileSync): Set<string> {
   const escalated: Set<string> = new Set();
-  let raw;
-  try {
-    raw = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return escalated;
-    throw err;
-  }
-  for (const line of raw.split("\n")) {
-    const tab = line.trim().indexOf("\t");
-    if (tab < 0) continue;
-    const key = ledgerKeyOf(line.trim().slice(tab + 1));
-    if (key.startsWith(`${ESCALATED}\t`)) escalated.add(key.slice(ESCALATED.length + 1));
-    else if (key.startsWith(`${RESET}\t`)) escalated.delete(key.slice(RESET.length + 1));
-    else escalated.delete(key);
-  }
+  const raw = textUnlessMissing(path, read);
+  for (const line of raw.split("\n")) markEscalation(escalated, line.trim());
   return escalated;
+}
+
+function markEscalation(escalated: Set<string>, text: string) {
+  const tab = text.indexOf("\t");
+  if (tab < 0) return;
+  const key = ledgerKeyOf(text.slice(tab + 1));
+  if (key.startsWith(`${ESCALATED}\t`)) escalated.add(key.slice(ESCALATED.length + 1));
+  else if (key.startsWith(`${RESET}\t`)) escalated.delete(key.slice(RESET.length + 1));
+  else escalated.delete(key);
 }
 
 /**
@@ -734,12 +757,7 @@ export function escalatedKeys(path: string, read: (p: any, enc: any) => any = re
  * @returns the keys to mark RESET, in the order they were last seen
  */
 export function endedRuns(emitted: string[], path: string, { read = readFileSync, write = writeFileSync }: { read?: typeof readFileSync; write?: typeof writeFileSync; } = {}): string[] {
-  let previous: string[] = [];
-  try {
-    previous = String(read(path, "utf8")).split("\n").map((line) => line.trim()).filter(Boolean);
-  } catch (err) {
-    if ((err as any)?.code !== "ENOENT") throw err;
-  }
+  const previous = textUnlessMissing(path, read).split("\n").map((line) => line.trim()).filter(Boolean);
   const now = new Set(emitted);
   mkdirSync(dirname(path), { recursive: true });
   write(path, `${emitted.join("\n")}\n`);
@@ -792,13 +810,7 @@ export const MERGE_QUEUE_WAIT_PHRASE = "which is in the merge queue";
  * let a run of clean ones bridge a failure nobody could read.
  */
 export function readSpareCycles(path: string, read: typeof readFileSync = readFileSync): SpareCycle[] {
-  let text;
-  try {
-    text = String(read(path, "utf8"));
-  } catch (err) {
-    if ((err as any)?.code === "ENOENT") return [];
-    throw err;
-  }
+  const text = textUnlessMissing(path, read);
   return text.split("\n").filter((line) => line.trim() !== "").map((line) => {
     try {
       return (JSON.parse(line) as SpareCycle);
