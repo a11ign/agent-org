@@ -250,7 +250,7 @@ jobs:
   # agent-org#1573. THE TOOL IS THIS CHECKOUT AND THE PROJECT IS a11ign's, side by side, because the tool serves the repository it is run in (`resolveHomeCheckout`, the standalone layout): `cd project`
   # makes a11ign the home checkout, and the flag is its `.agent-org/decisions.json`. `--ignore-scripts`: nothing the install runs is wanted here.
   outside-sweep:
-    if: github.event_name == 'schedule' && github.repository == 'a11ign/agent-org'
+    if: github.event_name == 'schedule' && github.repository == 'hey-proxie/atomaut'
     permissions:
       contents: read
       id-token: write
@@ -300,7 +300,7 @@ jobs:
           exit "$status"
 
   outside-stalled:
-    if: github.event_name == 'schedule' && github.repository == 'a11ign/agent-org'
+    if: github.event_name == 'schedule' && github.repository == 'hey-proxie/atomaut'
     permissions:
       contents: read
       id-token: write

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Install agent-org, or update an install in place:
 #
-#   curl -fsSL https://raw.githubusercontent.com/a11ign/agent-org/main/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/a11ign/agent-org/main/install.sh | bash -s -- --version v0.3.0
+#   curl -fsSL https://raw.githubusercontent.com/hey-proxie/atomaut/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/hey-proxie/atomaut/main/install.sh | bash -s -- --version v0.3.0
 #
 # It keeps a bare mirror of the repository in $AGENT_ORG_HOME/tool/repo.git (default ~/.agent-org/tool/repo.git), builds the newest release tag (or --version)
 # into its own folder, $AGENT_ORG_HOME/tool/versions/<tag>, with the release's dependencies, points $AGENT_ORG_HOME/tool/current at it, and writes an
@@ -34,7 +34,7 @@ PNPM_VERSION=10.34.5
 # The herdr that `agent-org onboard` installs when the machine has none (A11-223): the version the agents host runs, the same on every machine of this release. `src/install/herdr-install.ts`
 # holds the same value, and a test holds the two to one. herdr is not needed to install agent-org, so install.sh only says onboard installs it.
 HERDR_VERSION=0.9.3
-REPO_URL="${AGENT_ORG_REPO:-https://github.com/a11ign/agent-org.git}"
+REPO_URL="${AGENT_ORG_REPO:-https://github.com/hey-proxie/atomaut.git}"
 # Where a release's assets are downloaded from, when it is not the repository's GitHub releases (a test, a mirror).
 RELEASES_OVERRIDE="${AGENT_ORG_RELEASES_URL:-}"
 AGENT_ORG_HOME="${AGENT_ORG_HOME:-$HOME/.agent-org}"

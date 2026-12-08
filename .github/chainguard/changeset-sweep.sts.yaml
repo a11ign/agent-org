@@ -15,9 +15,9 @@
 # WHAT IT HOLDS: `contents: write` (push the one dated branch) and `pull_requests: write` (open the pull request), on THIS repository only. It does NOT
 # hold `workflows`: the sweep never writes under `.github/workflows/`. It is not a merge identity: the pull request needs the approving review `main` requires.
 issuer: https://token.actions.githubusercontent.com
-subject: repo:a11ign@320310787/agent-org@1388747923:ref:refs/heads/main
+subject: repo:hey-proxie@365637711/atomaut@1388747923:ref:refs/heads/main
 claim_pattern:
-  job_workflow_ref: a11ign/agent-org/\.github/workflows/changeset-sweep\.yml@refs/heads/main
+  job_workflow_ref: hey-proxie/atomaut/\.github/workflows/changeset-sweep\.yml@refs/heads/main
   event_name: schedule|workflow_dispatch
 permissions:
   contents: write

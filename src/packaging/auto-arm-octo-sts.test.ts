@@ -25,8 +25,8 @@ const fullMatch = (pattern: string, value: string) => new RegExp(`^(?:${pattern}
 /** The value of a top-level or nested `key: value` line of the policy; the policy is flat enough that a parser would add nothing. */
 const field = (text: string, key: string) => new RegExp(`^\\s*${key}:\\s*(.+?)\\s*$`, "m").exec(withoutComments(text))?.[1];
 
-const REPOSITORY_SUB = "repo:a11ign@320310787/agent-org@1388747923";
-const WORKFLOW = "a11ign/agent-org/.github/workflows/auto-arm.yml";
+const REPOSITORY_SUB = "repo:hey-proxie@365637711/atomaut@1388747923";
+const WORKFLOW = "hey-proxie/atomaut/.github/workflows/auto-arm.yml";
 
 const policyText = read(".github/chainguard/auto-arm.sts.yaml");
 const POLICY = {
@@ -56,7 +56,7 @@ test("a11ign/a11ign#4199: the policy mints for the runs of main's copy of this w
   for (const [label, claims] of accepted) assert.ok(mints(POLICY, claims), `${label} must mint`);
 
   const refused = [
-    ["another workflow in this repository", { sub: sub("ref:refs/heads/main"), job_workflow_ref: "a11ign/agent-org/.github/workflows/ci.yml@refs/heads/main", event_name: "pull_request_target" }],
+    ["another workflow in this repository", { sub: sub("ref:refs/heads/main"), job_workflow_ref: "hey-proxie/atomaut/.github/workflows/ci.yml@refs/heads/main", event_name: "pull_request_target" }],
     ["a push on main, which this workflow does not run on", { sub: sub("ref:refs/heads/main"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "push" }],
     // THE GAP a11ign/a11ign#4287's REVIEW CLOSED: a branch's own copy of the file must not mint, whatever its sub says.
     ["pull_request, the branch's copy of the file", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/pull/12/merge`, event_name: "pull_request" }],
@@ -66,8 +66,8 @@ test("a11ign/a11ign#4199: the policy mints for the runs of main's copy of this w
     ["pull_request_target claims carrying a branch's workflow ref", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/pull/12/merge`, event_name: "pull_request_target" }],
     // GitHub refuses to start `pull_request_target` on a public repository by default (2026-12-04), and the chairman left that on: no job here runs on it, so the policy admits it no more.
     ["pull_request_target, even as main's copy", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
-    ["another repository's id", { sub: "repo:a11ign@320310787/other@1:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
-    ["the name-form subject, which never matches (a11ign/a11ign#4191)", { sub: "repo:a11ign/agent-org:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
+    ["another repository's id", { sub: "repo:hey-proxie@365637711/other@1:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
+    ["the name-form subject, which never matches (a11ign/a11ign#4191)", { sub: "repo:hey-proxie/atomaut:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "pull_request_target" }],
     ["a workflow file merely ending the same way", { sub: sub("ref:refs/heads/main"), job_workflow_ref: `${WORKFLOW}.evil@refs/heads/main`, event_name: "pull_request_target" }],
   ] as const;
   for (const [label, claims] of refused) assert.ok(!mints(POLICY, claims), `${label} must NOT mint`);
