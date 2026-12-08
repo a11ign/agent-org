@@ -6,7 +6,7 @@
   "description": "An AI agent organisation as a tool: rows, claims, the board, the merge queue and the wake gate, run against the repository it is installed in.",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/a11ign/agent-org.git"
+    "url": "git+https://github.com/hey-proxie/atomaut.git"
   },
   "bin": {
     "agent-org": "src/bin.ts"

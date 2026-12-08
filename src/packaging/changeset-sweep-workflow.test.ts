@@ -16,8 +16,8 @@ const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 const read = (path: string) => readFileSync(`${ROOT}${path}`, "utf8");
 const fullMatch = (pattern: string, value: string) => new RegExp(`^(?:${pattern})$`).test(value);
 
-const REPOSITORY_SUB = "repo:a11ign@320310787/agent-org@1388747923";
-const WORKFLOW = "a11ign/agent-org/.github/workflows/changeset-sweep.yml";
+const REPOSITORY_SUB = "repo:hey-proxie@365637711/atomaut@1388747923";
+const WORKFLOW = "hey-proxie/atomaut/.github/workflows/changeset-sweep.yml";
 
 const policy = parse(read(".github/chainguard/changeset-sweep.sts.yaml"));
 const workflow = parse(read(".github/workflows/changeset-sweep.yml"));
@@ -39,10 +39,10 @@ test("A11-540: the policy mints for main's copy of the sweep on a schedule or a 
     ["a branch's copy of the workflow", { sub: sub("ref:refs/heads/feature"), job_workflow_ref: `${WORKFLOW}@refs/heads/feature`, event_name: "workflow_dispatch" }],
     ["main's workflow run from a branch ref", { sub: sub("ref:refs/heads/feature"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "schedule" }],
     ["a pull request", { sub: sub("pull_request"), job_workflow_ref: `${WORKFLOW}@refs/pull/1/merge`, event_name: "pull_request" }],
-    ["another workflow of this repository", { sub: sub("ref:refs/heads/main"), job_workflow_ref: "a11ign/agent-org/.github/workflows/ci.yml@refs/heads/main", event_name: "schedule" }],
+    ["another workflow of this repository", { sub: sub("ref:refs/heads/main"), job_workflow_ref: "hey-proxie/atomaut/.github/workflows/ci.yml@refs/heads/main", event_name: "schedule" }],
     ["a push on main", { sub: sub("ref:refs/heads/main"), job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "push" }],
     ["another repository's sub", { sub: "repo:a11ign@320310787/a11ign@1280353940:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "schedule" }],
-    ["a repository named by name, not id", { sub: "repo:a11ign/agent-org:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "schedule" }],
+    ["a repository named by name, not id", { sub: "repo:hey-proxie/atomaut:ref:refs/heads/main", job_workflow_ref: `${WORKFLOW}@refs/heads/main`, event_name: "schedule" }],
   ];
   for (const [label, claims] of refused) assert.ok(!mints(claims), `${label} must be refused`);
 });

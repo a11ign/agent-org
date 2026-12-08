@@ -11,11 +11,11 @@
 # refused. It is not pinned to an actor, because `withdraw` runs when a PERSON pushes. Every job runs on `workflow_run` (not `pull_request_target`, which
 # GitHub refuses to start on a public repository by default: A11-534), which presents `...:ref:refs/heads/main`. `sub` carries IMMUTABLE ids.
 #
-# MEASURED: a Dependabot-triggered `workflow_run` mints under this policy (`red` on a11ign/agent-org run 47400743809, 2026-12-04).
+# MEASURED: a Dependabot-triggered `workflow_run` mints under this policy (`red` on hey-proxie/atomaut run 47400743809, 2026-12-04).
 issuer: https://token.actions.githubusercontent.com
-subject_pattern: repo:a11ign@320310787/agent-org@1388747923:ref:refs/heads/main
+subject_pattern: repo:hey-proxie@365637711/atomaut@1388747923:ref:refs/heads/main
 claim_pattern:
-  job_workflow_ref: a11ign/agent-org/\.github/workflows/dependabot-auto\.yml@refs/heads/main
+  job_workflow_ref: hey-proxie/atomaut/\.github/workflows/dependabot-auto\.yml@refs/heads/main
   event_name: workflow_run
 permissions:
   pull_requests: write

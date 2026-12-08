@@ -235,7 +235,7 @@ test("the workflow: the schedule reaches only the two outside jobs, and every jo
     assert.doesNotMatch(doc.jobs[name].if ?? "", /schedule/, `${name} must not read the schedule`);
     assert.match(doc.jobs[name].if ?? "", /github\.event_name == '(pull_request|pull_request_review|workflow_dispatch)'/, `${name} keeps its own event`);
   }
-  for (const name of ["outside-sweep", "outside-stalled"]) assert.match(doc.jobs[name].if ?? "", /^github\.event_name == 'schedule' && github\.repository == 'a11ign\/agent-org'$/, name);
+  for (const name of ["outside-sweep", "outside-stalled"]) assert.match(doc.jobs[name].if ?? "", /^github\.event_name == 'schedule' && github\.repository == 'hey-proxie\/atomaut'$/, name);
 });
 
 test("the workflow reads the flag BEFORE it mints, mints only when it is on, scopes the mint to a11ign and has no fallback to `github.token` for the arming step", () => {
